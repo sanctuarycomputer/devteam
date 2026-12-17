@@ -148,6 +148,26 @@ test('metrics starts as many git processes for 30 tickets as for 10, and at most
   assert.ok(mains.length > 1 && mains.every((c) => /^log [0-9a-f]{40} /.test(c)), `each main's merges are read at the commit it was resolved to: ${mains.join('; ')}`);
 });
 
+test('metrics --trace says on stderr where the time went, each finding kind under the part that raised it', () => {
+  const F = ten();
+  const clock = preload(`const t = ${Date.now()}; Date.now = () => t;`);
+  const plain = metrics(F, clock);
+  const r = metrics(F, clock, ['--trace']);
+  const drop = (s) => { const { memory, ...m } = json(s); return m; };
+  assert.deepEqual(drop(r.out), drop(plain.out), 'stdout is as without it');
+  assert.doesNotMatch(plain.err, /metrics trace/);
+  const rows = r.err.split('\n').map((l) => /^metrics trace: +([\d.]+) s  git +(\d+) in ([\d.]+) s  ([^:]+?)(?:: (.*))?$/.exec(l)).filter(Boolean).map((m) => ({ s: Number(m[1]), git: Number(m[2]), part: m[4], kinds: (m[5] ?? '').split(' ').filter(Boolean) }));
+  assert.ok(rows.length > 1, `a trace line for each part, and a total: ${r.err.slice(0, 300)}`);
+  const total = rows.pop();
+  assert.equal(total.part, 'total');
+  for (const p of ['tickets', 'reviews', 'model tiers', 'merges', 'next moves']) assert.ok(rows.some((x) => x.part === p), `a line for ${p}`);
+  const { findings, acknowledged } = json(r.out);
+  assert.deepEqual([...new Set(rows.flatMap((x) => x.kinds))].sort(), [...new Set([...findings, ...acknowledged].map((x) => x.kind))].sort(), 'every kind raised is under a part');
+  assert.ok(Math.abs(rows.reduce((a, x) => a + x.s, 0) - total.s) < 0.2, 'the parts add up to the total');
+  assert.equal(rows.reduce((a, x) => a + x.git, 0), total.git);
+  assert.ok(total.git > 0);
+});
+
 test('metrics answers as it did one read at a time: the findings, their order and every other figure', () => {
   const F = ten();
   // answers that differ by ticket: a draft changed since its self-check, reviews naming a short or unknown commit, a plan gone

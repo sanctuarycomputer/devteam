@@ -366,6 +366,10 @@ const DAY = 864e5;
 // process: one refresh asked git the same questions hundreds of times. Commands that write never
 // turn this on, so they always read live, except in a read phase readsAtOneSha brackets.
 let gitReadCache = null;
+// The git processes this one started through the three readers below, and the time they took (metrics --trace)
+const gitSpent = { calls: 0, ms: 0 };
+const gitClock = () => globalThis.performance?.now() ?? 0;
+const gitTimed = (run) => { const t = gitClock(); try { return run(); } finally { gitSpent.calls++; gitSpent.ms += gitClock() - t; } };
 // The read phase of a command that also writes (ack's finding lookup, goal's list and show forms):
 // its git reads asked once each, at one sha, and every review folder read once (reviewMemo), as a
 // read-only command reads. Both are dropped before the command writes, so nothing it writes is
@@ -385,7 +389,7 @@ function git(args, cwd = HOME_CWD) {
   if (key && gitReadCache.has(key)) return gitReadCache.get(key);
   let r;
   try {
-    r = execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).replace(/\n$/, '');
+    r = gitTimed(() => execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })).replace(/\n$/, '');
   } catch {
     r = null;
   }
@@ -406,7 +410,7 @@ const cwdGitOrDie = (args) => gitOrDie(args, process.cwd());
 // git's exit status and its bytes: the one runner that tells "no" (an ancestor check's 1) from an
 // error (128, an object not here yet), which git() folds into one null.
 function gitStatus(args, cwd = HOME_CWD) {
-  const r = spawnSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  const r = gitTimed(() => spawnSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }));
   return { status: r.error ? null : r.status, stdout: r.stdout ?? Buffer.alloc(0) };
 }
 // What `git cat-file --batch` printed, as a Map of each spec to { type, oid, bytes }, or null for a
@@ -445,7 +449,7 @@ function gitBatch(specs, cwd = HOME_CWD) {
   const ok = specs.filter((s) => !/[\n\r]/.test(s));
   let buf = Buffer.alloc(0);
   if (ok.length) {
-    try { buf = execFileSync('git', ['cat-file', '--batch'], { cwd, input: `${ok.join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 }); } catch { return null; }
+    try { buf = gitTimed(() => execFileSync('git', ['cat-file', '--batch'], { cwd, input: `${ok.join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 })); } catch { return null; }
   }
   const got = parseBatch(buf, ok);
   return new Map(specs.map((s) => [s, got.get(s) ?? null]));
@@ -26339,7 +26343,7 @@ function prefetchDrafts(asks) {
   for (const [R, set] of by) {
     const specs = [...set];
     let text;
-    try { text = execFileSync('git', ['cat-file', '--batch-check=%(objectname)'], { cwd: R.name === 'home' ? HOME_CWD : R.root, input: `${specs.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { continue; }
+    try { text = gitTimed(() => execFileSync('git', ['cat-file', '--batch-check=%(objectname)'], { cwd: R.name === 'home' ? HOME_CWD : R.root, input: `${specs.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })); } catch { continue; }
     const rows = text.split('\n');
     if (rows.length !== specs.length + 1) continue;
     specs.forEach((spec, i) => draftIds.set(`${R.name}\0${spec}`, FULL_SHA.test(rows[i]) ? rows[i] : null));
@@ -32602,7 +32606,24 @@ function observeMetricsOverdue(now = Date.now()) {
 // run takes minutes on a loaded box, and a merge and its act both landed inside one: kit-1815). Branch tips come
 // from one ref listing (resolveCommit), where the command reads only.
 const MERGE_GRACE_MS = 120000;
+// metrics --trace: a line on stderr as each part of the run ends, so a run stopped halfway still shows how far it
+// got: its seconds, the git processes it started and their seconds, its name, and the finding kinds it raised.
+// What several parts need is counted where it is first read (the log, under tickets). stdout is as without it.
+function metricsTrace() {
+  if (command !== 'metrics' || !flags.trace) return () => {};
+  const t0 = performance.now(), git0 = { ...gitSpent };
+  let t = t0, git = git0, seen = 0;
+  return (part, findings = []) => {
+    const now = performance.now();
+    const kinds = [...new Set(findings.slice(seen).map((x) => x.kind))];
+    const row = (from, g) => `metrics trace: ${((now - from) / 1000).toFixed(2).padStart(7)} s  git ${String(gitSpent.calls - g.calls).padStart(4)} in ${((gitSpent.ms - g.ms) / 1000).toFixed(2)} s`;
+    process.stderr.write(`${row(t, git)}  ${part}${kinds.length ? `: ${kinds.join(' ')}` : ''}\n`);
+    if (part === 'ack budget') process.stderr.write(`${row(t0, git0)}  total\n`);
+    t = now; git = { ...gitSpent }; seen = findings.length;
+  };
+}
 function collectMetrics(since, reviewsSince = 0) {
+  const lap = metricsTrace();
   const settings = loadSettings();
   const now = Date.now();
   const mains = new Map();
@@ -32621,6 +32642,7 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const l of logObjects('phase')) if (writerClass(l.created_by) !== 'planner') (phaseLines.get(l.created_by) ?? phaseLines.set(l.created_by, []).get(l.created_by)).push(l);
   for (const ls of phaseLines.values()) ls.sort(byTime);
 
+  lap('tickets');
   // Cycle time: a ticket's first phase line to its merge.
   const cycles = [];
   for (const id of ts.keys()) {
@@ -32685,6 +32707,7 @@ function collectMetrics(since, reviewsSince = 0) {
   };
   const mergedCosts = cycles.map((c) => ticketUsd[c.id]).filter((x) => x !== undefined);
 
+  lap('cycles and spend');
   const msgs = logObjects('message').filter((m) => Date.parse(m.created_at) >= since).sort(byTime);
   const replies = new Map();
   for (const m of [...msgs, ...logObjects('question')].sort(byTime)) if (m.re && !replies.has(m.re)) replies.set(m.re, Date.parse(m.created_at));
@@ -32707,8 +32730,11 @@ function collectMetrics(since, reviewsSince = 0) {
   const recentQs = questions().filter((q) => q.class !== STUCK_CLASS && !q.detail && now - Date.parse(q.asked_at) <= 14 * DAY && q.status !== 'withdrawn' && !(q.status === 'open' && q.goal_hold) && (q.status !== 'open' || now - Date.parse(q.asked_at) > grace));
   const answeredRecent = recentQs.filter((q) => q.status === 'answered').length;
 
+  lap('messages and questions');
   const reviews = reviewStats(reviewsSince);
+  lap('reviews');
   const approvals = approvalStats(since, ts);
+  lap('approvals');
   const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
@@ -32740,7 +32766,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // merged tickets' hours, start to merge, for hours per point (the tickets cost.per_point counts)
   m.cycle_hours_total = +(cycles.filter((c) => ticketUsd[c.id] !== undefined).reduce((a, c) => a + c.ms, 0) / 3600000).toFixed(2);
   m.efficiency = efficiencyOf(m);
+  lap('gates and memory');
   m.model_tiers = modelTierStats(items, now);
+  lap('model tiers');
   // Threads (supervisor.md §3): how many are open, how many wait on the supervisor, how long a first
   // reply takes. Only once there is one, so a project without threads reads as it did before.
   const threadsNow = threadViews(readLog().objects);
@@ -32775,6 +32803,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'chore-outgrown', `chore:${x.slug}`, why.join('; '), `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${x.slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this`);
     }
   }
+  lap('threads and chores', f);
   // Production sensors: a standing outage is medium (the down observation already woke the
   // supervisor once), a certificate about to lapse, a week under the uptime target.
   // A probe: failing three runs in a row (it is backing off), not run in 3 times its interval,
@@ -32864,6 +32893,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (m.tls_days != null && m.tls_days <= m.tls_warn_days) add(m.tls_days <= 3 ? 'high' : 'medium', 'cert-expiring', `sensor:${m.name}`, `the certificate for ${m.url} expires in ${m.tls_days} day(s)`, 'renew it, or check the auto-renewal; ask the owner if it needs their account');
     if (m.slo?.uptime && m.uptime_7d != null && m.uptime_7d < 100 * m.slo.uptime) add('medium', 'slo-breach-week', `sensor:${m.name}`, `up ${m.uptime_7d}% over 7 days, under the ${100 * m.slo.uptime}% target`, 'read the down observations for a cause; a fix is a ticket, a target that is wrong is the owner\'s to change');
   }
+  lap('sensors', f);
   // The salience findings (kit-1311). OWN: their kinds, whose own keys the two owed-signal findings
   // never count (an observe-metrics line of one would otherwise owe and so feed the count it came from).
   const OWN = ['salient-unanswered', 'salient-unexplained', 'kind-unused', 'production-candidate', 'production-mark-stale', 'prober-degraded'];
@@ -32950,6 +32980,7 @@ function collectMetrics(since, reviewsSince = 0) {
     }
     if (starved.length) add('high', 'prober-degraded', 'sensors', `the prober's own timer ran late on every round for 30 min or more, so ${starved.map((x) => x.name).sort().join(', ')} couldn't see (degraded since ${starved.map((x) => x.since).sort()[0]})`, 'the box is starved, not the sites: find what loads it (machine health), and read those sensors\' silence as unseen until it eases');
   }
+  lap('signals', f);
   // Recurring checks (kit-168): main's jobs file that doesn't read; a check failing fail_after runs in a
   // row with no fix ticket (recurring ticket writes one); a check not run in 3 intervals while wait runs
   // and no runner holds the lock. Only the supervisor's detector recurring lines count (P5).
@@ -33012,6 +33043,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'recurring-landing-stalled', p.qid, `answered Yes on ${new Date(from).toISOString().slice(0, 10)}; ${Object.keys(p.change).join(', ')} not landed after more than 2 days of Upkeep running`, `recurring apply ${p.qid}; chore pr recurring --title "…"; merge --chore recurring --approved ${p.qid}`);
     }
   }
+  lap('recurring checks', f);
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
@@ -33072,6 +33104,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const ask = p.goals.length ? `ask --goal ${p.goals[0]} …` : `ask … --links '[{"title":"The plan","ref":"plan/${p.feature}","path":"${projectRel}/log/${key}.jsonl"}]'`;
     if (p.waiting_on_supervisor.some((m) => m.kind === 'blocked') && !H.get(key)) add('medium', 'blocked-without-question', key, 'blocked with no open owner question naming it', `if it waits on the owner, ask on its goal (${ask}); otherwise answer its blocked message so it can move`);
   }
+  lap('gates and hotspots', f);
   // a session ended since its last launch (sessionEndedAt, kit-1081) is down on purpose, not stale
   const endedSinceLaunch = (name) => { const l = lastLaunches().get(name); return !!l && sessionEndedAt(name) >= l.at; };
   for (const id of ts.keys()) {
@@ -33100,6 +33133,7 @@ function collectMetrics(since, reviewsSince = 0) {
     else if (down === 'planner-gone') add('medium', 'planner-gone', who, `plan/${p.feature} isn't on main and its window is gone (${p.problem})`, `resume it (planner ${p.feature} --resume) or, if the plan was dropped, delete the branch`);
     else if (down === 'stale-planner') add('high', 'stale-planner', who, `no sign of life for ${p.minutes_silent} min`, 'check its pane; message it or resume it (supervisor.md §11)');
   }
+  lap('sessions', f);
   // A merged or superseded ticket's worktree with no window, untouched for a day. The tick's tidy
   // removes a merged one once its worker logged phase done and nothing in it is unpushed or
   // uncommitted, so one still here is what the tidy won't take: a superseded ticket's, a worker that
@@ -33150,6 +33184,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const omo = fleetMode() === 'park' ? null : observeMetricsOverdue(now);
   if (omo) add('medium', 'observe-metrics-overdue', 'observe-metrics', `no spend line and no metrics observation ${omo.last ? `for ${omo.hours} h (the last at ${omo.last})` : `in the ${omo.hours} h since the log began`}, while the log has lines from the last ${OBSERVE_METRICS_BUSY_HOURS} h: observe-metrics hasn't run`, 'run devteam.mjs observe-metrics now, and in every tick after (supervisor.md §3 step 2): it records the spend and the findings this one waits on');
   for (const msg of openMsgs.filter((x) => now - Date.parse(x.created_at) > 30 * 60000 && !lineAsks.includes(x.id))) add('medium', 'unanswered-message', msg.id, `${msg.kind} from ${msg.created_by}, ${Math.round((now - Date.parse(msg.created_at)) / 60000)} min old`, `reply with --re ${msg.id}`);
+  lap('worktrees and lessons', f);
   // A review's page lives on the branch that asked it until its PR lands it on main; once no branch
   // or tag holds that commit and its files are not on main either (a squash merge leaves them
   // there, at their paths), the page the owner answers (or answered) on is lost at the next prune.
@@ -33188,6 +33223,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // the loop stale, and it would go on spending with no end. Not once its last pass approved: the
   // loop has ended, and the ticket only waits to merge.
   for (const [id, n] of Object.entries(reviewPasses()).filter(([id2, n]) => n >= 3 && !landedSha(id2))) add(n >= 5 && !lastFinalApproved(id) ? 'high' : 'medium', 'review-churn', id, `${n} final review passes`, n >= 5 && !lastFinalApproved(id) ? 'stop the loop: re-plan it, split it, or ask the owner what done means; another pass is not the next step' : 'the ticket may be too big or under-specified; re-plan it');
+  lap('review pages and untracked work', f);
   // An old fleet drain in force starts nothing; goal holds start nothing for their goals.
   const drained = !!draining();
   // over the machine's memory ceiling, no finding suggests starting a session; memory-full says why
@@ -33239,6 +33275,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work nobody has started: ${named(list)}`, `${startable.length ? `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")` : ''}${startable.length && held.length ? '; ' : ''}${held.length ? `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands` : ''}; where an edge only keeps footprints apart (planning.md D4), reverse it so the lower-priority ticket waits, or cut it by narrowing touches`);
     }
   }
+  lap('capacity and priorities', f);
   // What matters most: the strategy, each goal's impact, and the ratings the Inbox is ordered by.
   {
     const goals = logObjects('goal');
@@ -33389,6 +33426,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned (${aheadT.length} can plan ahead)`, `in order: ${(chore ? [`start a ready chore (worker ${chore.id})`, aheadMove] : [aheadMove, 'add a chore from what the metrics or the code point at']).map((m, i) => `${i + 1}. ${m}`).join('; ')}; 3. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 4. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 5. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
   }
+  lap('strategy and idle', f);
   // the owner asked for one of the supervisor's settings and main doesn't have it yet
   {
     const um = goalMode(upkeepOrVirtual());
@@ -33488,6 +33526,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // An owner's turn no supervisor terminal took, unseen or unanswered (undeliveredTurns): high, so
   // it reaches past the stalled supervisor (hello's alert: machine status, the hub). By id only.
   for (const x of undeliveredTurns(now)) add('high', 'thread-undelivered', x.id, `the owner wrote ${x.waited_min} min ago and no supervisor terminal took it; the supervisor ${x.checked}`, `the supervisor is not checking: resume it (inside tmux, so turns reach it at once) and answer thread show ${x.id}`);
+  lap('threads and the responder', f);
   // A harness's runtime file committed by accident: it churns in every worktree and means nothing elsewhere.
   const trackedRuntime = (git(['ls-files'], mainRoot) ?? '').split('\n').filter((f) => f && isHarnessRuntime(f));
   if (trackedRuntime.length) add('medium', 'tracked-runtime-file', trackedRuntime.slice(0, 3).join(', '), `${trackedRuntime.length} agent-harness runtime file(s) are tracked in git (${trackedRuntime.slice(0, 5).join(', ')}): machine-local state that changes in every worktree`, `a chore (it changes .gitignore, so it needs the owner's answer): git rm --cached ${trackedRuntime.map((f) => `'${f}'`).join(' ')}, and add ${RUNTIME_RES.filter(([, re]) => trackedRuntime.some((f) => re.test(f))).map(([pat]) => pat).join(' ')} to .gitignore`);
@@ -33594,6 +33633,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (gap.empty?.length) add('low', 'line-empty', name, `${gap.empty.length} owns glob(s) on ${R.mainRef()} match nothing: ${gap.empty.slice(0, 5).map((x) => `"${x}"`).join(', ')}`, 'remove or fix the glob in a chore PR (settings components); an empty glob blocks nothing');
     if (gap.count) add('high', 'unowned-files', name, `${R.mainRef()}${name === 'home' ? '' : ` (${name})`} has coverage gaps: ${gap.words} (devteam.mjs components check${at} lists them); no new ticket starts in ${name} until they clear`, 'a chore PR that extends a line (settings components), or moves the files into one', { sev: 4 });
   }
+  lap('accounts and defects', f);
   // A ticket that reached its main before a ticket it depends on (merge refuses that, so this is a
   // merge by hand or in the forge's UI): its provider wasn't there when it landed. Read only where
   // both repos can be read; link-unreachable covers the rest. Only merges after this finding reached
@@ -33662,6 +33702,7 @@ function collectMetrics(since, reviewsSince = 0) {
       }
     }
   }
+  lap('merges', f);
   // The registry: a link that no longer resolves, and lines drawn in the wrong place.
   {
     const reg = settings.links ?? {};
@@ -33691,6 +33732,7 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   linkDutyFindings(settings, now, add);
+  lap('links', f);
   // A finding someone has looked at and set aside (`ack`) moves to acknowledged until the ack
   // expires or its subject changes; it is never hidden.
   const ackWindow = settings.finding_ack_hours * 3600000;
@@ -33733,6 +33775,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // a silent worker that is a stuck root: its stale-worker finding is the one that names the goals
   // behind it (its own move is unflagged, so moveFindings has none to name them on)
   { const gs = staleGoals(moves); for (const x of f) if (x.kind === 'stale-worker' && gs.has(String(x.subject))) x.detail += `; ${gs.get(String(x.subject)).length === 1 ? 'a goal waits' : `${gs.get(String(x.subject)).length} goals wait`} on it: ${gs.get(String(x.subject)).map((t) => `"${t}"`).join(', ')}`; }
+  lap('next moves', f);
   // the queue's shape: a long line names what makes it long, and a graph that can't use the fleet's
   // capacity says so (parallelism-low), with its best cuts
   const why = edgeWhy(ts);
@@ -33767,6 +33810,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'artificial-waits', 'graph', `${plural(n, 'artificial wait')} past the grace on ${plural(past.length, 'ticket')}; the oldest: ${past[0].id} on ${past[0].waits[0].ref} (${past[0].waits[0].kind}) since ${past[0].since}`, 'devteam.mjs waits --artificial lists them; the supervisor rules on each: drop a dependency nothing needs or say why it is real (ticket set <id> depends_why), and release a hold whose causes are done');
     }
   }
+  lap('graph', f);
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -33786,6 +33830,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // their first sighting isn't forgotten and their clock doesn't restart
   m.unattended = unattendedHigh(m.findings, now, { record: !since, moves });
   m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); const r = a.source === 'question' ? ownerRuling(a, now) : null; return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: r ? r.until : dated(a) ? new Date(ackUntil(a)).toISOString() : lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString(), ...(r ? { question: r.question } : {}), ...(dated(a) && typeof a.next === 'string' ? { next: a.next } : {}) } }; });
+  lap('ack budget', f);
   return m;
 }
 // How many times a finding has been set aside in its current run. A move finding's run is its move's,
@@ -34158,6 +34203,8 @@ function cmdMetrics() {
   if (process.env.DEVTEAM_TEST_METRICS_FAIL) die(`metrics failed (test, pid ${process.pid}) `); // text that changes each run, ending in a space
   const since = flagStr('since') ? Date.parse(flagStr('since')) : 0;
   if (Number.isNaN(since)) die('--since must be a date');
+  // --trace (no help line): collectMetrics writes each part's seconds, git processes and finding kinds to
+  // stderr as the part ends, then a total; stdout is as without it (metricsTrace, kit-1815)
   const m = collectMetrics(since, since);
   // a supervisor's run (wait runs one each cycle) closes an older kit's open stuck-work question, once
   // its output is out; anyone else's only reads
