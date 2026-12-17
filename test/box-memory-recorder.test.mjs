@@ -14,14 +14,18 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { PORTS, bareProject, json, kit, startDashboard, testDir, until } from './lib/kit.mjs';
 import { PROCESSES } from './fixtures/box-memory/make-proc.mjs';
+import { kitDecl, kitDecls } from './lib/kit-code.mjs';
 
 const FIX = path.join(testDir, 'fixtures', 'box-memory');
 const PROC = path.join(FIX, 'proc');
 const CGROUP = path.join(PROC, 'cgroup');
 const EXPECTED = json(fs.readFileSync(path.join(FIX, 'proc-expected.json'), 'utf8'));
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
-const region = () => cut('/* box-memory start */', '/* box-memory end */');
+// the memory recorder's declarations, by their names
+// the region between the kit's box-memory markers: the memory* and MEMORY_* names, the two checks, and three it
+// names otherwise: recordMemory (one reading, written: the recorder's tick), serveMemory (the hub's /memory route)
+// and cmdMachineMemory (the machine memory command)
+const MEMORY = [/^(?:memory|MEMORY_)/, 'isBytes', 'isCount', 'recordMemory', 'serveMemory', 'cmdMachineMemory'];
+const region = () => kitDecls(kit, MEMORY);
 // the region's names, evaluated with nothing in scope: a part that reaches outside throws when called.
 // What they return is cloned into this realm: assert's deepEqual compares prototypes, and the vm's
 // Object.prototype isn't this one's.
@@ -518,7 +522,7 @@ test('C3i: a stopped recorder writes no more lines; the hub\'s close stops it (f
   assert.deepEqual(logs, [], 'nothing went wrong');
   // only a dashboard's kit hand-over closes a hub, and its process ends after: what can be pinned
   // here is that the hub's close() stops its recorder
-  const close = /const handle = \{ close\(\) \{([^\n]*)\} \};/.exec(cut('function startHub(', '\n// ===== account rotation'))?.[1] ?? '';
+  const close = /const handle = \{ close\(\) \{([^\n]*)\} \};/.exec(kitDecl(kit, 'startHub').text)?.[1] ?? '';
   assert.match(close, /\brecorder\.stop\(\)/, "startHub's close() stops the recorder");
 });
 

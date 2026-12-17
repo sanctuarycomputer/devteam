@@ -177,7 +177,7 @@ function unwrapped(T, added) {
     for (const e of fs.readdirSync(path.join(T.out, d), { withFileTypes: true })) {
       const f = `${d}/${e.name}`;
       if (e.isDirectory()) { if (f !== 'test/split') walk(f); continue; }
-      if (!f.endsWith('.mjs') || f.startsWith('test/split-') || f === CLI_HELPER || f === 'test/lib/gateway-source.mjs' || added.has(f)) continue;
+      if (!f.endsWith('.mjs') || f.startsWith('test/split-') || f === CLI_HELPER || f === 'test/lib/gateway-source.mjs' || f === 'test/lib/kit-code.mjs' || f === 'test/lib/kit-line.mjs' || added.has(f)) continue;
       const text = T.read(f);
       files++;
       const code = scan(text).code;

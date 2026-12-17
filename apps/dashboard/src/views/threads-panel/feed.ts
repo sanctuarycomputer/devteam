@@ -19,7 +19,7 @@ import { esc, parseHead } from '../shell';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
 import { tState, tlCard } from '../thread';
-import { tlTyping } from '../thread/bar';
+import { tlDot } from '../thread-parts/session-line';
 import { threadState } from '../thread/state';
 import { tPins } from '../threads-core';
 import { NR_NONE } from '../viewer';
@@ -74,7 +74,7 @@ export function feedRows(f: Loose) {
     const rec = choicesOf(q).find((c: Loose) => c.rec);
     // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
     const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !viewer() && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];
@@ -89,14 +89,16 @@ export function feedThread(t: Loose, nums: Loose) {
   const asks = feedAsks(t), all = t.questions || [];
   const st = asks.length && tState(t) !== 'ready' ? 'you' : tState(t);
   const sup: Loose = [...(t.turns || [])].reverse().find((u: Loose) => u.by !== 'owner');
-  const last = tlTyping(t) ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
-  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !tlTyping(t) && asks.length > 0 }) };
+  // replying while the typing dot shows: a stopped reply's words or an unfinished mark aren't (kit-718)
+  const typing = tlDot(t);
+  const last = typing ? 'Supervisor is replying…' : asks.length ? `Asks you (${all.indexOf(asks[0]) + 1} of ${all.length}): ${asks[0].question}` : sup ? `Supervisor: ${String(sup.text).replace(/\s+/g, ' ').trim()}` : '';
+  return { key: `thread:${t.id}`, at: t.activity_at, asking: asks.length > 0, html: thRow(t, nums, { st, line: last, ask: !typing && asks.length > 0 }) };
 }
 export function feedRowHtml(r: Loose) {
   if (r.html) return r.html;
   // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
   const mark = r.mark ?? '';
-  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip"${r.chipHref ? ` data-sj-peek="${esc(r.chipHref)}"` : ''}>${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
@@ -140,7 +142,12 @@ export function feedDraw(view: Loose = false) {
   ul.hidden = !!FEED.open || !rows.length;
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
-  for (const box of [$('questions'), $('answered')]) for (const c of (box?.children || []) as Loose) c.hidden = c.id !== FEED.open;
+  // a card hidden with its ⋯ menu open (left open as it closed: Back, another card, another filter) shuts it, so the
+  // card opens again with its menu shut and a first press on ⋯ opens it (kit-1437); a thread's card in it keeps its own
+  for (const box of [$('questions'), $('answered')]) for (const c of (box?.children || []) as Loose) {
+    c.hidden = c.id !== FEED.open;
+    if (c.hidden) for (const m of c.querySelectorAll('details.menu[open]')) if (!m.closest('#tl-card')) m.open = false;
+  }
   // the open question's view (kit-715): its answer pinned at the panel's foot (qt-question-css); no other card
   for (const c of ($('questions')?.children || []) as Loose) c.classList.toggle('qv-open', c.id === FEED.open && c.id.startsWith('q-'));
   // its own thread mounted in it again (tlCard): a rebuild of #questions (inboxFill, just before) took the card with it

@@ -8,11 +8,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { kitDecl, kitDecls } from './lib/kit-code.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
-const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
-const region = () => cut('/* box-memory start */', '/* box-memory end */');
+const kit = path.join(root, 'docs', 'devteam');
+// the region between the kit's box-memory markers: the memory* and MEMORY_* names, the two checks, and three it
+// names otherwise: recordMemory (one reading, written: the recorder's tick), serveMemory (the hub's /memory route)
+// and cmdMachineMemory (the machine memory command)
+const MEMORY = [/^(?:memory|MEMORY_)/, 'isBytes', 'isCount', 'recordMemory', 'serveMemory', 'cmdMachineMemory'];
+const region = () => kitDecls(kit, MEMORY);
 const fns = () => vm.runInContext(`${region()}\n;({ memoryReadingProblem, MEMORY_KINDS, MEMORY_CEILING_MIN, MEMORY_CEILING_MAX })`, vm.createContext({}));
 
 const KINDS = ['agent', 'browser', 'install', 'devteam', 'node', 'other'];
@@ -152,8 +156,7 @@ test('check 3: only shape; the ceiling bounds agree with memoryCeilingProblem', 
   assert.equal(memoryReadingProblem(variant((r) => { r.working_set = r.max * 2; })), null, 'working_set over max');
   for (const c of [0.5, 0.95]) assert.equal(memoryReadingProblem(variant((r) => { r.ceiling = c; })), null, `ceiling ${c}`);
   for (const c of [0.49, 0.96]) assert.ok(memoryReadingProblem(variant((r) => { r.ceiling = c; }))?.startsWith('ceiling '), `ceiling ${c} refused`);
-  const line = src.split('\n').find((l) => l.startsWith('const memoryCeilingProblem = '));
-  assert.ok(line, 'memoryCeilingProblem in devteam.mjs');
+  const line = kitDecl(kit, 'memoryCeilingProblem').text;
   const m = /v >= ([\d.]+) && v <= ([\d.]+)/.exec(line);
   assert.ok(m, `memoryCeilingProblem's bounds read from "${line.slice(0, 120)}"`);
   assert.equal(Number(m[1]), MEMORY_CEILING_MIN);
@@ -162,9 +165,8 @@ test('check 3: only shape; the ceiling bounds agree with memoryCeilingProblem', 
 
 // The comment block directly above function memoryReadingProblem: the run of // lines before it.
 const contractComment = () => {
-  const lines = region().split('\n');
-  const at = lines.findIndex((l) => l.startsWith('function memoryReadingProblem('));
-  assert.ok(at > 0, 'function memoryReadingProblem in the region');
+  const lines = fs.readFileSync(path.join(kit, kitDecl(kit, 'memoryReadingProblem').file), 'utf8').split('\n');
+  const at = lines.findIndex((l) => /^(?:export )?function memoryReadingProblem\(/.test(l));
   let i = at;
   while (i > 0 && lines[i - 1].startsWith('//')) i--;
   assert.ok(i < at, 'a comment directly above memoryReadingProblem');
@@ -263,10 +265,10 @@ test('check 6: the generator, imported, gives the committed bytes and writes not
 
 // The CLI's command names: the keys of COMMANDS, read from devteam.mjs's source.
 const commandKeys = () => {
-  const a = src.indexOf('/* commandGroups start */'), b = src.indexOf('\n};', src.indexOf('const COMMANDS = {', a));
-  assert.ok(a >= 0 && b > a, 'COMMANDS block in devteam.mjs');
+  const groups = [...new Set(kitDecls(kit, [/^COMMANDS(?:_[A-Z]+)?$/]).match(/^(?:const|let) COMMANDS_[A-Z]+(?= = \{$)/gm))];
+  assert.ok(groups.length >= 10, `COMMANDS' groups in the kit: ${groups.length}`);
   const keys = new Set();
-  for (const m of src.slice(a, b).matchAll(/(?:^\s*|,\s*)(?:'([\w-]+)'|([A-Za-z]\w*)):\s/gm)) keys.add(m[1] || m[2]);
+  for (const m of kitDecls(kit, [/^COMMANDS_[A-Z]+$/]).matchAll(/(?:^\s*|,\s*)(?:'([\w-]+)'|([A-Za-z]\w*)):\s/gm)) keys.add(m[1] || m[2]);
   for (const k of ['init', 'hello', 'dashboard-data', 'gate']) assert.ok(keys.has(k), `the key parse finds ${k}`);
   return keys;
 };

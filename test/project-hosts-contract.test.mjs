@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { innerDecl, kitDecl, kitDecls } from './lib/kit-code.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
+const KIT = path.join(root, 'docs', 'devteam');
 const F = JSON.parse(read('test', 'fixtures', 'project-hosts.json'));
 const OLD_ADDRESS = /public\.box\.example\.com|(?:[0-9]+|<port>)\.box\.example\.com/;
 const G = await import('../cloud/gateway.mjs');
@@ -137,12 +139,9 @@ test('box.json box: 2 names the project template in place of instance', () => {
 
 // The CLI's own copy (cmdArtifact's `artifact manifest`): the one list literal its slug check reads.
 function cliReservedSegments() {
-  const src = read('docs', 'devteam', 'scripts', 'devteam.mjs');
-  const at = src.indexOf("if (sub === 'manifest')");
-  assert.ok(at > 0, "cmdArtifact has its manifest branch");
-  const branch = src.slice(at, src.indexOf('if (sub ===', at + 1));
-  const lists = [...branch.matchAll(/\[((?:\s*'[^']*',?)+)\s*\]\.includes\(m\.slug\)/g)];
-  assert.equal(lists.length, 1, 'the manifest branch checks the slug against one list');
+  const src = kitDecl(KIT, 'cmdArtifact').text;
+  const lists = [...src.matchAll(/\[((?:\s*'[^']*',?)+)\s*\]\.includes\(m\.slug\)/g)];
+  assert.equal(lists.length, 1, 'cmdArtifact checks the slug against one list');
   return lists[0][1].split(',').map((x) => x.trim()).filter(Boolean).map((x) => x.slice(1, -1));
 }
 const sorted = (l) => [...l].sort();
@@ -163,22 +162,15 @@ test("the gateway's Publish refuses a page named next, and one named after any r
   assert.match(G.addressProblem({ slug: 'next', project: 'my.app' }) ?? '', /^next is a path of the dashboard/, 'both wrong: the slug first');
   assert.equal(G.addressProblem({ slug: 'notes', project: 'my.app' }), "my.app can't be a host name, so a page of it would have no address: rename the project (settings.md's project)");
   // Publish uses this check: the gateway defines it once; publishProblem (POST, before and inside the queue) and the Publish page call it
-  const gw = read('cloud', 'gateway.mjs');
+  const parts = path.join(root, 'cloud', 'gateway'); // the package's gateway is its entry and these modules
+  const gw = [read('cloud', 'gateway.mjs'), ...(fs.existsSync(parts) ? fs.readdirSync(parts).filter((f) => f.endsWith('.mjs')).sort().map((f) => read('cloud', 'gateway', f)) : [])].join('\n');
   assert.equal(gw.match(/\baddressProblem\s*=/g)?.length ?? 0, 1, 'the gateway defines addressProblem once, the export');
   assert.equal(gw.match(/\baddressProblem\(m\)/g)?.length ?? 0, 2, "publishProblem and the Publish page call it");
 });
 
 test("every first segment the dashboard server answers is reserved, so no published page can shadow it", () => {
-  const src = read('docs', 'devteam', 'scripts', 'devteam.mjs');
-  const mark = src.indexOf('the dashboard answers only on its own address');
-  assert.ok(mark > 0, "the dashboard server's host check is in devteam.mjs");
-  const start = src.lastIndexOf('http.createServer(', mark);
-  const end = src.indexOf('server.listen(port, host)', mark);
-  assert.ok(start > 0 && end > mark, "the dashboard server's handler is found");
-  // the route groups (kit-322) live in the dashboardRoutes region, above cmdDashboard
-  const ra = src.indexOf('/* dashboardRoutes start */'), rb = src.indexOf('/* dashboardRoutes end */');
-  assert.ok(ra > 0 && rb > ra, 'devteam.mjs has its dashboardRoutes region');
-  const handler = src.slice(ra, rb + '/* dashboardRoutes end */'.length) + src.slice(start, end);
+  // the route groups (kit-322), and the server's own handler in cmdDashboard
+  const handler = `${kitDecls(KIT, [/^dash(?:Routes[A-Z]|ShotRoute$)/])}\n${innerDecl(kitDecl(KIT, 'cmdDashboard').text, 'server', 'cmdDashboard')}`;
   const segs = new Set();
   // a path literal, quoted or a template, whatever it is compared with; a segment ends at / ? or #
   for (const m of handler.matchAll(/['"`]\/([a-z][a-z0-9.-]*)/g)) segs.add(m[1]);
