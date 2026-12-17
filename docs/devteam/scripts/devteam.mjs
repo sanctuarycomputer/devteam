@@ -8682,6 +8682,17 @@ function edgeWhy(ts) {
 // act's text or tmux: it calls none of heldByMap, planners, questions, holdView, countsAsWorker,
 // stoppedLaunch or readyData. ctx is made once per read: { ts, why: edgeWhy(ts), qs: open questions }.
 // Returns null for a ticket it doesn't list (superseded, landed, building).
+// Who placed a hold a reopen put back (kit-1691): ticket set {"done_elsewhere": null} writes the hold
+// the close ended as the supervisor's line, so that line's writer is the writer of the hold before the
+// close (the last update setting held before it, else the ticket's first line). null for any other line.
+function restoredHoldBy(t, u) {
+  if (!u || !('done_elsewhere' in u) || u.done_elsewhere !== null) return null;
+  const ups = t.updates ?? [];
+  const closed = ups.slice(0, ups.indexOf(u)).findLastIndex((x) => x.done_elsewhere && typeof x.done_elsewhere === 'object');
+  if (closed < 0) return null;
+  const was = ups.slice(0, closed).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
+  return was ? was.by : t.created_by;
+}
 function waitsOf(t, ctx) {
   const { ts, why, qs } = ctx;
   const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
@@ -8722,7 +8733,7 @@ function waitsOf(t, ctx) {
   if (ownHold) {
     const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
     // the line that set it: the last update setting it, else the ticket's first line (made held)
-    const line = u ? { by: u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
+    const line = u ? { by: restoredHoldBy(t, u) ?? u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
     const causes = Array.isArray(t.held_for) ? t.held_for : [];
     // a question's or a chore's end is never read here: holdEnd would read questions() or act text
     const unread = causes.some((c) => /^q-/.test(String(c)) || /^chore:/.test(String(c)));
