@@ -8684,14 +8684,19 @@ function edgeWhy(ts) {
 // Returns null for a ticket it doesn't list (superseded, landed, building).
 // Who placed a hold a reopen put back (kit-1691): ticket set {"done_elsewhere": null} writes the hold
 // the close ended as the supervisor's line, so that line's writer is the writer of the hold before the
-// close (the last update setting held before it, else the ticket's first line). null for any other line.
+// close (the last update setting held before it, itself perhaps an earlier reopen's, else the ticket's
+// first line). null for any other line, and for a reopen that sets a hold other than the one its close kept.
 function restoredHoldBy(t, u) {
   if (!u || !('done_elsewhere' in u) || u.done_elsewhere !== null) return null;
   const ups = t.updates ?? [];
   const closed = ups.slice(0, ups.indexOf(u)).findLastIndex((x) => x.done_elsewhere && typeof x.done_elsewhere === 'object');
   if (closed < 0) return null;
+  const kept = ups[closed].done_elsewhere.held_before;
+  // no causes is null in the close and [] in the reopen
+  const same = (a, b) => JSON.stringify(Array.isArray(a) && !a.length ? null : a ?? null) === JSON.stringify(Array.isArray(b) && !b.length ? null : b ?? null);
+  if (!kept || kept.held !== u.held || !same(kept.held_for, u.held_for) || !same(kept.held_until, u.held_until)) return null;
   const was = ups.slice(0, closed).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
-  return was ? was.by : t.created_by;
+  return was ? restoredHoldBy(t, was) ?? was.by : t.created_by;
 }
 function waitsOf(t, ctx) {
   const { ts, why, qs } = ctx;
@@ -27093,7 +27098,8 @@ function releaseResolvedHolds() {
   for (const { id, causes, line } of due) {
     // how far the supervisor's file went before the re-read: a line about the ticket past it, the fold may not have seen
     const f0 = supFile();
-    const seen = (readText(f0) ?? '').length;
+    // as much of the supervisor's file as the re-read folds: the live file with the durable copy's lines
+    const seen = logFileText(path.basename(f0)).length;
     dropLogCache();
     const cur = logGet(id);
     if (!cur || !isHeld(cur) || holdLine(cur) !== line || JSON.stringify(cur.held_for ?? []) !== JSON.stringify(causes)) continue;
@@ -27101,7 +27107,8 @@ function releaseResolvedHolds() {
     try {
       // tests only: a step in the window between the re-read and the release line
       if (process.env.DEVTEAM_TEST_BEFORE_RELEASE) spawnSync(process.execPath, [process.env.DEVTEAM_TEST_BEFORE_RELEASE, id], { stdio: 'ignore', timeout: 30000 });
-      const lateLine = (text) => (supFile() === f0 ? text.slice(seen) : text).split('\n').some((l) => { try { const x = JSON.parse(l); return x.type === 'ticket' && x.id === id; } catch { return false; } });
+      // a new month's file is read whole, with the old month's file past what the re-read saw
+      const lateLine = (text) => (supFile() === f0 ? text.slice(seen) : `${logFileText(path.basename(f0)).slice(seen)}\n${text}`).split('\n').some((l) => { try { const x = JSON.parse(l); return x.type === 'ticket' && x.id === id; } catch { return false; } });
       const r = appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor', { unless: (text) => (lateLine(text) ? 'written to since the re-read' : null) });
       if (r?.held) { warn(`${id}'s resolved hold was not released: the supervisor wrote to it while it was read, so it stands`); continue; }
       const after = logGet(id);
