@@ -376,12 +376,17 @@ export async function openChrome() {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...common });
     };
     const type = async (text) => { for (const c of text) await key(c); };
-    // A click in the middle of whatever the selector finds, brought into view first.
+    // A click in the middle of whatever the selector finds, brought into view first, and aimed only once its box
+    // is the same two frames running: a press aimed while its target slides (a panel opening) lands where the
+    // target was, and is lost (kit-1599: 19 of 80 on CI). It waits on the box itself, never a set delay, for at
+    // most REST_MS, then fails naming the selector. A press meant to land mid-motion aims once: at() and clickAt().
     const click = async (selector) => {
-      const at = await ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
-      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 });
-      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 });
+      // the page's own refusal alone (ev's error carries the whole expression); any other error (a closed page) as it came
+      const at = await ev(stillAt(selector)).catch((e) => { const m = /\)\(\): Error: (click: [^\n]*)/.exec(e.message); throw m ? new Error(m[1]) : e; });
+      const xy = { x: at.x, y: at.y };
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...xy });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...xy, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...xy, button: 'left', clickCount: 1 });
     };
     // A key held down or let go (Shift: modifiers 8), the middle of what a selector finds, and the
     // mouse there with modifiers: a Shift+click is a press and release with modifiers 8.
@@ -393,11 +398,56 @@ export async function openChrome() {
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, modifiers, button: 'left', buttons: 1, clickCount: 1 });
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, modifiers, button: 'left', buttons: 0, clickCount: 1 });
     };
+    // the page's own timers and frames, kept before any of its scripts runs, for click's wait: a page that replaces
+    // or spies on setTimeout or requestAnimationFrame (apps-design-system's poll watch) sees none of the wait's (kit-1666 final-1 F1)
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: CLOCK, runImmediately: true });
+    // newPage's own setup is nothing the test did: what the page last heard starts after it (chrome-no-answer)
+    heard.length = 0;
     return { send, ev, evIn, key, type, click, hold, at, move, clickAt, close: () => { asked = true; ws.close(); } };
   };
   // pid: the leader of Chrome's process group; proc, its ChildProcess, for a test of close() itself; tmp, its own temp folder (TMPDIR), removed by close()
   return { newPage, close, pid: proc.pid, proc, tmp };
 }
+
+// How long click() waits for its target to hold still, and the page expression it waits with (it returns the
+// middle and how many looks it took). The target is brought into view; then each look reads its box, waits two
+// frames, and reads again, finding the selector afresh at each read (a list redrawn meanwhile is aimed at anew).
+// A look holds when the two reads agree, no animation that can move it was still to start at either (a slide just
+// begun reads at its start place until it starts: kit-1666's probe; a spinner's never counts), and the middle is on screen (a press off it reaches nothing).
+// A tab behind another draws no frames, so there a frame is a 16 ms timer; and a frame that never comes (the tab
+// sent behind mid-wait) gives way after a second, so the wait ends by REST_MS. The timers and frames are the page's
+// own as they were before its scripts ran (CLOCK, kept by newPage), never what the page has put in their place.
+export const REST_MS = 5000;
+export const CLOCK = `Object.getOwnPropertyDescriptor(window, '__devteamClock') || Object.defineProperty(window, '__devteamClock', { value: Object.freeze({ setTimeout: window.setTimeout, requestAnimationFrame: window.requestAnimationFrame }) });`;
+export const stillAt = (selector) => `(async () => {
+  const sel = ${JSON.stringify(selector)};
+  const e = document.querySelector(sel);
+  if (!e) throw new Error('click: nothing matches ' + sel);
+  e.scrollIntoView({ block: 'center' });
+  const C = window.__devteamClock || window;
+  const frame = () => new Promise((r) => { if (document.hidden) C.setTimeout.call(window, r, 16); else { C.requestAnimationFrame.call(window, r); C.setTimeout.call(window, r, 1000); } });
+  const box = () => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r ? [r.left, r.top, r.width, r.height] : null; };
+  // an animation still to start that can move the target's box: on it or an ancestor (not a pseudo-element), finite
+  // (never a spinner's), and of its place or size (ruling m-20261217-022142276)
+  const PLACE = /^(transform|translate|rotate|scale|inset|left|right|top|bottom|width|height|min|max|margin|padding|flex|grid|position)/i;
+  const props = (a) => a.transitionProperty ? [a.transitionProperty] : (a.effect?.getKeyframes?.() ?? []).flatMap((k) => Object.keys(k));
+  const moves = (a, el) => { const t = a.effect?.target; return !!el && t instanceof Element && !a.effect.pseudoElement && t.contains(el) && a.effect.getComputedTiming().iterations !== Infinity && props(a).some((k) => PLACE.test(k)); };
+  const pending = () => { const el = document.querySelector(sel); return document.getAnimations().some((a) => a.pending && moves(a, el)); };
+  const said = (b) => b ? b.map(Math.round).join() : 'nothing';
+  const end = performance.now() + ${REST_MS};
+  let was = box(), wasPending = pending(), looks = 0, why = '';
+  for (;;) {
+    await frame(); await frame();
+    const now = box(), nowPending = pending(); looks++;
+    const x = now && now[0] + now[2] / 2, y = now && now[1] + now[3] / 2;
+    if (!now || !was || now.join() !== was.join()) why = 'its box went from ' + said(was) + ' to ' + said(now);
+    else if (wasPending || nowPending) why = 'an animation was still to start';
+    else if (!(x >= 0 && y >= 0 && x < innerWidth && y < innerHeight)) why = 'its middle ' + Math.round(x) + ',' + Math.round(y) + ' was off screen (' + innerWidth + 'x' + innerHeight + ')';
+    else return { x, y, looks };
+    if (performance.now() > end) throw new Error('click: ' + sel + ' did not hold still on screen for two frames in ${REST_MS} ms (' + looks + ' looks; last, ' + why + ')');
+    was = now; wasPending = nowPending;
+  }
+})()`;
 
 // A test's teardown, run last-registered first, each step on its own: a folder's removal registered
 // first runs after every stop, and one step that throws skips none of the others (node runs t.after

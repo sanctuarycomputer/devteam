@@ -89,6 +89,8 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
     '--context', `- Retire ${KA} and ${KR}.\n- Keep ${KO}.\n- Let go ${G}, ${GT} and ${GL}.`,
     '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
   const Q2 = mk(['ask', '--kind', 'owner-action', '--question', 'Please renew the certificate', '--context', 'It expires next week.', '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
+  // a note sent with no pick (kit-1694): the words alone, no choice key
+  const Q4 = mk(['ask', '--kind', 'owner-action', '--question', 'Please sign the vendor form', '--context', 'Legal has the paper copy.', '--stake', '1', '--urgency', '1'], SUP);
   const Q3 = mk(['ask', '--kind', 'owner-action', '--question', 'Please look at one rule', '--context', `Retire ${KC} if it no longer holds.`, '--stake', '1', '--urgency', '1'], SUP);
   const statusOf = (id) => JSON.parse(dt(['log', '--type', 'knowledge', '--json'])).filter((o) => o.id === id).map((o) => o.status).filter(Boolean).pop();
 
@@ -220,7 +222,8 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
     await p.click(`#tl-c-bar #t-qa-${Q} input[data-pick][value="Done"]`);
     await p.click(`#tl-c-bar #t-qa-${Q} [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q)})`, 'Q answered on the first press');
-    assert.equal((await answers(Q))[0].body.answer, 'Done');
+    // the label goes as the pick, the note apart (kit-1694)
+    assert.deepEqual([(await answers(Q))[0].body.choice, (await answers(Q))[0].body.answer], ['Done', '']);
     await redrawnWithout(Q);
     // naming no record, Done posts at once
     await showCard(p, soon, `q:${Q2}`, `q-${Q2}`);
@@ -244,6 +247,17 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
     await soon(`${card(Q3)}?.querySelector('textarea[data-q]')?.value === 'keeping it'`, 'the note typed');
     await p.click(`#questions [data-qcard="${Q3}"] [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q3)})`, 'Q3 answered');
-    assert.equal((await answers(Q3))[0].body.answer, 'Can’t right now — keeping it');
+    assert.deepEqual([(await answers(Q3))[0].body.choice, (await answers(Q3))[0].body.answer], ['Can’t right now', 'keeping it']);
+    // no pick: the note alone, as words, with no choice key (kit-1694); Back only once Q3's redraw is in (kit-1293)
+    await redrawnWithout(Q3);
+    await showCard(p, soon, `q:${Q4}`, `q-${Q4}`);
+    await p.click(`#questions [data-qcard="${Q4}"] textarea[data-q]`);
+    await soon(`document.activeElement === ${card(Q4)}?.querySelector('textarea[data-q]')`, 'Q4\'s note focused');
+    await p.type('signed on paper');
+    await soon(`${card(Q4)}?.querySelector('textarea[data-q]')?.value === 'signed on paper'`, 'Q4\'s note typed');
+    await p.click(`#questions [data-qcard="${Q4}"] [data-answer]`);
+    await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q4)})`, 'Q4 answered');
+    const b4 = (await answers(Q4))[0].body;
+    assert.deepEqual([Object.hasOwn(b4, 'choice'), b4.answer], [false, 'signed on paper'], 'a note with no pick: no choice key');
   });
 });
