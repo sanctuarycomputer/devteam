@@ -365,7 +365,6 @@ test('C16: the same paths in another repo are not in the way', () => {
   assert.deepEqual(b, { holder: A, parts: ['src/shared.js'] });
 });
 
-// last: its landings are on origin, and no log restore takes them back
 test('C18: a holder\'s folder or glob touch is in the way of the files under it', () => {
   for (const wide of ['src/', 'src/*.js']) {
     F.restoreLog(start);
@@ -375,6 +374,7 @@ test('C18: a holder\'s folder or glob touch is in the way of the files under it'
   }
 });
 
+// last: its landings are on origin, and no log restore takes them back
 test('C13: a landed ticket holds nothing, though nothing ended its claim, and takes none', () => {
   took(FAR, 40 * MIN);
   phases(A, ['starting', 'build']);
