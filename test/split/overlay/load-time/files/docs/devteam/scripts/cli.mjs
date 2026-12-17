@@ -3,6 +3,7 @@
 // check, the re-exec guard, then the modules (imported only now, so a worktree whose modules can't load still
 // reaches main's kit), init() and the dispatch. Only node: built-ins above the imports.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
@@ -241,8 +242,49 @@ function quickImports() {
   } catch { return null; }
 }
 
-let init, dispatch;
+// Compiled code (kit-1754). Node 22.8 and newer can keep what it compiles on disk, which saves a later start most of
+// the compiling. Node runs what it finds there, so it is kept only in a folder that is this user's alone:
+// devteam/compile in ~/.cache, or in XDG_CACHE_HOME when that is inside HOME (so a scratch HOME keeps its own), and in
+// it a folder for each kit, named by a hash of its scripts folder's path. Every folder the kit made must be a real one,
+// owned by this user, with mode 0700, and every folder above them up to HOME this user's, writable by no one else:
+// whoever can write in one of those could swap what is below it after the check. The real path is what is checked and
+// what Node gets, so no link is followed later.
+// Otherwise there is no cache, and the start is only slower. A cache the caller chose or turned off
+// (NODE_COMPILE_CACHE, NODE_DISABLE_COMPILE_CACHE) is left so. The kit's folder carries the day it was last used, set
+// at most once a day, and the daily prune drops the kits used longest ago past 128 MiB (compileCacheTrim).
+function cacheFolder() {
+  const me = process.getuid?.(), home = process.env.HOME;
+  if (me === undefined || !home || !path.isAbsolute(home)) return null;
+  const mine = (st) => st.isDirectory() && st.uid === me;
+  const top = fs.realpathSync.native(home);
+  const inHome = (p) => { try { const real = fs.realpathSync.native(p); return real.startsWith(top + path.sep) ? real : null; } catch { return null; } };
+  const make = (p) => { try { fs.mkdirSync(p, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; } };
+  const alone = (p) => { const st = fs.statSync(p); return mine(st) && !(st.mode & 0o022); };
+  const aloneToHome = (p) => alone(p) && (p === top || aloneToHome(path.dirname(p)));
+  const xdg = process.env.XDG_CACHE_HOME;
+  if (!alone(top)) return null; // before anything is made: under sudo with HOME kept, it is someone else's
+  let dir = xdg && path.isAbsolute(xdg) ? inHome(xdg) : null;
+  if (!dir) { make(path.join(top, '.cache')); dir = inHome(path.join(top, '.cache')); }
+  if (!dir || !aloneToHome(dir)) return null;
+  let st;
+  for (const name of ['devteam', 'compile', createHash('sha256').update(fs.realpathSync.native(path.dirname(self))).digest('hex').slice(0, 16)]) {
+    dir = path.join(dir, name);
+    make(dir);
+    st = fs.lstatSync(dir);
+    if (!mine(st) || (st.mode & 0o777) !== 0o700) return null;
+  }
+  if (!fs.readdirSync(dir, { withFileTypes: true }).every((e) => e.isDirectory())) return null;
+  if (Math.abs(Date.now() - st.mtimeMs) > 86400000) fs.utimesSync(dir, new Date(), new Date());
+  return dir;
+}
+function keepCompiled() {
+  if (!module.enableCompileCache || module.getCompileCacheDir?.() || process.env.NODE_COMPILE_CACHE || process.env.NODE_DISABLE_COMPILE_CACHE) return;
+  try { const dir = cacheFolder(); if (dir) module.enableCompileCache(dir); } catch {}
+}
+
+keepCompiled();
 const quick = quickImports();
+let init, dispatch;
 try {
   ({ init } = await import('./lib/state.mjs'));
   ({ dispatch } = await import('./lib/dispatch.mjs'));

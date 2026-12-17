@@ -1,16 +1,19 @@
 // What a command's start costs in the tree (kit-1754): the entry answers the modules' imports of each other itself while
-// they load, and hands them node:http late (test/split/overlay/load-time/files/…/cli.mjs, quickImports). The kit's tree
-// is made once at this checkout's HEAD with the real overlay; DEVTEAM_TEST_TREE names one already made. S1-S3 the
-// answers are Node's own, and nothing else is answered; S4-S6 the http stand-in; S7-S10 a start with no hook, with
-// one that throws, with a module that can't load, and what a start prints. The time itself is the parity report's (parity.mjs, STARTUP_BOUND). CI runs it.
+// they load, hands them node:http late, and keeps their compiled code (test/split/overlay/load-time/files/…/cli.mjs).
+// The kit's tree is made once at this checkout's HEAD with the real overlay; in the tree itself this checkout is it, and
+// DEVTEAM_TEST_TREE names one already made. S1-S3 the answers are Node's own, and nothing else is answered; S4-S6 the
+// http stand-in; S7-S10 a start with no hook, with one that throws, with a module that can't load, and what a start
+// prints; K1-K11 the cache of compiled code: where it is, when it is refused, what is in it and what clears it. The time
+// itself is the parity report's (parity.mjs, STARTUP_BOUND). CI runs it.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const env0 = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|DEVTEAM_|TMUX|NODE_)/.test(k)));
@@ -20,7 +23,9 @@ process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 const SCRIPTS = 'docs/devteam/scripts';
 const HOME = path.join(tmp, 'home');
 fs.mkdirSync(HOME);
+fs.chmodSync(HOME, 0o755);
 let TREE = process.env.DEVTEAM_TEST_TREE, made = { status: 0, stderr: '' };
+if (!TREE && fs.existsSync(path.join(root, SCRIPTS, 'cli.mjs'))) TREE = root;
 if (!TREE) {
   TREE = path.join(tmp, 'tree');
   const sha = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: env0 }).stdout.trim();
@@ -97,15 +102,16 @@ test('S3: what is not a module\'s import of a module goes to Node, node:http fro
   fs.appendFileSync(path.join(dir, SCRIPTS, 'lib', 'base.mjs'), "\nawait import('pkg').catch(() => {});\nawait import('./gone.mjs').catch((e) => { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; });\nawait import('./plain.js');\nawait import('./leaf.mjs?again');\n");
   fs.writeFileSync(path.join(dir, SCRIPTS, 'lib', 'plain.js'), 'module.exports = 1;\n');
   fs.writeFileSync(path.join(dir, SCRIPTS, 'lib', 'leaf.mjs'), '');
-  fs.mkdirSync(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'node_modules', 'pkg', 'package.json'), '{"name":"pkg","exports":"./i.mjs"}');
-  fs.writeFileSync(path.join(dir, 'node_modules', 'pkg', 'i.mjs'), "import 'node:http'; import './j.mjs';");
-  fs.writeFileSync(path.join(dir, 'node_modules', 'pkg', 'j.mjs'), '');
+  const pkg = path.join(dir, 'node_modules', 'pkg', 'scripts', 'lib'), own = pathToFileURL(path.join(dir, SCRIPTS, 'lib')).href + '/'; // a package's files under a folder of the same name are not the kit's
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'pkg', 'package.json'), '{"name":"pkg","exports":"./scripts/lib/i.mjs"}');
+  fs.writeFileSync(path.join(pkg, 'i.mjs'), "import 'node:http'; import './j.mjs';");
+  fs.writeFileSync(path.join(pkg, 'j.mjs'), '');
   const seen = watched(dir);
   const http = seen.filter((x) => x.s === 'node:http');
   assert.ok(http.some((x) => x.gave.startsWith('data:')), 'a module gets the stand-in');
-  assert.deepEqual(http.filter((x) => x.gave.startsWith('data:') !== x.from.includes('/scripts/lib/')), [], 'and nothing else does');
-  const others = seen.filter((x) => x.s !== 'node:http' && !(/^\.\.?\/.*\.mjs$/.test(x.s) && x.from.includes('/scripts/lib/')));
+  assert.deepEqual(http.filter((x) => x.gave.startsWith('data:') !== x.from.startsWith(own)), [], 'and nothing else does');
+  const others = seen.filter((x) => x.s !== 'node:http' && !(/^\.\.?\/.*\.mjs$/.test(x.s) && x.from.startsWith(own)));
   assert.deepEqual(others.filter((x) => !x.asked || x.gave !== x.node), []);
   for (const s of ['node:fs', 'pkg', './j.mjs', './plain.js', './leaf.mjs?again']) assert.ok(others.some((x) => x.s === s), `${s} was seen`);
 });
@@ -187,4 +193,151 @@ test('S9: a start prints nothing on stderr', { skip }, () => {
   const r = start(kit('quiet'));
   assert.equal(r.status, 0);
   assert.equal(r.stderr, '');
+});
+
+// ---- the cache of compiled code (cli.mjs, keepCompiled) ----
+const cached = skip || (module.enableCompileCache && process.getuid ? false : 'this Node has no compile cache');
+let h = 0;
+const newHome = () => { const d = path.join(tmp, `home-${h++}`); fs.mkdirSync(d); fs.chmodSync(d, 0o755); return d; };
+const FOLDER = ['.cache', 'devteam', 'compile'];
+const under = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath ?? e.path, e.name)).sort() : []);
+const keyOf = (dir) => createHash('sha256').update(fs.realpathSync(path.join(dir, SCRIPTS))).digest('hex').slice(0, 16); // a kit's own folder in it
+const mode = (p) => fs.statSync(p).mode & 0o777;
+// a start that also tells (to $ON) the cache folder Node used, or none
+const ON = "process.on('exit', () => require('node:fs').writeFileSync(process.env.ON, String(require('node:module').getCompileCacheDir?.() ?? 'none')));";
+const cacheStart = (dir, home, { env = {}, preload = '' } = {}) => {
+  const f = path.join(tmp, `on-${n++}`);
+  const r = start(dir, { preload: ON + preload, env: { HOME: home, ON: f, ...env } });
+  return { ...r, on: fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : 'not told' };
+};
+// a preload that says a folder is another user's
+const other = (where) => `const fs = require('node:fs'); for (const f of ['statSync', 'lstatSync']) { const real = fs[f]; fs[f] = (p, ...a) => { const st = real(p, ...a); if (String(p) === ${JSON.stringify(where)}) st.uid += 1; return st; }; }`;
+let one; // one kit for the tests that don't change it
+const same = () => (one ??= kit('cached'));
+
+test('K1: the first start makes the folder, every part 0700, and the next one runs what it kept', { skip: cached }, () => {
+  const home = newHome(), dir = path.join(home, ...FOLDER);
+  const a = cacheStart(same(), home), parts = [...FOLDER, keyOf(same())];
+  assert.equal(a.status, 0, a.stderr);
+  assert.ok(a.on.startsWith(path.join(home, ...parts) + path.sep), a.on);
+  for (let i = 1; i <= parts.length; i++) assert.equal(mode(path.join(home, ...parts.slice(0, i))), 0o700, parts.slice(0, i).join('/'));
+  assert.ok(under(dir).length > 50, `${under(dir).length} entries`);
+  const b = cacheStart(same(), home, { env: { NODE_DEBUG_NATIVE: 'COMPILE_CACHE' } });
+  assert.equal(b.status, 0);
+  assert.ok((`${b.stdout}${b.stderr}`.match(/was accepted/g) ?? []).length > 50, 'Node took the entries');
+});
+
+test('K2: a folder that is not this user\'s alone is not used: no cache, and the start is as it was', { skip: cached }, () => {
+  const plain = cacheStart(same(), newHome(), { env: { NODE_DISABLE_COMPILE_CACHE: '1' } });
+  assert.equal(plain.status, 0, plain.stderr);
+  const away = () => { const d = path.join(tmp, `away-${h++}`); fs.mkdirSync(d, { mode: 0o700 }); return d; };
+  const folders = (home, k = 4) => { let d = home; for (const x of [...FOLDER, keyOf(same())].slice(0, k)) { d = path.join(d, x); fs.mkdirSync(d, { mode: 0o700 }); } return d; };
+  const xdgIn = (home, open) => { const d = path.join(home, 'a', 'b', 'c'); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); fs.chmodSync(path.join(home, ...open), 0o777); return { env: { XDG_CACHE_HOME: d } }; };
+  const cases = {
+    'compile is a link': (home) => { const to = away(); fs.symlinkSync(to, path.join(folders(home, 2), 'compile')); return { to }; },
+    'devteam is a link': (home) => { const to = away(); fs.mkdirSync(path.join(to, 'compile'), { mode: 0o700 }); fs.symlinkSync(to, path.join(folders(home, 1), 'devteam')); return { to }; },
+    'the kit\'s folder is a link': (home) => { const to = away(); fs.symlinkSync(to, path.join(folders(home, 3), keyOf(same()))); return { to }; },
+    'a link inside it': (home) => { const to = away(); fs.symlinkSync(to, path.join(folders(home), 'v0')); return { to }; },
+    'a file inside it': (home) => { fs.writeFileSync(path.join(folders(home), 'v0'), ''); },
+    '~/.cache leads out of HOME': (home) => { const to = away(); fs.symlinkSync(to, path.join(home, '.cache')); return { to }; },
+    'the kit\'s folder is 0750': (home) => fs.chmodSync(folders(home), 0o750),
+    'compile is 0750': (home) => { folders(home); fs.chmodSync(path.join(home, ...FOLDER), 0o750); },
+    'compile is 0701': (home) => { folders(home); fs.chmodSync(path.join(home, ...FOLDER), 0o701); },
+    'devteam is 0755': (home) => { folders(home); fs.chmodSync(path.join(home, '.cache', 'devteam'), 0o755); },
+    '~/.cache is open to a group': (home) => { folders(home); fs.chmodSync(path.join(home, '.cache'), 0o770); },
+    '~/.cache is open to others alone': (home) => { folders(home); fs.chmodSync(path.join(home, '.cache'), 0o702); },
+    'XDG_CACHE_HOME is open to all': (home) => xdgIn(home, ['a', 'b', 'c']),
+    'the folder above XDG_CACHE_HOME is open to all': (home) => xdgIn(home, ['a', 'b']),
+    'one further above it is open to all': (home) => xdgIn(home, ['a']),
+    'HOME is open to all': (home) => { folders(home); fs.chmodSync(home, 0o777); },
+    'the kit\'s folder is another user\'s': (home) => ({ preload: other(folders(home)) }),
+    'compile is another user\'s': (home) => { folders(home); return { preload: other(path.join(home, ...FOLDER)) }; },
+    'devteam is another user\'s': (home) => { folders(home); return { preload: other(path.join(home, '.cache', 'devteam')) }; },
+    '~/.cache is another user\'s': (home) => { folders(home); return { preload: other(path.join(home, '.cache')) }; },
+    'HOME is another user\'s': (home) => { folders(home); return { preload: other(home) }; },
+    'HOME is another user\'s, and empty': (home) => ({ preload: other(home), empty: true }),
+    'a file in its place': (home) => fs.writeFileSync(path.join(folders(home, 2), 'compile'), ''),
+    ...(process.getuid() ? { 'it can\'t be made': (home) => fs.chmodSync(folders(home, 2), 0o500) } : {}), // root makes it all the same
+    'HOME is not set': (home) => { folders(home); return { preload: `delete process.env.HOME; require('node:os').homedir = () => ${JSON.stringify(home)}; require('node:module').syncBuiltinESMExports();` }; },
+    'HOME is relative': (home) => { folders(home); return { env: { HOME: path.relative(same(), home) } }; },
+    'HOME is missing': (home) => { fs.rmdirSync(home); },
+    'this system has no users': (home) => { folders(home); return { preload: 'process.getuid = undefined;' }; },
+  };
+  for (const [name, set] of Object.entries(cases)) {
+    const home = newHome();
+    const { to, preload, env, empty } = set(home) ?? {};
+    const r = cacheStart(same(), home, { preload, env });
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    assert.equal(r.on, 'none', `${name}: the cache is on`);
+    assert.equal(r.stdout, plain.stdout, name);
+    assert.equal(r.stderr, '', name);
+    if (empty) assert.deepEqual(fs.readdirSync(home), [], `${name}: nothing is made there`);
+    if (to) assert.deepEqual(under(to), [], `${name}: nothing is written there`);
+  }
+});
+
+test('K3: XDG_CACHE_HOME is used inside HOME only, so a scratch HOME keeps its own', { skip: cached }, () => {
+  const home = newHome(), inside = path.join(home, 'my-cache'), outside = path.join(tmp, 'xdg-outside');
+  fs.mkdirSync(inside, { mode: 0o700 }); fs.mkdirSync(outside, { mode: 0o700 });
+  assert.ok(cacheStart(same(), home, { env: { XDG_CACHE_HOME: inside } }).on.startsWith(path.join(inside, 'devteam', 'compile')));
+  assert.ok(!fs.existsSync(path.join(home, '.cache')));
+  fs.symlinkSync(outside, path.join(home, 'linked-cache'));
+  for (const x of [outside, path.join(home, 'linked-cache'), path.join(home, 'not-there'), 'my-cache', '']) {
+    const r = cacheStart(same(), home, { env: { XDG_CACHE_HOME: x } });
+    assert.ok(r.on.startsWith(path.join(home, ...FOLDER)), `${x}: ${r.on}`);
+  }
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing is written outside HOME');
+  // a link outside HOME that leads into it: Node gets the real path, so a later change of the link changes nothing
+  fs.symlinkSync(inside, path.join(tmp, 'leads-in'));
+  const r = cacheStart(same(), home, { env: { XDG_CACHE_HOME: path.join(tmp, 'leads-in') } });
+  assert.ok(r.on.startsWith(path.join(fs.realpathSync(inside), 'devteam', 'compile')), `by the real path: ${r.on}`);
+  const link = path.join(tmp, 'home-link'), real = newHome(); // a HOME that is a link is the folder it leads to
+  fs.symlinkSync(real, link);
+  assert.ok(cacheStart(same(), link).on.startsWith(path.join(real, ...FOLDER)), 'a HOME that is a link keeps a cache');
+});
+
+test('K4: a cache the caller chose or turned off is left so, and no folder is made', { skip: cached }, () => {
+  const home = newHome(), theirs = path.join(tmp, 'theirs');
+  assert.ok(cacheStart(same(), home, { env: { NODE_COMPILE_CACHE: theirs } }).on.startsWith(theirs));
+  assert.equal(cacheStart(same(), home, { env: { NODE_DISABLE_COMPILE_CACHE: '1' } }).on, 'none');
+  const on = path.join(tmp, 'already-on');
+  assert.ok(cacheStart(same(), home, { preload: `require('node:module').enableCompileCache(${JSON.stringify(on)});` }).on.startsWith(on), 'one that is on already');
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test('K5: an entry from another version of the kit is not run, nor one that is damaged', { skip: cached }, () => {
+  const home = newHome(), say = (w) => `export async function dispatch() { console.log('${w}'); }\n`;
+  const dir = kit('versions', say('one'));
+  const file = path.join(dir, SCRIPTS, 'lib', 'dispatch.mjs');
+  assert.equal(cacheStart(dir, home).stdout, 'one\n');
+  const entries = under(path.join(home, ...FOLDER)), was = new Map(entries.map((f) => [f, fs.readFileSync(f)]));
+  fs.writeFileSync(file, say('two')); // the same path and length
+  const r = cacheStart(dir, home, { env: { NODE_DEBUG_NATIVE: 'COMPILE_CACHE' } });
+  assert.match(`${r.stdout}${r.stderr}`, /mismatch/, 'Node met the old entry');
+  assert.match(r.stdout, /^two$/m);
+  for (const [f, b] of was) fs.writeFileSync(f, b); // the first version's entries over the second's
+  assert.equal(cacheStart(dir, home).stdout, 'two\n');
+  for (const cut of [(b) => b.subarray(0, b.length >> 1), (b) => Buffer.concat([b.subarray(0, b.length >> 1), Buffer.alloc(b.length - (b.length >> 1), 0x41)]), () => Buffer.alloc(0)]) {
+    for (const f of entries) fs.writeFileSync(f, cut(fs.readFileSync(f)));
+    const x = cacheStart(dir, home);
+    assert.equal(x.status, 0, x.stderr);
+    assert.equal(x.stdout, 'two\n');
+  }
+});
+
+test('K6: four first starts at once all work, and so does the next', { skip: cached }, async () => {
+  const home = newHome();
+  const all = await Promise.all([1, 2, 3, 4].map(() => new Promise((ok) => { const c = spawn(process.execPath, [path.join(same(), SCRIPTS, 'cli.mjs'), 'whoami'], { cwd: same(), env: { PATH: env0.PATH, HOME: home, DEVTEAM_HUB_PORT: '4399' }, stdio: ['ignore', 'ignore', 'pipe'], timeout: 120000 }); let e = ''; c.stderr.on('data', (d) => { e += d; }); c.on('close', (code) => ok(`${code}${e}`)); })));
+  assert.deepEqual(all, ['0', '0', '0', '0']);
+  const r = cacheStart(same(), home);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.on.startsWith(path.join(home, ...FOLDER)));
+});
+
+test('K7: a Node without the compile cache starts the same, and makes no folder', { skip }, () => {
+  const home = newHome();
+  const r = cacheStart(same(), home, { preload: "delete require('node:module').enableCompileCache;" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.deepEqual(fs.readdirSync(home), []);
 });
