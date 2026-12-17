@@ -99,7 +99,8 @@ test('S2: the URLs are Node\'s through a linked folder and for a linked module t
 
 test('S3: what is not a module\'s import of a module goes to Node, node:http from a module alone excepted', { skip: noHook }, () => {
   const dir = kit('others');
-  fs.appendFileSync(path.join(dir, SCRIPTS, 'lib', 'base.mjs'), "\nawait import('pkg').catch(() => {});\nawait import('./gone.mjs').catch((e) => { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; });\nawait import('./plain.js');\nawait import('./leaf.mjs?again');\n");
+  fs.appendFileSync(path.join(dir, SCRIPTS, 'lib', 'base.mjs'), "\nawait import('pkg').catch(() => {});\nawait import('./gone.mjs').catch((e) => { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; });\nawait import('./plain.js');\nawait import('./leaf.mjs?again');\nawait import('./dir.mjs').catch((e) => { if (e.code !== 'ERR_UNSUPPORTED_DIR_IMPORT') throw e; });\n");
+  fs.mkdirSync(path.join(dir, SCRIPTS, 'lib', 'dir.mjs')); // a folder by a module's name: Node's own error
   fs.writeFileSync(path.join(dir, SCRIPTS, 'lib', 'plain.js'), 'module.exports = 1;\n');
   fs.writeFileSync(path.join(dir, SCRIPTS, 'lib', 'leaf.mjs'), '');
   const pkg = path.join(dir, 'node_modules', 'pkg', 'scripts', 'lib'), own = pathToFileURL(path.join(dir, SCRIPTS, 'lib')).href + '/'; // a package's files under a folder of the same name are not the kit's

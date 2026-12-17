@@ -216,11 +216,12 @@ if (process.argv[2] !== 'bash-ok') guard();
 // lib/ that imports it gets a stand-in whose default export loads the real one when first used.
 const lib = new URL('./lib/', import.meta.url).href;
 const LATE_HTTP = `data:text/javascript,${encodeURIComponent("const http = () => process.getBuiltinModule('node:http'); export default new Proxy({}, { get: (_, k) => http()[k], set: (_, k, v) => { http()[k] = v; return true; }, has: (_, k) => k in http() });")}`;
-// the URL of the module a relative import names, when Node's is sure to be the same: the file is there and is no link
+// the URL of the module a relative import names, when Node's is sure to be the same: the file is there, is a file
+// (a folder by that name is Node's to refuse) and is no link
 const moduleUrl = (specifier, from) => {
   try {
     const { href } = new URL(specifier, from);
-    return href.endsWith('.mjs') && pathToFileURL(fs.realpathSync.native(fileURLToPath(href))).href === href ? href : null;
+    return href.endsWith('.mjs') && pathToFileURL(fs.realpathSync.native(fileURLToPath(href))).href === href && fs.statSync(fileURLToPath(href)).isFile() ? href : null;
   } catch { return null; }
 };
 function quickImports() {
