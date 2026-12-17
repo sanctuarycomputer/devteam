@@ -78,6 +78,9 @@ export const T_SUBJECT_MAX = 2500, T_WAIT_MS = 10 * 60000;
 export const T_ENC = new TextEncoder();
 // Sizes are the log's, in bytes of UTF-8: a CJK character is three, an emoji four.
 export const tBytes = (s: Loose) => T_ENC.encode(String(s ?? '')).length;
+// The room a message takes, of T_TURN_MAX: its bytes, or its record's (each quotation mark or line break two) scaled
+// to the same limit, whichever is fuller, so the count reaches its limit exactly when the send would be refused.
+export const tRoom = (text: Loose) => Math.max(tBytes(text), Math.ceil((tBytes(JSON.stringify(text)) - 2) * threadsCoreState.T_TURN_MAX / threadsCoreState.T_ENCODED_MAX));
 export const tCut = (s: Loose, n: Loose) => { let o = '', b = 0; for (const c of String(s ?? '')) { const k = T_ENC.encode(c).length; if (b + k > n) break; o += c; b += k; } return o; };
 // One line of plain text, at most n UTF-16 units (what the log's schema counts), never half a pair.
 // What a terminal or a reader's eye acts on (a control, a bidi override): the kit's UNSAFE_TEXT, held

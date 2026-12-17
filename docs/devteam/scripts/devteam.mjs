@@ -366,6 +366,10 @@ const DAY = 864e5;
 // process: one refresh asked git the same questions hundreds of times. Commands that write never
 // turn this on, so they always read live, except in a read phase readsAtOneSha brackets.
 let gitReadCache = null;
+// The git processes this one started through the three readers below, and the time they took (metrics --trace)
+const gitSpent = { calls: 0, ms: 0 };
+const gitClock = () => globalThis.performance?.now() ?? 0;
+const gitTimed = (run) => { const t = gitClock(); try { return run(); } finally { gitSpent.calls++; gitSpent.ms += gitClock() - t; } };
 // The read phase of a command that also writes (ack's finding lookup, goal's list and show forms):
 // its git reads asked once each, at one sha, and every review folder read once (reviewMemo), as a
 // read-only command reads. Both are dropped before the command writes, so nothing it writes is
@@ -385,7 +389,7 @@ function git(args, cwd = HOME_CWD) {
   if (key && gitReadCache.has(key)) return gitReadCache.get(key);
   let r;
   try {
-    r = execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).replace(/\n$/, '');
+    r = gitTimed(() => execFileSync('git', args, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })).replace(/\n$/, '');
   } catch {
     r = null;
   }
@@ -406,7 +410,7 @@ const cwdGitOrDie = (args) => gitOrDie(args, process.cwd());
 // git's exit status and its bytes: the one runner that tells "no" (an ancestor check's 1) from an
 // error (128, an object not here yet), which git() folds into one null.
 function gitStatus(args, cwd = HOME_CWD) {
-  const r = spawnSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  const r = gitTimed(() => spawnSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }));
   return { status: r.error ? null : r.status, stdout: r.stdout ?? Buffer.alloc(0) };
 }
 // What `git cat-file --batch` printed, as a Map of each spec to { type, oid, bytes }, or null for a
@@ -445,7 +449,7 @@ function gitBatch(specs, cwd = HOME_CWD) {
   const ok = specs.filter((s) => !/[\n\r]/.test(s));
   let buf = Buffer.alloc(0);
   if (ok.length) {
-    try { buf = execFileSync('git', ['cat-file', '--batch'], { cwd, input: `${ok.join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 }); } catch { return null; }
+    try { buf = gitTimed(() => execFileSync('git', ['cat-file', '--batch'], { cwd, input: `${ok.join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 })); } catch { return null; }
   }
   const got = parseBatch(buf, ok);
   return new Map(specs.map((s) => [s, got.get(s) ?? null]));
@@ -464,13 +468,44 @@ function gitCommonDirOf(cwd = HOME_CWD) {
 const atCommit = new Map();
 const atKey = (sha, p, cwd) => `${gitCommonDirOf(cwd)}\0${sha}\0${p}`;
 const asGitText = (o) => (o ? o.bytes.toString('utf8').replace(/\n$/, '') : null);
-function prefetchAt(sha, paths, cwd = HOME_CWD) {
+// Whether this command only reads (GIT_READ_ONLY): the reads below that are batched by object id, or kept for
+// the run, serve those commands alone. One that decides or writes reads git as it always has (kit-1815).
+const batchedReads = () => !!gitReadCache && GIT_READ_ONLY.has(command);
+function prefetchAt(sha, paths, cwd = HOME_CWD, ids = null) {
+  if (batchedReads()) return prefetchMany(paths.map((p) => [sha, p]), cwd, ids);
   if (!FULL_SHA.test(sha ?? '')) return;
   const need = [...new Set(paths)].filter((p) => !/[\n\r]/.test(p) && !atCommit.has(atKey(sha, p, cwd)));
   if (!need.length) return;
   const got = gitBatch(need.map((p) => `${sha}:${p}`), cwd);
   if (!got) return;
   for (const p of need) { const o = got.get(`${sha}:${p}`); atCommit.set(atKey(sha, p, cwd), o && o.type === 'blob' ? o : null); }
+}
+// Files at any number of commits ([sha, path] pairs) in one git call. ids is a commit's whole tree
+// (treeIndexAt's: each path's { oid, type }): a file is then asked for by its object id, which git finds at
+// once, where <sha>:<path> walks the commit's trees again for every file (9,748 files: 1.4 s, not 13.8 s); a
+// path it lacks, or a folder, is known to be no file with no git call.
+const blobsById = new Map();
+function prefetchMany(pairs, cwd = HOME_CWD, ids = null) {
+  if (!batchedReads()) return;
+  const need = new Map();
+  for (const [sha, p] of pairs) {
+    if (!FULL_SHA.test(sha ?? '') || /[\n\r]/.test(p)) continue;
+    const k = atKey(sha, p, cwd);
+    if (atCommit.has(k)) continue;
+    const id = ids ? ids.get(p) ?? null : undefined;
+    if (id === null || (id && id.type !== 'blob')) { atCommit.set(k, null); continue; }
+    if (id && blobsById.has(`${gitCommonDirOf(cwd)}\0${id.oid}`)) { atCommit.set(k, blobsById.get(`${gitCommonDirOf(cwd)}\0${id.oid}`)); continue; }
+    need.set(k, id ? id.oid : `${sha}:${p}`);
+  }
+  if (!need.size) return;
+  const got = gitBatch([...new Set(need.values())], cwd);
+  if (!got) return;
+  for (const [k, spec] of need) {
+    const o = got.get(spec);
+    const b = o && o.type === 'blob' ? o : null;
+    atCommit.set(k, b);
+    if (b) blobsById.set(`${gitCommonDirOf(cwd)}\0${b.oid}`, b);
+  }
 }
 // A file at a commit, as `git show <sha>:<path>` gives it through git(). Not a full sha: asked live.
 function showAt(sha, p, cwd = HOME_CWD) {
@@ -3256,7 +3291,11 @@ const durableLogDir = () => path.join(projectDir, 'log');
 // A planner's graph (feature and ticket lines) goes in plan-<feature>.jsonl in its worktree and
 // lands with the plan PR; everything else it writes is live, like everyone else's.
 const GRAPH_TYPES = ['feature', 'ticket'];
-const logFileFor = (by, type) => (by === 'owner' || by === 'supervisor' || (writerClass(by) === 'planner' && !GRAPH_TYPES.includes(type)) ? `${by}-${nowIso().slice(0, 7)}.jsonl` : `${by}.jsonl`);
+const logFileFor = (by, type) => (writerClass(by) === 'outside' ? `outside/${by}.jsonl` : by === 'owner' || by === 'supervisor' || (writerClass(by) === 'planner' && !GRAPH_TYPES.includes(type)) ? `${by}-${nowIso().slice(0, 7)}.jsonl` : `${by}.jsonl`);
+// The outside folder (outside@1) of the live log, then of this checkout's copy: the .jsonl files in each, as
+// every reader names them (outside/<writer>.jsonl). No fold lists it: what carries outside lines asks here.
+// One not made yet holds none; one that can't be read throws, and is never taken for empty.
+const outsideDirs = () => [liveLogDir(), durableLogDir()].map((d) => path.join(d, 'outside')).map((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).sort().map((f) => `outside/${f}`) : []));
 const isPlanFile = (name) => name.startsWith('plan-') && !MONTHLY.test(name.replace(/\.jsonl$/, ''));
 
 // The ticket/ or plan/ branch of the cwd's own checkout, as the caller can't steer it: every GIT_*
@@ -3917,6 +3956,11 @@ function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
   // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
   if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
+  // kit-1417: an outside writer is a file, never a session. Its lines come from the outside path alone, which
+  // runs as the supervisor and names the writer in by; a session (its ticket, or its branch) of such a name writes nothing
+  const b = process.env.DEVTEAM_TICKET ? null : sessionBranch();
+  const me = b ? (b.kind === 'ticket' ? b.name : '') : process.env.DEVTEAM_TICKET;
+  if (OUTSIDE_WRITER.test(me) || (writerClass(by) === 'outside' && logWriter() !== 'supervisor')) die(`log line refused: an outside writer's lines belong in outside/${OUTSIDE_WRITER.test(me) ? me : by}.jsonl, and only the supervisor's outside commands write there, never a session of its own`);
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
@@ -3952,8 +3996,9 @@ function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   build(nowIso());
   const planner = isPlanFile(file);
   const dir = planner ? durableLogDir() : liveLogDir();
-  fs.mkdirSync(dir, { recursive: true });
   const target = path.join(dir, file);
+  // the file's own folder, which holds its lock too: an outside writer's is outside/ under the log's
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   let result;
   let held = null;
   withLock(target, () => {
@@ -4205,7 +4250,80 @@ function logKey() {
 const logObjects = (type) => (readLog().byType.get(type) ?? []).filter((o) => !(type === 'goal' && o.kind === 'upkeep'));
 // The built-in Upkeep goal (planning.md §7), or null while it has no line yet (then it runs).
 const upkeepGoal = () => (readLog().byType.get('goal') ?? []).find((o) => o.kind === 'upkeep') ?? null;
-const logGet = (id) => readLog().objects.get(id) ?? null;
+// Every outside observation (outside@1), for the readers that ask for them: no fold does. The files are
+// those of both outside folders and of main's, each read as foldLog reads a file (logFileText, then
+// integrity), so a line in two copies counts once. Returns { observations, objects, errors, files }:
+// the observations by when they happened (observed_at), the same by id, shaped as the fold shapes a record
+// (created_at, created_by, updates), each with the latest sightings and last_seen_at set on it; and, as
+// '<file>:<line>: <why>', each line no reader takes, a second line with one id (left out), a set on a
+// record that isn't there, and an imported.id its system already has (both lines stay: dropping one would
+// hide it). Each file's parse is kept in run/cache/outside-lines.json while its live copy, its checkout
+// copy (size and mtime) and main's blob of it are as they were and the kit's code is the same: a cache of
+// parsing, as threadParsed's, never a record. Not written by the box operator or a check (NO_STAMP). When git
+// can't list main's files, or can't give one's text, what the two folders hold is read and nothing is kept, here
+// or in the store: the next read asks again. A process reading twice with nothing changed gets the same answer.
+function outsideLog() {
+  outsideLog.calls = (outsideLog.calls ?? 0) + 1;
+  const sha = projectInRepo && mainRef() ? mainSha() : null;
+  const blobs = sha ? gitTreeIds(sha, [`${projectRel}/log/outside`]) : new Map();
+  const onMain = new Map([...(blobs ?? [])].filter(([p, e]) => e.type === 'blob' && p.endsWith('.jsonl')).map(([p, e]) => [p.slice(`${projectRel}/log/`.length), e.oid]));
+  const files = [...new Set([...outsideDirs().flat(), ...onMain.keys()])].sort();
+  // every key before any read: a line written between them is read again next time, never missed
+  const st = (d, f) => { const x = fs.statSync(path.join(d, f), { throwIfNoEntry: false }); return x ? `${x.size}:${x.mtimeMs}` : '-'; };
+  const keys = new Map(files.map((f) => [f, { d: `${st(durableLogDir(), f)}|${onMain.get(f) ?? '-'}`, l: st(liveLogDir(), f) }]));
+  const key = JSON.stringify([...keys]);
+  if (blobs && outsideLog.last?.key === key) return outsideLog.last.log;
+  const store = path.join(runDir, 'cache', 'outside-lines.json');
+  let kept = {};
+  if (blobs && files.length) try { const j = readJson(store); if (j?.v === 1 && j.kit === threadLinesKitKey() && isObj(j.files)) kept = j.files; } catch {}
+  const parsed = {};
+  let changed = false;
+  let whole = !!blobs; // every copy main has was read
+  for (const f of files) {
+    const k = keys.get(f), e = Object.hasOwn(kept, f) ? kept[f] : null;
+    if (e && e.d === k.d && e.l === k.l && keptEntry(e, f)) { parsed[f] = e; continue; }
+    outsideLog.parsed = (outsideLog.parsed ?? 0) + 1;
+    const r = parseLines(logFileText(f), f, { validate: false });
+    // main's text is remembered only once git's batch gave it, and what is remembered is what was just parsed
+    if (onMain.has(f) && !atCommit.get(atKey(sha, `${projectRel}/log/${f}`))) whole = false;
+    parsed[f] = { ...k, lines: r.lines, errors: r.errors, unknown: r.unknown };
+    changed = true;
+  }
+  if (changed && whole && !NO_STAMP && process.env.DEVTEAM_ROLE !== 'operator') {
+    try { writeJsonAtomic(store, { v: 1, kit: threadLinesKitKey(), files: parsed }); } catch { try { fs.rmSync(`${store}.${process.pid}.tmp`, { force: true }); } catch {} }
+  }
+  const errors = files.flatMap((f) => parsed[f].errors);
+  const order = (...ks) => (a, b) => { for (const k of ks) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1; return 0; };
+  const lines = files.flatMap((f) => parsed[f].lines).sort(order('at', '__file', '__line'));
+  const at = (l) => `${l.__file}:${l.__line}`;
+  const objects = new Map(), rows = new Map();
+  for (const l of lines) {
+    if (l.op !== 'new') continue;
+    if (objects.has(l.id)) { errors.push(`${at(l)}: a second line with the id ${l.id}`); continue; }
+    const { v, op, __file, __line, at: created_at, by: created_by, ...body } = l;
+    objects.set(l.id, { ...body, created_at, created_by, updates: [] });
+    if (!l.imported) continue;
+    const row = JSON.stringify([l.imported.system, l.imported.id]);
+    if (rows.has(row)) errors.push(`${at(l)}: ${l.imported.system}'s row ${JSON.stringify(l.imported.id)} is already imported, at ${rows.get(row)}`);
+    else rows.set(row, at(l));
+  }
+  // after every new line: a set comes from another writer's file, whose clock may be behind
+  for (const l of lines) {
+    if (l.op !== 'set') continue;
+    const o = objects.get(l.id);
+    if (!o) { errors.push(`${at(l)}: a set on ${l.id}, which is no outside observation here`); continue; }
+    const set = Object.fromEntries(['sightings', 'last_seen_at'].filter((k) => l[k] !== undefined).map((k) => [k, l[k]]));
+    Object.assign(o, set);
+    o.updates.push({ at: l.at, by: l.by, ...set });
+  }
+  const log = { observations: [...objects.values()].sort(order('observed_at', 'created_at', 'id')), objects, errors, files };
+  outsideLog.last = whole ? { key, log } : null;
+  return log;
+}
+// An outside observation's id (o-…-<outside writer>) the fold doesn't have is looked up among the outside
+// lines: to show it or cite it, as data. It is an observation of provenance outside, so it answers, approves
+// and grants nothing. No other id reads them.
+const logGet = (id) => readLog().objects.get(id) ?? (OUTSIDE_WRITER.test(/^o-\d{8}-\d{9}-(.+)$/.exec(id)?.[1] ?? '') ? outsideLog().objects.get(id) ?? null : null);
 const byTime = (a, b) => a.created_at.localeCompare(b.created_at);
 // A message is handled when a reply cites it (--re), or when the supervisor routed it to the owner
 // as a question that cites it (ask --re): then it waits on the owner, which the question shows.
@@ -4528,6 +4646,36 @@ function questionView(q) {
     ...(isDetailQ(q) ? { detail: true } : {}),
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
+}
+// An owner-action card's fixed answers (kit-1085 gives it no recommendation), each with what the
+// owner's pick of it means to what waits on the card: Done passes, Can't right now defers. Both
+// spellings of the second are the kit's own: the dashboard writes the curly apostrophe, ask
+// --choices the straight one (browserHandover). A pick is compared with these labels exactly.
+const OWNER_ACTION_CHOICES = Object.freeze([
+  Object.freeze({ labels: Object.freeze(['Done']), outcome: 'pass' }),
+  Object.freeze({ labels: Object.freeze(['Can’t right now', "Can't right now"]), outcome: 'defer' }),
+]);
+// The owner's pick on a question, as what waits on it reads it: 'pass', 'defer', 'no', or null when
+// there is none to read. v is questionView's. Only the owner's own pick on the card or in their own
+// terminal (a choice with no words in its place, never one recorded from chat or a thread) counts,
+// or the supervisor's reading of their words that questionView still counts (a corrected one it
+// drops). A question with a recommendation reads 'pass' for the pick that is it, as questionLabels
+// spells a label (case and edge spaces aside), and 'no' for any other; an owner-action reads the
+// outcome of the entry one of whose labels is the pick exactly. Anything else is null: open,
+// defaulted, withdrawn, words alone or unread, an unkeyed older line, a label no entry has, or a
+// question with neither. Nothing is read from the words: no pattern, no prefix. A detail question
+// is null too: its answer has its own reader (detailOutcome), and the owner's later answer to it
+// replaces the first in place (detailReanswer, a correction the view's choice doesn't show).
+function ownerPick(v) {
+  if (!v || v.status !== 'answered' || v.answered_by !== 'owner') return null;
+  if (v.detail) return null;
+  const own = v.in_words === false && typeof v.choice === 'string' && !['chat', 'thread'].includes(v.channel);
+  const read = v.in_words === true && v.read_by === 'supervisor' && typeof v.label === 'string';
+  const label = own ? v.choice : read ? v.label : null;
+  if (label === null) return null;
+  if (v.kind === 'owner-action') return OWNER_ACTION_CHOICES.find((c) => c.labels.includes(label))?.outcome ?? null;
+  const norm = (x) => String(x).trim().toLowerCase();
+  return v.recommendation ? (norm(label) === norm(v.recommendation) ? 'pass' : 'no') : null;
 }
 // The inbox's view: each question with its goal's hold (never inside questionView, which the fold uses).
 // A link item that names a registry link shows its kind's locator: a url link's url, a repo link's remote.
@@ -5104,8 +5252,9 @@ const goalImpact = (id) => goalImpacts().get(id) ?? null;
 
 // --- the log rule for a PR: which log files it may touch, and only by appending valid lines ---
 // base..sha may change project/log/<X>.jsonl only if X is the branch's own planner file (plan/<f>)
-// or the branch is chore-log (any file but plan-*). Existing lines never change; new lines are
-// valid, in time order, in their month, and not in the future.
+// or the branch is chore-log (any file but plan-*, and outside/<X>.jsonl for an outside writer X, the
+// one folder in the log). Existing lines never change; new lines are valid, in time order, in their
+// month, and not in the future.
 function logRule(headRef, sha, R = repo('home')) {
   if (!commonDir) return [];
   // another repo has no log: its project folder holds only tickets/ (the log lives in home)
@@ -5118,12 +5267,20 @@ function logRule(headRef, sha, R = repo('home')) {
   const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
   if (!base) return ['cannot resolve the merge base with main; log changes not checked'];
   const prefix = `${projectRel}/log/`;
-  const changed = (git(['diff', '--name-only', '--no-renames', base, sha]) ?? '').split('\n').filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length));
+  // each changed name with its mode there; -z: a name git would quote is judged too
+  const modes = new Map();
+  const raw = (git(['diff', '--raw', '--no-renames', '-z', base, sha]) ?? '').split('\0');
+  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i + 1].startsWith(prefix)) modes.set(raw[i + 1].slice(prefix.length), raw[i].split(' ')[1]);
+  const changed = [...modes.keys()];
   const fails = [];
   const branch = headRef.replace(/^refs\/heads\//, '');
   const allowed = (name) => (branch === LOG_BRANCH ? !isPlanFile(name) : branch.startsWith('plan/') ? name === `plan-${branch.slice('plan/'.length)}.jsonl` : false);
   for (const name of changed) {
-    if (name.includes('/') || !name.endsWith('.jsonl')) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files`); continue; }
+    // a log file is a plain file: git shows a link as its target's text, which would pass every rule below,
+    // and a reader then follows the link (000000: deleted, refused below)
+    if (!['100644', '000000'].includes(modes.get(name))) { fails.push(`project/log/${name}: a log file is a plain file (mode 100644), not mode ${modes.get(name)}`); continue; }
+    if (!/^(outside\/)?[^/]+\.jsonl$/.test(name)) { fails.push(`project/log/${name}: the log holds only <writer>.jsonl files, and outside/<outside writer>.jsonl`); continue; }
+    if (name.startsWith('outside/') && !writerOfFile(name)) { fails.push(`project/log/${name}: outside/ holds only an outside writer's files (outside-<system>-m<yyyymm>.jsonl)`); continue; }
     if (!allowed(name)) { fails.push(`project/log/${name}: this PR may not change it (only chore-log, or a plan/<feature> PR for its own plan-<feature>.jsonl)`); continue; }
     const before = git(['show', `${base}:${prefix}${name}`]);
     const after = git(['show', `${sha}:${prefix}${name}`]);
@@ -5220,7 +5377,10 @@ function cmdLogSync() {
   if (!commonDir || !projectInRepo) die('log-sync needs a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run log-sync from the main checkout (${mainRoot})`);
   const live = liveLogDir();
-  const files = fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : [];
+  // outside/ holds only an outside writer's files: what the log rule takes there (any other is left, named)
+  const [outside, stray] = [true, false].map((ok) => outsideDirs()[0].filter((f) => !!writerOfFile(f) === ok));
+  for (const f of stray) warn(`run/log/${f} not synced: outside/ holds only an outside writer's files`);
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outside];
   if (!files.length) return out('nothing in run/log to sync');
   const wt = choreWorktree('log', { reset: true });
   // An existing chore-log is extended, never rebuilt, so every push fast-forwards: forges that
@@ -5285,6 +5445,7 @@ function cmdLogSync() {
       if (l.op === 'set' && ['ticket', 'feature', 'goal', 'question'].includes(l.type) && l.by !== 'owner') notable.push(`${l.by} set ${l.type} ${l.id}: ${Object.keys(l).filter((k) => !ENVELOPE.includes(k) && !k.startsWith('__')).join(', ')}`);
       if (l.op === 'new' && ['ticket', 'feature'].includes(l.type)) notable.push(`${l.by} added ${l.type} ${l.id}`);
     }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, next);
     changed++;
   }
@@ -5356,6 +5517,8 @@ function cmdLogCheck() {
   NO_STAMP = true;
   const names = new Set();
   for (const d of [liveLogDir(), durableLogDir()]) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith('.jsonl')) names.add(f);
+  const outside = outsideLog();
+  for (const f of outside.files) names.add(f);
   const fails = [];
   const newer = [];
   let n = 0;
@@ -5365,6 +5528,9 @@ function cmdLogCheck() {
     newer.push(...r.unknown);
     n += r.lines.length;
   }
+  // what only the outside lines together show (outsideLog), on a line not failed above
+  const failed = new Set(fails.map((e) => e.split(': ')[0]));
+  fails.push(...outside.errors.filter((e) => !failed.has(e.split(': ')[0])));
   for (const u of newer) out(`a newer kit's line, or a mistyped name: upgrade, or check ${u}`);
   for (const i of readLog().ignored) out(`ignored: ${i.line.__file}:${i.line.__line} ${i.line.id}: ${i.why}`);
   // a line no writer may write, which readers leave out (planner-asks-1's scope), fails the check
@@ -5593,10 +5759,10 @@ function listAndPrefetch(ref, dirPath, gitFn, cwd, resolve) {
     if (m && !index.fetched.has(m[1])) {
       index.fetched.add(m[1]);
       const inReviews = new RegExp(`^${m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^/]+/reviews/[^/]+\\.md$`);
-      prefetchAt(sha, [...index.paths].filter((p) => inReviews.test(p)), cwd);
+      prefetchAt(sha, [...index.paths].filter((p) => inReviews.test(p)), cwd, index.ids);
     }
     const names = index.children.get(dirPath) ?? [];
-    if (names.length) prefetchAt(sha, names.map((n) => `${dirPath}/${n}`), cwd);
+    if (names.length) prefetchAt(sha, names.map((n) => `${dirPath}/${n}`), cwd, index.ids);
     return names;
   }
   const names = (gitFn(['ls-tree', '--full-tree', '-z', '--name-only', `${ref}:${dirPath}`]) ?? '').split('\0').filter(Boolean);
@@ -5613,10 +5779,12 @@ function treeIndexAt(sha, cwd = HOME_CWD) {
   const had = treeIndexes.m.get(k);
   if (had !== undefined && had !== 'seen') return had;
   if (had === undefined) { treeIndexes.m.set(k, 'seen'); return null; }
-  const o = git(['ls-tree', '--full-tree', '-r', '-t', '-z', '--name-only', sha], cwd);
+  const withIds = batchedReads();
+  const o = git(['ls-tree', '--full-tree', '-r', '-t', '-z', ...(withIds ? [] : ['--name-only']), sha], cwd);
   let index = null;
   if (o !== null) {
-    const paths = new Set(o.split('\0').filter(Boolean));
+    const ids = !withIds ? null : new Map(o.split('\0').filter(Boolean).map((e) => { const t = e.indexOf('\t'); const [, type, oid] = e.slice(0, t).split(' '); return [e.slice(t + 1), { oid, type }]; }));
+    const paths = new Set(ids ? ids.keys() : o.split('\0').filter(Boolean));
     const children = new Map();
     for (const p of paths) {
       const at = p.lastIndexOf('/');
@@ -5625,7 +5793,7 @@ function treeIndexAt(sha, cwd = HOME_CWD) {
       if (!children.has(d)) children.set(d, []);
       children.get(d).push(p.slice(at + 1));
     }
-    index = { paths, children, fetched: new Set() };
+    index = { ids, paths, children, fetched: new Set() };
   }
   treeIndexes.m.set(k, index);
   return index;
@@ -5725,7 +5893,17 @@ const committedComponents = () => memo('committedComponents', () => mainSettings
 const repoOfTicketLink = (t) => componentLink(componentsOf(t)[0], committedComponents());
 // Whether a repo can be read on this machine, without failing: home always; a link when its
 // checkout is where it says and of its remote (the repo kind's reachable, memoized per process).
-const repoReadable = (name) => { if (name === 'home') return true; const l = ownEntry(loadSettings().links, name); return !!LINK_KINDS[l?.kind]?.hostsComponents && !LINK_KINDS[l.kind].reachable(l, name); };
+const repoReadable = (name) => {
+  if (name === 'home') return true;
+  // kept with the read phase's git answers, so dropped with them: it read links.local.json for every ticket, over 100,000 times a metrics run
+  const k = `\0readable\0${name}`;
+  const kept = batchedReads();
+  if (kept && gitReadCache.has(k)) return gitReadCache.get(k);
+  const l = ownEntry(loadSettings().links, name);
+  const ok = !!LINK_KINDS[l?.kind]?.hostsComponents && !LINK_KINDS[l.kind].reachable(l, name);
+  if (kept) gitReadCache.set(k, ok);
+  return ok;
+};
 // By object, for acts on one ticket: fails fast with one message when the checkout is wrong.
 const repoOfTicket = (t) => repo(repoOfTicketLink(t));
 const repoOfTicketId = (id) => { const t = tickets().get(id); return t ? repoOfTicket(t) : repo('home'); };
@@ -8778,6 +8956,108 @@ function waitsOf(t, ctx) {
   }
   return waits;
 }
+// Who holds which parts while they are built (claims@1, test/contracts/claims.md), from structured lines
+// only: claim and stack lines, phase lines, landings, an act's refs, a launch's start marker. Never an
+// act's words, never tmux. Every live claim, oldest first: { id, ticket, repo, parts, at, explicit },
+// parts being the ticket's touches as they are now. One with explicit false has no line (id null): a
+// worker building since before claims. With against, a ticket (its touches as asked for), only the claims
+// in its way: other tickets' in its repo that overlap it, each with overlap, the asker's parts it holds;
+// a stacked ticket and its base are never in each other's way, and a claim over another's (takeClaim's
+// over), no holder until its launch's act names it, is in the way from the start while that launch lives.
+function claimsNow({ against = null } = {}) {
+  const ts = tickets();
+  const lines = logObjects('claim');
+  const ended = new Set(lines.filter((l) => l.event === 'end').map((l) => l.of));
+  const named = new Set(logObjects('act').flatMap((a) => a.refs ?? []));
+  const order = (a, b) => a.at.localeCompare(b.at) || String(a.id).localeCompare(String(b.id));
+  // a launch killed half way: its marker (run/starting/<name>.<pid>, a .json file) gone, or its process
+  const launching = (marker) => { try { const j = JSON.parse(readText(path.join(STARTING_DIR, `${path.basename(marker)}.json`))); return pidLive(j.pid, j.start); } catch { return false; } };
+  // the stack line that stands: the pair's last is a new one, and the base is still a dependency
+  const stacked = (t, base) => (t.depends_on ?? []).includes(base) && logObjects('stack').filter((l) => l.ticket === t.id && l.base === base).sort(byTime).at(-1)?.event === 'new';
+  const overlap = (t, c) => (c.ticket === t.id || c.repo !== repoOfTicketLink(t) || stacked(t, c.ticket) || stacked(ts.get(c.ticket), t.id) ? [] : (t.touches ?? []).filter((g) => c.parts.some((h) => touchesOverlap(g, h, c.repo))));
+  const claim = (t, o) => ({ id: null, ticket: t.id, repo: repoOfTicketLink(t), parts: t.touches ?? [], ...o });
+  const live = [], marked = new Set();
+  for (const l of lines) {
+    const t = ts.get(l.ticket);
+    if (l.event !== 'new' || ended.has(l.id) || !t) continue;
+    // the backstops, for a claim nothing ended
+    if (landedSha(t.id) || (!isActive(t) && !activeWorker(t.id))) continue;
+    if (l.marker && !named.has(l.id) && !launching(l.marker)) continue;
+    live.push(claim(t, { id: l.id, at: l.created_at, explicit: true }));
+    if (l.marker) marked.add(l.id);
+  }
+  live.sort(order);
+  // a broken lock left two over one part: the later is out, unless an act names it (a launch that went on)
+  const held = [], out = [];
+  for (const c of live) (named.has(c.id) || !held.some((h) => overlap(ts.get(c.ticket), h).length) ? held : out).push(c);
+  // a worker past its plan with no claim line at all, an end included. Its run starts at its last parked or
+  // done: a relaunch or a resume logs starting and gives nothing back (final-1 F1)
+  const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
+  const lined = new Set(lines.map((l) => l.ticket));
+  for (const t of ts.values()) {
+    if (lined.has(t.id) || !activeWorker(t.id) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+    const run = phases.slice(phases.map((p) => p.to).findLastIndex((to) => to === 'parked' || to === 'done') + 1);
+    const built = run.find((p) => BUILT.includes(p.to));
+    if (built && [...BUILT, 'awaiting-word', 'blocked', 'starting'].includes(run.at(-1).to)) held.push(claim(t, { at: built.at, explicit: false }));
+  }
+  if (against) held.push(...out.filter((c) => marked.has(c.id)));
+  held.sort(order);
+  return against ? held.map((c) => ({ ...c, overlap: overlap(against, c) })).filter((c) => c.overlap.length) : held;
+}
+// The only writer of a new claim. { claim, taken }: the ticket's live claim, and whether this call wrote
+// it (an implicit one too: explicit false, id null, still no line); or { holder, parts } when another
+// ticket's live claim has parts of it, nothing held. Under one lock every taker shares, on a log read
+// fresh, then read again once written: past a broken lock the earlier claim (by at, then id) stands and
+// the later ends itself. marker: the launch's start marker, when a
+// launch takes it (claimsNow ends the claim with the launch, until an act names it). over: take the parts
+// though others hold them (worker --over-claim), never ended as lost, with over in what comes back, each
+// { holder, parts } it went over; it needs a marker. It dies, with the lock let go, on a ticket that isn't
+// open, one with no touches, or a lock held past its wait.
+function takeClaim(id, { marker = null, over = false } = {}) {
+  fs.mkdirSync(runDir, { recursive: true });
+  const was = dieThrows;
+  let r;
+  dieThrows = true; // a die in here throws until the lock is let go, then is said
+  try {
+    r = withLock(runPath('claims'), () => {
+      const mine = (not = '') => claimsNow().find((c) => c.ticket === id && c.id !== not);
+      const refusal = (c) => ({ holder: c.ticket, parts: c.overlap });
+      dropLogCache();
+      const t = tickets().get(id);
+      const had = mine();
+      if (had) return { claim: had, taken: false };
+      if (!t || !isActive(t) || landedSha(id)) die(`${id} is not an open ticket, so it takes no parts`);
+      if (!t.touches?.length) die(`${id} names no touches, so it has no parts to take`);
+      if (over && !marker) die(`${id} takes parts over another's claim only from a launch, with its start marker`);
+      const inWay = claimsNow({ against: t });
+      if (inWay.length && !over) return refusal(inWay[0]);
+      const l = appendLog({ type: 'claim', event: 'new', ticket: id, parts: t.touches, ...(marker ? { marker } : {}) });
+      const claim = { id: l.id, ticket: id, repo: repoOfTicketLink(t), parts: t.touches, at: l.at, explicit: true };
+      if (over) return { claim, taken: true, over: inWay.map(refusal) };
+      // read again: appendLog let the fold it was made from go
+      const earlier = (c) => c?.explicit && (c.at < l.at || (c.at === l.at && c.id < l.id));
+      const own = mine(l.id);
+      const rival = claimsNow({ against: tickets().get(id) }).find(earlier);
+      if (earlier(own) || rival) {
+        appendLog({ type: 'claim', event: 'end', ticket: id, of: l.id, cause: 'lost-race' });
+        return rival ? refusal(rival) : { claim: own, taken: false };
+      }
+      return { claim, taken: true };
+    }, { staleMs: 120000, waitMs: 150000 });
+  } catch (e) { r = { no: /^timed out waiting for /.test(e.message) ? `claims are busy, so ${id} took none: try again (${e.message})` : e.message }; } finally { dieThrows = was; }
+  if (r.no) die(r.no);
+  return r;
+}
+// Give a claim back: one end line naming the claim line it ends (of), and no other claim's end. Nothing
+// (null) when that line isn't this ticket's or already has an end; one a backstop reads ended still gets
+// its line, so the log says why. of null ends an implicit claim, which has no line to name.
+function endClaim(id, cause, of = null) {
+  dropLogCache();
+  const lines = logObjects('claim').filter((l) => l.ticket === id);
+  const there = of ? lines.some((l) => l.id === of && l.event === 'new') && !lines.some((l) => l.of === of) : claimsNow().some((c) => c.ticket === id && !c.explicit);
+  return there ? appendLog({ type: 'claim', event: 'end', ticket: id, ...(of ? { of } : {}), cause }) : null;
+}
 // An artificial wait counts once it has lasted this long from its since (kit-1685): a resolved hold
 // has a few ticks to be released, and ordinary work reads 0 while the supervisor and the kit keep up.
 const ARTIFICIAL_GRACE_HOURS = 6;
@@ -9657,6 +9937,7 @@ function reviewStats(since = 0) {
   const all = [];
   for (const id of tickets().keys()) { const b = ticketBranchRef(id); all.push(...ticketReviews(id, b && !mergeShaFor(id) ? { ref: b } : WORKTREE).map((r) => ({ ...r, ticket: id }))); }
   for (const fid of features().keys()) all.push(...featureReviews(fid));
+  prefetchDrafts(all.filter((r) => r.pass === 1 && !r.variant && r.verdict && r.ticket && SELFCHECK_STAGES.includes(r.stage) && selfChecks(r.ticket, r.stage).length).map((r) => [r.ticket, r.stage, r.records && /^[0-9a-f]{40}$/.test(r.records) ? r.records : r.sha]));
   for (const r of all) {
     for (const f of r.findings) { findings++; if (/^wrong/i.test(f.disposition)) wrong++; }
     if (r.pass !== 1 || r.variant || !r.verdict) continue;
@@ -17808,11 +18089,19 @@ function cmdAnswer() {
   // and only a whole owner turn newer than the question: a clause (--said) may sit in a No, or in a
   // turn written before the question about something else (final-12b F1)
   if (fromTurn && v.class === 'recurring-edit' && flags.said !== undefined) die(`${id} is a recurring-edit question: only a whole owner turn newer than the question approves a job change, never a clause of one (--said); the owner says Yes in its thread, then answer ${id} "Yes" --from-turn <that turn>`);
+  // An owner-action's card posts the label it offers as the choice (kit-1694): Done or Can't right now, in either
+  // spelling, whether or not the question listed them (one asked without --choices lists none). It is the
+  // label exactly as sent, never words: compared with OWNER_ACTION_CHOICES by equality. A secrets question's
+  // card offers only Can't right now (posting is its Done), so only that is taken there.
+  const oaChoice = picks && v.kind === 'owner-action' ? (() => {
+    const c = OWNER_ACTION_CHOICES.find((x) => x.labels.includes(flagStr('choice')));
+    return c && (!(v.secrets ?? []).length || c.outcome === 'defer') ? { label: flagStr('choice'), outcome: c.outcome } : null;
+  })() : null;
   if (pickFlag) {
-    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length ? 'a secrets question' : null;
+    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length && !oaChoice ? 'a secrets question' : null;
     if (own) die(`answer --${pickFlag}: ${id} is ${own}, answered its own way, not by a pick or words alone`);
   }
-  const picked = picks ? pickedLabel(v, flagStr('choice')) : undefined;
+  const picked = oaChoice ? oaChoice.label : picks ? pickedLabel(v, flagStr('choice')) : undefined;
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
   const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
   if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
@@ -26302,7 +26591,35 @@ const selfChecks = (id, stage) => (memo('selfChecks', () => {
 // The draft a self-check is bound to: git's id of <stage>.md's content on the ticket's records
 // branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
 const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
-const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--verify', '-q', `${ref}:${draftPath(R, id, stage)}`]) || null : null);
+const draftIds = new Map();
+const draftBlob = (R, id, stage, ref) => {
+  if (!R || !ref) return null;
+  const spec = `${ref}:${draftPath(R, id, stage)}`;
+  const k = `${R.name}\0${spec}`;
+  return draftIds.has(k) ? draftIds.get(k) : R.git(['rev-parse', '--verify', '-q', spec]) || null;
+};
+// The drafts at these commits ([id, stage, sha]) in one git call a repository: metrics asks for one a
+// first review, hundreds of git processes asked one at a time. A full sha only, whose answer never changes.
+function prefetchDrafts(asks) {
+  if (!batchedReads()) return;
+  const by = new Map();
+  for (const [id, stage, sha] of asks) {
+    if (!FULL_SHA.test(sha ?? '')) continue;
+    let R = null;
+    try { R = recordsInHomeId(id) ? repo('home') : factsRepo(id); } catch { continue; }
+    if (!R) continue;
+    const spec = `${sha}:${draftPath(R, id, stage)}`;
+    if (!/[\n\r]/.test(spec) && !draftIds.has(`${R.name}\0${spec}`)) (by.get(R) ?? by.set(R, new Set()).get(R)).add(spec);
+  }
+  for (const [R, set] of by) {
+    const specs = [...set];
+    let text;
+    try { text = gitTimed(() => execFileSync('git', ['cat-file', '--batch-check=%(objectname)'], { cwd: R.name === 'home' ? HOME_CWD : R.root, input: `${specs.join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })); } catch { continue; }
+    const rows = text.split('\n');
+    if (rows.length !== specs.length + 1) continue;
+    specs.forEach((spec, i) => draftIds.set(`${R.name}\0${spec}`, FULL_SHA.test(rows[i]) ? rows[i] : null));
+  }
+}
 // The ticket's records branch, the local one else origin's, by its full ref name: a read-only command
 // answers that from one for-each-ref listing per repo (resolveCommit), not a rev-parse per ticket.
 const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
@@ -32329,16 +32646,30 @@ function ticketRecordText(id, rel) {
   const R = factsRepo(id);
   return R ? srcRead(R.name === 'home' ? src : { ...src, repo: R }, `tickets/${id}/${rel}`) : null;
 }
+// The same file of many tickets, read at once: what ticketRecordText then finds already read. Only where
+// it would read home at a commit; anything else it still asks for itself.
+function prefetchRecordTexts(ids, rel) {
+  if (!batchedReads()) return;
+  const pairs = [];
+  for (const id of ids) {
+    if (!recordsInHomeId(id) || !projectInRepo) continue;
+    const b = ticketBranchRef(id);
+    const ref = b && !mergeShaFor(id) ? homeRecordsRef(id) : mainRef();
+    const sha = ref ? refAt(ref) : null;
+    if (sha) pairs.push([sha, `${projectRel}/tickets/${id}/${rel}`]);
+  }
+  prefetchMany(pairs);
+}
 function modelTierStats(items, now = Date.now()) {
   const from = now - TIER_WINDOW_DAYS * 86400000;
   const out = { window_days: TIER_WINDOW_DAYS, tickets: 0, fast_tasks: 0, strong_tasks: 0, fast_built_here: 0, misses: 0, miss_rate: null, build_usd: 0, build_usd_cheaper: 0, cheaper_share: null, unrouted: [] };
   const build = new Map();
   const builtAt = new Map();
   for (const it of items) if (it.phase === 'build') { builtAt.set(it.who, Math.max(builtAt.get(it.who) ?? 0, it.at)); const b = build.get(it.who) ?? {}; for (const [mdl, v] of Object.entries(it.by_model ?? {})) b[mdl] = (b[mdl] ?? 0) + v.usd; build.set(it.who, b); }
-  for (const [id, t] of tickets()) {
-    const merged = mergedAt(id);
-    // merged in the window, or not merged and building in it
-    if (merged ? merged < from : !isActive(t) || (builtAt.get(id) ?? 0) < from) continue;
+  // merged in the window, or not merged and building in it
+  const counted = [...tickets()].filter(([id, t]) => { const merged = mergedAt(id); return !(merged ? merged < from : !isActive(t) || (builtAt.get(id) ?? 0) < from); }).map(([id]) => id);
+  prefetchRecordTexts(counted, 'plan.md');
+  for (const id of counted) {
     const plan = ticketRecordText(id, 'plan.md');
     if (!plan) continue;
     // each task's text runs from its Model line to the next one
@@ -32500,8 +32831,19 @@ function logUnsynced() {
   const { tails, byType } = readLog();
   if (!tails) return null;
   let live = [];
+  let outside = [];
   try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
-  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0));
+  // an outside folder that can't be listed hides only its own lines: log-sync names it, and the rest still count
+  try { outside = outsideDirs()[0]; } catch {}
+  // an outside file is in no fold, so the end of the file itself is read: its last whole line, which four
+  // lines' worth from its end hold, past a half-written one
+  const lastOf = (f) => {
+    let fd, text = '';
+    try { fd = fs.openSync(path.join(liveLogDir(), f), 'r'); const size = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(size, 4 * LINE_MAX)); text = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, size - b.length)); } catch {} finally { if (fd !== undefined) fs.closeSync(fd); }
+    for (const l of text.split('\n').reverse()) try { const t = Date.parse(JSON.parse(l).at); if (t) return t; } catch {}
+    return 0;
+  };
+  const newest = Math.max(0, ...live.map((f) => Date.parse(tails.get(f)?.last) || 0), ...outside.map(lastOf));
   if (!newest) return null;
   let held = null;
   let from = null;
@@ -32541,15 +32883,48 @@ function observeMetricsOverdue(now = Date.now()) {
   if (!(now - from > OBSERVE_METRICS_DUE_HOURS * 3600000)) return null;
   return { last: last ? new Date(last).toISOString() : null, hours: Math.floor((now - from) / 3600000) };
 }
+// What can move while this runs is read once. Each repo's main is resolved to a commit first, then the log is
+// folded, so a merge on that main has its act in the log, or landed within MERGE_GRACE_MS of the log's read (a
+// run takes minutes on a loaded box, and a merge and its act both landed inside one: kit-1815). Branch tips come
+// from one ref listing (resolveCommit), where the command reads only.
+const MERGE_GRACE_MS = 120000;
+// metrics --trace: a line on stderr as each part of the run ends, so a run stopped halfway still shows how far it
+// got: its seconds, the git processes it started and their seconds, its name, and the finding kinds it raised.
+// What several parts need is counted where it is first read (the log, under tickets). stdout is as without it.
+function metricsTrace() {
+  if (command !== 'metrics' || !flags.trace) return () => {};
+  const t0 = performance.now(), git0 = { ...gitSpent };
+  let t = t0, git = git0, seen = 0;
+  return (part, findings = []) => {
+    const now = performance.now();
+    const kinds = [...new Set(findings.slice(seen).map((x) => x.kind))];
+    const row = (from, g) => `metrics trace: ${((now - from) / 1000).toFixed(2).padStart(7)} s  git ${String(gitSpent.calls - g.calls).padStart(4)} in ${((gitSpent.ms - g.ms) / 1000).toFixed(2)} s`;
+    process.stderr.write(`${row(t, git)}  ${part}${kinds.length ? `: ${kinds.join(' ')}` : ''}\n`);
+    if (part === 'ack budget') process.stderr.write(`${row(t0, git0)}  total\n`);
+    t = now; git = { ...gitSpent }; seen = findings.length;
+  };
+}
 function collectMetrics(since, reviewsSince = 0) {
+  const lap = metricsTrace();
   const settings = loadSettings();
   const now = Date.now();
+  const mains = new Map();
+  for (const name of ['home', ...Object.entries(settings.links ?? {}).filter(([, l]) => LINK_KINDS[l?.kind]?.hostsComponents).map(([id]) => id)]) {
+    if (!repoReadable(name)) continue;
+    const R = repo(name);
+    const sha = R.mainRef() ? R.resolveCommit(R.mainRef()) : null;
+    if (sha) mains.set(name, { R, sha });
+  }
+  // a log this process folded before now was read no earlier than the process began
+  const foldedAlready = !!logCache;
   const ts = tickets();
+  const logReadAt = foldedAlready ? Date.now() - performance.now() : Date.now();
   const phaseLines = new Map();
   // a planner's phase lines (parked, starting: a drain) are not ticket time
   for (const l of logObjects('phase')) if (writerClass(l.created_by) !== 'planner') (phaseLines.get(l.created_by) ?? phaseLines.set(l.created_by, []).get(l.created_by)).push(l);
   for (const ls of phaseLines.values()) ls.sort(byTime);
 
+  lap('tickets');
   // Cycle time: a ticket's first phase line to its merge.
   const cycles = [];
   for (const id of ts.keys()) {
@@ -32614,6 +32989,7 @@ function collectMetrics(since, reviewsSince = 0) {
   };
   const mergedCosts = cycles.map((c) => ticketUsd[c.id]).filter((x) => x !== undefined);
 
+  lap('cycles and spend');
   const msgs = logObjects('message').filter((m) => Date.parse(m.created_at) >= since).sort(byTime);
   const replies = new Map();
   for (const m of [...msgs, ...logObjects('question')].sort(byTime)) if (m.re && !replies.has(m.re)) replies.set(m.re, Date.parse(m.created_at));
@@ -32636,8 +33012,11 @@ function collectMetrics(since, reviewsSince = 0) {
   const recentQs = questions().filter((q) => q.class !== STUCK_CLASS && !q.detail && now - Date.parse(q.asked_at) <= 14 * DAY && q.status !== 'withdrawn' && !(q.status === 'open' && q.goal_hold) && (q.status !== 'open' || now - Date.parse(q.asked_at) > grace));
   const answeredRecent = recentQs.filter((q) => q.status === 'answered').length;
 
+  lap('messages and questions');
   const reviews = reviewStats(reviewsSince);
+  lap('reviews');
   const approvals = approvalStats(since, ts);
+  lap('approvals');
   const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
   const m = {
@@ -32669,7 +33048,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // merged tickets' hours, start to merge, for hours per point (the tickets cost.per_point counts)
   m.cycle_hours_total = +(cycles.filter((c) => ticketUsd[c.id] !== undefined).reduce((a, c) => a + c.ms, 0) / 3600000).toFixed(2);
   m.efficiency = efficiencyOf(m);
+  lap('gates and memory');
   m.model_tiers = modelTierStats(items, now);
+  lap('model tiers');
   // Threads (supervisor.md §3): how many are open, how many wait on the supervisor, how long a first
   // reply takes. Only once there is one, so a project without threads reads as it did before.
   const threadsNow = threadViews(readLog().objects);
@@ -32704,6 +33085,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'chore-outgrown', `chore:${x.slug}`, why.join('; '), `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${x.slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this`);
     }
   }
+  lap('threads and chores', f);
   // Production sensors: a standing outage is medium (the down observation already woke the
   // supervisor once), a certificate about to lapse, a week under the uptime target.
   // A probe: failing three runs in a row (it is backing off), not run in 3 times its interval,
@@ -32793,6 +33175,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (m.tls_days != null && m.tls_days <= m.tls_warn_days) add(m.tls_days <= 3 ? 'high' : 'medium', 'cert-expiring', `sensor:${m.name}`, `the certificate for ${m.url} expires in ${m.tls_days} day(s)`, 'renew it, or check the auto-renewal; ask the owner if it needs their account');
     if (m.slo?.uptime && m.uptime_7d != null && m.uptime_7d < 100 * m.slo.uptime) add('medium', 'slo-breach-week', `sensor:${m.name}`, `up ${m.uptime_7d}% over 7 days, under the ${100 * m.slo.uptime}% target`, 'read the down observations for a cause; a fix is a ticket, a target that is wrong is the owner\'s to change');
   }
+  lap('sensors', f);
   // The salience findings (kit-1311). OWN: their kinds, whose own keys the two owed-signal findings
   // never count (an observe-metrics line of one would otherwise owe and so feed the count it came from).
   const OWN = ['salient-unanswered', 'salient-unexplained', 'kind-unused', 'production-candidate', 'production-mark-stale', 'prober-degraded'];
@@ -32879,6 +33262,7 @@ function collectMetrics(since, reviewsSince = 0) {
     }
     if (starved.length) add('high', 'prober-degraded', 'sensors', `the prober's own timer ran late on every round for 30 min or more, so ${starved.map((x) => x.name).sort().join(', ')} couldn't see (degraded since ${starved.map((x) => x.since).sort()[0]})`, 'the box is starved, not the sites: find what loads it (machine health), and read those sensors\' silence as unseen until it eases');
   }
+  lap('signals', f);
   // Recurring checks (kit-168): main's jobs file that doesn't read; a check failing fail_after runs in a
   // row with no fix ticket (recurring ticket writes one); a check not run in 3 intervals while wait runs
   // and no runner holds the lock. Only the supervisor's detector recurring lines count (P5).
@@ -32941,6 +33325,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'recurring-landing-stalled', p.qid, `answered Yes on ${new Date(from).toISOString().slice(0, 10)}; ${Object.keys(p.change).join(', ')} not landed after more than 2 days of Upkeep running`, `recurring apply ${p.qid}; chore pr recurring --title "…"; merge --chore recurring --approved ${p.qid}`);
     }
   }
+  lap('recurring checks', f);
   // A flake is a finding while it's recent: one that hasn't flipped for a week was fixed or
   // explained, and its history stays in gates.flaky_gates without raising it again every day.
   const flakyRecent = (at) => !!at && now - Date.parse(at) < 7 * 24 * 3600000;
@@ -33001,6 +33386,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const ask = p.goals.length ? `ask --goal ${p.goals[0]} …` : `ask … --links '[{"title":"The plan","ref":"plan/${p.feature}","path":"${projectRel}/log/${key}.jsonl"}]'`;
     if (p.waiting_on_supervisor.some((m) => m.kind === 'blocked') && !H.get(key)) add('medium', 'blocked-without-question', key, 'blocked with no open owner question naming it', `if it waits on the owner, ask on its goal (${ask}); otherwise answer its blocked message so it can move`);
   }
+  lap('gates and hotspots', f);
   // a session ended since its last launch (sessionEndedAt, kit-1081) is down on purpose, not stale
   const endedSinceLaunch = (name) => { const l = lastLaunches().get(name); return !!l && sessionEndedAt(name) >= l.at; };
   for (const id of ts.keys()) {
@@ -33029,6 +33415,7 @@ function collectMetrics(since, reviewsSince = 0) {
     else if (down === 'planner-gone') add('medium', 'planner-gone', who, `plan/${p.feature} isn't on main and its window is gone (${p.problem})`, `resume it (planner ${p.feature} --resume) or, if the plan was dropped, delete the branch`);
     else if (down === 'stale-planner') add('high', 'stale-planner', who, `no sign of life for ${p.minutes_silent} min`, 'check its pane; message it or resume it (supervisor.md §11)');
   }
+  lap('sessions', f);
   // A merged or superseded ticket's worktree with no window, untouched for a day. The tick's tidy
   // removes a merged one once its worker logged phase done and nothing in it is unpushed or
   // uncommitted, so one still here is what the tidy won't take: a superseded ticket's, a worker that
@@ -33079,6 +33466,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const omo = fleetMode() === 'park' ? null : observeMetricsOverdue(now);
   if (omo) add('medium', 'observe-metrics-overdue', 'observe-metrics', `no spend line and no metrics observation ${omo.last ? `for ${omo.hours} h (the last at ${omo.last})` : `in the ${omo.hours} h since the log began`}, while the log has lines from the last ${OBSERVE_METRICS_BUSY_HOURS} h: observe-metrics hasn't run`, 'run devteam.mjs observe-metrics now, and in every tick after (supervisor.md §3 step 2): it records the spend and the findings this one waits on');
   for (const msg of openMsgs.filter((x) => now - Date.parse(x.created_at) > 30 * 60000 && !lineAsks.includes(x.id))) add('medium', 'unanswered-message', msg.id, `${msg.kind} from ${msg.created_by}, ${Math.round((now - Date.parse(msg.created_at)) / 60000)} min old`, `reply with --re ${msg.id}`);
+  lap('worktrees and lessons', f);
   // A review's page lives on the branch that asked it until its PR lands it on main; once no branch
   // or tag holds that commit and its files are not on main either (a squash merge leaves them
   // there, at their paths), the page the owner answers (or answered) on is lost at the next prune.
@@ -33117,6 +33505,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // the loop stale, and it would go on spending with no end. Not once its last pass approved: the
   // loop has ended, and the ticket only waits to merge.
   for (const [id, n] of Object.entries(reviewPasses()).filter(([id2, n]) => n >= 3 && !landedSha(id2))) add(n >= 5 && !lastFinalApproved(id) ? 'high' : 'medium', 'review-churn', id, `${n} final review passes`, n >= 5 && !lastFinalApproved(id) ? 'stop the loop: re-plan it, split it, or ask the owner what done means; another pass is not the next step' : 'the ticket may be too big or under-specified; re-plan it');
+  lap('review pages and untracked work', f);
   // An old fleet drain in force starts nothing; goal holds start nothing for their goals.
   const drained = !!draining();
   // over the machine's memory ceiling, no finding suggests starting a session; memory-full says why
@@ -33168,6 +33557,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work nobody has started: ${named(list)}`, `${startable.length ? `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")` : ''}${startable.length && held.length ? '; ' : ''}${held.length ? `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands` : ''}; where an edge only keeps footprints apart (planning.md D4), reverse it so the lower-priority ticket waits, or cut it by narrowing touches`);
     }
   }
+  lap('capacity and priorities', f);
   // What matters most: the strategy, each goal's impact, and the ratings the Inbox is ordered by.
   {
     const goals = logObjects('goal');
@@ -33318,6 +33708,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned (${aheadT.length} can plan ahead)`, `in order: ${(chore ? [`start a ready chore (worker ${chore.id})`, aheadMove] : [aheadMove, 'add a chore from what the metrics or the code point at']).map((m, i) => `${i + 1}. ${m}`).join('; ')}; 3. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 4. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 5. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
   }
+  lap('strategy and idle', f);
   // the owner asked for one of the supervisor's settings and main doesn't have it yet
   {
     const um = goalMode(upkeepOrVirtual());
@@ -33417,6 +33808,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // An owner's turn no supervisor terminal took, unseen or unanswered (undeliveredTurns): high, so
   // it reaches past the stalled supervisor (hello's alert: machine status, the hub). By id only.
   for (const x of undeliveredTurns(now)) add('high', 'thread-undelivered', x.id, `the owner wrote ${x.waited_min} min ago and no supervisor terminal took it; the supervisor ${x.checked}`, `the supervisor is not checking: resume it (inside tmux, so turns reach it at once) and answer thread show ${x.id}`);
+  lap('threads and the responder', f);
   // A harness's runtime file committed by accident: it churns in every worktree and means nothing elsewhere.
   const trackedRuntime = (git(['ls-files'], mainRoot) ?? '').split('\n').filter((f) => f && isHarnessRuntime(f));
   if (trackedRuntime.length) add('medium', 'tracked-runtime-file', trackedRuntime.slice(0, 3).join(', '), `${trackedRuntime.length} agent-harness runtime file(s) are tracked in git (${trackedRuntime.slice(0, 5).join(', ')}): machine-local state that changes in every worktree`, `a chore (it changes .gitignore, so it needs the owner's answer): git rm --cached ${trackedRuntime.map((f) => `'${f}'`).join(' ')}, and add ${RUNTIME_RES.filter(([, re]) => trackedRuntime.some((f) => re.test(f))).map(([pat]) => pat).join(' ')} to .gitignore`);
@@ -33523,6 +33915,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (gap.empty?.length) add('low', 'line-empty', name, `${gap.empty.length} owns glob(s) on ${R.mainRef()} match nothing: ${gap.empty.slice(0, 5).map((x) => `"${x}"`).join(', ')}`, 'remove or fix the glob in a chore PR (settings components); an empty glob blocks nothing');
     if (gap.count) add('high', 'unowned-files', name, `${R.mainRef()}${name === 'home' ? '' : ` (${name})`} has coverage gaps: ${gap.words} (devteam.mjs components check${at} lists them); no new ticket starts in ${name} until they clear`, 'a chore PR that extends a line (settings components), or moves the files into one', { sev: 4 });
   }
+  lap('accounts and defects', f);
   // A ticket that reached its main before a ticket it depends on (merge refuses that, so this is a
   // merge by hand or in the forge's UI): its provider wasn't there when it landed. Read only where
   // both repos can be read; link-unreachable covers the rest. Only merges after this finding reached
@@ -33553,11 +33946,18 @@ function collectMetrics(since, reviewsSince = 0) {
       // every sha a merge act names: a records-in-home ticket's act names its records merge's head too
       const heads = new Set(acts.flatMap((a) => [...String(a.what ?? '').matchAll(/\bat ([0-9a-f]{40})\b/g)].map((x) => x[1])));
       const worded = new Set(acts.filter((a) => a.class === 'merge-word').flatMap((a) => a.refs ?? []));
-      // merge's act is logged seconds after the forge lands the merge (kit-808), so a merge raises nothing
-      // in its first 2 minutes. Read now, not collectMetrics' now: one that lands while it runs would be
-      // later than that. A commit time in the future is raised at once, so a date can't hide a merge.
-      const justMerged = (at) => { const age = Date.now() - at; return age >= 0 && age < 120000; };
+      // merge's act is logged seconds after the forge lands the merge (kit-808), so one that landed in the 2
+      // minutes before the log was read, or since, raises nothing this run. A commit time in the future is
+      // raised at once, so a date can't hide a merge.
+      const justMerged = (at) => at <= Date.now() && logReadAt - at < MERGE_GRACE_MS;
       const seen = new Set();
+      // each main's first-parent line since the check began (a day's slack for commit dates), read once;
+      // a merge not on it is asked about alone, so the asks grow only with merges off that line
+      const lines = new Map();
+      const onMain = (name, M, sha) => {
+        if (!lines.has(name)) lines.set(name, new Set((M.R.git(['log', M.sha, '--first-parent', `--since=${Math.floor(since / 1000) - 86400}`, '--format=%H']) ?? '').split('\n').filter(Boolean)));
+        return lines.get(name).has(sha) || M.R.git(['merge-base', '--is-ancestor', sha, M.sha]) !== null;
+      };
       for (const t of ts.values()) {
         const at = mergedAt(t.id);
         if (!at || at < since || worded.has(t.id)) continue;
@@ -33565,13 +33965,12 @@ function collectMetrics(since, reviewsSince = 0) {
         const name = repoOfTicketLink(t);
         seen.add(sha);
         if (justMerged(at)) continue;
+        // landed after its main was resolved, whatever its commit's date: its act may be later than the log read
+        const M = mains.get(name);
+        if (M && !onMain(name, M, sha)) continue;
         add('high', 'merged-without-merge', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main at ${sha.slice(0, 12)} with no merge act: no gates, reviews or checks ran on it`, `check it now (check-pr${name === 'home' ? '' : ` --repo ${name}`} at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path`, { sev: 3 });
       }
-      for (const name of ['home', ...Object.entries(settings.links ?? {}).filter(([, l]) => LINK_KINDS[l?.kind]?.hostsComponents).map(([id]) => id)]) {
-        if (!repoReadable(name)) continue;
-        const R = repo(name);
-        const ref = R.mainRef();
-        if (!ref) continue;
+      for (const [name, { R, sha: ref }] of mains) {
         // IT-1 widens it to any commit on main that no merge act landed: where every landing is a merge
         // commit (forge git, or merge_method merge), a commit on main's first-parent line that is no
         // merge is a push to main, raised from when this check reached home's main. With squash or
@@ -33592,6 +33991,7 @@ function collectMetrics(since, reviewsSince = 0) {
       }
     }
   }
+  lap('merges', f);
   // The registry: a link that no longer resolves, and lines drawn in the wrong place.
   {
     const reg = settings.links ?? {};
@@ -33621,6 +34021,7 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   linkDutyFindings(settings, now, add);
+  lap('links', f);
   // A finding someone has looked at and set aside (`ack`) moves to acknowledged until the ack
   // expires or its subject changes; it is never hidden.
   const ackWindow = settings.finding_ack_hours * 3600000;
@@ -33663,6 +34064,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // a silent worker that is a stuck root: its stale-worker finding is the one that names the goals
   // behind it (its own move is unflagged, so moveFindings has none to name them on)
   { const gs = staleGoals(moves); for (const x of f) if (x.kind === 'stale-worker' && gs.has(String(x.subject))) x.detail += `; ${gs.get(String(x.subject)).length === 1 ? 'a goal waits' : `${gs.get(String(x.subject)).length} goals wait`} on it: ${gs.get(String(x.subject)).map((t) => `"${t}"`).join(', ')}`; }
+  lap('next moves', f);
   // the queue's shape: a long line names what makes it long, and a graph that can't use the fleet's
   // capacity says so (parallelism-low), with its best cuts
   const why = edgeWhy(ts);
@@ -33697,6 +34099,7 @@ function collectMetrics(since, reviewsSince = 0) {
       add('medium', 'artificial-waits', 'graph', `${plural(n, 'artificial wait')} past the grace on ${plural(past.length, 'ticket')}; the oldest: ${past[0].id} on ${past[0].waits[0].ref} (${past[0].waits[0].kind}) since ${past[0].since}`, 'devteam.mjs waits --artificial lists them; the supervisor rules on each: drop a dependency nothing needs or say why it is real (ticket set <id> depends_why), and release a hold whose causes are done');
     }
   }
+  lap('graph', f);
   writeMovesCache(moves);
   // The ack budget (next-move@1's rung 2 from acks): an ack renewed every day would set a finding aside
   // for good. One set aside ack_budget times in its current run is spent: high, marked ack_spent, and
@@ -33716,6 +34119,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // their first sighting isn't forgotten and their clock doesn't restart
   m.unattended = unattendedHigh(m.findings, now, { record: !since, moves });
   m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); const r = a.source === 'question' ? ownerRuling(a, now) : null; return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: r ? r.until : dated(a) ? new Date(ackUntil(a)).toISOString() : lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString(), ...(r ? { question: r.question } : {}), ...(dated(a) && typeof a.next === 'string' ? { next: a.next } : {}) } }; });
+  lap('ack budget', f);
   return m;
 }
 // How many times a finding has been set aside in its current run. A move finding's run is its move's,
@@ -34088,6 +34492,8 @@ function cmdMetrics() {
   if (process.env.DEVTEAM_TEST_METRICS_FAIL) die(`metrics failed (test, pid ${process.pid}) `); // text that changes each run, ending in a space
   const since = flagStr('since') ? Date.parse(flagStr('since')) : 0;
   if (Number.isNaN(since)) die('--since must be a date');
+  // --trace (no help line): collectMetrics writes each part's seconds, git processes and finding kinds to
+  // stderr as the part ends, then a total; stdout is as without it (metricsTrace, kit-1815)
   const m = collectMetrics(since, since);
   // a supervisor's run (wait runs one each cycle) closes an older kit's open stuck-work question, once
   // its output is out; anyone else's only reads
@@ -49210,15 +49616,22 @@ async function imageChanges(since, to, { smoke = false } = {}) {
     // where the split moves a listed part's value (homeAt's, SUPERVISOR_UP_FILE's), leaving `export
     // let` in its place, a line of a template in it can read as a declaration and take what follows,
     // and ENTRY is beside it. A module's imports region doesn't count while every line in it is an
-    // import: what another module runs at load is counted there. A package file outside lib/ that a
-    // module came to import would be counted only if IMAGE_RUNS.files listed it.
+    // import by a list of what one may hold (names, from a node: builtin or a relative .mjs), so no
+    // line that runs anything reads as one: what another module runs at load is counted there. A
+    // package file outside lib/ that a module came to import would be counted only if
+    // IMAGE_RUNS.files listed it.
     if (f === S && !base.split && !head.split) { if (leaves.includes('r:')) add(S, '(rest)'); }
     else {
       const whole = f === S || f === entryFile, init = B.places.has('init') || H.places.has('init');
-      const onlyImports = (P) => P.lines.every((l, i) => P.owner[i + 1] !== 'r:imports' || !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import [^;(]+ from '[^']+';)$/.test(l));
-      const runs = (k) => whole || (k === 'r:imports' ? !onlyImports(B) || !onlyImports(H) : init || k.startsWith('r:'));
+      // every line between the marks, whichever leaf owns it: a declaration there takes those below it.
+      // With a line that isn't plain, a change of their text counts, and so does one of owner alone
+      const imports = (P) => P.regions.filter((r) => r.name === 'imports').flatMap((r) => P.lines.slice(r.from - 1, r.to));
+      const isImport = (l) => !l.trim() || /^(?:\/\* imports (?:start|end) \*\/|import (?:[\w$]+|\* as [\w$]+|\{ [\w$ ,]+ \}) from '(?:node:[\w/]+|\.\.?\/[\w./-]+\.mjs)';)$/.test(l);
+      const ib = imports(B), ih = imports(H);
+      const ran = ![...ib, ...ih].every(isImport), ranImports = ran && ib.join('\n') !== ih.join('\n');
+      const runs = (k) => whole || (k === 'r:imports' ? ran : init || k.startsWith('r:'));
       const moved = whole && bt !== ht && !leaves.length;
-      if (moved || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
+      if (moved || ranImports || leaves.some((k) => !held.has(k) && runs(k))) add(S, '(rest)');
     }
   }
   if (smoke) for (const command of await smokeDiffers()) add('(smoke)', command);
@@ -55045,7 +55458,7 @@ const latestDrain = () => drainActs().filter((a) => a.class === 'drain').pop() ?
 const DRAIN_WHAT = /^drained the fleet on (\S+?): ([\s\S]*)$/;
 const drainHost = (a) => DRAIN_WHAT.exec(a?.what ?? '')?.[1] ?? null;
 const drainReason = (a) => DRAIN_WHAT.exec(a?.what ?? '')?.[2] ?? a?.what ?? '';
-const lastPhaseOf = (who) => logObjects('phase').filter((p) => p.created_by === who).sort(byTime).pop() ?? null;
+const lastPhaseOf = (who) => !batchedReads() ? logObjects('phase').filter((p) => p.created_by === who).sort(byTime).pop() ?? null : memo('lastPhases', () => { const m = new Map(); for (const p of logObjects('phase')) { const had = m.get(p.created_by); if (!had || byTime(had, p) <= 0) m.set(p.created_by, p); } return m; }).get(who) ?? null;
 // A session by its writer name: a ticket id, or plan-<feature>.
 // A session by its writer name: a ticket id, or plan-<feature>. Its repo by name; the object only
 // on use, so listing sessions never needs a checkout of every repo.
@@ -55536,7 +55949,8 @@ function fleetStatus() {
   // land first is the act of merging the log itself (merge --chore log logs it after the merge):
   // git keeps that merge, so the line may stay behind.
   const live = liveLogDir();
-  const files = fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : [];
+  // of outside/, only what log-sync carries: an outside writer's files
+  const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outsideDirs()[0].filter((f) => writerOfFile(f))];
   const unlanded = [];
   let leftBehind = 0;
   const logMerge = (l) => { try { const o = JSON.parse(l); return o.type === 'act' && o.class === 'merge-chore' && /^merged chore-log at /.test(o.what ?? ''); } catch { return false; } };
@@ -55733,9 +56147,18 @@ function fleetUndo(mode) {
   const live = liveLogDir();
   if (!(fs.existsSync(live) && fs.readdirSync(live).some((f) => f.endsWith('.jsonl')))) {
     const main = mainRef() ?? die('no main branch to rebuild run/log from');
-    const files = (git(['ls-tree', '--name-only', `${main}:${projectRel}/log`]) ?? '').split('\n').filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
+    // all of it is read before any of it is written: a git that fails leaves run/log empty, to run again
+    const tree = gitTreeIds(main, [`${projectRel}/log`, `${projectRel}/log/outside`]) ?? die(`git can't list ${projectRel}/log on ${main}: nothing is rebuilt`);
+    const files = [...tree].filter(([, e]) => e.type === 'blob').map(([p]) => p.slice(`${projectRel}/log/`.length)).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f));
+    const texts = files.map((f) => `${git(['show', `${main}:${projectRel}/log/${f}`]) ?? die(`git can't read ${projectRel}/log/${f} on ${main}: nothing is rebuilt`)}\n`);
     fs.mkdirSync(live, { recursive: true });
-    for (const f of files) fs.writeFileSync(path.join(live, f), `${git(['show', `${main}:${projectRel}/log/${f}`])}\n`);
+    for (const [i, f] of files.entries()) {
+      const target = path.join(live, f), text = texts[i];
+      if (!f.startsWith('outside/')) { fs.writeFileSync(target, text); continue; }
+      // a job may have written here before this ran: its whole lines that main lacks are kept
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      withLock(target, () => { const cur = readText(target) ?? ''; fs.writeFileSync(target, mergeLogText(cur.slice(0, cur.lastIndexOf('\n') + 1), text)); });
+    }
     dropLogCache();
     out(`run/log was empty: rebuilt ${files.length} file(s) from ${projectRel}/log on ${main}`);
   }

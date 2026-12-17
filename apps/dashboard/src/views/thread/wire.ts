@@ -7,13 +7,21 @@ import { wireThreadSend } from '../../lib/thread-send';
 import { filesWords, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { press } from '../data';
 import { lsDel } from '../review';
-import { tBytes, tLine, tPendId, tPendingTurn } from '../threads-core';
+import { tBytes, tLine, tPendId, tPendingTurn, tWhere } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
 import { qvRef, tHad, tlEl, tlRefresh, tlRelay } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { viewerState } from '../viewer/state';
+import { esc } from '../shell';
+import { words } from '../words';
+import { tAnswering, tlChip, tlChipBack, tlChipHeld, tlChipMove, tlChipSent } from '../thread-parts/answer-chip';
+import { headU, uDrop } from '../thread-parts/links';
+import { wireSessionLine } from '../thread-parts/session-line';
+import { wireSubjectHead } from '../thread-parts/subject-card';
+import { tlTyping } from './bar';
 import { threadState } from './state';
 import { tlBytes, tlDraftSet, tlDraw, tsFrame } from './thread';
+import { tClientId, tShown, tTooLong } from '../viewer/notes';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -49,4 +57,23 @@ wireThreadSend({
   viewerState,
   // kit-1128: kit-715's adopt, beside a question's view's i
   qvRef: (...a: Loose[]) => (qvRef as Loose)(...a),
+  // kit-1758: the Send's own words and id, and thread-parts' stubs
+  tShown: (...a: Loose[]) => (tShown as Loose)(...a),
+  tClientId: (...a: Loose[]) => (tClientId as Loose)(...a),
+  tTooLong: (...a: Loose[]) => (tTooLong as Loose)(...a),
+  tlChip: (...a: Loose[]) => (tlChip as Loose)(...a),
+  tAnswering: (...a: Loose[]) => (tAnswering as Loose)(...a),
+  tlChipHeld: (...a: Loose[]) => (tlChipHeld as Loose)(...a),
+  tlChipMove: (...a: Loose[]) => (tlChipMove as Loose)(...a),
+  tlChipBack: (...a: Loose[]) => (tlChipBack as Loose)(...a),
+  tlChipSent: (...a: Loose[]) => (tlChipSent as Loose)(...a),
+  headU: (...a: Loose[]) => (headU as Loose)(...a),
+  uDrop: (...a: Loose[]) => (uDrop as Loose)(...a),
+});
+wireSessionLine({ tlTyping: (...a: Loose[]) => (tlTyping as Loose)(...a) });
+// kit-1758: what the thread's head needs while the subject card is a stub (views/thread-parts/subject-card.ts)
+wireSubjectHead({
+  esc: (...a: Loose[]) => (esc as Loose)(...a),
+  words: (...a: Loose[]) => (words as Loose)(...a),
+  tWhere: (...a: Loose[]) => (tWhere as Loose)(...a),
 });
