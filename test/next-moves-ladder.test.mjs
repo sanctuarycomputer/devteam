@@ -10,9 +10,11 @@ import { spawn } from 'node:child_process';
 import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { elapse } from './lib/kit-1202-shared.mjs';
 import { loadRuling } from './lib/kit-1202-ack-budget.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { innerDecl, kitDecl, kitFns } from './lib/kit-code.mjs';
 
 // fleetFixture's done() runs tmux kill-server under its own TMUX_TMPDIR: a TMUX inherited from a pane
 // would point it at the box's server instead
@@ -59,20 +61,17 @@ function project(name, settings, ids) {
 // The dashboard's owner ack route, run on its own: dashboardActions' text() check and its ack entry, read
 // from the fixture's devteam.mjs; it returns the command it would run, or null for a body it refuses
 function ackRoute(old) {
-  const src = fs.readFileSync(path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-  const at = src.indexOf('function dashboardActions()');
-  const piece = (from) => { const i = src.indexOf(from, at); assert.ok(at >= 0 && i >= 0, from); return src.slice(i, src.indexOf('\n', i)); };
-  const fn = vm.runInNewContext(`${piece('  const text = ')}\n({ ${piece('    ack: (b) =>').trim()} }).ack`);
+  const actions = kitDecl(path.join(old, 'docs/devteam'), 'dashboardActions').text;
+  const ack = /^    ack: \(b\) => .*$/m.exec(innerDecl(actions, 'ACTIONS', 'dashboardActions'))?.[0];
+  assert.ok(ack, "dashboardActions' ack entry");
+  const fn = vm.runInNewContext(`${innerDecl(actions, 'text', 'dashboardActions')}\n({ ${ack.trim()} }).ack`);
   // out of the vm's realm, so deepEqual compares values
   return (b) => JSON.parse(JSON.stringify(fn(b)));
 }
 // owedCovers alone, from devteam.mjs (as loadMoveFindings loads moveFindings); its array copied out of
 // the vm's realm, its items the very objects given
 function loadOwedCovers() {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
-  const i = src.indexOf('\nfunction owedCovers(');
-  assert.ok(i >= 0, 'devteam.mjs defines owedCovers');
-  const fn = vm.runInContext(`${src.slice(i, src.indexOf('\n}\n', i) + 2)}\n;owedCovers`, vm.createContext({}));
+  const { owedCovers: fn } = kitFns(fileURLToPath(new URL('../docs/devteam', import.meta.url)), ['owedCovers']);
   return (...a) => [...fn(...a)];
 }
 // An ISO time ms from now, and its date (YYYY-MM-DD)
