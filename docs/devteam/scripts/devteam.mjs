@@ -62234,9 +62234,12 @@ const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.par
 // (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
 // http sensor's url host is a url link's host, or this project's own name on the box's gateway
 // (<project>.<box>, id gateway:<project>, only a name the gateway binds: one host label, not reserved);
-// 'saw release <act id>' for each release act of the last 30 days (release-production; only the supervisor
-// and the owner write acts), oldest first, that this sensor wrote a deploy line within 2 hours after (the
-// line's own time, never the time the probe's output gives). [] when none.
+// 'saw release <act id>' for each release act of the last 30 days and not dated after now (release-production;
+// only the supervisor and the owner write acts), oldest first, that this sensor wrote a deploy line within 2
+// hours after (the line's own time, never the time the probe's output gives): the newest 20, after
+// 'saw release (<n> older not listed: cap 20)' when there are more. [] when none. The release acts and
+// each sensor's deploy times are sorted once per fold (kit-1669), so a status call walks the log once,
+// not once per sensor, and each call reads only the window's part of them.
 function productionEvidence(m, s = loadSettings()) {
   const ev = [];
   const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
@@ -62248,13 +62251,36 @@ function productionEvidence(m, s = loadSettings()) {
     const bound = typeof s.project === 'string' && /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s.project) && !['term', 'public', 'www'].includes(s.project);
     if (box && bound && `${s.project}.${box.host}`.toLowerCase() === host) ev.push(`public link gateway:${s.project}`);
   }
-  const since = Date.now() - 30 * 86400000;
-  const releases = logObjects('act').filter((a) => a.class === 'release-production').sort(byTime);
-  const deploys = logObjects('observation').filter((o) => fromSensor(o) && o.kind === 'deploy' && o.source === m.name && o.subject === sensorSubject(m.name)).map((o) => Date.parse(o.created_at));
-  for (const a of releases) {
-    const at = Date.parse(a.created_at);
-    if (at >= since && deploys.some((t) => t >= at && t <= at + 2 * 3600000)) ev.push(`saw release ${a.id}`);
+  // the fold's release acts (time order, a time that doesn't parse left out) and each sensor's deploy
+  // times, sorted, kept with the fold it came from (a write drops the fold, and with it these)
+  const fold = readLog();
+  const memo = (productionEvidence.byFold ??= new WeakMap());
+  let ix = memo.get(fold);
+  if (!ix) {
+    const releases = logObjects('act').filter((a) => a.class === 'release-production').map((a) => ({ at: Date.parse(a.created_at), id: a.id })).filter((r) => !Number.isNaN(r.at)).sort((a, b) => a.at - b.at);
+    const deploys = new Map();
+    for (const o of fold.byType.get('observation') ?? []) {
+      if (o.kind !== 'deploy' || typeof o.source !== 'string' || o.subject !== sensorSubject(o.source) || !fromSensor(o)) continue;
+      const t = Date.parse(o.created_at);
+      if (Number.isNaN(t)) continue;
+      if (!deploys.has(o.source)) deploys.set(o.source, []);
+      deploys.get(o.source).push(t);
+    }
+    for (const ts of deploys.values()) ts.sort((a, b) => a - b);
+    memo.set(fold, (ix = { releases, deploys }));
   }
+  // where t would go in xs, sorted by key: the first at or after it
+  const first = (xs, t, key = (x) => x) => { let lo = 0, hi = xs.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (key(xs[mid]) < t) lo = mid + 1; else hi = mid; } return lo; };
+  const now = Date.now(), since = now - 30 * 86400000;
+  // the window's releases only (none older than 30 days, none dated after now: a clock ahead, a hand-written act) and the deploys from its start
+  const releases = ix.releases.slice(first(ix.releases, since, (r) => r.at)).filter((r) => r.at <= now);
+  const all = ix.deploys.get(m.name) ?? [];
+  const deploys = all.slice(first(all, since));
+  const saw = [];
+  for (const { at, id } of releases) { const i = first(deploys, at); if (i < deploys.length && deploys[i] <= at + 2 * 3600000) saw.push(id); }
+  const CAP = 20;
+  if (saw.length > CAP) ev.push(`saw release (${saw.length - CAP} older not listed: cap ${CAP})`);
+  for (const id of saw.slice(-CAP)) ev.push(`saw release ${id}`);
   return ev;
 }
 // What the dashboard and `sensor status` show: state, last check, uptime and latency over 24h and 7d.
