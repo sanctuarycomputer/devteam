@@ -35971,9 +35971,10 @@ function stuckRoot(m, ctx) {
   if (goals.length) parts.push(`${goals.length === 1 ? 'a goal waits' : `${goals.length} goals wait`} on it: ${goals.slice(0, STUCK_GOALS).map((t) => `"${t}"`).join(', ')}${goals.length > STUCK_GOALS ? ` and ${goals.length - STUCK_GOALS} more` : ''}`);
   return parts.join('; ');
 }
-// A ticket whose every wait is artificial (wait-class@1) waits on the supervisor's ruling (graph
-// --order, fix-dependency) or the kit's clear, not on the owner: its stalled move is a stuck item only
-// once its oldest artificial wait is this many days past its since (stuckItems, kit-1692).
+// A ticket whose every wait is artificial (wait-class@1) waits on the supervisor's ruling or the kit's
+// clear, not on the owner: its stalled move, when those waits explain it (fix-dependency, release), is
+// a stuck item only once its oldest artificial wait is this many days past its since (stuckItems,
+// kit-1692).
 const ARTIFICIAL_STUCK_DAYS = 3;
 // The stuck items: moves stalled past twice next_move_stall_hours that are their own root (not
 // copied, not quiet, not the owner's), each with its root in words (stuckRoot). Only the owner's own
@@ -35981,11 +35982,13 @@ const ARTIFICIAL_STUCK_DAYS = 3;
 // move began, while the finding reads as when asked (rulingHolds). The supervisor's acks never do, nor
 // ack --owner: a supervisor's shell with its variables cleared can run that with no question asked.
 // A move about a ticket that waits only artificially (waitsOf: at least one wait, every one
-// artificial) is left out until its oldest artificial wait is ARTIFICIAL_STUCK_DAYS past its since (the
-// move's own since when no wait has one); then its root says the supervisor hasn't ruled, by its title.
-// A move about no ticket in the log, or a ticket with a real wait or none, is as before. heldBack, a
-// Set when given, gets the key (moveKeyOf) of each move left out for its artificial waits alone, so
-// unattendedHigh can count it as listed.
+// artificial), when its waits explain it (fix-dependency: a missing or superseded edge; release: a
+// resolved hold), is left out until its oldest artificial wait is ARTIFICIAL_STUCK_DAYS past its since
+// (the move's own since when none has one); then its root says the supervisor hasn't ruled, by its
+// title. Any other move (a worker's word, answer or resume, a phase move) is the ticket's real stuck
+// work whatever it waits on, and is as before, as is a move about no ticket in the log, or about a
+// ticket with a real wait or none. heldBack, a Set when given, gets the key (moveKeyOf) of each move
+// left out for its artificial waits alone, so unattendedHigh can count it as listed.
 function stuckItems(moves, now = Date.now(), heldBack = null) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
   const yes = logObjects('observation').map((o) => [o, ownerRuling(o, now)]).filter(([, r]) => r);
@@ -35998,12 +36001,15 @@ function stuckItems(moves, now = Date.now(), heldBack = null) {
     const roots = g.chain ? g.chain.roots.filter((r) => r.stuck).map((r) => `ticket:${r.id}`) : g.via ? [g.via] : [];
     for (const r of roots) behind.set(r, [...(behind.get(r) ?? []), g.title]);
   }
+  // the moves artificial waits explain: fix-dependency (a missing or superseded edge) and release (a
+  // resolved hold); any other move of a ticket is its real stuck work, whatever the ticket waits on
+  const explained = (m) => m.move === 'fix-dependency' || m.move === 'release';
   // when a move's ticket began to wait only artificially: its oldest artificial wait's since, or null
-  // when the move is about no ticket in the log, or the ticket has a real wait or none (the waits'
-  // ctx made once a call, as waits makes it)
+  // when the move is not one they explain, is about no ticket in the log, or the ticket has a real wait
+  // or none (the waits' ctx made once a call, as waits makes it)
   let wctx;
   const artificialSince = (m) => {
-    const t = m.subject.startsWith('ticket:') ? tickets().get(m.subject.slice('ticket:'.length)) : null;
+    const t = explained(m) && m.subject.startsWith('ticket:') ? tickets().get(m.subject.slice('ticket:'.length)) : null;
     if (!t) return null;
     wctx ??= { ts: tickets(), why: edgeWhy(tickets()), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
     const ws = waitsOf(t, wctx);
