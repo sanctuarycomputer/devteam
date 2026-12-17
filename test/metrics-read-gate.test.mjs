@@ -67,3 +67,44 @@ test('merge, validate, check-ticket, gate, ticket set, act and worker read git a
     assert.deepEqual(now, before, `${args.join(' ')} reads git as before`);
   }
 });
+
+// A git that, at the first call matching `when`, runs `land` and then is git. The clock the kit reads moves 4
+// minutes on once the merge is there, as a loaded box's run does, past the 2 minutes a merge has for its act.
+function landing(F, when, land, ahead = 0) {
+  const dir = path.join(F.base, 'landing'), flag = path.join(dir, 'landed');
+  fs.rmSync(dir, { recursive: true, force: true });
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  write(path.join(dir, 'land.sh'), land);
+  write(path.join(dir, 'git'), `#!/bin/sh\ncase "$*" in ${when}) if mkdir "${flag}" 2>/dev/null; then PATH="\${PATH#*:}" sh "${dir}/land.sh" >"${dir}/out" 2>&1 && touch "${dir}/done"; fi ;; esac\nexec "${real}" "$@"\n`);
+  fs.chmodSync(path.join(dir, 'git'), 0o755);
+  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}`, ...preload(`import fs from 'node:fs'; const now = Date.now; Date.now = () => now() + ${ahead * 60000} + (fs.existsSync(${JSON.stringify(flag)}) ? 240000 : 0);`) }, landed: () => assert.ok(fs.existsSync(path.join(dir, 'done')), `landed during the run: ${fs.existsSync(flag) ? fs.readFileSync(path.join(dir, 'out'), 'utf8') : 'git never asked'}`) };
+}
+test('merged-without-merge: a ticket whose merge and act land while metrics runs is not raised, however old the merge commit', () => {
+  const { F, T, id } = home();
+  const { old } = F;
+  const start = Date.now();
+  const at = (min) => new Date(start + min * 60000).toISOString();
+  const clock = (min) => preload(`const now = Date.now; Date.now = () => now() + ${min * 60000};`);
+  const raised = (extra) => json(metrics(F, extra).out).findings.filter((x) => x.kind === 'merged-without-merge' && !/a push to main/.test(x.detail)).map((x) => x.subject);
+  const log = path.join(old, 'docs/devteam/run/log', `supervisor-${at(30).slice(0, 7)}.jsonl`);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const unacted = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''; // the ticket's own lines among them
+  const row = JSON.stringify({ v: 1, id: `a-${at(30).slice(0, 10).replace(/-/g, '')}-${at(30).slice(11, 23).replace(/[:.]/g, '')}-supervisor`, type: 'act', op: 'new', at: at(30), by: 'supervisor', class: 'merge-word', what: `merged ticket/${id} at ${T.code}`, refs: [id], reversible: false });
+  const land = (min, act) => `set -e\ncd "${F.console}"\ngit checkout -q trunk\ngit reset -q --hard "$1"\nGIT_COMMITTER_DATE="${at(min)}" GIT_AUTHOR_DATE="${at(min)}" git merge -q --no-ff -m "Merge pull request #1 from o/ticket/${id}" ticket/${id}\ngit push -q -f origin trunk\ngit fetch -q origin\n${act ? `printf '%s\\n' '${row}' >> "${log}"\n` : ''}`;
+  const trunk = F.g(['rev-parse', 'origin/trunk'], F.console);
+  // main is first read for the tickets' merges after the log: the merge and its act land just before that
+  {
+    const min = 20; // the merge commit dated ten minutes before it is pushed: the ticket loop's own read is after the log's
+    const mid = landing(F, '"log "*"--first-parent"*', land(min, true).replace('"$1"', trunk), 30);
+    assert.deepEqual(raised(mid.env), [], `merged ${30 - min} minutes before it was pushed`);
+    mid.landed();
+    assert.deepEqual(raised(clock(60)), [], 'nor on the next run');
+  }
+  // the same merge with no act: two minutes' wait, then raised
+  fs.writeFileSync(log, unacted);
+  execFileSync('sh', ['-c', land(30, false).replace('"$1"', trunk)], { stdio: 'ignore' });
+  const look = (s) => raised(preload(`Date.now = () => ${Math.floor(Date.parse(at(30)) / 1000) * 1000 + s * 1000};`));
+  assert.deepEqual(look(119), [], 'a ticket merged with no act waits two minutes');
+  assert.deepEqual(look(121), [id], 'and is raised at the first look after them');
+  fs.appendFileSync(log, `${row}\n`); // named, for the test after this one
+});

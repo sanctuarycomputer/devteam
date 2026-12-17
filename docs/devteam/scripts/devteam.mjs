@@ -32597,10 +32597,25 @@ function observeMetricsOverdue(now = Date.now()) {
   if (!(now - from > OBSERVE_METRICS_DUE_HOURS * 3600000)) return null;
   return { last: last ? new Date(last).toISOString() : null, hours: Math.floor((now - from) / 3600000) };
 }
+// What can move while this runs is read once. Each repo's main is resolved to a commit first, then the log is
+// folded, so a merge on that main has its act in the log, or landed within MERGE_GRACE_MS of the log's read (a
+// run takes minutes on a loaded box, and a merge and its act both landed inside one: kit-1815). Branch tips come
+// from one ref listing (resolveCommit), where the command reads only.
+const MERGE_GRACE_MS = 120000;
 function collectMetrics(since, reviewsSince = 0) {
   const settings = loadSettings();
   const now = Date.now();
+  const mains = new Map();
+  for (const name of ['home', ...Object.entries(settings.links ?? {}).filter(([, l]) => LINK_KINDS[l?.kind]?.hostsComponents).map(([id]) => id)]) {
+    if (!repoReadable(name)) continue;
+    const R = repo(name);
+    const sha = R.mainRef() ? R.resolveCommit(R.mainRef()) : null;
+    if (sha) mains.set(name, { R, sha });
+  }
+  // a log this process folded before now was read no earlier than the process began
+  const foldedAlready = !!logCache;
   const ts = tickets();
+  const logReadAt = foldedAlready ? Date.now() - performance.now() : Date.now();
   const phaseLines = new Map();
   // a planner's phase lines (parked, starting: a drain) are not ticket time
   for (const l of logObjects('phase')) if (writerClass(l.created_by) !== 'planner') (phaseLines.get(l.created_by) ?? phaseLines.set(l.created_by, []).get(l.created_by)).push(l);
@@ -33609,10 +33624,10 @@ function collectMetrics(since, reviewsSince = 0) {
       // every sha a merge act names: a records-in-home ticket's act names its records merge's head too
       const heads = new Set(acts.flatMap((a) => [...String(a.what ?? '').matchAll(/\bat ([0-9a-f]{40})\b/g)].map((x) => x[1])));
       const worded = new Set(acts.filter((a) => a.class === 'merge-word').flatMap((a) => a.refs ?? []));
-      // merge's act is logged seconds after the forge lands the merge (kit-808), so a merge raises nothing
-      // in its first 2 minutes. Read now, not collectMetrics' now: one that lands while it runs would be
-      // later than that. A commit time in the future is raised at once, so a date can't hide a merge.
-      const justMerged = (at) => { const age = Date.now() - at; return age >= 0 && age < 120000; };
+      // merge's act is logged seconds after the forge lands the merge (kit-808), so one that landed in the 2
+      // minutes before the log was read, or since, raises nothing this run. A commit time in the future is
+      // raised at once, so a date can't hide a merge.
+      const justMerged = (at) => at <= Date.now() && logReadAt - at < MERGE_GRACE_MS;
       const seen = new Set();
       for (const t of ts.values()) {
         const at = mergedAt(t.id);
@@ -33621,13 +33636,12 @@ function collectMetrics(since, reviewsSince = 0) {
         const name = repoOfTicketLink(t);
         seen.add(sha);
         if (justMerged(at)) continue;
+        // landed after its main was resolved, whatever its commit's date: its act may be later than the log read
+        const M = mains.get(name);
+        if (M && M.R.git(['merge-base', '--is-ancestor', sha, M.sha]) === null) continue;
         add('high', 'merged-without-merge', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main at ${sha.slice(0, 12)} with no merge act: no gates, reviews or checks ran on it`, `check it now (check-pr${name === 'home' ? '' : ` --repo ${name}`} at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path`, { sev: 3 });
       }
-      for (const name of ['home', ...Object.entries(settings.links ?? {}).filter(([, l]) => LINK_KINDS[l?.kind]?.hostsComponents).map(([id]) => id)]) {
-        if (!repoReadable(name)) continue;
-        const R = repo(name);
-        const ref = R.mainRef();
-        if (!ref) continue;
+      for (const [name, { R, sha: ref }] of mains) {
         // IT-1 widens it to any commit on main that no merge act landed: where every landing is a merge
         // commit (forge git, or merge_method merge), a commit on main's first-parent line that is no
         // merge is a push to main, raised from when this check reached home's main. With squash or

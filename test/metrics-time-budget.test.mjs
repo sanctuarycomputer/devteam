@@ -144,6 +144,8 @@ test('metrics starts as many git processes for 30 tickets as for 10, and at most
   const few = run(10), many = run(30);
   assert.equal(many.length, few.length, `${few.length} git processes for 10 tickets, ${many.length} for 30`);
   assert.ok(many.length <= 80, `${many.length} git processes`);
+  const mains = many.filter((c) => /^log .*--first-parent.*--since=/.test(c));
+  assert.ok(mains.length > 1 && mains.every((c) => /^log [0-9a-f]{40} /.test(c)), `each main's merges are read at the commit it was resolved to: ${mains.join('; ')}`);
 });
 
 test('metrics answers as it did one read at a time: the findings, their order and every other figure', () => {
@@ -177,4 +179,54 @@ test('metrics answers as it did one read at a time: the findings, their order an
   assert.match(ack.err, /no current finding idle-capacity/);
   assert.ok(count(spy) > calls + 15, `ack starts ${count(spy)}`);
   assert.deepEqual(spy.calls().split('\n').filter((c) => / --batch-check/.test(c) || (/^ls-tree .* -r -t /.test(c) && !/--name-only/.test(c))), [], 'no batched read outside the gate');
+});
+
+// A git that, at the first call matching `when`, runs `land` and then is git. The clock the kit reads moves 4
+// minutes on once the merge is there, as a loaded box's run does, past the 2 minutes a merge has for its act.
+function landing(F, when, land, ahead = 0) {
+  const dir = path.join(F.base, 'landing'), flag = path.join(dir, 'landed');
+  fs.rmSync(dir, { recursive: true, force: true });
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  write(path.join(dir, 'land.sh'), land);
+  write(path.join(dir, 'git'), `#!/bin/sh\ncase "$*" in ${when}) if mkdir "${flag}" 2>/dev/null; then PATH="\${PATH#*:}" sh "${dir}/land.sh" >"${dir}/out" 2>&1 && touch "${dir}/done"; fi ;; esac\nexec "${real}" "$@"\n`);
+  fs.chmodSync(path.join(dir, 'git'), 0o755);
+  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}`, ...preload(`import fs from 'node:fs'; const now = Date.now; Date.now = () => now() + ${ahead * 60000} + (fs.existsSync(${JSON.stringify(flag)}) ? 240000 : 0);`) }, landed: () => assert.ok(fs.existsSync(path.join(dir, 'done')), `landed during the run: ${fs.existsSync(flag) ? fs.readFileSync(path.join(dir, 'out'), 'utf8') : 'git never asked'}`) };
+}
+test('merged-without-merge: a merge and its act that land while metrics runs raise nothing; one with no act still raises', () => {
+  const F = recordsFixture('merge-mid-run');
+  made.push(F);
+  const { old, g } = F;
+  const raised = (extra) => json(metrics(F, extra).out).findings.filter((x) => x.kind === 'merged-without-merge' && !/a push to main/.test(x.detail)).map((x) => x.subject);
+  const later = (min) => preload(`const now = Date.now; Date.now = () => now() + ${min * 60000};`);
+  let n = 0;
+  fs.mkdirSync(path.join(old, 'docs/devteam/run/log'), { recursive: true });
+  // a branch ready on home, and the script that merges it to main, its act logged or not
+  const ready = (act) => {
+    const b = `side-${++n}`;
+    g(['checkout', '-q', '-b', b], old); write(path.join(old, `${b}.txt`), b); g(['add', '-A'], old); g(['commit', '-qm', b], old); g(['checkout', '-q', 'main'], old);
+    const log = path.join(old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
+    const at = new Date(Date.now() + 5000 * n).toISOString();
+    const row = JSON.stringify({ v: 1, id: `a-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, type: 'act', op: 'new', at, by: 'supervisor', class: 'merge-chore', what: `merged ${b} at ${g(['rev-parse', b], old)}`, refs: [], reversible: false });
+    return { act: () => fs.appendFileSync(log, `${row}\n`), land: `set -e\ncd "${old}"\ngit merge -q --no-ff -m "Merge ${b}" ${b}\ngit push -q origin main\n${act ? `printf '%s\\n' '${row}' >> "${log}"\n` : ''}` };
+  };
+  // main is read for the merges by its first-parent log: the merge and its act land just before that read
+  const both = landing(F, '"log "*"--first-parent"*"--since="*', ready(true).land);
+  assert.deepEqual(raised(both.env), [], 'a merge and its act between the log\'s read and main\'s');
+  both.landed();
+  assert.deepEqual(raised(later(10)), [], 'nor on the next run, which reads the act');
+  // the merge is on main when the run starts, and its act is logged after the log was read
+  const late = ready(false);
+  execFileSync('sh', ['-c', late.land], { stdio: 'ignore' });
+  const acted = landing(F, '"log "*"--first-parent"*"--since="*', ':\n');
+  assert.deepEqual(raised(acted.env), [], 'a merge just before the run, whose act came after the log was read');
+  acted.landed();
+  late.act(); // so neither is raised below
+  execFileSync('sh', ['-c', ready(false).land], { stdio: 'ignore' });
+  // the two minutes only delay it: no act ever names this one, and the first look past them does
+  const unnamed = [`home:${g(['rev-parse', 'HEAD'], old).slice(0, 12)}`];
+  const landedAt = Number(g(['show', '-s', '--format=%ct', 'HEAD'], old)) * 1000;
+  const look = (s) => raised(preload(`Date.now = () => ${landedAt + s * 1000};`));
+  assert.deepEqual(look(119), [], 'a merge with no act waits two minutes');
+  assert.deepEqual(look(121), unnamed, 'and is raised at the first look after them');
+  assert.deepEqual(raised(later(10)), unnamed, 'and at every look after: ten minutes on, it is still raised');
 });
