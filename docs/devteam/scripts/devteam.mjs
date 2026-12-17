@@ -992,7 +992,8 @@ const parseAskable = (arg) => (arg === 'none' ? null : /^(?:[1-9]|1\d|20)$/.test
 const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
 // kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
-// merge-session, the supervisor's merge of a thread session's PR behind the wall).
+// merge-session, the supervisor's merge of a thread session's PR behind the wall; kit-1691:
+// clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done).
 const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
@@ -27056,8 +27057,9 @@ function observeFindings(m) {
 // cause open or failed, and one with no cause are never touched. observe-metrics runs it before
 // observeFindings, so a hold released at a tick is never counted. Only held tickets are read (a
 // resolved-hold is one), so the tick pays for a handful, not every ticket. Just before its lines, each
-// is read again: one released, or held again by anyone, since the read is left as it is now. Returns
-// how many it released.
+// is read again from the file (the tick's copy of the log was read before its forge calls): one
+// released, or held again by anyone, since the read is left as it is now; and a release line the log
+// sets aside (a higher writer's hold written in between) gets no act. Returns how many it released.
 function releaseResolvedHolds() {
   // the hold's own line, as waitsOf reads it: the last update setting held to text, else the ticket's new line
   const holdLine = (t) => { const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1); return u ? `${u.at} ${u.by}` : `${t.created_at} ${t.created_by}`; };
@@ -27074,11 +27076,14 @@ function releaseResolvedHolds() {
   });
   let n = 0;
   for (const { id, causes, line } of due) {
+    dropLogCache();
     const cur = logGet(id);
     if (!cur || !isHeld(cur) || holdLine(cur) !== line || JSON.stringify(cur.held_for ?? []) !== JSON.stringify(causes)) continue;
     dieThrows = true;
     try {
       appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor');
+      const after = logGet(id);
+      if (!after || isHeld(after)) { warn(`${id}'s release was set aside (held again by a higher writer), so no clear-wait act was written`); continue; }
       appendLog({ type: 'act', class: 'clear-wait', what: `released ticket ${id}: every cause of its hold is done (${causes.join(', ')})`, refs: [id], reversible: true }, 'supervisor');
       n++;
     } catch (e) { warn(`${id}'s resolved hold was not released: ${e?.message ?? e}`); } finally { dieThrows = false; }

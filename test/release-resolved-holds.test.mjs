@@ -147,6 +147,8 @@ test('C1b: one clear-wait act a release, naming the hold and its causes, reversi
   assert.match(of('rh-10-one').what, /^released ticket rh-10-one: every cause of its hold is done \(rh-01-base\)$/);
   assert.match(of('rh-11-two').what, /^released ticket rh-11-two: every cause of its hold is done \(rh-01-base, rh-02-also\)$/);
   for (const a of acts) assert.deepEqual([a.by, a.reversible], ['supervisor', true]);
+  const order = added(first, second).filter((l) => l.file.startsWith('supervisor-')).map((l) => (l.type === 'act' ? `act ${l.refs?.[0]}` : `${l.type} ${l.id}`));
+  for (const id of RELEASED) assert.ok(order.indexOf(`ticket ${id}`) > -1 && order.indexOf(`ticket ${id}`) < order.indexOf(`act ${id}`), `${id}: the release line, then its act: ${order.join(' | ')}`);
   const later = added(second, logFiles());
   assert.deepEqual(later.filter((l) => l.type === 'ticket' || (l.type === 'act' && l.class === 'clear-wait')), [], 'the next tick writes no release and no act');
 });
