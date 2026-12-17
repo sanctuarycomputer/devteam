@@ -3,7 +3,8 @@
 import { inboxTyping, tlEl, tlOwn, tlShowing } from '../../lib/threads-panel-rules';
 import { threadsTabs } from '../../shared/shell/shell';
 import { typingIn } from '../data';
-import { bindTabBar } from '../shell';
+import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { bindTabBar, headFor, parseHead } from '../shell';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
 import { isTermTab, termRender } from '../terminal';
@@ -12,10 +13,11 @@ import { threadState } from '../thread/state';
 import { tCut, tLine } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
 import { viewerState } from '../viewer/state';
-import { inboxGo, inboxPaneHtml, panelFilter, panelTab, termBarHtml, thBack, thCurrent, thGo, thSync, tlClose, tlHide, tlHitAt, tlPinMode, tlReplaceSoon, tlShow, tlStart } from './panel';
+import { inboxGo, inboxPaneHtml, panelFilter, panelTab, termBarHtml, thBack, thCurrent, thGo, thHead, thReplace, thSync, tlClose, tlHide, tlHitAt, tlPinMode, tlReplaceSoon, tlShow, tlStart } from './panel';
 import { bootFeed } from './feed';
 import { bootQuestion } from './question';
 import { threadsPanelState } from './state';
+import { TERM } from '../terminal/term';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -86,7 +88,11 @@ export function bootThreadsPanel() {
     if (!b) return;
     const ref = b.dataset.threadOn;
     const r = b.getBoundingClientRect();
-    const title = tLine($('drawer-bar-title')?.querySelector('.dtitle')?.textContent, threadsCoreState.T_TITLE_MAX) || (threadsCoreState.T_KIND as Loose)[ref.split(':')[0]];
+    const title = tLine(b.dataset.title || $('drawer-bar-title')?.querySelector('.dtitle')?.textContent, threadsCoreState.T_TITLE_MAX) || (threadsCoreState.T_KIND as Loose)[ref.split(':')[0]];
+    // fix 16: the planner's question the card it was pressed on shows, picked for the thread's chip; none clears it
+    threadsPanelState.TL.chipFor = b.dataset.answering ? { ref, id: b.dataset.answering } : null;
+    for (const k of [...threadsPanelState.TL.chipOff]) if (k.startsWith('new|')) threadsPanelState.TL.chipOff.delete(k);
+    for (const k of [...threadsPanelState.TL.chipSeen.keys()]) if (k.startsWith('new|')) threadsPanelState.TL.chipSeen.delete(k);
     tlStart({ subject: { kind: 'item', ref, quote: tCut(title, 300) }, title, x: r.left + r.width / 2, y: r.top + r.height / 2 });
   });
   // A defaulted question's How it changes: the panel's Inbox tab over the page shown (a peek it is in stays open),
@@ -111,7 +117,7 @@ export function bootThreadsPanel() {
   });
   threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el: Loose) => { el.innerHTML = inboxPaneHtml(); } });
   // Terminal (kit-614, terminal@1): Supervisor | Shell, then the shown one's box, drawn by #term-js; disabled in the /view/ tab
-  threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!viewer(), render: (el: Loose) => { const w = isTermTab(threadState.TH.th) ? threadState.TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
+  threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!viewer(), render: (el: Loose) => { const w = isTermTab(threadState.TH.th) && (threadState.TH.th !== 'session' || (TERM as Loose).sessionT) ? threadState.TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
   // Terminal's Supervisor | Shell (a sub bar in the pane): a click or an arrow key is thGo's, a new entry, or under a
   // peek the stamp's page replaced; bindTabBar focuses the tab after the draw
   bindTabBar(($('th-pane') as Loose), { onSelect: (id: Loose) => { thSync(); if (isTermTab(id) && id !== threadState.TH.th) thGo({ th: id, focus: true }); } });
@@ -125,7 +131,12 @@ export function bootThreadsPanel() {
   });
   // Choosing a tab is a Threads change (kit-100 spec §2.2): Inbox gives th=inbox, Terminal th=supervisor; the tab
   // shown does nothing; an in-panel t is dropped either way (thGo keeps a floating one).
-  bindTabBar(($('th-tabs') as Loose), { onSelect: (id: Loose) => { thSync(); if (id !== panelTab(threadState.TH.th)) thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' }); } });
+  bindTabBar(($('th-tabs') as Loose), { onSelect: (id: Loose) => {
+    thSync();
+    if (id === panelTab(threadState.TH.th)) return;
+    if (threadState.TH.i) { const p: Loose = parseHead(thHead(), SHELL_ROUTES); thReplace(headFor({ page: p.page, state: { ...p.state, i: undefined } })); }
+    thGo({ th: id === 'terminal' ? 'supervisor' : 'inbox', focus: 'tab' });
+  } });
   // the page's slide beside the panel has ended: what sits on it (pins, a floating card) placed where it now is
   document.querySelector('.main')?.addEventListener('transitionend', (e: Loose) => { if (e.target === e.currentTarget && e.propertyName === 'margin-right') tlDraw(); });
   $('th-body')?.addEventListener('scroll', tlReplaceSoon, { passive: true });

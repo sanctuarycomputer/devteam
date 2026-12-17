@@ -4529,6 +4529,36 @@ function questionView(q) {
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
 }
+// An owner-action card's fixed answers (kit-1085 gives it no recommendation), each with what the
+// owner's pick of it means to what waits on the card: Done passes, Can't right now defers. Both
+// spellings of the second are the kit's own: the dashboard writes the curly apostrophe, ask
+// --choices the straight one (browserHandover). A pick is compared with these labels exactly.
+const OWNER_ACTION_CHOICES = Object.freeze([
+  Object.freeze({ labels: Object.freeze(['Done']), outcome: 'pass' }),
+  Object.freeze({ labels: Object.freeze(['Can’t right now', "Can't right now"]), outcome: 'defer' }),
+]);
+// The owner's pick on a question, as what waits on it reads it: 'pass', 'defer', 'no', or null when
+// there is none to read. v is questionView's. Only the owner's own pick on the card or in their own
+// terminal (a choice with no words in its place, never one recorded from chat or a thread) counts,
+// or the supervisor's reading of their words that questionView still counts (a corrected one it
+// drops). A question with a recommendation reads 'pass' for the pick that is it, as questionLabels
+// spells a label (case and edge spaces aside), and 'no' for any other; an owner-action reads the
+// outcome of the entry one of whose labels is the pick exactly. Anything else is null: open,
+// defaulted, withdrawn, words alone or unread, an unkeyed older line, a label no entry has, or a
+// question with neither. Nothing is read from the words: no pattern, no prefix. A detail question
+// is null too: its answer has its own reader (detailOutcome), and the owner's later answer to it
+// replaces the first in place (detailReanswer, a correction the view's choice doesn't show).
+function ownerPick(v) {
+  if (!v || v.status !== 'answered' || v.answered_by !== 'owner') return null;
+  if (v.detail) return null;
+  const own = v.in_words === false && typeof v.choice === 'string' && !['chat', 'thread'].includes(v.channel);
+  const read = v.in_words === true && v.read_by === 'supervisor' && typeof v.label === 'string';
+  const label = own ? v.choice : read ? v.label : null;
+  if (label === null) return null;
+  if (v.kind === 'owner-action') return OWNER_ACTION_CHOICES.find((c) => c.labels.includes(label))?.outcome ?? null;
+  const norm = (x) => String(x).trim().toLowerCase();
+  return v.recommendation ? (norm(label) === norm(v.recommendation) ? 'pass' : 'no') : null;
+}
 // The inbox's view: each question with its goal's hold (never inside questionView, which the fold uses).
 // A link item that names a registry link shows its kind's locator: a url link's url, a repo link's remote.
 // An artifact link says where it opens now (an open question's only: each costs reads). Always on
@@ -6657,7 +6687,11 @@ function pastBackgroundCap(minutesSilent, s = loadSettings()) { const h = backgr
 function backgroundWork(window, minutesSilent, s = loadSettings()) {
   if (pastBackgroundCap(minutesSilent, s)) return null;
   if (bgWorkSeen.has(window)) return bgWorkSeen.get(window);
-  if (!paneTails.has(window)) paneWaitingIn(window);
+  const wait = paneWaitingIn(window);
+  // its agent mid-turn (the pane's interrupt hint, PANE_WORKING: never a dialog's "Esc to cancel",
+  // which PANE_BUSY also reads): the model runs remotely, so a long turn has no process of its own at
+  // work. Not while the pane waits on a prompt, a limit or another account either (kit-1657)
+  if (!wait && (paneTails.get(window) ?? []).some((x) => PANE_WORKING.test(x))) { bgWorkSeen.set(window, 'its agent mid-turn'); return 'its agent mid-turn'; }
   const shell = (paneTails.get(window) ?? []).some((x) => PANE_SHELL.test(x));
   const cpu = paneWorkCpu(window);
   const found = cpu === null ? (shell ? 'a background shell still running' : null) : cpu ? (shell ? 'a background shell still running, at work' : 'a process of its own at work') : null;
@@ -11147,6 +11181,32 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const logDir = `${projectRel}/log/`;
     const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
     if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
+    // A chore's kit files under the owner's answer cited to check-pr, as merge holds them (kit-1658;
+    // merge's check is kit-1534's): each governance/ or process/ file only under an answer of its own
+    // class (kitFileClass), a kit adoption under one kit-class answer, a secret chore's posted stores
+    // aside, and a devteam-sync- chore's verbatim upstream files under the standing approval, in
+    // merge's own words. Only check-pr reads --approved here (forge): merge checks its own answer.
+    const approved = forge ? flagStr('approved') ?? null : null;
+    if (approved && base) {
+      const slug = branch.replace(/^chore-/, '');
+      const outside = outsideProject(base, sha);
+      const kitFiles = outside.filter(isKitFile);
+      const kitAnswer = kitFiles.length ? ownerAnswer(approved, 'check-pr --approved') : null;
+      const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && slug.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
+      const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
+      const adopts = settingsAt(sha)?.upstream_base;
+      const syncing = typeof adopts === 'string' && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(adopts) && adopts !== settingsAt(base)?.upstream_base;
+      const classedKit = syncing ? [] : kit.map((f) => [f, kitFileClass(f)]).filter(([, c]) => c);
+      const kitClasses = [...new Set(classedKit.map(([, c]) => c))];
+      const kitApproved = !kit.length || (KIT_CLASSES.includes(kitAnswer?.class) && kitClasses.every((c) => c === kitAnswer.class));
+      const syncRule = !kitApproved && slug.startsWith('devteam-sync-') ? upstreamSyncApproval(slug, sha, outside) : null;
+      if (!kitApproved && !syncRule?.rule && !syncRule?.policy) {
+        const listed = `${classedKit.slice(0, 6).map(([f, c]) => `${f} (${c})`).join(', ')}${classedKit.length > 6 ? ', …' : ''}`;
+        if (!KIT_CLASSES.includes(kitAnswer.class)) fails.push(`changes kit files (${kit.slice(0, 6).join(', ')}${kit.length > 6 ? ', …' : ''}); that needs the owner's answer in a ${KIT_CLASSES.join(', ')} question, and ${approved} is ${kitAnswer.class ?? 'classless'}`);
+        else if (kitClasses.length > 1) fails.push(`changes kit files of two or more classes: ${listed}; one answer covers one class, so split this into one PR per class (${kitClasses.join(', ')}), each with the owner's answer of its class`);
+        else fails.push(`changes kit files ${listed}; that needs the owner's answer in a ${kitClasses[0]} question, and ${approved} is ${kitAnswer.class}`);
+      }
+    }
   }
   if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
@@ -17778,11 +17838,19 @@ function cmdAnswer() {
   // and only a whole owner turn newer than the question: a clause (--said) may sit in a No, or in a
   // turn written before the question about something else (final-12b F1)
   if (fromTurn && v.class === 'recurring-edit' && flags.said !== undefined) die(`${id} is a recurring-edit question: only a whole owner turn newer than the question approves a job change, never a clause of one (--said); the owner says Yes in its thread, then answer ${id} "Yes" --from-turn <that turn>`);
+  // An owner-action's card posts the label it offers as the choice (kit-1694): Done or Can't right now, in either
+  // spelling, whether or not the question listed them (one asked without --choices lists none). It is the
+  // label exactly as sent, never words: compared with OWNER_ACTION_CHOICES by equality. A secrets question's
+  // card offers only Can't right now (posting is its Done), so only that is taken there.
+  const oaChoice = picks && v.kind === 'owner-action' ? (() => {
+    const c = OWNER_ACTION_CHOICES.find((x) => x.labels.includes(flagStr('choice')));
+    return c && (!(v.secrets ?? []).length || c.outcome === 'defer') ? { label: flagStr('choice'), outcome: c.outcome } : null;
+  })() : null;
   if (pickFlag) {
-    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length ? 'a secrets question' : null;
+    const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length && !oaChoice ? 'a secrets question' : null;
     if (own) die(`answer --${pickFlag}: ${id} is ${own}, answered its own way, not by a pick or words alone`);
   }
-  const picked = picks ? pickedLabel(v, flagStr('choice')) : undefined;
+  const picked = oaChoice ? oaChoice.label : picks ? pickedLabel(v, flagStr('choice')) : undefined;
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
   const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
   if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
@@ -61144,10 +61212,10 @@ async function pollSensor(m, opts = {}) {
   try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
     let age = Infinity;
     try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
-    // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
+    // a lock whose poll is gone (wait kills one at its budget) is stale at once; a live one after the whole poll's budget, at least 2 min: a URL check holds its lock until its poll's slowest check ends (kit-1655)
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120000, sensorPollBudgetMs([m, ...sensorList()]))) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
