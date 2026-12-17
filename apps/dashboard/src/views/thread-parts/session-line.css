@@ -1,0 +1,5 @@
+/* qt-stream-css start */
+/* a reply handed over in parts (kit-718): the replier's bubble, as a turn's; a reply started and not finished, one muted line */
+[data-tl-partial] .meta { color: var(--muted); }
+.tl-unfinished { align-self: flex-start; color: var(--muted); font-size: 12px; }
+/* qt-stream-css end */

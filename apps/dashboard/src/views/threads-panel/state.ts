@@ -6,7 +6,8 @@ type Loose = any;
 
 export const threadsPanelState = {
   // index.html:10092
-  TL: { threads: [] as Loose[], raw: [] as Loose[], pend: [] as Loose[], pane: false, open: null as Loose, draft: null as Loose, hit: null as Loose, pin: false, via: null as Loose, swallowUntil: 0, typed: {} as { [k: string]: Loose }, sig: '', polling: null as Loose, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null as Loose, route: null as Loose, prompts: [] as Loose[] },
+  // kit-1758: index.html:13979's retry, the chip's six, sessions and spot
+  TL: { retry: null as Loose, chipFor: null as Loose, chipOff: new Set<Loose>(), chipSeen: new Map<Loose, Loose>(), chipHold: new Map<Loose, Loose>(), chipPick: new Map<Loose, Loose>(), chipSig: '', threads: [] as Loose[], raw: [] as Loose[], pend: [] as Loose[], pane: false, open: null as Loose, draft: null as Loose, hit: null as Loose, pin: false, via: null as Loose, swallowUntil: 0, typed: {} as { [k: string]: Loose }, sig: '', polling: null as Loose, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null as Loose, route: null as Loose, prompts: [] as Loose[], sessions: null as Loose, spot: null as Loose },
   // index.html:10953
   tlFresh: 0,
 };

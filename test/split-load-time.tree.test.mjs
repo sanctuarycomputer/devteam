@@ -220,7 +220,16 @@ test("T7b: in a project the source's init made, cli.mjs whoami, help, validate a
   assert.match(beforeProject['bash-ok (an rm of a variable)'].out, /"permissionDecision":"deny"/, 'bash-ok denies an rm of a variable');
   assert.deepEqual([beforeProject['bash-ok (ls)'].out, beforeProject['bash-ok (ls)'].status], ['', 0], 'bash-ok passes ls');
   assert.match(beforeProject["bash-ok (the supervisor's cd into a worktree)"].out, /"permissionDecision":"deny"/, "bash-ok denies the supervisor's cd into a worktree");
-  assert.deepEqual(fs.readdirSync(HOME), [], 'nothing written in HOME');
+  // the compile cache's own folders and Node's entries in them (kit-1754), and nothing else
+  const KEPT = /^\.cache(\/devteam(\/compile(\/[0-9a-f]{16}(\/v\d+\.\d+\.\d+[\w.-]*(\/[0-9a-f]{8})?)?)?)?)?$/;
+  const others = () => fs.readdirSync(HOME, { recursive: true }).filter((p) => !KEPT.test(p));
+  assert.deepEqual(others(), [], 'nothing written in HOME but the compile cache');
+  fs.writeFileSync(path.join(HOME, 'stray'), '');
+  assert.deepEqual(others(), ['stray'], 'another file in HOME is seen');
+  fs.rmSync(path.join(HOME, 'stray'));
+  fs.mkdirSync(path.join(HOME, '.cache', 'other'), { recursive: true });
+  assert.deepEqual(others(), ['.cache/other'], 'and another folder under ~/.cache');
+  fs.rmdirSync(path.join(HOME, '.cache', 'other'));
 });
 
 // ---- kit-978's reader over the tree (kit-1123): SETTINGS_DEFAULTS stays literal `export const` data ----

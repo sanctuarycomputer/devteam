@@ -10,14 +10,15 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort, pastDeadline } from './lib/kit.mjs';
-import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { canDrive, cleanup, endIfGone, firstLoad, openChrome } from './lib/chrome.mjs';
 
-// A wait on a condition in the page: an evaluation that throws is "not yet"; timed out, it says what it waited for.
+// A wait on a condition in the page: an evaluation that throws is "not yet", unless the page's connection closed,
+// which ends the wait; timed out, it says what it waited for.
 const soonIn = (p, ms = 30000) => async (expr, what) => {
   const end = Date.now() + ms;
   for (;;) {
     let v, err = null;
-    try { v = await p.ev(expr); } catch (e) { err = e; }
+    try { v = await p.ev(expr); } catch (e) { endIfGone(e, what); err = e; }
     if (v) return v;
     if (Date.now() > end) assert.fail(`timed out: ${what}${err ? `; last: ${err.message}` : ''}; at ${await p.ev('location.href').catch(() => '?')}`);
     await new Promise((r) => setTimeout(r, 50));
@@ -120,18 +121,21 @@ async function open(t, hash = '#overview?th=inbox') {
   const fx = feedFixture(root, env);
   const { dash, port } = await dashboardOnFreePort(root, env);
   later(() => dash.stop());
-  const chrome = await openChrome();
-  later(() => chrome.close());
-  const p = await chrome.newPage();
-  later(() => p.close());
-  await p.send('Page.enable');
-  await p.send('Runtime.enable');
-  const size = (width, height) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  await size(1440, 900);
-  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: pageInit });
-  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
-  const soon = soonIn(p);
-  await soon('typeof DATA === "object" && DATA !== null && TL.have > 0 && document.body.classList.contains("threads-open")', 'the page, its threads and the panel');
+  const { p, size, soon } = await firstLoad(t, async () => {
+    const chrome = await openChrome();
+    later(() => chrome.close());
+    const p = await chrome.newPage();
+    later(() => p.close());
+    await p.send('Page.enable');
+    await p.send('Runtime.enable');
+    const size = (width, height) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await size(1440, 900);
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: pageInit });
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
+    const soon = soonIn(p);
+    await soon('typeof DATA === "object" && DATA !== null && TL.have > 0 && document.body.classList.contains("threads-open")', 'the page, its threads and the panel');
+    return { p, size, soon };
+  });
   await p.ev(`window.__working = ${JSON.stringify(fx.Tw)}; void 0`);
   // the next read of the threads carries the working record; two more, so the page has drawn it
   await soon('(window.__seq0 ??= TL.seq) && TL.have >= window.__seq0 + 2', 'two reads of the threads after the working record');

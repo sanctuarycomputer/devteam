@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture } from './lib/kit.mjs';
 import { outsideRows } from './lib/outside-fake.mjs';
+import { kitProbe } from './lib/kit-code.mjs';
 
 const root = new URL('..', import.meta.url);
 const SCHEMA = JSON.parse(fs.readFileSync(new URL('docs/devteam/schema/log.schema.json', root), 'utf8'));
@@ -20,16 +21,13 @@ const LINE_MAX = 4096;
 let F, PROBE, CALLS;
 before(() => {
   F = fleetFixture('outside-contract');
-  const kitFile = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const src = fs.readFileSync(kitFile, 'utf8');
-  const a = src.indexOf('/* dispatch start */');
-  const b = src.indexOf('/* dispatch end */');
-  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
-  PROBE = path.join(path.dirname(kitFile), 'outside-contract-probe.mjs');
   CALLS = path.join(F.base, 'calls.json');
   // the file OUTSIDE_CALLS names holds a list of calls [fn, ...args]; the probe prints their results, in order
   const names = ['writerClass', 'writerOfFile', 'integrity', 'checkLine', 'parseLines', 'provenanceOf', 'stageOf', 'outsideRowProblems', 'outsideFields'];
-  fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */\n{\n  const calls = JSON.parse(fs.readFileSync(process.env.OUTSIDE_CALLS, 'utf8'));\n  const fns = { ${names.map((n) => `${n}: (...x) => ${n}(...x)`).join(', ')}, SOURCE_FOR: () => SOURCE_FOR };\n  out(JSON.stringify(calls.map(([fn, ...args]) => fns[fn](...args) ?? null)));\n}\n${src.slice(b)}`);
+  PROBE = kitProbe(path.join(F.old, 'docs/devteam'), 'outside-contract-probe.mjs', {
+    names: ['out', 'SOURCE_FOR', ...names],
+    body: `  const calls = JSON.parse(fs.readFileSync(process.env.OUTSIDE_CALLS, 'utf8'));\n  const fns = { ${names.join(', ')}, SOURCE_FOR: () => SOURCE_FOR };\n  out(JSON.stringify(calls.map(([fn, ...args]) => fns[fn](...args) ?? null)));`,
+  });
 });
 after(() => F?.done());
 

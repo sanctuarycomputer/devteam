@@ -3,10 +3,12 @@
 // check, the re-exec guard, then the modules (imported only now, so a worktree whose modules can't load still
 // reaches main's kit), init() and the dispatch. Only node: built-ins above the imports.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Projects pin their own Node (asdf, nvm), and the dashboard reruns this file with that Node, so
 // say plainly when it is too old instead of failing mid-command. Use nothing newer than Node 18.
@@ -203,6 +205,86 @@ function guard() {
 // bash-ok, the hook's fast path, ran before the guard at the source, so a worktree's copy answers it
 if (process.argv[2] !== 'bash-ok') guard();
 
+// Start-up (kit-1754). The modules import each other about 1,500 times, and Node resolves every one on its own, though
+// few are distinct: that was most of what a command in modules cost over the single file. While the modules load, this
+// answers a relative import of a real .mjs file, which is the file Node finds, and remembers it by the importing
+// module's folder and the path it names. A link, a missing file and whatever else is imported go to Node. Node before
+// 22.15 has no such hook, and loads the modules as it always did. The hook is gone once they have loaded.
+//
+// A stopgap, to go at the cutover, when the modules load http late themselves: loading node:http costs every command
+// about 60 ms of CPU on Node 22 and 24 (it brings undici), and no module uses it while it loads. So a module under
+// lib/ that imports it gets a stand-in whose default export loads the real one when first used.
+const lib = new URL('./lib/', import.meta.url).href;
+const LATE_HTTP = `data:text/javascript,${encodeURIComponent("const http = () => process.getBuiltinModule('node:http'); export default new Proxy({}, { get: (_, k) => http()[k], set: (_, k, v) => { http()[k] = v; return true; }, has: (_, k) => k in http() });")}`;
+// the URL of the module a relative import names, when Node's is sure to be the same: the file is there, is a file
+// (a folder by that name is Node's to refuse) and is no link
+const moduleUrl = (specifier, from) => {
+  try {
+    const { href } = new URL(specifier, from);
+    return href.endsWith('.mjs') && pathToFileURL(fs.realpathSync.native(fileURLToPath(href))).href === href && fs.statSync(fileURLToPath(href)).isFile() ? href : null;
+  } catch { return null; }
+};
+function quickImports() {
+  if (!module.registerHooks || !process.getBuiltinModule) return null;
+  const known = new Map();
+  try {
+    return module.registerHooks({
+      resolve(specifier, context, next) {
+        const from = context.parentURL;
+        if (!from?.startsWith(lib)) return next(specifier, context);
+        if (specifier === 'node:http') return { url: LATE_HTTP, format: 'module', shortCircuit: true };
+        if (!/^\.\.?\//.test(specifier)) return next(specifier, context);
+        const key = `${from.slice(0, from.lastIndexOf('/') + 1)} ${specifier}`;
+        if (!known.has(key)) known.set(key, moduleUrl(specifier, from));
+        const url = known.get(key);
+        return url ? { url, format: 'module', shortCircuit: true } : next(specifier, context);
+      },
+    });
+  } catch { return null; }
+}
+
+// Compiled code (kit-1754). Node 22.8 and newer can keep what it compiles on disk, which saves a later start most of
+// the compiling. Node runs what it finds there, so it is kept only in a folder that is this user's alone:
+// devteam/compile in ~/.cache, or in XDG_CACHE_HOME when that is inside HOME (so a scratch HOME keeps its own), and in
+// it a folder for each kit, named by a hash of its scripts folder's path. Every folder the kit made must be a real one,
+// owned by this user, with mode 0700, and every folder above them up to HOME this user's, writable by no one else:
+// whoever can write in one of those could swap what is below it after the check. The real path is what is checked and
+// what Node gets, so no link is followed later.
+// Otherwise there is no cache, and the start is only slower. A cache the caller chose or turned off
+// (NODE_COMPILE_CACHE, NODE_DISABLE_COMPILE_CACHE) is left so. The kit's folder carries the day it was last used, set
+// at most once a day, and the daily prune drops the kits used longest ago past 128 MiB (compileCacheTrim).
+function cacheFolder() {
+  const me = process.getuid?.(), home = process.env.HOME;
+  if (me === undefined || !home || !path.isAbsolute(home)) return null;
+  const mine = (st) => st.isDirectory() && st.uid === me;
+  const top = fs.realpathSync.native(home);
+  const inHome = (p) => { try { const real = fs.realpathSync.native(p); return real.startsWith(top + path.sep) ? real : null; } catch { return null; } };
+  const make = (p) => { try { fs.mkdirSync(p, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; } };
+  const alone = (p) => { const st = fs.statSync(p); return mine(st) && !(st.mode & 0o022); };
+  const aloneToHome = (p) => alone(p) && (p === top || aloneToHome(path.dirname(p)));
+  const xdg = process.env.XDG_CACHE_HOME;
+  if (!alone(top)) return null; // before anything is made: under sudo with HOME kept, it is someone else's
+  let dir = xdg && path.isAbsolute(xdg) ? inHome(xdg) : null;
+  if (!dir) { make(path.join(top, '.cache')); dir = inHome(path.join(top, '.cache')); }
+  if (!dir || !aloneToHome(dir)) return null;
+  let st;
+  for (const name of ['devteam', 'compile', createHash('sha256').update(fs.realpathSync.native(path.dirname(self))).digest('hex').slice(0, 16)]) {
+    dir = path.join(dir, name);
+    make(dir);
+    st = fs.lstatSync(dir);
+    if (!mine(st) || (st.mode & 0o777) !== 0o700) return null;
+  }
+  if (!fs.readdirSync(dir, { withFileTypes: true }).every((e) => e.isDirectory())) return null;
+  if (Math.abs(Date.now() - st.mtimeMs) > 86400000) fs.utimesSync(dir, new Date(), new Date());
+  return dir;
+}
+function keepCompiled() {
+  if (!module.enableCompileCache || module.getCompileCacheDir?.() || process.env.NODE_COMPILE_CACHE || process.env.NODE_DISABLE_COMPILE_CACHE) return;
+  try { const dir = cacheFolder(); if (dir) module.enableCompileCache(dir); } catch {}
+}
+
+keepCompiled();
+const quick = quickImports();
 let init, dispatch;
 try {
   ({ init } = await import('./lib/state.mjs'));
@@ -210,6 +292,8 @@ try {
 } catch (e) {
   if (loadRetry) { try { fs.writeFileSync(loadRetry, '', { flag: 'wx' }); process.exit(LOAD_FAILED); } catch {} }
   throw e;
+} finally {
+  quick?.deregister();
 }
 
 await init();

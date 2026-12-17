@@ -16,23 +16,13 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture } from './lib/kit.mjs';
+import { kitDecls } from './lib/kit-code.mjs';
 
-const kitFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const kitSrc = fs.readFileSync(kitFile, 'utf8');
-const cut = (from, to) => {
-  const i = kitSrc.indexOf(from), j = kitSrc.indexOf(to, i);
-  assert.ok(i >= 0 && j > i, `${from} … ${to} in devteam.mjs`);
-  return kitSrc.slice(i, j);
-};
-const SRC = [
-  cut('const UNSAFE_TEXT = ', '\n'), cut('const UNSAFE_TEXT_ALL = ', '\n'), cut('const PREVIEW_NAME = ', '\n'),
-  cut('function previewElsewhere(', '// The name this (project, session, label) goes by here'),
-  cut('async function previewPortNotElsewhere(', '// What other instances on this machine list'),
-  cut('const PREVIEW_PICK = ', '// Launch, wait, and say how it went'),
-  cut('async function browserRetryPort(', '// A live daemon, or one started'),
-  // browserEnsure's import.meta (a module's) has no meaning in a vm script: its daemon's command only
-  cut('async function browserEnsure(', "// This machine's name, as Chrome writes it").replace('import.meta.url', "'file:///kit/devteam.mjs'"),
-].join('\n');
+const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam');
+// the kit's own file, for browserEnsure's daemon command: import.meta.url at the source (no meaning in a vm script),
+// ENTRY in the package
+const SRC = kitDecls(KIT, ['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'PREVIEW_NAME', 'previewElsewhere', 'previewPortNotElsewhere', 'PREVIEW_PICK', 'previewPickPort', 'previewKeepPort', 'browserRetryPort', 'browserEnsure'])
+  .replaceAll('import.meta.url', 'ENTRY');
 
 // A hub that lists what it is told (h.instances, which a test may change), on a port the system gives.
 async function standInHub(instances) {
@@ -56,7 +46,7 @@ function kit(hubPort, { recs = [], busy = [], laptop = false, had = null, loud =
     previewServed: () => !laptop, browserTestEnv: () => undefined, removePreview: () => {},
     browserLive: async () => null, browserGates: () => {}, browserProfile: () => {}, browserDirMade: () => {}, BROWSER_DIR: () => '/b',
     browserStartLock: (p, fn) => fn(), logWriter: () => 'supervisor', previewClaim: async () => ({ name: 'brisk-otter', had }),
-    killPreviewWindow: () => {}, shq: (x) => x, fileURLToPath: (u) => u, previewFresh: (r) => r, previewProject: () => 'demo', browserRunEnv: () => ({}),
+    killPreviewWindow: () => {}, shq: (x) => x, ENTRY: 'file:///kit/devteam.mjs', fileURLToPath: (u) => u, previewFresh: (r) => r, previewProject: () => 'demo', browserRunEnv: () => ({}),
     launchPreviewWindow: (rec) => { throw new Error(`launched on ${rec.port}`); },
     die: (m) => { throw new Error(m); },
   });

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { pruneFixture, IDLE_SH, linux, key, age, alive, waitGone, pause, of, sid, yarn } from './lib/prune-fixture.mjs';
+import { kitDecls, kitFns } from './lib/kit-code.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
 const hasTmux = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0;
@@ -293,16 +294,14 @@ test('a listener in a gone folder is an orphan only once its parent is gone; a s
     fs.rmSync(dir, { recursive: true });
     const r = F.prune(['--apply', '--only', 'port-orphan,port-stray'], { DEVTEAM_PRUNE_PORT_S: '0' });
     // a worker's window names its ticket, components with hyphens and all
-    const src0 = fs.readFileSync(path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-    const windows = new Function(`${/\nconst PRUNE_WINDOWS = .*\n/.exec(src0)[0]}; return PRUNE_WINDOWS;`)();
+    const { PRUNE_WINDOWS: windows } = kitFns(path.join(F.old, 'docs/devteam'), ['PRUNE_WINDOWS']);
     assert.deepEqual(['quickbooks-mcp-442-sync-fix', 'kit-1297', 'my-experiment', 'stacks-77'].map((w) => windows.test(w)), [true, true, false, true]);
     assert.deepEqual(of(r, 'port-orphan').map((f) => [f.pid, f.safe]), [[orphan, false]]);
     assert.ok(alive(live) && alive(orphan));
 
     // pruneStop as the kit has it: a pid now another process's (its start time differs) gets no signal
-    const src = fs.readFileSync(path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-    const part = (head) => { const i = src.indexOf(`\n${head}`); assert.ok(i > 0, head); return src.slice(i, head.startsWith('const') ? src.indexOf('\n', i + 1) : src.indexOf('\n}\n', i) + 2); };
-    const stop = new Function('fs', 'process', `${['const pruneProcRead', 'const pruneKnob', 'const pruneMaySignal', 'function procStat', 'function pruneStop'].map(part).join('\n')}\nreturn { pruneStop, procStat };`)(fs, { ...process, kill: process.kill.bind(process), env: { DEVTEAM_TEST: '1', DEVTEAM_PRUNE_SIGNAL_PIDS: String(orphan), DEVTEAM_PRUNE_GRACE_MS: '2000' } });
+    const code = kitDecls(path.join(F.old, 'docs/devteam'), ['pruneProcRead', 'pruneKnob', 'pruneMaySignal', 'procStat', 'pruneStop']);
+    const stop = new Function('fs', 'process', `${code}\nreturn { pruneStop, procStat };`)(fs, { ...process, kill: process.kill.bind(process), env: { DEVTEAM_TEST: '1', DEVTEAM_PRUNE_SIGNAL_PIDS: String(orphan), DEVTEAM_PRUNE_GRACE_MS: '2000' } });
     const { start } = stop.procStat(fs.readFileSync(`/proc/${orphan}/stat`, 'utf8'));
     assert.equal(stop.pruneStop({ pid: orphan, start: start - 1 }), 'already gone');
     pause(300);
