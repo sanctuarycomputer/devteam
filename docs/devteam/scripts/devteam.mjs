@@ -1837,17 +1837,25 @@ function loadSettings({ origin = false, until = null } = {}) {
     else {
       // main's ref never from the working tree's main_branch, which an uncommitted edit moves
       // (kit-1707 final-1 F1): origin's HEAD, else the main_branch a commit (HEAD) holds, else the default
-      // HEAD's settings are read only when origin's HEAD holds none: answer's git processes are capped (speed.test)
+      // answer's git processes are capped (speed.test): HEAD's settings are read only when origin's HEAD
+      // holds none, and a ref is read at once, with cat-file -e (does it hold settings.md?) only where the
+      // read finds no block. ref is still the first that holds settings.md; onMain its settings, as before.
       const head = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-      const holds = (r) => typeof r === 'string' && !!r && git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null;
+      const firstHolding = (rs) => {
+        for (const r of rs) {
+          const s = settingsAt(r, { orNull: true });
+          if (s) return [r, s];
+          if (git(['cat-file', '-e', `${r}:${projectRel}/settings.md`]) !== null) return [r, settingsAt(r)];
+        }
+        return [undefined, null];
+      };
       let refs = [head].filter((r) => typeof r === 'string' && r);
-      ref = holds(head) ? head : undefined;
+      [ref, onMain] = firstHolding(refs);
       if (!ref) {
         const branch = settingsAt('HEAD', { orNull: true })?.main_branch ?? SETTINGS_DEFAULTS.main_branch;
         refs = [...new Set([head, `origin/${branch}`, branch])].filter((r) => typeof r === 'string' && r);
-        ref = refs.find((r) => r !== head && holds(r));
+        [ref, onMain] = firstHolding(refs.filter((r) => r !== head));
       }
-      onMain = ref ? settingsAt(ref) : null;
       // adopted but main not readable: settings.md is on a main ref and doesn't parse, or no main ref
       // resolves while some commit (any ref or HEAD) holds settings.md. Only a main ref git reads with no
       // settings.md, or a repo where no commit has one, is "not adopted yet": the working tree is all there is.
