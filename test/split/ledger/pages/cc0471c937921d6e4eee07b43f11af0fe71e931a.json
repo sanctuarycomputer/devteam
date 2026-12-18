@@ -1,0 +1,7 @@
+{
+  "commit": "cc0471c937921d6e4eee07b43f11af0fe71e931a",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1769-apps-port-streamed-replies"
+  },
+  "note": "kit-722 (#928), by part: reviewDecline's files (kit-989); renderReviewActions' and qAnswer's boxes (kit-1759-page-seam-shared-words, T5); inboxFill's lesson box and the click listener's files for goal-decide, Keep it or Retire it and a correction (kit-1759, T6); impactBlock's box takes files: ported by kit-1771-apps-port-canvas-library-and-small (views/peek-kinds/tickets.ts; d-20261217-213328459-supervisor). kit-1769-apps-port-streamed-replies checks posts-carry-files.boxes and compound-box in the tree."
+}
