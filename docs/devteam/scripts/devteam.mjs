@@ -469,8 +469,11 @@ const atCommit = new Map();
 const atKey = (sha, p, cwd) => `${gitCommonDirOf(cwd)}\0${sha}\0${p}`;
 const asGitText = (o) => (o ? o.bytes.toString('utf8').replace(/\n$/, '') : null);
 // Whether this command only reads (GIT_READ_ONLY): the reads below that are batched by object id, or kept for
-// the run, serve those commands alone. One that decides or writes reads git as it always has (kit-1815).
-const batchedReads = () => !!gitReadCache && GIT_READ_ONLY.has(command);
+// the run, serve those commands, and ack and observe-metrics in their read phases, the one place their cache is
+// on (readsAtOneSha): each collects every finding there, minutes of git one file at a time (kit-1881). Any
+// other command that decides or writes reads git as it always has (kit-1815). A command added here is a
+// choice: test/metrics-time-budget.test.mjs lists every one.
+const batchedReads = () => !!gitReadCache && (GIT_READ_ONLY.has(command) || ['ack', 'observe-metrics'].includes(command));
 function prefetchAt(sha, paths, cwd = HOME_CWD, ids = null) {
   if (batchedReads()) return prefetchMany(paths.map((p) => [sha, p]), cwd, ids);
   if (!FULL_SHA.test(sha ?? '')) return;
@@ -3478,10 +3481,13 @@ const isWorktreeCheckout = () => ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_
 // What the responder is told when it runs a supervisor's command: who does it, and how to hand it over.
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
-  if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
+  // who this writes as, read once when first asked: each read is a git process (kit-1881)
+  let w;
+  const writer = () => (w ??= logWriter());
+  if (process.env.DEVTEAM_ROLE === 'responder' || writer() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
-  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(writer()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
+  if (writer() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
