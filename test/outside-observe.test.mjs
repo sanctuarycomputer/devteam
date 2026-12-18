@@ -176,6 +176,12 @@ test('C7 refusals: each says why, exits 1 and writes nothing', () => {
   refused(run(args('k1', ['--props', '{"a":1}'])), /--props has no place on an outside line/, 'C7: a flag an outside line hasn\'t');
   // a well-named system the owner said no Yes for: its own door is asked, not another's
   refused(run(args('k1', [], 'zoom')), /outside:zoom is shut/, 'C7: a system without its Yes');
+  // a ref is written as given, so one the scrub would change is refused, naming what it would hide and never the value (final-1 I1)
+  for (const [ref, re] of [['https://bob:Fixture-pw-123@meet.example/x', /credentials/], ['https://meet.example/x?password=hunter2fixture', /redacted/], ['mailto ana@acme.example', /email/], [`https://meet.example/${'ghp_'}${'a1B2c3D4e5F6g7H8i9J0k1L2'}`, /key/]]) {
+    const r = run(args('k1', ['--ref', ref]));
+    refused(r, new RegExp(`--ref holds what the scrub would hide \\(.*${re.source}.*\\): give a link without it`), `C7r: a ref with ${re.source} in it`);
+    assert.ok(!r.err.includes(ref) && !/Fixture-pw|hunter2|ana@|a1B2c3/.test(r.err + r.out), `C7r: the ref's value is not said (${re.source})`);
+  }
   fake.secrets([{ rule: 'generic-api-key', secret: 'k1sekrit' }]);
   refused(run(args('k1sekrit')), /gitleaks, on the line with its detail whole: generic-api-key: the secret is not inside one redactable value/, 'C7: a line outsideScan calls a problem');
   // a redaction that makes a new hit: the fitted line's scan finds what the first didn't
@@ -258,6 +264,14 @@ test('C12 past 16 MB the writer rolls to its next part', () => {
   fs.writeFileSync(path.join(OUT, `${MEET()}.jsonl`), mk(0, 'd'));
   ok(args('meet-0012'), 'C12: an earlier part with room');
   assert.equal(lines(`${MEET()}-2.jsonl`).length, 3, 'C12: the last part takes it');
+});
+
+test('C17 a detail keeps its new lines and tabs, and loses other control and bidi characters; a clean ref is written as given', () => {
+  fresh();
+  ok(args('meet-0017', ['--detail', 'red \u001b[31malert\u001b[0m\r\nline two\there \u202eX\u0007 end', '--ref', 'https://meet.example/notes/17']), 'C17');
+  const [l] = lines(`${MEET()}.jsonl`);
+  assert.equal(l.detail, 'red [31malert[0m\nline two\there X end', 'C17: detail without control or bidi characters, its new line and tab kept');
+  assert.equal(l.source_ref, 'https://meet.example/notes/17', 'C17: a ref the scrub leaves alone is written as given');
 });
 
 test('C13 observe without --source outside appends every time, as before (OD3)', () => {

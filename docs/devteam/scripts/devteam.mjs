@@ -27219,11 +27219,20 @@ function outsideWrite() {
   const row = {};
   for (const [k, f] of [['source_channel', 'source-channel'], ['observed_at', 'observed-at'], ['subject', 'subject'], ['kind', 'kind'], ['salience', 'salience'], ['valence', 'valence'], ['detail', 'detail'], ['source_key', 'key'], ['source_ref', 'ref']]) if (flagStr(f) !== undefined) row[k] = flagStr(f);
   if (flags.refs !== undefined) row.refs = asList(flags.refs);
+  // a detail keeps its new lines and tabs; any other control or bidi character (an ANSI escape, an
+  // override) is taken out, so a reader that prints it raw shows text only (final-1 M2)
+  if (row.detail !== undefined) row.detail = row.detail.replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' || c === '\t' ? c : ''));
   const flagOf = { source_channel: '--source-channel', observed_at: '--observed-at', source_key: '--key', source_ref: '--ref' };
   const listed = (ps) => ps.map((p) => `${flagOf[p.field] ?? `--${p.field}`} ${p.why}`).join('; ');
   if (row.detail !== undefined && Buffer.byteLength(row.detail) > 16384) say(`--detail is at most 16 KB (${Buffer.byteLength(row.detail)} bytes): put the rest where its source_ref points`);
   const given = outsideRowProblems(row, { as: 'live' });
   if (given.length) say(listed(given));
+  // source_ref is written as given (only subject and detail are scrubbed), so a ref the scrub would change
+  // holds a credential, a token or personal data: refused, naming what the scrub would hide, never the value
+  if (row.source_ref !== undefined && scrubText(row.source_ref) !== row.source_ref) {
+    const hid = [...new Set([...scrubText(row.source_ref).matchAll(/\[([a-z]+)\]/g)].map((m) => m[1]).filter((w) => !row.source_ref.includes(`[${w}]`)))];
+    say(`--ref holds what the scrub would hide (${hid.join(', ') || "an owner's pattern"}): give a link without it`);
+  }
   const door = outsideAllowed(system);
   if (!door.ok) say(`outside:${system} is shut: ${door.why}`);
   const dry = !!flags['dry-run'];
