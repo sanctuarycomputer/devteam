@@ -27270,7 +27270,8 @@ function outsideWrite() {
   const given = outsideRowProblems(row, { as: 'live' });
   if (given.length) say(listed(given));
   // last_seen_at never goes back, so a time ahead would hold it there for good (final-2 F3): a day's skew at most
-  if (Date.parse(row.observed_at) - Date.now() > 86400000) say('--observed-at is more than a day ahead of now: an observation is of something already seen');
+  const SKEW_MS = 24 * 3600000;
+  if (Date.parse(row.observed_at) - Date.now() > SKEW_MS) say(`--observed-at is more than ${SKEW_MS / 3600000} hours ahead of now: an observation is of something already seen`);
   // source_ref is written as given (only subject and detail are scrubbed), so a ref the scrub would change
   // holds a credential, a token or personal data: refused, naming what the scrub would hide, never the value
   if (row.source_ref !== undefined && scrubText(row.source_ref) !== row.source_ref) {

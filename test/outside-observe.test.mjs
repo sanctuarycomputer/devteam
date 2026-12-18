@@ -54,6 +54,8 @@ const env = (role = SUP) => fake.env(F.env(role));
 const args = (key, more = [], system = 'google-meet') => ['observe', '--source', 'outside', '--system', system, '--source-channel', 'google-meet', '--observed-at', T, '--subject', 'Weekly sync', '--kind', 'lead', '--salience', 'high', '--detail', D, '--key', key, ...more];
 // a call's --observed-at given another time: ms from now, as an ISO time to the second
 const atFromNow = (ms) => new Date(Date.now() + ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+// the most an --observed-at may be ahead of now (spec step 5a), and a minute either side of it
+const SKEW_MS = 24 * 3600000;
 const observedAt = (a, at) => a.map((x, i) => (a[i - 1] === '--observed-at' ? at : x));
 const run = (a, role = SUP) => { const r = spawnSync(process.execPath, [KIT, ...a], { cwd: old, env: env(role), encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' }); return { status: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() }; };
 const ok = (a, label, role) => { const r = run(a, role); assert.equal(r.status, 0, `${label}: ${r.err || r.out}`); return r.out; };
@@ -167,12 +169,12 @@ test('C7 refusals: each says why, exits 1 and writes nothing', () => {
   refused(run(args('k1'), { DEVTEAM_FEATURE: 'observation-mirror' }), /not plan-observation-mirror's/, 'C7: a planner');
   refused(run([...args('k1'), '--owner']), /not the owner's/, 'C7: the owner');
   // final-2b F2: a session's role, or a thread, ticket or feature set, refuses whatever the checkout makes of it
-  for (const [role, re] of [[{ DEVTEAM_ROLE: 'worker' }, /DEVTEAM_ROLE is "worker"/], [{ DEVTEAM_ROLE: 'planner' }, /DEVTEAM_ROLE is "planner"/], [{ DEVTEAM_ROLE: 'reviewer' }, /DEVTEAM_ROLE is "reviewer"/], [{ DEVTEAM_THREAD: 't-20261218-000000000-x' }, /DEVTEAM_THREAD is set/], [{ DEVTEAM_ROLE: 'supervisor', DEVTEAM_THREAD: 't-20261218-000000000-x' }, /DEVTEAM_THREAD is set/]]) {
+  for (const [role, re] of [[{ DEVTEAM_ROLE: 'worker' }, /DEVTEAM_ROLE is "worker"/], [{ DEVTEAM_ROLE: 'planner' }, /DEVTEAM_ROLE is "planner"/], [{ DEVTEAM_ROLE: 'reviewer' }, /DEVTEAM_ROLE is "reviewer"/], [{ DEVTEAM_THREAD: 't-20261218-000000000-x' }, /DEVTEAM_THREAD is set/], [{ DEVTEAM_ROLE: 'supervisor', DEVTEAM_THREAD: 't-20261218-000000000-x' }, /DEVTEAM_THREAD is set/], [{ DEVTEAM_ROLE: 'supervisor', DEVTEAM_TICKET: '' }, /DEVTEAM_TICKET is set/], [{ DEVTEAM_ROLE: 'supervisor', DEVTEAM_FEATURE: '' }, /DEVTEAM_FEATURE is set/]]) {
     refused(run(args('k1'), role), new RegExp(`the supervisor's own process's to write \\(its ported job\\), not a session's: ${re.source}`), `C7s: ${Object.entries(role).map(([k, v]) => `${k}=${v}`).join(' ')}`);
   }
   // final-2 F3: last_seen_at never goes back, so a time ahead would pin it: more than a day ahead is refused
-  refused(run(observedAt(args('k1'), atFromNow(2 * 86400000))), /--observed-at is more than a day ahead of now/, 'C7o: an observation dated two days ahead');
-  refused(run(observedAt(args('k1', ['--seen-again']), atFromNow(2 * 86400000))), /--observed-at is more than a day ahead of now/, 'C7o: a sighting dated two days ahead');
+  refused(run(observedAt(args('k1'), atFromNow(SKEW_MS + 60000))), /--observed-at is more than 24 hours ahead of now/, 'C7o: an observation a day and a minute ahead');
+  refused(run(observedAt(args('k1', ['--seen-again']), atFromNow(2 * SKEW_MS))), /--observed-at is more than 24 hours ahead of now/, 'C7o: a sighting dated two days ahead');
   for (const [s, re] of [['outside-', /a slug/], ['acme--meet', /a slug/], ['acme-m202612', /a writer's month/], ['a'.repeat(41), /at most 40/], ['acme-2026', /reads as a ticket id/], ['a-b-c-d-e', /at most 4 segments/]]) refused(run(args('k1', [], s)), re, `C7: --system ${s.slice(0, 12)}`);
   refused(run(args('k1', ['--kind', 'Lead'])), /--kind must be one of lead, risk/, 'C7: a kind off the vocabulary');
   refused(run(args('k1', ['--salience', 'urgent'])), /--salience must be one of/, 'C7: a salience word off it');
@@ -287,8 +289,9 @@ test('C17 a detail keeps its new lines and tabs, and loses other control and bid
 test('C18 an observation up to a day ahead is written (clocks differ); a process with no role is the supervisor\'s', () => {
   fresh();
   ok(observedAt(args('meet-0018'), atFromNow(3600000)), 'C18: an hour ahead');
+  ok(observedAt(args('meet-0020'), atFromNow(SKEW_MS - 60000)), 'C18: a day less a minute ahead');
   ok(args('meet-0019'), 'C18: no DEVTEAM_ROLE', {});
-  assert.equal(outsideLines().length, 2, 'C18: two lines');
+  assert.equal(outsideLines().length, 3, 'C18: three lines');
 });
 
 test('C13 observe without --source outside appends every time, as before (OD3)', () => {
