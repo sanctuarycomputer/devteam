@@ -28710,8 +28710,6 @@ function cmdSignals() {
     for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
     return;
   }
-  // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
-  // signal-judgment carrying the route signalRoute gives; the key is judged again once S rises 0.1
   // signal tune <production_sensors|salience> --to '<json>' --because "<why>" [--evidence <ids>] [--from-turn <u-id>]
   // (kit-1318): one signal-tuning decision, from main's value (settingsAt, as merge reads it) to the one given.
   // It is checked first by merge's own per-value rules (tuningBindingFails.valueFails), so what merge would
@@ -28759,6 +28757,8 @@ function cmdSignals() {
     out(`next: devteam.mjs chore start settings (unless it is started), make that edit in .worktrees/chore-settings, devteam.mjs chore pr settings --title "settings: tune ${key}", then devteam.mjs merge --chore settings`);
     return;
   }
+  // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
+  // signal-judgment carrying the route signalRoute gives; the key is judged again once S rises 0.1
   if (positional[0] === 'judge') {
     const usage = 'usage: signal judge <key|o-id> --action "<what>" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "<why>"]';
     if (positional.length !== 2) die(usage);

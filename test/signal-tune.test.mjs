@@ -203,6 +203,50 @@ test('salience U1: merge refuses what signal tune refuses, line for line: one ru
   const m = W.run(['merge', '--chore', 'settings', '--dry-run']);
   assert.notEqual(m.status, 0, `merge refuses it: ${m.text}`);
   for (const l of lines) assert.ok(m.text.includes(l.replace('(the decision)', `(${d})`)), `merge says it too: ${l}\n${m.text}`);
+  // and the other way: merge refuses nothing signal tune let through, each line the same words
+  const theirs = m.text.split('\n').filter((l) => l.startsWith('fail: ')).map((l) => l.slice('fail: '.length).replace(`(${d})`, '(the decision)'));
+  assert.deepEqual(theirs.sort(), [...lines].sort(), `merge's refusals are signal tune's: ${m.text}`);
+});
+
+test('salience U1: merge lands the decision signal tune wrote, once the settings chore carries exactly its edit', () => {
+  onMain((j) => { j.sensors = SENSORS; j.salience = { act: 0.4 }; delete j.production_sensors; });
+  const W = world('u1-lands');
+  const to = { act: 0.42 };
+  choreSettings(path.join(F.old, '.runs', 'u1-lands'), to);
+  const none = W.run(['merge', '--chore', 'settings', '--dry-run']);
+  assert.notEqual(none.status, 0, `no decision, no merge: ${none.text}`);
+  const r = W.tune('salience', to);
+  wrote(W, r, 1);
+  const edit = r.out.split('\n').find((l) => l.startsWith('  "salience": '));
+  assert.deepEqual(JSON.parse(edit.slice('  "salience": '.length)), to, 'the chore carries the printed edit');
+  const m = W.run(['merge', '--chore', 'settings', '--dry-run']);
+  assert.equal(m.status, 0, `merge would land it: ${m.text}`);
+  assert.match(m.out, /would merge/);
+});
+
+test("salience U1: signal tune is the supervisor's, reads from on main only, caps its reason, checks --from-turn's form, names the open decisions on the key and refuses a main value that isn't an object", () => {
+  onMain((j) => { j.sensors = SENSORS; j.salience = { act: 0.4 }; delete j.production_sensors; });
+  const W = world('u1-more');
+  const w = F.run(F.old, ['signal', 'tune', 'salience', '--to', JSON.stringify({ act: 0.42 }), '--because', 'x'], { DEVTEAM_ROLE: 'worker', DEVTEAM_RUN: path.join(F.old, '.runs', 'u1-more') });
+  refused(W, { ...w, text: `${w.out}\n${w.err}` }, /signal tune: the supervisor does this/, 0);
+  refused(W, W.run(['signal', 'tune', 'salience', '--to', JSON.stringify({ act: 0.42 }), '--because', 'x'.repeat(501)]), /--because is at most 500 characters/, 0);
+  refused(W, W.tune('salience', { act: 0.42 }, '--from-turn', 'turn-1'), /--from-turn is the owner's turn, a u-… id/, 0);
+  const r = W.tune('salience', { act: 0.3 });
+  refused(W, r, /^devteam: signal tune: refused, as merge would refuse it; nothing written:$/m, 0);
+  assert.match(r.text, /^  refused: settings salience\.act is 0\.3: /m, 'each failure on its own line');
+  // from is main's value: an edit in the working tree that never reached main changes nothing
+  const text = fs.readFileSync(SETTINGS, 'utf8');
+  assert.ok(text.includes('"act": 0.4'), text);
+  fs.writeFileSync(SETTINGS, text.replace('"act": 0.4', '"act": 0.45'));
+  let first;
+  try { first = wrote(W, W.tune('salience', { act: 0.42 }), 1); } finally { fs.writeFileSync(SETTINGS, text); }
+  assert.deepEqual(first.tuning.from, { act: 0.4 }, "from is main's value, not the working tree's");
+  // a second decision on the key names the first, not carried out
+  const r2 = W.tune('salience', { act: 0.43 });
+  wrote(W, r2, 2);
+  assert.match(r2.out, new RegExp(`^open signal-tuning decisions on salience, not carried out: ${first.id}; merge carries`, 'm'));
+  onMain((j) => { j.salience = 5; });
+  refused(W, W.tune('salience', { act: 0.42 }), /salience on main is 5, not an object: fix it by hand/, 2);
 });
 
 // replay suggestions: main's salience now, the log's last 30 days
