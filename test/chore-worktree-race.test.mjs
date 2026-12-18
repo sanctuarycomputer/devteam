@@ -221,7 +221,7 @@ test('a failure of any other cause is not retried and keeps git\'s words', async
       const r = await F.start('a');
       assert.equal(r.status, 1);
       assert.deepEqual(F.codes(), ['128'], 'one try');
-      assert.match(r.err, /devteam: git -c core\.useReplaceRefs=false worktree add --quiet -B chore-a \S+ \S+ failed: fatal: [^\n]*elsewhere'?\s*$/, 'git\'s words, and no more');
+      assert.match(r.err, /devteam: git -c core\.useReplaceRefs=false worktree add --quiet --no-track -B chore-a \S+ \S+ failed: fatal: [^\n]*elsewhere'?\s*$/, 'git\'s words, and no more');
       assert.ok(F.at('refs/heads/chore-a'));
     });
     await t.test('a hook that met the half-made entry, the worktree made', async () => {
@@ -385,6 +385,23 @@ test('kit-1714: a locked failure of any other cause is tried once', async (t) =>
       assert.deepEqual(F.codes(), ['128'], 'one try');
       assert.match(r.err, /is a missing but already registered worktree;\s*$/, 'git\'s words, and no more');
     });
+  } finally { F.done(); }
+});
+
+// kit-1714: two adds at once from origin's main each wrote the new branch's upstream into the shared
+// .git/config, and the one that met the other's lock died ("could not lock config file .git/config:
+// File exists", CI's 4i). A chore's branch is pushed by name and its upstream never read: the add
+// writes none
+test('kit-1714: a start whose add meets .git/config locked by another git succeeds, writing no upstream', async () => {
+  const F = raceFixture('wt-race-config-lock');
+  try {
+    const lock = path.join(F.old, '.git', 'config.lock');
+    F.first(`: > ${JSON.stringify(lock)}\n${JSON.stringify(realGit)} "$@"\nc=$?\nrm -f ${JSON.stringify(lock)}\necho "$c" >> ${JSON.stringify(path.join(F.bin, 'tries'))}\nexit "$c"\n`);
+    const r = await F.start('k');
+    assert.equal(r.status, 0, `the start outlives another git's config lock: ${r.err}`);
+    assert.deepEqual(F.codes(), ['0'], 'one try');
+    assert.equal(F.at('refs/heads/chore-k'), F.at('refs/remotes/origin/main'));
+    assert.doesNotMatch(F.config(), /^branch\.chore-k\./m, 'no upstream written');
   } finally { F.done(); }
 });
 
