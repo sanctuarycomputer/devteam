@@ -4299,7 +4299,8 @@ function foldLog(skip = null) {
   // here as git stores a blob, against main's blob id (one cat-file --batch-check, kept for the process by
   // sha: a later fold at the same main asks git nothing for it), what durableText is told (atMain: the id of
   // a copy that is main's blob, null for a file main lacks), and the blobs of the rest in one git call, each
-  // let go once its file is parsed. No ids: every blob, as before. The git calls are main's: one, or none.
+  // let go once its file is parsed. No ids: every blob, as before. Git calls: one --batch-check on the first fold
+  // at a main and none on a later one (main's one --batch, or none), and one --batch for the copies that differ.
   const sha = !kept && projectInRepo && mainRef() ? mainSha() : null;
   const rel = (f) => `${projectRel}/log/${f}`;
   const atMain = new Map();
