@@ -57,6 +57,10 @@ test('C5: hookDrainStart is called after a supervisor command and not after a wo
     fresh();
     ok(F.old, ['messages'], SUP);
     assert.equal(drains(), 1, 'after the supervisor\'s messages');
+    // a flag the command doesn't read makes it no one else's: still the supervisor's (final-1b F1)
+    fresh();
+    ok(F.old, ['messages', '--from-chat'], SUP);
+    assert.equal(drains(), 1, 'after the supervisor\'s messages --from-chat');
     fresh();
     ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'x'], SUP);
     assert.equal(drains(), 1, 'after the supervisor\'s observe, once');
@@ -157,11 +161,14 @@ test('C7: a line written by another process as the same writer, before the comma
   } finally { F.done(); }
 });
 
-test('C8: an exception thrown inside hookCommandEvents is caught and the command\'s own result and exit code are unchanged', () => {
+test('C8: an exception thrown inside hookCommandEvents is caught and the command\'s own result and exit code are unchanged; its hook-error is one line a day per command', () => {
   const { F, fresh, run, events, drains } = setup('hde-throw');
   try {
     const args = ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'thrown'];
-    for (const phase of ['before', 'after']) {
+    const errs = (ref) => json(F.sup(['log', '--type', 'observation', '--json'])).filter((o) => o.kind === 'hook-error' && o.source_ref === ref);
+    // each throw is said; the record is one line per hook, kind, ref and writer a UTC day (hook-run@1's
+    // hookDuplicate, final-1b F3): the first throw's, however often the same command throws again that day
+    for (const phase of ['before', 'after', 'before']) {
       fresh();
       const r = run(F.old, args, SUP, { DEVTEAM_TEST_HOOK_THROW: phase });
       assert.equal(r.status, 0, `${phase}: ${r.err}`);
@@ -170,9 +177,21 @@ test('C8: an exception thrown inside hookCommandEvents is caught and the command
       assert.match(r.err, new RegExp(`hook events ${phase} observe skipped: a test throw`), `${phase}: said as a warning`);
       assert.deepEqual(events(), [], `${phase}: nothing fires`);
       assert.equal(drains(), 0, `${phase}: no drain`);
-      const rec = json(F.sup(['log', '--type', 'observation', '--json'])).filter((o) => o.kind === 'hook-error' && String(o.detail).startsWith(`hook events ${phase} observe skipped: a test throw`));
+      const rec = errs('observe');
       assert.equal(rec.length, 1, `${phase}: recorded once as a hook-error`);
+      assert.match(String(rec[0].detail), /^hook events before observe skipped: a test throw/, `${phase}: the first throw's record`);
       assert.equal(rec[0].detector, 'hook:observation-recorded', `${phase}: against the event observe fires`);
+    }
+    // the after phase's record, for a command with no event of its own (the supervisor's drain): once, too
+    for (let i = 0; i < 2; i++) {
+      fresh();
+      const r = run(F.old, ['messages'], SUP, { DEVTEAM_TEST_HOOK_THROW: 'after' });
+      assert.equal(r.status, 0, r.err);
+      assert.match(r.err, /hook events after messages skipped: a test throw/);
+      assert.equal(drains(), 0);
+      const rec = errs('messages');
+      assert.equal(rec.length, 1, `throw ${i + 1}: one hook-error for messages`);
+      assert.match(String(rec[0].detail), /^hook events after messages skipped: a test throw/);
     }
     // a failing command's own exit and words are kept under the throw
     fresh();

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { multiFixture, json, review } from './lib/kit.mjs';
+import { multiFixture, json, review, write } from './lib/kit.mjs';
 import { ready, SUP } from './lib/detail-round11.mjs';
 
 function setup(name) {
@@ -65,7 +65,7 @@ test('M1: merge <ticket> fires before-merge before anything runs, with its chang
   } finally { F.done(); }
 });
 
-test('M2: with DEVTEAM_TEST_HOOK_BLOCK=before-merge:<msg>, merge refuses with <msg>, nothing merges and no act is written; the owner\'s own merge is never refused', () => {
+test('M2: with DEVTEAM_TEST_HOOK_BLOCK=before-merge:<msg>, merge refuses with <msg>, nothing merges and no act is written; the owner\'s own merge is never refused, and no flag, unknown role or supervisor\'s pane makes the supervisor\'s merge the owner\'s', () => {
   const { F, fresh, merge, events, acts, trunk } = setup('hde-block');
   try {
     const id = 'console-02-blocked';
@@ -82,6 +82,24 @@ test('M2: with DEVTEAM_TEST_HOOK_BLOCK=before-merge:<msg>, merge refuses with <m
     assert.equal(trunk(), before, 'nothing merged');
     assert.equal(acts(id).length, 0, 'no act');
     assert.equal(sizes(), was, 'no line written at all');
+    // none of these makes the supervisor's merge the owner's: merge reads no --owner, --from-chat or --from-turn
+    // (final-1b F1), and a role the kit doesn't know, or no role in the supervisor's own pane, is the supervisor's
+    // (F2): each is refused, its before-merge the supervisor's
+    // the supervisor's pane as ownerWriter tells it: the one DEVTEAM_SUPERVISOR names, or the one the run folder marks
+    // (a fake TMUX socket under the fixture: no tmux server is reached)
+    const tmux = `${path.join(F.base, 'no-tmux-here')},1,0`;
+    const runDir = path.join(F.old, 'docs/devteam/run');
+    for (const f of ['supervisor-pane', 'supervisor-pane-role']) write(path.join(runDir, f), '%8');
+    for (const [how, args, role, extra] of [['--owner', [id, '--owner'], SUP, {}], ['--from-chat', [id, '--from-chat'], SUP, {}], ['--from-turn', [id, '--from-turn', 'turn-1'], SUP, {}], ['an unknown role', [id], { DEVTEAM_ROLE: 'reviewer' }, {}],
+      ['no role, in the pane DEVTEAM_SUPERVISOR names', [id], {}, { TMUX: tmux, TMUX_PANE: '%9', DEVTEAM_SUPERVISOR: '%9' }], ['no role, in the pane the run folder marks', [id], {}, { TMUX: tmux, TMUX_PANE: '%8' }]]) {
+      fresh();
+      const s = merge(args, { DEVTEAM_TEST_HOOK_BLOCK: 'before-merge:update the api docs first', ...extra }, role);
+      assert.notEqual(s.status, 0, `${how}: refused`);
+      assert.match(s.err, /merge console-02-blocked refused by a hook: update the api docs first/, `${how}: ${s.err}`);
+      assert.deepEqual(events().map((e) => [e.event, e.ctx.writer, e.ctx.role]), [['before-merge', 'supervisor', 'supervisor']], `${how}: the supervisor's merge`);
+      assert.equal(trunk(), before, `${how}: nothing merged`);
+      assert.equal(sizes(), was, `${how}: no line written`);
+    }
     // the seam blocking another event lets the merge through
     fresh();
     assert.equal(merge([id], { DEVTEAM_TEST_HOOK_BLOCK: 'before-stop:not this one' }).status, 0);

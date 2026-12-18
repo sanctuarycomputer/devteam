@@ -107,6 +107,10 @@ test('C3: goal add fires goal-proposed with the new goal\'s id; goal impact fire
     fresh();
     const g = ok(F.old, ['goal', 'add', '--title', 'Ship it', '--from', origin], SUP).split('\n').pop().trim();
     assert.deepEqual(events(), [{ event: 'goal-proposed', ctx: { writer: 'supervisor', role: 'supervisor', goal: g } }]);
+    // the owner's own goal add (--owner, in their terminal): the owner's line, read as theirs
+    fresh();
+    const go = ok(F.old, ['goal', 'add', '--title', 'Owner goal', '--owner']).split('\n').pop().trim();
+    assert.deepEqual(events(), [{ event: 'goal-proposed', ctx: { writer: 'owner', role: 'owner', goal: go } }], 'goal add --owner');
     fresh();
     const judged = ok(F.old, ['goal', 'impact', goal, '3', '--rationale', 'moves the number the strategy watches'], SUP).split('\n').pop().trim();
     assert.deepEqual(events(), [{ event: 'goal-judged', ctx: { writer: 'supervisor', role: 'supervisor', goal, decision: judged } }]);
@@ -127,7 +131,7 @@ test('C3: goal add fires goal-proposed with the new goal\'s id; goal impact fire
 });
 
 test('C4: observe fires observation-recorded with the new observation\'s id, kind and source; observe-import, metrics and a goal reading fire nothing', () => {
-  const { F, fresh, run, ok, events } = setup('hde-observe');
+  const { F, fresh, run, ok, events, drains } = setup('hde-observe');
   try {
     fresh();
     const o = ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'seen'], SUP).split('\n')[0].trim();
@@ -136,6 +140,19 @@ test('C4: observe fires observation-recorded with the new observation\'s id, kin
     fresh();
     const oo = ok(F.old, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'mine', '--owner']).split('\n')[0].trim();
     assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'owner', role: 'owner', observation: oo, kind: 'idea', source: 'owner' } }]);
+    // observe reads no --from-chat or --from-turn: the supervisor's observation with either is the supervisor's, its
+    // event fired and the drain started (final-1b F1)
+    for (const flag of [['--from-chat'], ['--from-turn', 'turn-1']]) {
+      fresh();
+      const os = ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', `heard ${flag[0]}`, ...flag], SUP).split('\n')[0].trim();
+      assert.match(os, /-supervisor$/, `${flag[0]}: written as the supervisor`);
+      assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'supervisor', role: 'supervisor', observation: os, kind: 'note', source: 'supervisor' } }], `${flag[0]}: its event`);
+      assert.equal(drains(), 1, `${flag[0]}: the drain`);
+    }
+    // a claim link in the detail is redacted as it is written: the line is still the command's own (final-1b F4)
+    fresh();
+    const oc = ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'see https://box.example/auth/claim#abcdef0123456789 for it'], SUP).split('\n')[0].trim();
+    assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'supervisor', role: 'supervisor', observation: oc, kind: 'note', source: 'supervisor' } }], 'a detail with a claim link');
     // a goal reading, metrics (as the supervisor, which may write findings) and observe-import, a command this kit hasn't
     fresh();
     ok(F.old, ['goal', 'reading', F.goal, '--run'], SUP);
