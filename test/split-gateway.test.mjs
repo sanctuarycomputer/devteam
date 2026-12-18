@@ -23,6 +23,10 @@ const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env,
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'split-gateway-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const lines = (t) => t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+// a split tree (kit-1775's test): HEAD is already split, the split hands it back unchanged, and the files read
+// are the shipped ones; a test of the split's own report skips there, and a comparison with the single file
+// runs only at the source
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
 
 // The split dir: the manifests and the tool as this checkout has them, with the overlay areas this file
 // judges kept by name: the gateway's, and the tests' (kit-893), which takes over rewireGatewayReads.
@@ -46,7 +50,7 @@ const quiet = { ...env, HOME: home, DEVTEAM_HUB_PORT: '4999' };
 
 const modsInTree = () => (fs.existsSync(inTree('cloud/gateway')) ? fs.readdirSync(inTree('cloud/gateway')).sort() : []);
 
-test('G1a: the gateway area is applied whole, and nothing of it is stale', () => {
+test('G1a: the gateway area is applied whole, and nothing of it is stale', { skip: SPLIT_TREE }, () => {
   assert.equal(made.status, 0, `split: ${made.stderr}`);
   assert.deepEqual(gwItems, ['rule here', 'rule gateway-source', 'rule entry', 'patch dockerfile-gateway-modules.patch'], 'every item of the gateway area is applied');
   assert.deepEqual((report.stale ?? []).filter((s) => /gateway/.test(`${s.area} ${s.name}`)), [], 'nothing of the gateway is stale');
@@ -96,10 +100,14 @@ test('G2: every name the kit\'s tests import from cloud/gateway.mjs is exported 
   assert.ok(wanted.length >= 20 && wanted.includes('createGateway') && wanted.includes('paneSignature'), `the scan finds the tests' names: ${wanted.join(', ')}`);
   const have = exportsOf(inTree('cloud/gateway.mjs'));
   assert.deepEqual(wanted.filter((n) => !have.includes(n)), [], 'names the tests import that the entry does not export');
-  assert.deepEqual(have, exportsOf(path.join(root, 'cloud', 'gateway.mjs')), 'the same exports as the single file');
+  if (!SPLIT_TREE) return assert.deepEqual(have, exportsOf(path.join(root, 'cloud', 'gateway.mjs')), 'the same exports as the single file');
+  // in a split tree there is no single file: its exports are the list the split recorded in the tests' helper
+  const recorded = /^const EXPORTED = new Set\((\[.*\])\);$/m.exec(read('test/lib/gateway-source.mjs') ?? '');
+  assert.ok(recorded, 'test/lib/gateway-source.mjs records the single file\'s exports');
+  assert.deepEqual(have, JSON.parse(recorded[1]).sort(), 'the entry exports exactly what the single file did');
 });
 
-test('G3: test/lib/gateway-source.mjs gives the single file\'s text, but for the here line the overlay rewrote', async () => {
+test('G3: test/lib/gateway-source.mjs gives the single file\'s text, but for the here line the overlay rewrote', { skip: SPLIT_TREE }, async () => {
   assert.ok(fs.existsSync(inTree('test/lib/gateway-source.mjs')), 'the overlay writes test/lib/gateway-source.mjs');
   const { gatewaySource } = await import(inTree('test/lib/gateway-source.mjs'));
   const a = gatewaySource().split('\n'), b = source.split('\n');
@@ -121,7 +129,8 @@ const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 for (const [file, names] of COPIES) {
   test(`G4: in the tree, ${file}'s tests on the gateway's copies and text pass (${names.length})`, { timeout: 200e3 }, () => {
     const pattern = `^(?:${names.map(reEscape).join('|')})$`;
-    const r = run(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', `--test-name-pattern=${pattern}`, file], { cwd: tree, env: quiet, timeout: 180e3 });
+    // in a split tree the checkout is the tree, with the apps a test run builds into it (git's copy has none)
+    const r = run(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', `--test-name-pattern=${pattern}`, file], { cwd: SPLIT_TREE ? root : tree, env: quiet, timeout: 180e3 });
     // each named test, at the top level of the TAP, as ok
     const top = new Map([...r.stdout.matchAll(/^(ok|not ok) \d+ - (.*)$/gm)].map((m) => [m[2], m[1]]));
     assert.deepEqual(names.map((n) => [n, top.get(n) ?? 'did not run']), names.map((n) => [n, 'ok']), `${file} in the tree:\n${r.stdout.slice(-3000)}${r.stderr.slice(-1000)}`);
@@ -183,6 +192,9 @@ test('G6: the tree\'s cloud/Dockerfile copies cloud/gateway/ beside gateway.mjs,
   assert.ok(gw >= 0, 'the entry is copied as today');
   assert.ok(mods > gw, 'the modules are copied beside it');
   assert.ok(chmod > mods, 'a chmod -R u=rwX,go=rX /opt/devteam after it makes the folder 755 and every module 644');
+  // in a split tree the source's Dockerfile is this one: the modules are copied once, and split-box's tree
+  // tests (B2a, B2b, B4a, B5) judge the rest of the shipped Dockerfile
+  if (SPLIT_TREE) return assert.equal(L.filter((l) => /\bcloud\/gateway\//.test(l) && /^COPY\b/.test(l)).length, 1, 'the modules are copied once');
   assert.equal(d.replace(/\n# Its modules, beside it[^\n]*\n[^\n]*\nCOPY --chmod=644 cloud\/gateway\/ \/opt\/devteam\/gateway\/\n/, '\n'), fs.readFileSync(path.join(root, 'cloud', 'Dockerfile'), 'utf8'), 'and nothing else changes');
 });
 

@@ -573,15 +573,35 @@ const perRepo = (fn) => { const m = new Map(); return (cwd) => { const k = gitCo
 const shallowOf = perRepo((cwd) => { try { return sha256(fs.readFileSync(path.join(gitCommonDirOf(cwd), 'shallow'))).slice(0, 16); } catch { return ''; } });
 const tagPrintOf = perRepo((cwd) => sha256(git(['for-each-ref', '--format=%(refname)%00%(objectname)', 'refs/tags'], cwd) ?? ''));
 const fullShaOf = (x, cwd) => (FULL_SHA.test(x ?? '') ? x : x ? git(['rev-parse', '--verify', '--quiet', `${x}^{commit}`], cwd) : null);
-// A commit's date in ms, or NaN.
+// A commit's date in ms, or NaN. In a read-only command (batchedReads) the second date a run is missing in a repo
+// reads every commit's date there at once (one `git log --all`, kept with the run's read cache), and a commit that
+// walk lacks is asked for alone. The first is asked alone, so a run missing one date (the first status after a
+// merge) costs what it did. A cold metrics run on devteam-dev asked 921 times, one process a merge (kit-1895).
+// Only a date asked for is kept on disk, as before; the walk goes with the read cache.
 function commitDateOf(sha, cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
   if (!full) return NaN;
-  const k = `d\0${gitCommonDirOf(cwd)}\0${full}`;
+  const common = gitCommonDirOf(cwd);
+  const k = `d\0${common}\0${full}`;
   const kept = factGet(k);
   if (kept !== undefined) return kept;
-  const r = gitStatus(['show', '-s', '--format=%cI', full], cwd);
-  const t = r.status === 0 ? Date.parse(r.stdout.toString('utf8').trim()) : NaN;
+  let t;
+  if (batchedReads()) {
+    // none yet: no date missed; false: one, asked alone; then the walk's dates, or null when git failed
+    const all = `\0commit dates\0${common}`;
+    if (!gitReadCache.has(all)) gitReadCache.set(all, false);
+    else {
+      if (gitReadCache.get(all) === false) {
+        const o = git(['log', '--all', '--format=%H %ct'], cwd);
+        gitReadCache.set(all, o === null ? null : new Map(o.split('\n').filter(Boolean).map((l) => { const [c, ct] = l.split(' '); return [c, Number(ct) * 1000]; })));
+      }
+      t = gitReadCache.get(all)?.get(full);
+    }
+  }
+  if (t === undefined) {
+    const r = gitStatus(['show', '-s', '--format=%cI', full], cwd);
+    t = r.status === 0 ? Date.parse(r.stdout.toString('utf8').trim()) : NaN;
+  }
   if (!Number.isNaN(t)) factSet(k, t);
   return t;
 }
@@ -1027,8 +1047,9 @@ const parseAskable = (arg) => (arg === 'none' ? null : /^(?:[1-9]|1\d|20)$/.test
 const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
 // kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
-// merge-session, the supervisor's merge of a thread session's PR behind the wall).
-const KIT_ACT_CLASSES = Object.freeze(['merge-session']);
+// merge-session, the supervisor's merge of a thread session's PR behind the wall; kit-1691:
+// clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done).
+const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -2353,6 +2374,7 @@ const CLASS_WORDS = Object.freeze({
   'owner-setting': 'Asking for a setting',
   'settings-edit': 'Changing one of its own settings',
   'browser-handover': 'Handing the browser to you for a login',
+  'clear-wait': 'Clearing a wait that is not real',
 });
 // A class in plain words; one the supervisor made up (decide --class, ask --class) shows as unnamed,
 // in its own words, so the gap is visible and the bare id never is. No class, no name.
@@ -8910,6 +8932,22 @@ function edgeWhy(ts) {
 // act's text or tmux: it calls none of heldByMap, planners, questions, holdView, countsAsWorker,
 // stoppedLaunch or readyData. ctx is made once per read: { ts, why: edgeWhy(ts), qs: open questions }.
 // Returns null for a ticket it doesn't list (superseded, landed, building).
+// Who placed a hold a reopen put back (kit-1691): ticket set {"done_elsewhere": null} writes the hold
+// the close ended as the supervisor's line, so that line's writer is the writer of the hold before the
+// close (the last update setting held before it, itself perhaps an earlier reopen's, else the ticket's
+// first line). null for any other line, and for a reopen that sets a hold other than the one its close kept.
+function restoredHoldBy(t, u) {
+  if (!u || !('done_elsewhere' in u) || u.done_elsewhere !== null) return null;
+  const ups = t.updates ?? [];
+  const closed = ups.slice(0, ups.indexOf(u)).findLastIndex((x) => x.done_elsewhere && typeof x.done_elsewhere === 'object');
+  if (closed < 0) return null;
+  const kept = ups[closed].done_elsewhere.held_before;
+  // no causes is null in the close and [] in the reopen
+  const same = (a, b) => JSON.stringify(Array.isArray(a) && !a.length ? null : a ?? null) === JSON.stringify(Array.isArray(b) && !b.length ? null : b ?? null);
+  if (!kept || kept.held !== u.held || !same(kept.held_for, u.held_for) || !same(kept.held_until, u.held_until)) return null;
+  const was = ups.slice(0, closed).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
+  return was ? restoredHoldBy(t, was) ?? was.by : t.created_by;
+}
 function waitsOf(t, ctx) {
   const { ts, why, qs } = ctx;
   const BUILT = ['contract', 'build', 'verify', 'final-review', 'merging'];
@@ -8950,7 +8988,7 @@ function waitsOf(t, ctx) {
   if (ownHold) {
     const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1);
     // the line that set it: the last update setting it, else the ticket's first line (made held)
-    const line = u ? { by: u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
+    const line = u ? { by: restoredHoldBy(t, u) ?? u.by, at: u.at } : (t.updates ?? []).some((x) => 'held' in x) ? null : { by: t.created_by, at: t.created_at };
     const causes = Array.isArray(t.held_for) ? t.held_for : [];
     // a question's or a chore's end is never read here: holdEnd would read questions() or act text
     const unread = causes.some((c) => /^q-/.test(String(c)) || /^chore:/.test(String(c)));
@@ -21846,9 +21884,8 @@ function parseArtifactManifest(buf) {
   if (m.for !== undefined && !(Array.isArray(m.for) && m.for.every((s) => scopeValid(s, 'artifact')))) errs.push(`for is a list of scopes (${SCOPE_HELP.artifact})`);
   // what the Library files it under; with none it is a mock
   if (m.kind !== undefined && !['mock', 'diagram', 'docs'].includes(m.kind)) errs.push('kind is mock, diagram or docs (or leave it out: a mock)');
-  // private: never published, and only the owner clears it (supervisor.md, Artifacts); its title says so
+  // private: never published, and only the owner clears it (supervisor.md, Artifacts)
   if (m.private !== undefined && typeof m.private !== 'boolean') errs.push('private is true or false');
-  if (m.private === true && !String(m.title ?? '').includes('PRIVATE')) errs.push('a private artifact\'s title contains PRIVATE');
   return errs.length ? { error: errs.join('; ') } : { manifest: { ...m, for: m.for ?? [] } };
 }
 // One artifact judged the same whether its entries come from disk or from a commit: errors refuse
@@ -27566,6 +27603,60 @@ function observeFindings(m) {
   }
   return n;
 }
+// Each resolved-hold (wait-class@1) released, as ticket release releases it: one set line clearing
+// held, held_for and held_until, and one reversible clear-wait act naming the hold and its causes.
+// A resolved-hold is the supervisor's hold, with at least one cause, none of them a question,
+// external: or chore:, every one resolved (holdEnd done); waitsOf reads that from structured fields,
+// so the release and the count (artificialPast) agree. The owner's holds, a planner's, a hold with a
+// cause open or failed, and one with no cause are never touched. observe-metrics runs it before
+// observeFindings, so a hold released at a tick is never counted. Only held tickets are read (a
+// resolved-hold is one), so the tick pays for a handful, not every ticket. Just before its lines, each
+// is read again from the file (the tick's copy of the log was read before its forge calls): one
+// released, or held again by anyone, since the read is left as it is now. The release line is written
+// under the supervisor file's lock, unless a line about the ticket reached that file after the re-read
+// began (a hold placed while the fold ran: it stands); and a release line the log sets aside (a
+// higher writer's hold written in between) gets no act. Returns how many it released.
+function releaseResolvedHolds() {
+  // the hold's own line, as waitsOf reads it: the last update setting held to text, else the ticket's new line
+  const holdLine = (t) => { const u = (t.updates ?? []).filter((x) => typeof x.held === 'string' && x.held.trim()).at(-1); return u ? `${u.at} ${u.by}` : `${t.created_at} ${t.created_by}`; };
+  const due = readsAtOneSha(() => {
+    const ts = tickets();
+    const ctx = { ts, why: edgeWhy(ts), qs: logObjects('question').filter((q) => (q.status ?? 'open') === 'open' && !q.detail) };
+    const out = [];
+    for (const t of ts.values()) {
+      if (!isHeld(t)) continue;
+      const w = (waitsOf(t, ctx) ?? []).find((x) => x.kind === 'resolved-hold' && x.ref === t.id);
+      if (w) out.push({ id: t.id, causes: [...(t.held_for ?? [])], line: holdLine(t) });
+    }
+    return out;
+  });
+  let n = 0;
+  // the file the release line goes to (appendLog's, as it names it)
+  const supFile = () => path.join(liveLogDir(), logFileFor('supervisor', 'ticket'));
+  for (const { id, causes, line } of due) {
+    // how far the supervisor's file went before the re-read: a line about the ticket past it, the fold may not have seen
+    const f0 = supFile();
+    // as much of the supervisor's file as the re-read folds: the live file with the durable copy's lines
+    const seen = logFileText(path.basename(f0)).length;
+    dropLogCache();
+    const cur = logGet(id);
+    if (!cur || !isHeld(cur) || holdLine(cur) !== line || JSON.stringify(cur.held_for ?? []) !== JSON.stringify(causes)) continue;
+    dieThrows = true;
+    try {
+      // tests only: a step in the window between the re-read and the release line
+      if (process.env.DEVTEAM_TEST && process.env.DEVTEAM_TEST_BEFORE_RELEASE) spawnSync(process.execPath, [process.env.DEVTEAM_TEST_BEFORE_RELEASE, id], { stdio: 'ignore', timeout: 30000 });
+      // a new month's file is read whole, with the old month's file past what the re-read saw
+      const lateLine = (text) => (supFile() === f0 ? text.slice(seen) : `${logFileText(path.basename(f0)).slice(seen)}\n${text}`).split('\n').some((l) => { try { const x = JSON.parse(l); return x.type === 'ticket' && x.id === id; } catch { return false; } });
+      const r = appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, 'supervisor', { unless: (text) => (lateLine(text) ? 'written to since the re-read' : null) });
+      if (r?.held) { warn(`${id}'s resolved hold was not released: the supervisor wrote to it while it was read, so it stands`); continue; }
+      const after = logGet(id);
+      if (!after || isHeld(after)) { warn(`${id}'s release was set aside (held again by a higher writer), so no clear-wait act was written`); continue; }
+      appendLog({ type: 'act', class: 'clear-wait', what: `released ticket ${id}: every cause of its hold is done (${causes.join(', ')})`, refs: [id], reversible: true }, 'supervisor');
+      n++;
+    } catch (e) { warn(`${id}'s resolved hold was not released: ${e?.message ?? e}`); } finally { dieThrows = false; }
+  }
+  return n;
+}
 async function cmdObserveMetrics() {
   supervisorOnly('observe-metrics');
   // the tick's heartbeat: another machine live on this repo stops the tick here
@@ -27583,13 +27674,15 @@ async function cmdObserveMetrics() {
   try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
   // the pr: and run: causes' states (observeWaits), for the wait rows: after the chore facts, whose open PRs it reuses
   try { observeWaits.tick(cf); } catch (e) { warn(`couldn't read the PR and run causes: ${firstLine(e.message)}`); }
+  let released = 0;
+  try { released = releaseResolvedHolds(); } catch (e) { warn(`couldn't release the holds whose causes are done: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
   // ticket branch resolved from one ref listing; asked live, a fleet of hundreds of tickets spent
   // thousands of git processes on it, tens of minutes. Written after, with the caches dropped.
   const found = observeFindings(readsAtOneSha(() => collectMetrics(0)));
-  out(`recorded ${s} spend line(s) and ${found} new observation(s)${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
+  out(`recorded ${s} spend line(s) and ${found} new observation(s)${released ? `; released ${released} hold(s) whose causes are done` : ''}${learned ? `; ${learned} weekly learning record(s)` : ''}${unfetched.length ? `; ${unfetched.length} repo link(s) not fetched this tick (time budget): ${unfetched.join(', ')}` : ''}${unlisted.length ? `; ${unlisted.length} repo link(s) whose open PRs weren't read this tick (time budget): ${unlisted.join(', ')}` : ''}${skipped.length ? `; ${skipped.length} link(s) not probed this tick (time budget): ${skipped.join(', ')}` : ''}`);
   // after the tick's line: an older kit's stuck-work question, still open, is closed; that never costs
   // the tick (closeStuckQuestions)
   closeStuckQuestions();
@@ -35444,7 +35537,7 @@ function choreRows() {
       const title = choreTitle(slug, rec, x.subject);
       const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
       const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1), goal: choreGoal((rec?.refs ?? []).slice(1)) };
-      const at = (o, why, rest = {}) => ({ move: { ...newMove(`chore:${slug}`, title, o), chore }, why, ...rest });
+      const at = (o, why, rest = {}) => ({ move: Object.assign(newMove(`chore:${slug}`, title, o), { chore }), why, ...rest });
       if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }, 'it is held with Upkeep'); // C0
       const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
       const q = open.find((v) => (v.approves ?? []).includes(branch) || (v.blocks ?? []).includes(branch) || v.review?.ref === branch || secret(v));
@@ -35625,7 +35718,44 @@ function newMove(subject, title, o) {
   if (!m.quiet && o.stalledNow) Object.assign(m, { flag: 'stalled', rung: 2 });
   // an owed move whose finding has been acked through the budget is stuck, as a stalled one is
   if (m.rung === 1 && moveAcked(m)) m.rung = 2;
+  // owed or stalled by age alone, and its own finding set aside with a reason since it began
+  // (moveAckWait): a recorded wait, not a stuck one, while that ack lives. A move stalled at once
+  // (stalledNow: a broken graph, T9b and T9c, a stopped merge line) stays stuck, and so does one acked
+  // through the budget. What it was raised as is kept off the contract (setAside, not enumerable:
+  // moves --json and the cache never carry it); the readers that judge stuck work (moveFindings,
+  // stuckMovesOf, stuckItems) read the move as raised, { ...m, ...m.setAside }
+  const w = !o.stalledNow && ['owed', 'stalled'].includes(m.flag) && !moveAcked(m) ? moveAckWait(m) : null;
+  if (w) {
+    const raised = { flag: m.flag, rung: m.rung, words: m.words };
+    Object.assign(m, { flag: 'waiting', rung: 0, words: `${m.words}; set aside until ${w.until.slice(0, 16)}Z: ${w.reason}` });
+    Object.defineProperty(m, 'setAside', { value: raised, enumerable: false, configurable: true });
+  }
   return m;
+}
+// The newest live ack on a move's own finding of the kind it is in now (move-owed while owed,
+// move-stalled while stalled, as metrics' ackOf matches them), written with a reason (ack: source ack)
+// by the supervisor or the owner since the move began. A stalled move is set aside only by a dated ack
+// (ack --next --by; supervisor.md §3, step 9). An ack lives as metrics reads it: a dated one until its
+// until, at most ACK_BY_MAX_DAYS from when it was written; any other finding_ack_hours. An ack of a
+// cover is on the cover, never on the move; a move-owed ack never carries over once the move stalls;
+// the owner's Inbox Yes (source question) sets no move aside here. { kind, reason, until }, or null.
+function moveAckWait(m, now = Date.now()) {
+  const kind = m.flag === 'owed' ? 'move-owed' : 'move-stalled';
+  const since = Date.parse(m.since);
+  const lines = memo('move-ack-lines', () => {
+    const out = new Map();
+    for (const o of logObjects('observation')) {
+      if (o.kind !== 'finding-ack' || o.source !== 'ack' || !/^move-(?:owed|stalled) /.test(String(o.subject ?? '')) || !['supervisor', 'owner'].includes(writerClass(o.created_by))) continue;
+      if (typeof o.detail === 'string' && o.detail.trim()) out.set(o.subject, [...(out.get(o.subject) ?? []), o]);
+    }
+    return out;
+  });
+  const dated = (a) => typeof a.until === 'string';
+  const end = (a) => (dated(a) ? Math.min(Date.parse(a.until), Date.parse(a.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(a.created_at) + moveSetting('finding_ack_hours') * 3600000);
+  const a = (lines.get(`${kind} ${moveKeyOf(m)}`) ?? [])
+    .filter((x) => !(Date.parse(x.created_at) < since) && (kind === 'move-owed' || dated(x)) && end(x) > now)
+    .sort(byTime).at(-1);
+  return a ? { kind, reason: a.detail.trim(), until: new Date(end(a)).toISOString() } : null;
 }
 // Rung 2 from acks: the move's own finding (move-owed or move-stalled on its subject) or a covering
 // finding on a subject of its own (not "*") set aside ack_budget times since the move began.
@@ -35638,7 +35768,8 @@ function moveAcked(m) {
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
-const copiedMove = (subject, title, src, o = {}) => { const { wait, ...rest } = src; return { ...rest, ...o, subject, title, via: src.subject }; };
+// A copy of a move set aside by an ack keeps what it was raised as (setAside), so it reads as its source does wherever stuck work is judged. A chore's copy (G16) drops its chore, as every copy drops wait.
+const copiedMove = (subject, title, src, o = {}) => { const { wait, chore, ...rest } = src; const c = { ...rest, ...o, subject, title, via: src.subject }; if (src.setAside) Object.defineProperty(c, 'setAside', { value: src.setAside, enumerable: false, configurable: true }); return c; };
 // Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
 // to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
 // ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
@@ -35914,7 +36045,7 @@ function goalMovesNow({ only = null, ticketMove = null } = {}) {
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
     // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
     const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
-    if (forIt) { const { chore, ...src } = forIt; return copiedMove(`goal:${id}`, title, src); } // G16, a chore
+    if (forIt) return copiedMove(`goal:${id}`, title, forIt); // G16, a chore (copiedMove drops its chore)
     const read = ['repo', 'prod'].includes(m.source);
     const readings = goalReadings(id);
     const last = readings.at(-1) ?? null;
@@ -36452,6 +36583,9 @@ function cmdMoves() {
 // (their chain's stuck roots, or a goal copying the root's own move): one finding for them all,
 // keyed on the root, since the goals' copies (via) raise none.
 function moveFindings(moves, raised, now = Date.now()) {
+  // a move set aside by an ack as it was raised (newMove's setAside): its finding is raised, and
+  // metrics lists it as acknowledged with that ack
+  moves = moves.map((m) => (m.setAside ? { ...m, ...m.setAside } : m));
   const covers = (m, c, f) => f.kind === c.kind && (c.subject === '*' ? m.flag !== 'stalled' : f.severity === 'high' && String(f.subject) === c.subject);
   const covered = (m) => (m.covered_by ?? []).some((c) => raised.some((f) => covers(m, c, f)));
   const ageOf = (since) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
@@ -36503,7 +36637,8 @@ const stuckMoveOf = (kind, subject, moves) => stuckMovesOf(kind, subject, moves)
 // Every one it belongs to: a cover may speak for several moves (a repo's unowned-files for each of its
 // tickets that can't start).
 function stuckMovesOf(kind, subject, moves) {
-  return moves.filter((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
+  // a move set aside by an ack as it was raised (newMove's setAside)
+  return moves.map((m) => (m.setAside ? { ...m, ...m.setAside } : m)).filter((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
     && ((kind === 'move-stalled' && subject === `${m.subject} ${m.move}:${m.ref?.id ?? ''}`)
       || (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === kind && c.subject === subject)));
 }
@@ -36527,6 +36662,9 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
   const out = [];
   for (const m of moves) {
     if (!m.subject.startsWith('goal:') || m.flag !== 'waiting') continue;
+    // a goal's own copy of a move set aside by an ack is a recorded wait, not a line (a line behind a
+    // set-aside root, chain, still is one); copiedMove carries setAside to the copy
+    if (!m.chain && m.setAside) continue;
     // waiting on the owner (its own move, or a root's): the question names it, no cut can help
     if (m.holder === 'owner' || (m.chain?.roots ?? []).some((r) => r.holder === 'owner')) continue;
     const days = (now - Date.parse(m.since)) / 86400000;
@@ -36609,6 +36747,8 @@ const ARTIFICIAL_STUCK_DAYS = 3;
 // ticket with a real wait or none. heldBack, a Set when given, gets the key (moveKeyOf) of each move
 // left out for its artificial waits alone, so unattendedHigh can count it as listed.
 function stuckItems(moves, now = Date.now(), heldBack = null) {
+  // a move set aside by the supervisor's ack still counts: as raised (newMove's setAside)
+  moves = moves.map((m) => (m.setAside ? { ...m, ...m.setAside } : m));
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
   const yes = logObjects('observation').map((o) => [o, ownerRuling(o, now)]).filter(([, r]) => r);
   const raised = yes.length ? new Map(moveFindings(moves, [], now).map((f) => [f.subject, f])) : null;
@@ -61692,7 +61832,8 @@ const watchEval = (() => {
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 // One URL check. Never throws: a failure is a sample like any other. No answer in timeout_s (the
-// abort timer, or the connect's own timeout) is tried once more after HTTP_RETRY_PAUSE_MS before it
+// abort timer, or the connect's own timeout), or a connect that timed out on every address of the host
+// (httpFamilyTimedOut), is tried once more after HTTP_RETRY_PAUSE_MS before it
 // counts: on a loaded box the timer can fire before an answer that came is handled (daily review
 // 2026-12-05, load 60-130: one fleet's sites 99.6-100% up while two others' read 80-89% from the same
 // box). The sample is the second try's (its ms the second try's alone), with retried: { error, ms } of
@@ -61702,6 +61843,18 @@ const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `$
 const HTTP_RETRY_PAUSE_MS = 2000;
 // No answer in time: the abort timer (TimeoutError) or undici's own connect timeout.
 const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
+// A connect that timed out on one address after another (happy eyeballs, autoSelectFamily): Node gives each
+// address of a host but 250 ms before it tries the next. With a reachable address first and one the box
+// can't reach after it (often IPv6), a starved prober gave the first up at 250 ms, the second failed, and an
+// up site read 'connection timed out' (ETIMEDOUT) in about a second, well inside timeout_s. Such a try is
+// tried again like a timeout, and the second try gives each address HTTP_FAMILY_ATTEMPT_MS, at most half of
+// timeout_s so the next address still has the other half, never less than the process's own default.
+// The first try keeps Node's default: a host whose first address is dead still answers in well under a second.
+// Node 26's undici (8) reports the same failure as its own connect timeout (UND_ERR_CONNECT_TIMEOUT, naming the
+// addresses it tried), in about the same time: inside timeout_s it is this case too.
+const httpFamilyTimedOut = (e, ms, m) => e?.name !== 'TimeoutError' && ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(e?.cause?.code) && ms < m.timeout_s * 1000;
+const HTTP_FAMILY_ATTEMPT_MS = 2500;
+const httpFamilyAttemptMs = (m, floor) => Math.max(floor, Math.min(HTTP_FAMILY_ATTEMPT_MS, Math.floor((m.timeout_s * 1000) / 2)));
 // The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
 // tries of timeout_s and the pause between them.
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
@@ -61746,10 +61899,11 @@ async function httpCheck(m) {
   try {
     const lag = timerLag();
     const first = await httpCheckOnce(m, 1);
-    if (!first.timedOut) { delete first.timedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
+    if (!first.timedOut) { delete first.timedOut; delete first.familyTimedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
     await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
-    const second = await httpCheckOnce(m, 2);
+    const second = await httpCheckOnce(m, 2, { patient: first.familyTimedOut });
     delete second.timedOut;
+    delete second.familyTimedOut;
     return { ...second, ...via, retried: { error: first.error, ms: first.ms }, lag_ms: lag.stop() };
   } finally {
     // woken on the next turn, not now: the poll whose check this was appends its sample first
@@ -61758,14 +61912,25 @@ async function httpCheck(m) {
 }
 // fail_kind on a failed try: an error answer (http-5xx, refused, dns, tls), a hang (timeout), or an
 // answer that isn't the expected page (mismatch); none for an error it can't place (EHOSTUNREACH).
-async function httpCheckOnce(m, attempt = 1) {
+async function httpCheckOnce(m, attempt = 1, { patient = false } = {}) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
     // unless the sensor expects that status (or sets follow_redirects).
     // tests only: the fetch fails with this error code, as getaddrinfo or a socket would (no resolver asked)
     const fake = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_SENSOR_ERROR_CODE : '';
-    const pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // a second try after httpFamilyTimedOut: each address gets longer. fetch reads net's default as it
+    // starts, so it is set for this call alone and put back at once (both sensor poll and sensor test
+    // run URL checks; other checks of the same poll keep the default)
+    const floor = net.getDefaultAutoSelectFamilyAttemptTimeout?.();
+    const raise = !fake && patient && floor != null;
+    if (raise) net.setDefaultAutoSelectFamilyAttemptTimeout(httpFamilyAttemptMs(m, floor));
+    let pending;
+    try {
+      pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    } finally {
+      if (raise) net.setDefaultAutoSelectFamilyAttemptTimeout(floor);
+    }
     // tests only: a starved prober, its thread held without CPU while the request is out
     const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
     if (stall > 0 && attempt === (Number(process.env.DEVTEAM_TEST_SENSOR_STALL_TRY) || 1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
@@ -61787,7 +61952,7 @@ async function httpCheckOnce(m, attempt = 1) {
     return { ok, status: r.status, ms, error: statusOk ? (bodyOk ? null : `the body has no "${m.expect.contains}"`) : `HTTP ${r.status}`, ...(ok ? {} : { fail_kind: !statusOk && r.status >= 500 ? 'http-5xx' : 'mismatch' }) };
   } catch (e) {
     const code = e?.cause?.code;
-    const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
+    const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', UND_ERR_CONNECT_TIMEOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
     const c = String(code ?? '');
@@ -61796,7 +61961,9 @@ async function httpCheckOnce(m, attempt = 1) {
     // causes (ENOTFOUND, a name that doesn't exist, is the target's own: dns); a TLS handshake that ran
     // out of time is a hang, not a certificate's answer (ruling d-20261212-131755195)
     const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : c === 'ENOTFOUND' ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) };
+    const ms = Math.round(performance.now() - t0);
+    const familyTimedOut = httpFamilyTimedOut(e, ms, m);
+    return { ok: false, status: null, ms, error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) || familyTimedOut, familyTimedOut };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -70799,7 +70966,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   link add <id> --kind repo --remote r --title t [--path p] [--main_branch b] [--forge f] [--gates '{…}'] … [--approved qid]   supervisor: drafts a repo link (or link set|rm on one) and asks the owner (governance-edit; gate-change for a gate field); with the answer, writes it for the chore-registry PR
   link land [<chore slug>]   supervisor: copy only the links entries changed in this checkout's settings.md into .worktrees/chore-<slug> (default registry), leaving every other key as the chore has it
   artifact new <slug> --title t --summary s [--for '["goal:g"]']   draw an artifact (a page that shows an idea) in this worktree, under project/artifacts/<slug>/
-  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
+  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
   artifact versions <slug> [--json]   an artifact's versions in one list, newest first: its drafts, main's landed and earlier ones, each dated by its change (the dashboard's /api/artifact-versions reads it)
