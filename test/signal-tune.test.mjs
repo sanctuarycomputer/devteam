@@ -383,6 +383,10 @@ test('salience U3: signals --tuning stands alone, says when there are none, and 
     assert.notEqual(r.status, 0, `--tuning ${extra.join(' ')} refuses: ${r.text}`);
     assert.match(r.text, /usage: signals --tuning \[--json\]/);
   }
+  // a word before the flag is a positional: --tuning stays true, and the positional alone refuses it
+  const first = W.run(['signals', 'stray', '--tuning']);
+  assert.notEqual(first.status, 0, `a positional before --tuning refuses: ${first.text}`);
+  assert.match(first.text, /usage: signals --tuning \[--json\]/);
   const ask = W.ask('k', NOW - 3 * DAY);
   const { d, a } = W.carried('salience', DEF, sal({ act: 0.4 }), NOW - 2 * DAY, { evidence: [ask] });
   const bare = W.put('supervisor', 'decision', { class: 'signal-tuning', what: 'tune by hand', reversible: true, authority: 'constitution', tuning: { key: 'salience', from: DEF, to: sal({ act: 0.42 }) } }, NOW - DAY);
