@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "samples": [
+    {
+      "at": "2026-12-17T14:32:06.310Z",
+      "surface": "inbox-list",
+      "lag_ms": 1433,
+      "agree": true,
+      "marked": null,
+      "prompt": null
+    },
+    {
+      "at": "2026-12-17T14:32:06.310Z",
+      "surface": "inbox-count",
+      "lag_ms": 1433,
+      "agree": true,
+      "marked": null,
+      "prompt": null
+    },
+    {
+      "at": "2026-12-17T14:32:06.402Z",
+      "surface": "hub-tab",
+      "lag_ms": null,
+      "agree": null,
+      "marked": true,
+      "prompt": {
+        "digest": "b6a0f3c2d9e8174a5b3c2d1e0f9a8b7c6d5e4f30",
+        "event": "drawn",
+        "at": "2026-12-17T14:32:06.402Z"
+      }
+    }
+  ]
+}

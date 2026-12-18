@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "pos": 48211307,
+  "main": "3f9c2a7be41d05c86a2e9f1d7b4c0e5a8d6f3b21",
+  "as_of": "2026-12-17T14:32:05.120Z",
+  "stale": false,
+  "newest_at": "2026-12-17T14:32:04.877Z",
+  "build": {
+    "pos": 48190022,
+    "main": "8e1b4d7a0c3f6e9b2d5a8c1f4e7b0a3d6c9f2e58",
+    "as_of": "2026-12-17T14:27:41.503Z"
+  },
+  "questions": [
+    {
+      "id": "q-20261217-141502113-supervisor",
+      "class": "owner-decision",
+      "text": "May I merge the Inbox overlay behind a setting?",
+      "placed": true
+    },
+    {
+      "id": "q-20261217-143201844-kit-1549-live-inbox-read",
+      "class": "detail",
+      "text": "Which word for a question the build has not placed yet?",
+      "placed": false
+    }
+  ],
+  "lessons": [
+    {
+      "id": "k-20261217-140944310-supervisor",
+      "kind": "lesson",
+      "text": "Read the position before the build, not after."
+    }
+  ],
+  "count": 3
+}
