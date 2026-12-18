@@ -7,47 +7,82 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, cg, changed, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
 import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
+import { kitDecl, kitDecls, kitFns, kitInner } from './lib/kit-code.mjs';
+import { editKit, kitCode, kitEntry, kitFileOf } from './lib/kit-line.mjs';
 
-// IMAGE_RUNS and the kit's parts and glob readers, read from this checkout's script
-const kitSource = fs.readFileSync(path.join(REPO, SCRIPT), 'utf8');
+// IMAGE_RUNS and the kit's parts and glob readers, taken by name from this checkout's kit: the one script at the
+// source; in the package its modules, where load-time values are set in init() (lib/state.mjs)
+const KD = path.join(REPO, 'docs/devteam');
+const packaged = kitEntry(KD) !== path.join(KD, 'scripts/devteam.mjs');
 
-const regionOf = (name) => kitSource.slice(kitSource.indexOf(`/* ${name} start */`), kitSource.indexOf(`/* ${name} end */`));
+const partsLib = kitFns(KD, ['fileParts', 'partLeaves'], {}, ['PART_NAME', 'touchPath', 'touchPart', 'PART_MARK', 'PART_MARK_LINE', 'isMarkdown', 'hasDecls', 'partMark', 'PART_DECL', 'PART_COMMENT', 'headingSlug']);
 
-const partsLib = new Function(`${regionOf('parts')}; return { fileParts, partLeaves };`)();
+const globsLib = kitFns(KD, ['pathMatches'], {}, ['escRe', 'hasWild', 'unbalanced', 'globCache', 'globToRegex', 'trimSlash', 'staticPrefix', 'matcherCache', 'globMatcher']);
 
-const globsLib = new Function(`${regionOf('globs')}; return { pathMatches };`)();
-
+// the list, and the source above it (its comment) in the script that declares it
 function imageRunsFromSource() {
-  const at = kitSource.indexOf('\nconst IMAGE_RUNS = {');
-  assert.ok(at !== -1, 'IMAGE_RUNS is declared');
-  const end = kitSource.indexOf('\n};\n', at);
-  return { list: new Function(`return ${kitSource.slice(at + '\nconst IMAGE_RUNS = '.length, end + 2)}`)(), at };
+  const { file, text } = kitDecl(KD, 'IMAGE_RUNS');
+  const src = fs.readFileSync(path.join(KD, file), 'utf8');
+  const at = src.search(/^(?:export )?const IMAGE_RUNS = \{/m);
+  return { list: new Function(`return ${text.replace(/^const IMAGE_RUNS = /, '')}`)(), above: src.slice(0, at).replace(/\n$/, '') };
 }
+// each script's parts, by its path as the image names it; in the package not the launcher's, which holds none (a read
+// of the checkout's devteam.mjs there answers with the single file's text)
+// the scripts whose parts box-pins reads: the one script at the source; every module and the entry in the package
+const kitParts = () => kitCode(KD).filter((f) => (packaged ? f !== 'scripts/devteam.mjs' : f === 'scripts/devteam.mjs')).map((f) => partsLib.fileParts(fs.readFileSync(path.join(KD, f), 'utf8'), `docs/devteam/${f}`));
+// the script that holds this text
+const partsOf = (text) => { const f = kitFileOf(KD, text); return partsLib.fileParts(fs.readFileSync(f, 'utf8'), `docs/devteam/${path.relative(KD, f)}`); };
+// the COMMANDS table and its groups
+const commandTable = () => kitDecls(KD, [/^COMMANDS(?:_[A-Z]+)?$/]);
+
+// an edit to the kit's code, by text, in the script that holds it (onBranch's repo given)
+const kitAfter = (anchor, add) => (r) => { editKit(path.join(r, 'docs/devteam'), anchor, `${anchor}${add}`); };
+// files by path, then the kit's code
+const withKit = (files, kit) => (r) => { for (const [f, fn] of Object.entries(files)) { const p = path.join(r, f); fs.writeFileSync(p, fn(fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '')); } kit(r); };
+// a load-time value: its own part in the single file; in the package set in init(), which box-pins counts as the
+// rest, a minor still (kit-1746 A9). The same for an edit to the COMMANDS table (kit-1746's false minors)
+const atLoad = (name) => (packaged ? '(rest)' : name);
+// a page of the dashboard, which the image doesn't run: the single file's page; in the package the dashboard app's
+// first file under src/ outside src/shared (IMAGE_RUNS has apps/dashboard/src/shared/**)
+const tracked = (dir) => execFileSync('git', ['ls-files', dir], { cwd: REPO, encoding: 'utf8' }).split('\n').filter(Boolean).sort();
+const DASH_PAGE = packaged ? tracked('apps/dashboard/src').find((f) => !f.startsWith('apps/dashboard/src/shared/')) : 'docs/devteam/dashboard/index.html';
+// the hub's page, which the image serves: the single file's hub.html; in the package a file of the hub app
+const HUB_PAGE = packaged ? tracked('apps/hub/src')[0] : 'docs/devteam/dashboard/hub.html';
+const probeLine = (f) => (f.endsWith('.html') ? '<!-- kit-671 probe -->\n' : '/* kit-671 probe */\n');
+
 test('box-pins changed: dashboards, process docs, an unlisted declaration and a new command are a patch', () => {
-  onBranch('patch', {
-    'docs/devteam/dashboard/index.html': append('<!-- kit-671 probe -->\n'),
+  // a new command's handler is one the table's script has in scope on both layouts
+  const command = kitAfter('  dashboard: cmdDashboard,', " 'kit-671-probe': cmdDashboard,");
+  onBranch('patch', withKit({
+    [DASH_PAGE]: append(probeLine(DASH_PAGE)),
     'docs/devteam/process/supervisor.md': append('\nkit-671 probe.\n'),
-    [SCRIPT]: (t) => after("  dashboard: cmdDashboard,", " 'kit-671-probe': cmdTimeline,")(after('function cmdTimeline() {\n', '  // kit-671 probe\n')(t)),
-  });
+  }, (r) => { kitAfter('function cmdTimeline() {\n', '  // kit-671 probe\n')(r); if (!packaged) command(r); }));
   const r = changed(['--since', 'v9.1.0']);
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.equal(r.stdout, 'kind: patch\n');
+  if (!packaged) return;
+  // in the package the table is set in init(): the new command is the rest's, a minor (kit-1746's false minors)
+  onBranch('patch-command', command);
+  const c = changed(['--since', 'v9.1.0']);
+  assert.equal(c.status, 3, c.stderr + c.stdout);
+  assert.equal(c.stdout, `image: ${SCRIPT}#(rest)\nkind: minor (1 changes the image runs)\n`);
 });
 
 test('box-pins changed names each change to what the image runs, alone, and exits 3', () => {
   const cases = [
     ['gateway', { 'cloud/gateway.mjs': append('// kit-671 probe\n') }, ['cloud/gateway.mjs']],
     ['dockerfile', { 'cloud/Dockerfile': append('# kit-671 probe\n') }, ['cloud/Dockerfile']],
-    ['hub-page', { 'docs/devteam/dashboard/hub.html': append('<!-- kit-671 probe -->\n') }, ['docs/devteam/dashboard/hub.html']],
+    ['hub-page', { [HUB_PAGE]: append(probeLine(HUB_PAGE)) }, [HUB_PAGE]],
     ['operator', { 'docs/devteam/process/operator.md': append('\nkit-671 probe.\n') }, ['docs/devteam/process/operator.md']],
-    ['cmd-hub', { [SCRIPT]: after('function cmdHub() {\n', '  // kit-671 probe\n') }, [`${SCRIPT}#cmdHub`]],
-    ['import', { [SCRIPT]: after("import crypto from 'node:crypto';\n", "import util from 'node:util';\n") }, [`${SCRIPT}#(rest)`]],
-    ['home-at', { [SCRIPT]: after('const homeAt = (() => {\n', '  // kit-671 probe\n') }, [`${SCRIPT}#homeAt`]],
-    ['proof', { [SCRIPT]: after('function dashboardProofProblem(proof, signed, now = Date.now()) {\n', '  // kit-671 probe\n') }, [`${SCRIPT}#dashboardProofProblem`]],
-    ['reads', { [SCRIPT]: after("'sensor series', 'peek'", ", 'kit-671-probe'") }, [`${SCRIPT}#OPERATOR_READS`]],
-    ['subcommanded', { [SCRIPT]: after("'sensor', 'settings', 'unread'", ", 'kit-671-probe'") }, [`${SCRIPT}#OPERATOR_SUBCOMMANDED`]],
+    ['cmd-hub', kitAfter('function cmdHub() {\n', '  // kit-671 probe\n'), [`${SCRIPT}#cmdHub`]],
+    // an import in the kit's entry, which every command runs: the single file's rest; the package's cli.mjs
+    ['import', (r) => { const e = kitEntry(path.join(r, 'docs/devteam')); fs.writeFileSync(e, after("import fs from 'node:fs';\n", "import util from 'node:util';\n")(fs.readFileSync(e, 'utf8'))); }, [`${SCRIPT}#(rest)`]],
+    ['home-at', kitAfter('homeAt = (() => {\n', '  // kit-671 probe\n'), [`${SCRIPT}#${atLoad('homeAt')}`]],
+    ['proof', kitAfter('function dashboardProofProblem(proof, signed, now = Date.now()) {\n', '  // kit-671 probe\n'), [`${SCRIPT}#dashboardProofProblem`]],
+    ['reads', kitAfter("'sensor series', 'peek'", ", 'kit-671-probe'"), [`${SCRIPT}#OPERATOR_READS`]],
+    ['subcommanded', kitAfter("'sensor', 'settings', 'unread'", ", 'kit-671-probe'"), [`${SCRIPT}#OPERATOR_SUBCOMMANDED`]],
     ['rename', (r) => execFileSync('git', ['mv', 'cloud/gateway.mjs', 'cloud/gw.mjs'], { cwd: r }), ['cloud/gateway.mjs', 'cloud/gw.mjs']],
-    ['in-region', { [SCRIPT]: after('/* box start */\n', 'const kit671Probe = 1;\n') }, [`${SCRIPT}#box`]],
+    ['in-region', kitAfter('/* box start */\n', 'const kit671Probe = 1;\n'), [`${SCRIPT}#box`]],
   ];
   for (const [name, edits, want] of cases) {
     onBranch(`minor-${name}`, edits);
@@ -62,11 +97,13 @@ test('box-pins changed names each change to what the image runs, alone, and exit
     assert.equal(r.status, 3, `${name} backwards: ${r.stderr}${r.stdout}`);
     assert.equal(r.stdout, `image: ${want}\nkind: minor (1 changes the image runs)\n`);
   }
-  // a region's own rest is that region's, never the file's: an unlisted region's is a patch, a listed one's its name
-  onBranch('region-rest', { [SCRIPT]: after('/* term-server start */\n', 'void 0;\n') });
+  // a region's own rest is that region's, never the file's: an unlisted region's is a patch, a listed one's its name.
+  // In the package a module's region's rest is the module's rest, a minor (kit-1746 A11)
+  onBranch('region-rest', kitAfter('/* term-server start */\n', 'void 0;\n'));
   const rr = changed(['--since', 'v9.1.0']);
-  assert.equal(rr.status, 0, rr.stderr + rr.stdout);
-  onBranch('box-rest', { [SCRIPT]: after('/* box start */\n', 'void 0;\n') });
+  assert.equal(rr.status, packaged ? 3 : 0, rr.stderr + rr.stdout);
+  if (packaged) assert.equal(rr.stdout, `image: ${SCRIPT}#(rest)\nkind: minor (1 changes the image runs)\n`);
+  onBranch('box-rest', kitAfter('/* box start */\n', 'void 0;\n'));
   const br = changed(['--since', 'v9.1.0']);
   assert.equal(br.status, 3, br.stderr);
   assert.equal(br.stdout, `image: ${SCRIPT}#box\nkind: minor (1 changes the image runs)\n`);
@@ -83,7 +120,7 @@ test('box-pins changed reads a change to each part the image relies on as a mino
     ['pane-file', "const supervisorPaneFile = (run) => path.join(run, 'supervisor-pane');", ' // kit-306 probe', 'supervisorPaneFile'],
     ['pane-mark', "const supervisorPaneMark = (run) => path.join(run, 'supervisor-pane-role');", ' // kit-306 probe', 'supervisorPaneMark'],
     ['pane-record', 'function recordSupervisorPane(run, pane) {\n', '  // kit-306 probe\n', 'recordSupervisorPane'],
-    ['up-file', "const SUPERVISOR_UP_FILE = runPath('supervisor-up.json');", ' // kit-306 probe', 'SUPERVISOR_UP_FILE'],
+    ['up-file', "SUPERVISOR_UP_FILE = runPath('supervisor-up.json');", ' // kit-306 probe', atLoad('SUPERVISOR_UP_FILE')],
     ['up-write', 'const writeSupervisorUp = (r) => { writeJson(SUPERVISOR_UP_FILE, { at: nowIso(), ...r }); registerOnMachine(); };', ' // kit-306 probe', 'writeSupervisorUp'],
     ['up-tick', 'function noteSupervisorFromTick() {\n', '  // kit-306 probe\n', 'noteSupervisorFromTick'],
     ['up-self', 'function noteSupervisorSelf() {\n', '  // kit-306 probe\n', 'noteSupervisorSelf'],
@@ -103,13 +140,13 @@ test('box-pins changed reads a change to each part the image relies on as a mino
     ['pane-upgraded', 'function markUpgradedPane() {\n', '  // kit-306 probe\n', 'markUpgradedPane'],
     ['pane-marked', 'function markedPane(run) {\n', '  // kit-306 probe\n', 'markedPane'],
     ['args', 'function parseArgs(args) {\n', '  // kit-306 probe\n', 'parseArgs'],
-    ['command', 'const command = argv.shift();', ' // kit-306 probe', 'command'],
-  ].map(([name, anchor, add, part]) => [name, after(anchor, add), part]);
+    ['command', 'command = argv.shift();', ' // kit-306 probe', atLoad('command')],
+  ].map(([name, anchor, add, part]) => [name, kitAfter(anchor, add), part]);
   // the check itself, not a comment: the image relies on it to leave the machine's hub to the image
   const hubCheck = 'if (imageHub() === HUB_PORT) {';
-  cases.push(['dashboard-hub', (t) => { assert.equal(t.split(hubCheck).length, 2, `anchor ${hubCheck} once`); return t.replace(hubCheck, () => 'if (imageHub() === HUB_PORT && HUB_PORT > 0) {'); }, 'dashboardHub']);
+  cases.push(['dashboard-hub', (r) => { editKit(path.join(r, 'docs/devteam'), hubCheck, 'if (imageHub() === HUB_PORT && HUB_PORT > 0) {'); }, 'dashboardHub']);
   for (const [name, edit, part] of cases.slice(0, 15)) {
-    onBranch(`kit306-${name}`, { [SCRIPT]: edit });
+    onBranch(`kit306-${name}`, edit);
     const r = changed(['--since', 'v9.1.0']);
     assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
     assert.equal(r.stdout, `image: ${SCRIPT}#${part}\nkind: minor (1 changes the image runs)\n`, name);
@@ -120,9 +157,10 @@ test('every devteam.mjs command cloud/Dockerfile runs is a command of the kit (k
   const dockerfile = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const lines = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l));
   const ran = new Set();
-  for (const m of lines.join('\n').matchAll(/scripts\/devteam\.mjs\s+([a-z][a-z-]*)/g)) ran.add(m[1]);
+  // the kit's script, or in the package the image's link to its entry (/opt/devteam/cli.mjs), its command on the same line
+  for (const m of lines.join('\n').matchAll(/(?:scripts\/devteam\.mjs|\/opt\/devteam\/cli\.mjs)[ \t]+([a-z][a-z-]*)/g)) ran.add(m[1]);
   assert.deepEqual([...ran].sort(), ['dashboard', 'hub', 'machine', 'operator-thread', 'package', 'recover', 'settings']);
-  const table = kitSource.slice(kitSource.indexOf('/* commandGroups start */'), kitSource.indexOf('\n};\n', kitSource.indexOf('\nconst COMMANDS = {')));
+  const table = commandTable();
   for (const c of ran) assert.ok(new RegExp(`(?:^|[\\s,{])(?:'${c}'|${c}):`).test(table), `COMMANDS has ${c}`);
 });
 
@@ -130,41 +168,50 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
   const { list } = imageRunsFromSource();
   assert.equal(list.script, SCRIPT);
   const listed = new Set(list.parts);
-  const wide = kitSource.split('\n').find((l) => /^\s*const machineWide = /.test(l));
-  assert.ok(wide, 'the machineWide line');
+  const wide = kitInner(KD, 'machineWide').text.split('\n')[0];
   const commands = [...new Set([...[...wide.matchAll(/\[([^\]]*)\]\.includes\(command\)/g)].flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])), ...[...wide.matchAll(/command === '([^']+)'/g)].map((m) => m[1])])];
   assert.deepEqual(commands.sort(), ['box-pins', 'hub', 'machine', 'operator-thread', 'recover']);
-  const table = kitSource.slice(kitSource.indexOf('/* commandGroups start */'), kitSource.indexOf('\n};\n', kitSource.indexOf('\nconst COMMANDS = {')));
+  const table = commandTable();
   const handlers = commands.map((c) => { const m = new RegExp(`(?:^|[\\s,{])(?:'${c}'|${c.includes('-') ? `'${c}'` : c}): (\\w+)`).exec(table); assert.ok(m, `COMMANDS has ${c}`); return m[1]; });
   assert.deepEqual(handlers.sort(), ['cmdBoxPins', 'cmdHub', 'cmdMachine', 'cmdOperatorThread', 'cmdRecover']);
   for (const h of handlers) assert.ok(listed.has(h), `${h} is in IMAGE_RUNS`);
-  const P = partsLib.fileParts(kitSource, SCRIPT);
-  const guardLine = P.lines.findIndex((l) => l.startsWith('if (process.env.DEVTEAM_RUN && command')) + 1;
+  // the DEVTEAM_RUN guard: in a listed part; in the package in init(), whose lines box-pins counts as the rest (kit-1746)
+  const GUARD = 'if (process.env.DEVTEAM_RUN && command';
+  const G = partsOf(GUARD);
+  const guardLine = G.lines.findIndex((l) => l.startsWith(GUARD)) + 1;
   assert.ok(guardLine > 0, 'the DEVTEAM_RUN guard');
-  const guardPart = P.owner[guardLine].slice(2).replace(/#\d+$/, "").split("/").pop();
-  assert.ok(listed.has(guardPart), `the guard's part ${guardPart} is in IMAGE_RUNS`);
+  const guardPart = G.owner[guardLine].slice(2).replace(/#\d+$/, "").split("/").pop();
+  assert.ok(listed.has(guardPart) || (packaged && guardPart === 'init'), `the guard's part ${guardPart} is in IMAGE_RUNS`);
   assert.ok(listed.has('homeAt'));
-  // region dispatch: from the line after COMMANDS' closing }; to the file's last line, the operator's guard and the dispatch inside
-  const disp = P.places.get('dispatch');
-  assert.equal(disp?.length, 1, 'one dispatch region');
-  const cmdEnd = P.places.get('COMMANDS')[0].to;
-  assert.equal(P.lines[cmdEnd - 1], '};');
-  assert.equal(P.lines[cmdEnd], '/* dispatch start */');
+  // region dispatch: to its script's last line, the operator's guard and the dispatch inside; in the single file from
+  // the line after COMMANDS' closing };, in the package (COMMANDS set in init) right after its module's imports
+  const P = partsOf('/* dispatch start */');
+  const disp = (P.places.get('dispatch') ?? []).filter((p) => P.lines[p.from - 1] === '/* dispatch start */');
+  assert.equal(disp.length, 1, 'one dispatch region');
+  if (packaged) assert.equal(P.lines[disp[0].from - 2], '/* imports end */');
+  else {
+    const cmdEnd = P.places.get('COMMANDS')[0].to;
+    assert.equal(P.lines[cmdEnd - 1], '};');
+    assert.equal(P.lines[cmdEnd], '/* dispatch start */');
+  }
   for (const s of ["else if (process.env.DEVTEAM_ROLE === 'operator'", '  const r = COMMANDS[command]();']) {
     const line = P.lines.findIndex((l) => l.startsWith(s)) + 1;
     assert.ok(line > 0, s);
-    assert.equal(P.owner[line], 'r:dispatch', s);
+    // in the package the region holds a function of its name, which owns these lines (S10)
+    if (packaged) assert.match(P.owner[line], /^(?:r:dispatch|d:dispatch\/.+)$/, s);
+    else assert.equal(P.owner[line], 'r:dispatch', s);
   }
   assert.equal(disp[0].to, P.n, 'the end marker is the last line');
   assert.ok(listed.has('dispatch'), 'dispatch is in IMAGE_RUNS');
-  for (const n of list.parts) assert.ok(P.places.has(n), `${n} is a part of ${SCRIPT}`);
+  const all = kitParts();
+  for (const n of list.parts) assert.equal(all.filter((p) => p.places.has(n)).length, 1, `${n} is a part of one script of the kit`);
   assert.equal(new Set(list.parts).size, list.parts.length, 'no part twice');
   const tracked = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' }).split('\n').filter(Boolean);
   for (const g of list.files) assert.ok(tracked.some((f) => globsLib.pathMatches(g, f)), `${g} matches a tracked file`);
 });
 
 test('IMAGE_RUNS: the three kinds under the rule, with the parts the design names; usage names changed', () => {
-  const { list, at } = imageRunsFromSource();
+  const { list, above } = imageRunsFromSource();
   assert.deepEqual(list.files, ['cloud/**', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/operator.md']);
   const named = ['gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     'homeAt', 'realPathMade', 'startHub', 'HUB_ACTIONS', 'probeHello', 'recoverMachine', 'projectKit', 'box', 'box-memory', 'readPins', 'imageHub',
@@ -174,7 +221,7 @@ test('IMAGE_RUNS: the three kinds under the rule, with the parts the design name
   // a dashboard is the project's own, its hub check the only crossing (dashboardHub); the table is no crossing, the dispatch after it is
   assert.ok(!list.parts.includes('cmdDashboard'));
   assert.ok(!list.parts.includes('COMMANDS'));
-  const before = kitSource.slice(0, at).split('\n');
+  const before = above.split('\n');
   let i = before.length - 1;
   const comment = [];
   while (i >= 0 && /^\/\//.test(before[i])) comment.unshift(before[i--]);
@@ -182,5 +229,5 @@ test('IMAGE_RUNS: the three kinds under the rule, with the parts the design name
   assert.match(rule, /box image runs[\s\S]*relies on/);
   assert.match(rule, /new image command adds its parts here/);
   assert.match(rule, /bumps a crossing's version is a minor/);
-  assert.match(kitSource, /^const BOX_PINS_USAGE = '[^\n]*changed --since <ref> \[--to <ref>\] \[--smoke\] \[--json\]/m);
+  assert.match(kitDecl(KD, 'BOX_PINS_USAGE').text, /^const BOX_PINS_USAGE = '[^\n]*changed --since <ref> \[--to <ref>\] \[--smoke\] \[--json\]/);
 });

@@ -12,6 +12,7 @@ import { ecKeys } from './lib/jwk.mjs';
 import { freePort, hasTmux, until } from './lib/kit.mjs';
 import { box, cleanup, KIT, machine, OP, prompt, seat, shown, signedPress, tmp } from './lib/operator-threads-fixture.mjs';
 import { newFolderName, R, request, rulesFromKit } from './lib/attachments-fixture.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
 
 const G = await import('../cloud/gateway.mjs');
 const servedAt = (stored) => `/upload/${path.basename(path.dirname(stored))}/${path.basename(stored)}`;
@@ -129,8 +130,7 @@ test('hub files laptop: the free-disk floor, and an hour for a request (a dashbo
   assert.equal(r.status, 507, r.text);
   assert.deepEqual(H.uploads(), []);
   // Node's own limit on a whole request is five minutes, too long to wait out here: the setting itself
-  const src = fs.readFileSync(KIT, 'utf8');
-  assert.match(src.slice(src.indexOf('\nfunction startHub('), src.indexOf('\n// ===== account rotation')), /\bhub\.requestTimeout = UPLOAD_REQUEST_MS;/);
+  assert.match(kitDecl(path.dirname(path.dirname(KIT)), 'startHub').text, /\bhub\.requestTimeout = UPLOAD_REQUEST_MS;/);
 });
 
 test('hub files laptop: an upload sweeps what is past seven days there, and only there', T, async (t) => {
@@ -222,9 +222,7 @@ test('hub files laptop: a file whose name one pass left unsettled goes on a turn
 const kitText = fs.readFileSync(KIT, 'utf8');
 const SCRIPT = 'docs/devteam/scripts/devteam.mjs';
 function imageParts() {
-  const at = kitText.indexOf('\nconst IMAGE_RUNS = {');
-  assert.ok(at !== -1, 'IMAGE_RUNS is declared');
-  return new Function(`return ${kitText.slice(at + '\nconst IMAGE_RUNS = '.length, kitText.indexOf('\n};\n', at) + 2)}`)().parts;
+  return new Function(`return ${kitDecl(path.dirname(path.dirname(KIT)), 'IMAGE_RUNS').text.replace(/^const IMAGE_RUNS = /, '')}`)().parts;
 }
 // The upload code: every top-level declaration from the rules to the route that receives a file, each
 // with its source (its comments out).
@@ -276,9 +274,13 @@ test('hub files: a fix to any one of them is a minor, named', T, (t) => {
   git('commit', '-qm', 'base');
   git('tag', 'base');
   const { reached, decls } = reachedUploadCode();
-  const probed = (names) => kitText.split('\n').map((l) => { const m = /^(?:async )?(?:function|const) (\w+)/.exec(l); return m && names.has(m[1]) ? `${l} // kit-810 probe` : l; }).join('\n');
+  // each name's first line, in the copy's script that declares it (the package's module, the single file at the source)
+  const kitDir = path.dirname(path.dirname(kit));
+  const holders = new Map([...decls.keys()].map((n) => [n, kitDecl(kitDir, n).file]));
+  const base = new Map([...new Set(holders.values())].map((f) => [f, fs.readFileSync(path.join(kitDir, f), 'utf8')]));
+  const probed = (text, names) => text.split('\n').map((l) => { const m = /^(?:export )?(?:async )?(?:function|const) (\w+)/.exec(l); return m && names.has(m[1]) ? `${l} // kit-810 probe` : l; }).join('\n');
   const changed = (names) => {
-    fs.writeFileSync(kit, probed(names));
+    for (const [f, text] of base) fs.writeFileSync(path.join(kitDir, f), probed(text, new Set([...names].filter((n) => holders.get(n) === f))));
     git('commit', '-qam', [...names].join(' ').slice(0, 60));
     const r = spawnSync(process.execPath, [kit, 'box-pins', 'changed', '--since', 'base', '--json'], { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
     assert.equal(r.stderr, '');
