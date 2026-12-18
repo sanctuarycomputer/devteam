@@ -8,6 +8,12 @@
 // after kit-894's gateway/ patch to cloud/Dockerfile and apps-serve's to box-image.yml. When main's file
 // drifted under a patch, so that it no longer applies, every check that reads that file skips, naming the
 // drift (the parity run reports it); any other result is judged.
+// In the split tree (package.json devteam.layout 2, kit-1776), which holds what the package ships, there is
+// no split: the tree is HEAD's own files, extracted as the split hands a split commit back (split.mjs
+// extract), and every check that judges the image's files reads them there. B1 (the split's report) and B2d
+// (the patch's diff against main's file, which in the tree already holds it) judge the split tool alone and
+// skip, retired by name (test/split/ledger/retired/split-box.test.mjs.json); B2c's and B4c's comparisons
+// with HEAD's own file run at the source only.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -41,8 +47,18 @@ env.HOME = tmp;
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
 
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+const TOOL_ONLY = "the split tool's own check: it judges the split's report or the patch's diff, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
 const tree = path.join(tmp, 'tree');
-const made = run(process.execPath, [tool, '--at', 'HEAD', '--repo', root, '--split-dir', splitDir, '--out', tree, '--json'], { cwd: tmp });
+// in the tree, HEAD's files as git has them: no split.mjs runs
+function extractHead() {
+  fs.mkdirSync(tree);
+  const tar = spawnSync('git', ['-C', root, 'archive', '--format=tar', 'HEAD'], { env, maxBuffer: 1 << 30, timeout: 240e3 });
+  if (tar.status !== 0) return { status: tar.status ?? 1, stdout: '{}', stderr: `git archive HEAD: ${String(tar.stderr)}`, error: tar.error };
+  const x = spawnSync('tar', ['-x', '-f', '-', '-C', tree], { input: tar.stdout, env, timeout: 240e3 });
+  return { status: x.status ?? 1, stdout: '{}', stderr: String(x.stderr ?? ''), error: x.error };
+}
+const made = SPLIT_TREE ? extractHead() : run(process.execPath, [tool, '--at', 'HEAD', '--repo', root, '--split-dir', splitDir, '--out', tree, '--json'], { cwd: tmp });
 let report = {};
 try { report = JSON.parse(made.stdout); } catch { /* B1 names it */ }
 const applied = report.overlay?.applied ?? [];
@@ -70,7 +86,7 @@ function drift(patch) {
   if (b === null) return `${file}: the earlier area's patch no longer applies to main's file`;
   return !blob(b).startsWith(want) ? `${file} drifted on main under patches/${patch} (base ${want?.slice(0, 12)}, now ${blob(b).slice(0, 12)}); remake the patch from main's file` : null;
 }
-const skipFor = (patch) => drift(patch) ?? false;
+const skipFor = (patch) => (SPLIT_TREE ? false : drift(patch) ?? false);
 
 // the Dockerfile's instructions as docker reads them (test/dockerfile-alpha.test.mjs's reading): comment
 // and blank lines dropped, continuation lines joined, a heredoc's body kept apart as `body`
@@ -110,7 +126,7 @@ const heredoc = (src, dest) => {
   return src.slice(from, src.indexOf('\nEOF\n', from));
 };
 
-test('B1: the package-box area is applied whole, each patch after the earlier area\'s to its file, with no conflict and nothing of it stale', (t) => {
+test('B1: the package-box area is applied whole, each patch after the earlier area\'s to its file, with no conflict and nothing of it stale', { skip: SPLIT_TREE && TOOL_ONLY }, (t) => {
   const killed = made.error ? `${made.error.code ?? made.error.message}${made.signal ? ` (${made.signal}: past the split's 240 s timeout, a loaded box?)` : ''}; ` : '';
   assert.equal(made.status, 0, `split: ${killed}${made.stderr.slice(0, 2000)}`);
   const mine = applied.filter((a) => a.area === AREA).map((a) => `${a.kind} ${a.name}`);
@@ -165,12 +181,14 @@ test('B2c: the link\'s RUN comes after kit-963\'s alpha step, which is unchanged
   const link = ins.indexOf(linkRun(ins));
   assert.equal(linkRun(ins)?.text, "<<'EOF'", 'the link\'s RUN is a quoted heredoc, so docker expands nothing in it (spec-1 F1-3)');
   assert.ok(arg >= 0 && alpha > arg && link > alpha, `ARG DEVTEAM_RELEASE (${arg}) < the alpha's RUN (${alpha}) < the link's RUN (${link})`);
-  // the alpha step's comment and lines as on main (kit-1059 owns them: m-20261129-102410320)
+  // the alpha step's comment and lines as on main (kit-1059 owns them: m-20261129-102410320); in the tree
+  // the Dockerfile is HEAD's own, so this compare is the source's alone
+  if (SPLIT_TREE) return;
   const block = (s) => { const L = s.split('\n'); const e = L.findIndex((l) => l.startsWith('RUN node /opt/devteam/kit/scripts/devteam.mjs package install')); let b = e; while (b > 0 && L[b - 1].startsWith('#')) b--; return L.slice(b, e + 3).join('\n'); };
   assert.equal(block(dockerfile()), block(atHead('cloud/Dockerfile')), 'the alpha\'s comment and RUN are main\'s');
 });
 
-test('B2d: and nothing else changes from the gateway\'s tree Dockerfile, but comments', { skip: skipFor('dockerfile-package-box.patch') }, () => {
+test('B2d: and nothing else changes from the gateway\'s tree Dockerfile, but comments', { skip: (SPLIT_TREE && TOOL_ONLY) || skipFor('dockerfile-package-box.patch') }, () => {
   const b = base('cloud/Dockerfile');
   assert.ok(b !== null, 'the gateway\'s patch applies to main\'s Dockerfile');
   const code = (s) => s.split('\n').filter((l) => !/^\s*#/.test(l));
@@ -283,6 +301,8 @@ test('B4c: the hub step runs both checks and the gateway\'s DEVTEAM_HUB_APP; not
   assert.match(step, /^ {10}ENTRY=\$\(from_install\) \|\|/m);
   assert.match(step, /^ {10}GWENV=\$\(docker exec -u gw box cat "\/proc\/\$GWPID\/environ" \|/m, 'the gateway\'s environment is read as gw, its own user (spec-1 F1-1)');
   assert.ok(step.includes(`grep -qxF 'DEVTEAM_HUB_APP=${HUB_APP}' <<<"$GWENV"`), 'the gateway\'s environment holds the image\'s DEVTEAM_HUB_APP');
+  // the diff from apps-serve's tree file is the split's: in the tree box-image.yml is HEAD's own
+  if (SPLIT_TREE) return;
   const b = base('.github/workflows/box-image.yml');
   assert.ok(b !== null, 'apps-serve\'s patch applies to main\'s box-image.yml');
   const code = (s) => s.split('\n').filter((l) => !/^\s*#/.test(l));
