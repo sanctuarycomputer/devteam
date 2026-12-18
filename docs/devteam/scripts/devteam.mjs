@@ -27244,6 +27244,11 @@ function outsideWrite() {
   if (flagStr('source') !== 'outside') die("observe --system is for --source outside: an outside system's line");
   const who = flags.owner ? 'the owner' : logWriter();
   if (who !== 'supervisor') say(`an outside system's lines are the supervisor's own process's to write (its ported job), not ${who}'s`);
+  // a session's role, or its thread, ticket or feature, names a session whatever logWriter makes of the
+  // checkout it runs in (final-2b F2); only the supervisor's role, or none, is its process. No pane is recorded
+  const role = process.env.DEVTEAM_ROLE;
+  const named = ['DEVTEAM_THREAD', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k] !== undefined);
+  if ((role !== undefined && role !== 'supervisor') || named) say(`an outside system's lines are the supervisor's own process's to write (its ported job), not a session's: ${named ? `${named} is set` : `DEVTEAM_ROLE is ${quoteData(role.slice(0, 20))}`}`);
   // the flags an outside line has, and --project (every command's); any other is refused, not dropped
   const other = Object.keys(flags).filter((k) => !['source', 'system', 'source-channel', 'observed-at', 'subject', 'kind', 'salience', 'valence', 'detail', 'key', 'ref', 'refs', 'seen-again', 'dry-run', 'project'].includes(k));
   if (other.length) say(`${other.map((k) => `--${k}`).join(', ')} ${other.length === 1 ? 'has' : 'have'} no place on an outside line${other.includes('severity') ? ' (its salience is --salience high, medium or low)' : ''}`);
@@ -27264,6 +27269,8 @@ function outsideWrite() {
   if (row.detail !== undefined && Buffer.byteLength(row.detail) > 16384) say(`--detail is at most 16 KB (${Buffer.byteLength(row.detail)} bytes): put the rest where its source_ref points`);
   const given = outsideRowProblems(row, { as: 'live' });
   if (given.length) say(listed(given));
+  // last_seen_at never goes back, so a time ahead would hold it there for good (final-2 F3): a day's skew at most
+  if (Date.parse(row.observed_at) - Date.now() > 86400000) say('--observed-at is more than a day ahead of now: an observation is of something already seen');
   // source_ref is written as given (only subject and detail are scrubbed), so a ref the scrub would change
   // holds a credential, a token or personal data: refused, naming what the scrub would hide, never the value
   if (row.source_ref !== undefined && scrubText(row.source_ref) !== row.source_ref) {
