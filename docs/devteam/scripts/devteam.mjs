@@ -28712,6 +28712,53 @@ function cmdSignals() {
   }
   // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
   // signal-judgment carrying the route signalRoute gives; the key is judged again once S rises 0.1
+  // signal tune <production_sensors|salience> --to '<json>' --because "<why>" [--evidence <ids>] [--from-turn <u-id>]
+  // (kit-1318): one signal-tuning decision, from main's value (settingsAt, as merge reads it) to the one given.
+  // It is checked first by merge's own per-value rules (tuningBindingFails.valueFails), so what merge would
+  // refuse is refused here in the same words, and nothing is written; it prints the settings chore's edit.
+  // With --from-turn the decision quotes the owner's turn beside each value it moves (kit-1304 final-1 F3)
+  if (positional[0] === 'tune') {
+    const T = tuningBindingFails;
+    const usage = `usage: signal tune <production_sensors|salience> --to '<value as json>' --because "<why>" [--evidence <ids>] [--from-turn <u-id>]`;
+    if (positional.length !== 2 || !T.KEYS.includes(positional[1])) die(usage);
+    const key = positional[1];
+    supervisorOnly('signal tune');
+    let to;
+    try { to = JSON.parse(flagStr('to') ?? ''); } catch { to = undefined; }
+    if (!isObj(to)) die(`--to is the setting's whole value as JSON, an object (settings --get ${key} prints the value in force, main's)\n${usage}`);
+    const because = flagStr('because')?.trim();
+    if (!because) die(`signal tune needs --because "<why>"\n${usage}`);
+    if (because.length > 500) die('signal tune: --because is at most 500 characters');
+    const evidence = flags.evidence === undefined ? [] : String(flagStr('evidence') ?? '').split(/[,\s]+/).filter(Boolean);
+    if (flags.evidence !== undefined && !evidence.length) die(`--evidence names the ids behind the change\n${usage}`);
+    for (const id of evidence) if (!/^[a-z]-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(id) || !logGet(id)) die(`--evidence ${id.slice(0, 100)}: no such record in the log`);
+    const turn = flags['from-turn'] === undefined ? null : flagStr('from-turn')?.trim() ?? '';
+    if (turn !== null && !/^u-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(turn)) die(`--from-turn is the owner's turn, a u-… id\n${usage}`);
+    const ref = mainRef();
+    const a = ref ? settingsAt(ref, { orNull: true }) : null;
+    if (!a) die(`signal tune: settings.md on main can't be read (${ref ?? 'no main ref resolves here'}): from is main's value, as merge reads it`);
+    const from = a[key];
+    if (!isObj(from)) die(`signal tune: ${key} on main is ${T.shown(from)}, not an object: fix it by hand in the settings chore first`);
+    if (canonical(from) === canonical(to)) die(`signal tune: changes nothing: ${key} on main is already that value`);
+    const tuning = { key, from, to, ...(evidence.length ? { evidence } : {}), ...(turn ? { from_turn: turn } : {}) };
+    const { tunings, carriedBy, history } = T.landed();
+    const fails = T.valueFails({ key, a, b: { ...a, [key]: to }, d: { id: null, tuning }, tunings, history, now: Date.now(), label: 'the decision' });
+    if (fails.length) die(`signal tune: refused, as merge would refuse it; nothing written:\n${fails.map((f) => `  refused: ${f}`).join('\n')}`);
+    authorise('signal-tuning', null, null, [], 'signal tune');
+    const val = (x, p) => (key === 'production_sensors' ? (isObj(x) && Object.hasOwn(x, p.slice('production_sensors.'.length)) ? T.shown(x[p.slice('production_sensors.'.length)]) : 'none') : T.shown(T.leaf(x, p)));
+    const moves = T.changed(key, from, to).map((p) => `${p} ${val(from, p)} to ${val(to, p)}`).join('; ') || `${key} (no value of the kit's moves)`;
+    const said = turn ? `; the owner's turn ${turn}: ${quoteData(String(logGet(turn)?.text ?? '').slice(0, 200))}` : '';
+    const line = { type: 'decision', class: 'signal-tuning', what: `tune ${key}: ${moves}${said}`, rationale: because, reversible: true, authority: 'constitution', refs: [...evidence, ...(turn ? [turn] : [])], tuning };
+    if (!lineFits(line, 'supervisor')) die(`signal tune: the decision doesn't fit one log line (${key}'s whole value, twice, with its evidence): name fewer --evidence ids`);
+    const d = appendLog(line, 'supervisor');
+    const open = tunings.filter((x) => x.tuning.key === key && !carriedBy.has(x.id) && !correctionOf(x)).map((x) => x.id);
+    out(`${d.id}: tune ${key}: ${moves}`);
+    out("the settings chore's edit, in settings.md's json devteam block:");
+    out(`  ${JSON.stringify(key)}: ${JSON.stringify(to)}`);
+    if (open.length) out(`open signal-tuning decisions on ${key}, not carried out: ${open.join(', ')}; merge carries the one that names exactly what lands`);
+    out(`next: devteam.mjs chore start settings (unless it is started), make that edit in .worktrees/chore-settings, devteam.mjs chore pr settings --title "settings: tune ${key}", then devteam.mjs merge --chore settings`);
+    return;
+  }
   if (positional[0] === 'judge') {
     const usage = 'usage: signal judge <key|o-id> --action "<what>" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "<why>"]';
     if (positional.length !== 2) die(usage);
