@@ -654,6 +654,20 @@
               "null"
             ]
           },
+          "dropped": {
+            "description": "Closed for good because it will never be built, written by the supervisor's ticket drop with its checks: why, and the records that settled it (an answer or a decision; the first is its superseded_by). null (the supervisor's) goes with superseded_by null, which reopens it, or with superseded_by a ticket, which supersedes it.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "why": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "refs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "maxItems": 10 }
+            },
+            "required": ["why", "refs"],
+            "additionalProperties": false,
+            "x-tip": "Dropped for good: why, and what settled it."
+          },
           "done_elsewhere": {
             "description": "Closed because its work landed another way (another ticket's PR, an operator's PR), written by the supervisor's ticket done-elsewhere with its evidence checked: the commit on its repo's main that did the work, the PR it came from if one was named, why, when that commit landed, and the hold the close ended. Its dependents count it landed while that commit is on main; it needs no touches and no merge. null (the supervisor's) reopens it and puts that hold back.",
             "type": [
@@ -4387,6 +4401,7 @@
           "one_way_doors",
           "superseded_by",
           "done_elsewhere",
+          "dropped",
           "held",
           "held_for",
           "held_until",
