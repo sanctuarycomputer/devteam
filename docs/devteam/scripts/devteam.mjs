@@ -40462,7 +40462,13 @@ function cmdSupervisorPolicy() {
   if (!flags.check) return out(supervisorPolicy());
   const policy = supervisorPolicyFile();
   const text = readText(policy) ?? '';
-  const hooked = text.includes("' bash-ok 42;") && text.includes("' stop-ok --supervisor");
+  // the Bash guard as this kit writes it (' bash-ok 42;, since v0.122.0) or as v0.102.0 to v0.121.x
+  // did (node '<kit>' bash-ok): a policy is read as its session's start wrote it, and a sync rewrites none
+  const hooked = /' bash-ok(?: 42;|")/.test(text) && text.includes("' stop-ok --supervisor");
+  // a policy from before the marker (every kit before this one): an older kit's start wrote it, and no
+  // start since has, as each start of this kit rewrites it with the marker
+  let premarker = false;
+  try { premarker = hooked && !JSON.parse(text).env?.DEVTEAM_SUPERVISOR_POLICY; } catch {}
   const id = supervisorSessionId();
   const start = onBox() ? `run: box-recover --force --fresh --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here --fresh`;
   // --fresh, since the session that fails is a setup or a hand start, whose own conversation recover
@@ -40473,6 +40479,8 @@ function cmdSupervisorPolicy() {
   if (!agent) {
     const marked = process.env.DEVTEAM_SUPERVISOR_POLICY;
     if (marked && realPath(marked) === realPath(policy) && hooked) return out(`guarded: its environment names ${policy}, which its policy sets (its agent can't be seen from here)`);
+    // an older kit's supervisor, under a sandbox: its policy set no marker to read (final-1 I1)
+    if (!marked && premarker) return out(`guarded as far as the kit can tell: its agent can't be seen from here, and ${policy} is an older kit's, written at the supervisor's start before its policy set a marker`);
     return not(`no agent session can be seen running this command, and its environment names no supervisor policy of this repo's${marked ? ` (DEVTEAM_SUPERVISOR_POLICY=${marked})` : ''}`);
   }
   const claude = agent.args.slice(0, 2).some((a) => /(^|\/)claude(\.[cm]?js)?$/.test(a) || a.includes('/claude-code/') || a.includes('/claude/versions/'));

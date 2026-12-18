@@ -257,6 +257,21 @@ test('supervisor-policy --check: guarded only under an agent started with the su
     assert.match(unmarked.out, /^NOT guarded: no agent session can be seen running this command/);
     const otherMark = orphan({ DEVTEAM_SUPERVISOR_POLICY: path.join(F.base, 'other.json') });
     assert.equal(otherMark.status, 1, `unseen agent, another file's marker: ${otherMark.out}`);
+    // a policy an older kit wrote at its start and no start since has rewritten (final-1 I1): v0.102 to
+    // v0.121 wrote the Bash guard as node '<kit>' bash-ok, and every kit before this one wrote no marker.
+    // Seen with it, guarded; unseen with no marker, guarded as far as the kit can tell, since the file
+    // is that older start's. The policy this kit writes, with no marker, stays not guarded (above).
+    const oldShape = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${dt}' bash-ok`, timeout: 10 }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${dt}' stop-ok --supervisor` }] }] } };
+    fs.writeFileSync(policy, `${JSON.stringify(oldShape, null, 2)}\n`);
+    const old = run(claude, ['--settings', policy, '--resume', SID]);
+    assert.equal(old.status, 0, `a v0.121 policy, its agent seen: ${old.out}`);
+    assert.match(old.out, /^guarded: started with /);
+    const oldUnseen = orphan({});
+    assert.equal(oldUnseen.status, 0, `a policy from before the marker, its agent unseen: ${oldUnseen.out}`);
+    assert.match(oldUnseen.out, /^guarded as far as the kit can tell: /);
+    fs.writeFileSync(policy, `${JSON.stringify({ hooks: { Stop: oldShape.hooks.Stop } }, null, 2)}\n`);
+    assert.equal(orphan({}).status, 1, 'a policy from before the marker with the Stop hook alone, its agent unseen');
+    fs.writeFileSync(policy, full);
     // the policy file emptied since the start: not the guards
     fs.writeFileSync(policy, '{}\n');
     assert.equal(run(claude, ['--settings', policy]).status, 1, 'a policy without the hooks');
