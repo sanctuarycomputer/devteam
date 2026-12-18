@@ -58,8 +58,9 @@ const inProject = (script) => ({
   // its check is in a module of its own, whose crash (a missing import) would let the cd through
   "bash-ok (the supervisor's cd into a worktree)": one(script, 'bash-ok', { ...OWN, DEVTEAM_ROLE: 'supervisor' }, 'pipe', HOOK('cd /repo/.worktrees/x')),
 });
-// a checkout of its own, so the locations init() finds come from git as in a real one
-const commitAll = () => { for (const a of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x']]) assert.equal(run('git', ['-C', KIT, ...a], { env: plain }).status, 0, `git ${a.join(' ')}`); };
+// a checkout of its own, so the locations init() finds come from git as in a real one; its branch named (master),
+// so no git's default makes a main ref: validate's warning in T7b's literal depends on there being none (task-4 F1)
+const commitAll = () => { for (const a of [['init', '-q', '-b', 'master'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x']]) assert.equal(run('git', ['-C', KIT, ...a], { env: plain }).status, 0, `git ${a.join(' ')}`); };
 const tar = run('git', ['-C', root, 'archive', sha], { encoding: 'buffer' });
 assert.equal(run('tar', ['-x', '-f', '-', '-C', KIT], { input: tar.stdout }).status, 0, 'the source extracts');
 commitAll();
@@ -243,6 +244,7 @@ const NO_MAIN = "warning: main's settings can't be read here (no main ref (origi
 const VALIDATED = '0 ticket(s), 0 feature(s), 0 error(s), 1 warning(s)';
 const WHOAMI = () => ['DEVTEAM_TICKET=', 'DEVTEAM_FEATURE=', 'DEVTEAM_ROLE=supervisor', `DEVTEAM_RUN=${KIT}/docs/devteam/run`, 'DEVTEAM_SUPERVISOR=', `# writer=supervisor home=${KIT} repo=${KIT} main_checkout=${KIT} project=${KIT}/docs/devteam/project tmux_session=`];
 
+// In the split tree there is no source devteam.mjs to compare with: T7 and T7b hold cli.mjs to main's answers alone.
 test("T7: in the tree, cli.mjs whoami, help and validate (scratch HOME, hub port 4399, every other DEVTEAM_* unset, the kit's own git checkout) print what the source's devteam.mjs prints", () => {
   // at the source, what the split tree's cli.mjs prints is what the single file's devteam.mjs prints
   if (!SPLIT_TREE) for (const c of CMDS) assert.deepEqual(after[c], before[c], c);
@@ -318,7 +320,7 @@ test(`T12: every lib module of the tree has at least ${ROOM} lines of room under
 });
 
 // An instance on the source (R-1: the single file), its kit synced into the tree, then the tree synced to a tree
-// with one script changed: each sync is a chore PR merged --dry-run with a gate-change answer, as a kit change
+// with one script changed (in the split tree the instance starts on the tree, HEAD's own, and there is no sync into it): each sync is a chore PR merged --dry-run with a gate-change answer, as a kit change
 // needs, and neither is refused as unreadable or as a change to owner settings (governance-edit).
 const INST = path.join(tmp, 'instance');
 const IHOME = path.join(tmp, 'instance-home');
@@ -347,7 +349,7 @@ const gateChange = () => {
   return id;
 };
 // The setup never throws at the top level (a throw there would end the file before ALONE and WRITTEN, below, are
-// set): what fails is kept, and T9 and T10 name it.
+// set): what fails is kept, and T9 and T10 name it. In the split tree "the source" below is HEAD's tree itself.
 const syncs = {};
 if (made.status === 0) try {
   fs.mkdirSync(INST); fs.mkdirSync(IHOME);

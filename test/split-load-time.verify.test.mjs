@@ -1,6 +1,7 @@
 // T6 of the load-time overlay (split from split-load-time.test.mjs, kit-1203): the kit's tree at this
 // checkout's HEAD, made as split-load-time.tree.test.mjs makes it (the same setup, copied), and --verify of
-// it is clean. The verify runs once at module level, and T6 asserts its result (d-20261204-094838635).
+// it is clean. The verify runs once at module level (setup(), at the source only), and T6 asserts its result
+// (d-20261204-094838635).
 // CI runs it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

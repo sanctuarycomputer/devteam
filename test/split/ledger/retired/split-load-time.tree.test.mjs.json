@@ -1,6 +1,6 @@
 {
   "file": "test/split-load-time.tree.test.mjs",
-  "source_sha256": "4bd0015287eedddb7ba40156248aa8939bb9e8a54035c477e732b894b04305b5",
+  "source_sha256": "195f138fd11e3f0643167bb434a79437446a7af6df5cb193c29bc7336fad9ee8",
   "authors": [
     "kit-1776-split-tests-apps-and-image-on-the-package"
   ],

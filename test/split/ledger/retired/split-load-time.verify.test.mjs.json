@@ -1,6 +1,6 @@
 {
   "file": "test/split-load-time.verify.test.mjs",
-  "source_sha256": "5aefddf6217b86cb1db3a7df04c82c9b8ca0513cb4547234cb1c2bc1d36e16b8",
+  "source_sha256": "11e02231a46fada378ddcac7596e9004eedd43195754836b85406d1ff57463b3",
   "authors": [
     "kit-1776-split-tests-apps-and-image-on-the-package"
   ],
