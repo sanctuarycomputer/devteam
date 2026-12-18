@@ -3810,8 +3810,35 @@ function resolveCommit(ref, cwd = HOME_CWD) {
 // The durable copy of a file: main's committed version or this checkout's, whichever extends the
 // other (this checkout may not have pulled yet, or may be a plan branch that is ahead).
 function durableText(file) {
-  const local = readText(path.join(durableLogDir(), file));
-  const shown = projectInRepo && mainRef() ? showAt(mainSha(), `${projectRel}/log/${file}`) : null;
+  const p = path.join(durableLogDir(), file);
+  // Inside a fold, what foldLog learned of this file against main's tree (kit-1383): null, main has no
+  // such file; an object id, the checkout copy hashed to main's blob, so main's text is this copy's own
+  // (as showAt gives it plus a newline), read with no git call. The copy is hashed again as read: one
+  // changed since reads main's below, as it would with no hint.
+  const atMain = durableText.atMain;
+  const hint = atMain?.get(file);
+  if (hint === null) return readText(p);
+  const bytes = () => (fs.existsSync(p) && fs.statSync(p).isFile() ? fs.readFileSync(p) : null);
+  if (hint) {
+    const b = bytes();
+    if (b && crypto.createHash(hint.length === 64 ? 'sha256' : 'sha1').update(`blob ${b.length}\0`).update(b).digest('hex') === hint) return `${b.toString('utf8').replace(/\n$/, '')}\n`;
+  }
+  // In a fold, main's blob as bytes: when the checkout copy is missing or a byte prefix of it ending at a
+  // whole character, main's text is the answer, and only it is decoded (a big file held twice as text
+  // was most of a fold's peak when the checkout is behind main)
+  const sha = projectInRepo && mainRef() ? mainSha() : null;
+  const o = atMain && sha ? atCommit.get(atKey(sha, `${projectRel}/log/${file}`)) : undefined;
+  if (o) {
+    const b = bytes();
+    const m = o.bytes;
+    const mainText = () => { const t = m.toString('utf8'); return m.length && m[m.length - 1] === 10 ? t : `${t}\n`; };
+    if (b === null) return mainText();
+    const mlen = m.length && m[m.length - 1] === 10 ? m.length : m.length + 1;
+    if (b.length <= m.length && (b.length === 0 || b[b.length - 1] < 0x80) && m.compare(b, 0, b.length, 0, b.length) === 0) return mainText();
+    if (b.length === mlen && b[b.length - 1] === 10 && m.compare(b, 0, m.length, 0, m.length) === 0) return mainText();
+  }
+  const local = readText(p);
+  const shown = sha ? showAt(sha, `${projectRel}/log/${file}`) : null;
   const main = shown === null ? null : `${shown}\n`;
   if (main === null) return local;
   if (local === null || main.startsWith(local)) return main;
@@ -4266,15 +4293,51 @@ function foldLog(skip = null) {
   // moved (log-unsynced reads these, not every line)
   const tails = new Map();
   const kept = skip ? threadParsed(names, skip) : null;
-  // main's copy of every file in one git call, not one each
-  if (!kept && projectInRepo && mainRef()) prefetchAt(mainSha(), [...names].map((f) => `${projectRel}/log/${f}`));
-  for (const f of [...names].sort()) {
-    const r = kept ? kept[f] : parseLines(logFileText(f), f, { validate: false, skip });
-    if (r.lines.length) tails.set(f, { first: r.lines[0].at, last: r.lines.at(-1).at });
-    lines.push(...r.lines);
-    errors.push(...r.errors);
-    unknown.push(...r.unknown);
+  // Main's copy of a file is read only where the checkout's differs (kit-1383): every checkout copy hashed
+  // as git stores a blob (one hash-object) against main's tree (one ls-tree), what durableText is told
+  // (atMain: the id of a copy that is main's blob, null for a file main lacks), and the blobs of the rest
+  // in one git call, each let go once its file is parsed. No tree or no hashes: every blob, as before.
+  const sha = !kept && projectInRepo && mainRef() ? mainSha() : null;
+  const rel = (f) => `${projectRel}/log/${f}`;
+  const atMain = new Map();
+  let read = [];
+  // tests only (DEVTEAM_TEST_FOLD_BLOBS, below): the read blobs' ids, the prefetch's git calls, files parsed
+  const trace = process.env.DEVTEAM_TEST_FOLD_BLOBS ? { oids: [], calls: 0, late: 0, parsed: [] } : null;
+  if (sha) {
+    const tree = gitTreeIds(sha, [`${projectRel}/log`]);
+    if (tree) {
+      const file = (f) => { const p = path.join(durableLogDir(), f); return fs.existsSync(p) && fs.statSync(p).isFile() ? p : null; };
+      const local = [];
+      for (const f of names) {
+        const e = tree.get(rel(f));
+        if (!e || e.type !== 'blob') atMain.set(f, null);
+        else if (!/[\n\r]/.test(f) && file(f)) local.push(f);
+      }
+      let oids = null;
+      if (local.length) try { oids = execFileSync('git', ['hash-object', '--no-filters', '--stdin-paths'], { cwd: HOME_CWD, input: `${local.map(file).join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).split('\n'); } catch {}
+      if (oids) local.forEach((f, i) => { if (oids[i] === tree.get(rel(f)).oid) atMain.set(f, oids[i]); });
+    }
+    read = [...names].filter((f) => !atMain.has(f)).sort();
+    const calls = gitSpent.calls;
+    prefetchAt(sha, read.map(rel), HOME_CWD, tree);
+    if (trace) Object.assign(trace, { calls: gitSpent.calls - calls, oids: read.map((f) => atCommit.get(atKey(sha, rel(f)))?.oid).filter(Boolean) });
   }
+  durableText.atMain = atMain;
+  try {
+    for (const f of [...names].sort()) {
+      const r = kept ? kept[f] : parseLines(logFileText(f), f, { validate: false, skip });
+      if (sha) { const k = atKey(sha, rel(f)); const o = atCommit.get(k); atCommit.delete(k); if (o) blobsById.delete(`${gitCommonDirOf()}\0${o.oid}`); }
+      if (sha && trace) { trace.parsed.push(f); trace.late += trace.parsed.filter((x) => read.includes(x) && atCommit.has(atKey(sha, rel(x)))).length; }
+      if (r.lines.length) tails.set(f, { first: r.lines[0].at, last: r.lines.at(-1).at });
+      lines.push(...r.lines);
+      errors.push(...r.errors);
+      unknown.push(...r.unknown);
+    }
+  } finally { durableText.atMain = null; }
+  // Tests only (kit-1383): with DEVTEAM_TEST_FOLD_BLOBS set to a file, each fold that reads main appends
+  // {"pid","read","calls","late","held"}: the files whose main blob it asked git for, the git calls that took, how
+  // many times a read blob was still held after its file was parsed, and how many log blobs it holds after the loop
+  if (sha && trace) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_BLOBS, `${JSON.stringify({ pid: process.pid, read, calls: trace.calls, late: trace.late, held: [...atCommit.keys()].filter((k) => k.startsWith(atKey(sha, rel('')))).length + trace.oids.filter((id) => blobsById.has(`${gitCommonDirOf()}\0${id}`)).length })}\n`); } catch {}
   const { objects, ignored, holdLines, span } = fold(lines);
   // a thread fold (skip) leaves out the tickets and goals a planner's question is judged against
   if (!skip) plannerQuestionsOutside(lines, objects, ignored);
