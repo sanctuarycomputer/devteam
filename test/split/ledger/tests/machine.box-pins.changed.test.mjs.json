@@ -1,6 +1,6 @@
 {
   "file": "test/machine.box-pins.changed.test.mjs",
   "ticket": "kit-1780-tests-edit-the-kit-by-line-rest",
-  "sha256": "03b33caa554d70b0d47e8b422c6e0c090c72e3264e41bca51c10d9451d685543",
-  "source_sha256": "740d2c759ecc6dc9ffe2f630f167dcf36b5d7cc2db8018a160442cc87ac69d5b"
+  "sha256": "37bfca3e884ca0e86646eed87db62639e580dd9765f07c8385ae0b4391c7c9e9",
+  "source_sha256": "e79d9419907c56be4d57c8d5ae0e59601784c64c04d8592a77ba1fbb635fa00b"
 }

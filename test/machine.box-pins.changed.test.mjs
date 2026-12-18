@@ -186,7 +186,7 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
   // region dispatch: to its script's last line, the operator's guard and the dispatch inside; in the single file from
   // the line after COMMANDS' closing };, in the package (COMMANDS set in init) right after its module's imports
   const P = partsOf('/* dispatch start */');
-  const disp = (P.places.get('dispatch') ?? []).filter((p) => P.lines[p.from - 1] === '/* dispatch start */');
+  const disp = (P.places.get('dispatch') ?? []).filter((p) => !packaged || P.lines[p.from - 1] === '/* dispatch start */');
   assert.equal(disp.length, 1, 'one dispatch region');
   if (packaged) assert.equal(P.lines[disp[0].from - 2], '/* imports end */');
   else {
