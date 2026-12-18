@@ -12,6 +12,7 @@ import { peeksState } from '../peeks/state';
 import { empty, esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
+import { talkPlanner } from '../thread-parts/answer-chip';
 import { allQuestions, answeredCard, cap, choicesOf, dlink, flink, glink, linkOf, linkify, qblock, qinline, qlink, questionCard, ticketMap, tlink, when, who, words } from '../words';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -57,6 +58,7 @@ export function openPlanner(feature: Loose) {
       ['Plan reviews', p?.plan_reviews ? reviewList(p.plan_reviews) || 'none yet' : '', 'Reviews of its plan so far.'],
       ['Branch', `<code>${esc(pl.branch)}</code>`, 'Where its plan is being written.'],
     ] })}
+    <div class="row-inline">${talkPlanner(pl)}</div>
     ${designBlock(p?.design, 'Its design')}
     ${draft.length ? psect('Its draft', `<div class="board board-peek" style="--cols:1">${boardCols(draft, new Set(), { only: true, inert: true })}</div>${draft.length > 1 ? depGraph(draft) : ''}`) : ''}
     ${historySection(p, `plan-${feature}`)}`);

@@ -1,0 +1,54 @@
+diff --git a/test/planner-asks-owner.fix-20.test.mjs b/test/planner-asks-owner.fix-20.test.mjs
+--- a/test/planner-asks-owner.fix-20.test.mjs
++++ b/test/planner-asks-owner.fix-20.test.mjs
+@@ -4,10 +4,26 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
++import module from 'node:module';
+ import path from 'node:path';
+ import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
+ import { FEAT, P, PLANNER, sleep, CLARIFY, DASH, CHIP_PARTS, dashFn, freshTL, fixture } from './lib/planner-asks-fixture.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
++// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
++// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
++// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
++const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
++const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
++const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++const appState = (ctx) => Object.assign(ctx, {
++  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
++  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
++  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
++  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
++  threadState: { get TH() { return ctx.TH; } },
++  viewerState: { get TS() { return ctx.TS; } },
++});
+ 
+ const planRef = `planner:${FEAT}`;
+ const LINE_MAX = 4096;
+@@ -209,20 +225,20 @@
+ 
+ test("planner-asks-1 round 20, page: the Send id is reused only for the same words and the same pick, and a refusal of the id makes a new one", async () => {
+   const vm = await import('node:vm');
+-  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
++  const src = appText(...CHIP_FILES);
+   const Q = (id, h) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
+   const A = 'a'.repeat(32);
+   const C = 'c'.repeat(32);
+   const els = { 'tl-c-text': { value: '' }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: 't-1' }, hidden: false } };
+   const presses = [];
+   const t1 = { id: 't-1', subject: { ref: planRef }, status: 'open', turns: [{ id: 'u-1', by: 'owner', refs: [] }], answering: { id: 'q-2', hash: C, question: 'q-2?', naming: 'u-7', choices: [{ id: 'q-2', hash: C, question: 'q-2?', naming: 'u-7' }, { id: 'q-1', hash: A, question: 'q-1?', naming: 'u-6' }] } };
+-  const ctx = vm.createContext({
++  const ctx = appState(vm.createContext({
+     DATA: { questions: [Q('q-1', A), Q('q-2', C)] }, TL: { ...freshTL(), threads: [t1], open: 't-1', pend: [], seq: 0, typed: {} }, TS: {}, TH: { adopt: null, i: null },
+     tlEl: (id) => els[id], sendable: () => ({ files: [] }), tBytes: (x) => String(x).length, T_TURN_MAX: 1e6, T_ENCODED_MAX: 1e6, tTooLong: () => 'too long', filesWords: () => '',
+     tPendingTurn: (text, at, files) => ({ id: null, by: 'owner', at, text, refs: [], question: null, pending: true, files: files ?? [] }), tHad: () => 0, tLine: (x) => String(x ?? ''), T_TITLE_MAX: 100,
+     tsFrame: () => null, press: (key, o) => presses.push(o), takeAttach: () => null, lsDel() {}, tlDraftKey: (k) => k, tlBytes() {}, qvRef: () => null, headU: () => null, uDrop() {},
+     tlRelay() {}, tlDraw() {}, tlDraftSet() {}, putAttach() {}, moveAttach() {}, tlRefresh() {}, tPendId: () => null,
+-  });
++  }));
+   vm.runInContext(`var tlFresh = 0;${CHIP_PARTS(src)}${dashFn(src, 'tlSend')}\n;globalThis.api = { tlSend, tlChip };`, ctx);
+   const send = (words) => { els['tl-c-text'].value = words; ctx.api.tlSend(); const o = presses.at(-1); o.apply(); return o; };
+   const failed = (o) => { o.undo(); els['tl-c-text'].value = ''; };

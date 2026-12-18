@@ -576,15 +576,35 @@ const perRepo = (fn) => { const m = new Map(); return (cwd) => { const k = gitCo
 const shallowOf = perRepo((cwd) => { try { return sha256(fs.readFileSync(path.join(gitCommonDirOf(cwd), 'shallow'))).slice(0, 16); } catch { return ''; } });
 const tagPrintOf = perRepo((cwd) => sha256(git(['for-each-ref', '--format=%(refname)%00%(objectname)', 'refs/tags'], cwd) ?? ''));
 const fullShaOf = (x, cwd) => (FULL_SHA.test(x ?? '') ? x : x ? git(['rev-parse', '--verify', '--quiet', `${x}^{commit}`], cwd) : null);
-// A commit's date in ms, or NaN.
+// A commit's date in ms, or NaN. In a read-only command (batchedReads) the second date a run is missing in a repo
+// reads every commit's date there at once (one `git log --all`, kept with the run's read cache), and a commit that
+// walk lacks is asked for alone. The first is asked alone, so a run missing one date (the first status after a
+// merge) costs what it did. A cold metrics run on devteam-dev asked 921 times, one process a merge (kit-1895).
+// Only a date asked for is kept on disk, as before; the walk goes with the read cache.
 function commitDateOf(sha, cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
   if (!full) return NaN;
-  const k = `d\0${gitCommonDirOf(cwd)}\0${full}`;
+  const common = gitCommonDirOf(cwd);
+  const k = `d\0${common}\0${full}`;
   const kept = factGet(k);
   if (kept !== undefined) return kept;
-  const r = gitStatus(['show', '-s', '--format=%cI', full], cwd);
-  const t = r.status === 0 ? Date.parse(r.stdout.toString('utf8').trim()) : NaN;
+  let t;
+  if (batchedReads()) {
+    // none yet: no date missed; false: one, asked alone; then the walk's dates, or null when git failed
+    const all = `\0commit dates\0${common}`;
+    if (!gitReadCache.has(all)) gitReadCache.set(all, false);
+    else {
+      if (gitReadCache.get(all) === false) {
+        const o = git(['log', '--all', '--format=%H %ct'], cwd);
+        gitReadCache.set(all, o === null ? null : new Map(o.split('\n').filter(Boolean).map((l) => { const [c, ct] = l.split(' '); return [c, Number(ct) * 1000]; })));
+      }
+      t = gitReadCache.get(all)?.get(full);
+    }
+  }
+  if (t === undefined) {
+    const r = gitStatus(['show', '-s', '--format=%cI', full], cwd);
+    t = r.status === 0 ? Date.parse(r.stdout.toString('utf8').trim()) : NaN;
+  }
   if (!Number.isNaN(t)) factSet(k, t);
   return t;
 }
