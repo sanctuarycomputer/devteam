@@ -92,20 +92,22 @@ function fixture(t) {
     g('add', '-A');
     g('commit', '-qm', 'as folded before');
   };
-  // git first on PATH, whose hash-object lies (main's id for the copy behind it) or fails; any other call is git's
+  // git first on PATH, for the fold's one ask of main's blob ids (cat-file --batch-check): it fails, or it first
+  // cuts the checkout copy that is main's back to its first two lines (a writer's change after the fold hashed
+  // the copies, before it reads them); any other call is git's
   const shim = (mode) => {
     const dir = path.join(base, `git-${mode}`);
-    write(path.join(dir, 'lie.cjs'), `const fs = require('fs'), { execFileSync } = require('child_process');
-const ps = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
-const ids = execFileSync(${JSON.stringify(REAL_GIT)}, ['hash-object', '--no-filters', '--stdin-paths'], { input: ps.join('\\n') + '\\n', encoding: 'utf8' }).split('\\n');
-const lie = execFileSync(${JSON.stringify(REAL_GIT)}, ['rev-parse', 'HEAD:${LOG}/${FILE.behind}'], { encoding: 'utf8' }).trim();
-process.stdout.write(ps.map((q, i) => (q.endsWith('/${FILE.behind}') ? lie : ids[i])).join('\\n') + '\\n');
+    write(path.join(dir, 'cut.cjs'), `const fs = require('fs');
+const p = ${JSON.stringify(p(FILE.same))};
+fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\\n').slice(0, 2).map((l) => l + '\\n').join(''));
+fs.writeFileSync(${JSON.stringify(path.join(dir, 'cut'))}, '');
 `);
-    write(path.join(dir, 'git'), `#!/bin/sh\nif [ "$1" = hash-object ]; then\n  ${mode === 'fail' ? 'exit 1' : `exec "${process.execPath}" "${path.join(dir, 'lie.cjs')}"`}\nfi\nexec "${REAL_GIT}" "$@"\n`);
+    const ask = mode === 'fail' ? 'exit 1' : `"${process.execPath}" "${path.join(dir, 'cut.cjs')}"`;
+    write(path.join(dir, 'git'), `#!/bin/sh\nif [ "$1" = cat-file ]; then\n  case "$2" in --batch-check*) ${ask} ;; esac\nfi\nexec "${REAL_GIT}" "$@"\n`);
     fs.chmodSync(path.join(dir, 'git'), 0o755);
-    return { PATH: `${dir}${path.delimiter}${process.env.PATH}` };
+    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')) };
   };
-  return { g, fold, before, shim };
+  return { g, fold, before, shim, root };
 }
 
 test('a fold reads main\'s blob only for the files whose checkout copy differs, and holds none after', (t) => {
@@ -133,19 +135,22 @@ test('what a fold folds is what it folded when it read every blob', (t) => {
   assert.ok(!now.some((o) => o.id === oid(W.nonlplus, 30)), 'a copy one byte past main\'s is folded as it stands');
 });
 
-test('a checkout copy hash-object misnames as main\'s is not taken for main\'s', (t) => {
+test('a checkout copy that changes after the fold hashed it is not taken for main\'s', (t) => {
   const F = fixture(t);
-  const now = F.fold(F.shim('lie')).objects;
-  assert.ok(now.some((o) => o.id === oid(W.behind, 30)), 'main\'s lines of the copy behind it are folded');
+  const cut = F.shim('cut');
+  const now = F.fold({ PATH: cut.PATH }).objects;
+  assert.ok(cut.fired(), 'the copy was cut after the fold hashed it (the shim ran)');
+  assert.ok(now.some((o) => o.id === oid(W.same, 30)), 'main\'s lines of the copy cut back after its hash are folded');
   F.before();
   assert.deepEqual(now, F.fold().objects, 'the same objects as the fold before kit-1383');
 });
 
-test('when hash-object fails, a fold reads every blob main has, and folds the same', (t) => {
+test('when main\'s blob ids can\'t be read, a fold reads every blob, and folds the same', (t) => {
   const F = fixture(t);
-  const r = F.fold(F.shim('fail'));
-  const onMain = F.g('ls-tree', '--name-only', 'HEAD', `${LOG}/`).split('\n').filter((f) => f.endsWith('.jsonl')).map((f) => path.basename(f)).filter((f) => f !== FILE.gone).sort();
-  assert.deepEqual(r.trace[0].read, onMain, 'every file main has that the checkout holds');
+  const r = F.fold({ PATH: F.shim('fail').PATH });
+  const listed = (d) => (fs.existsSync(path.join(F.root, d)) ? fs.readdirSync(path.join(F.root, d)).filter((f) => f.endsWith('.jsonl')) : []);
+  const every = [...new Set([...listed(LOG), ...listed(LIVE)])].sort();
+  assert.deepEqual(r.trace[0].read, every, 'every file the log folders list');
   assert.equal(r.trace[0].calls, 1, 'in one git call');
   assert.equal(r.trace[0].held, 0, 'none held after');
   F.before();
