@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -239,9 +240,11 @@ test('the /tmp guard leaves a socket folder alone, and does nothing under its th
   assert.equal(run('100').status, 0);
   assert.equal(B.read('.box/tmpguard.log'), '', 'under the threshold: nothing');
   assert.equal(run('1').status, 0);
-  assert.match(B.read('.box/tmpguard.log'), /no entry it may act on/, 'a socket folder is never one');
+  assert.match(B.read('.box/tmpguard.log'), /left \S+tmux-1000 \(\d+ MB\) alone for 24 hours: it is a socket folder/);
   assert.ok(fs.existsSync(path.join(t, 'tmux-1000', 'f')));
-  assert.equal(B.read('alerts'), '');
+  assert.match(B.read('alerts'), /left \S+tmux-1000 \(\d+ MB\) alone: it is a socket folder/);
+  assert.equal(run('1').status, 0);
+  assert.equal(B.read('alerts').trim().split('\n').length, 1, 'then at most an alert an hour');
 });
 
 // a /tmp of the test's own, a guard over 1 MB, and a stand-in for a process: a script whose name is
@@ -256,64 +259,119 @@ function guardBox() {
   const run = (env = {}) => spawnSync('sh', [guard], { cwd: B.home, encoding: 'utf8', env: { ...B.env, DEVTEAM_TMP_DIR: t, DEVTEAM_TMP_GUARD_MB: '1', ...env }, timeout: 60000 });
   const procs = [];
   const start = (file, body, opts = {}) => { fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); const c = spawn(file, [], { detached: true, stdio: 'ignore', ...opts }); procs.push(c); return c; };
-  const alive = (c) => { try { process.kill(c.pid, 0); return c.exitCode === null && c.signalCode === null; } catch { return false; } };
+  const alive = (pid) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return false; } };
   const moved = () => fs.readdirSync(path.join(B.home, 'tmp')).filter((d) => d.startsWith('tmpguard-'));
-  const done = () => { for (const c of procs) { try { process.kill(-c.pid, 'SIGKILL'); } catch {} } };
-  return { ...B, t, entry, run, start, alive, moved, done };
+  const holding = (pid, dir) => { try { return fs.readdirSync(`/proc/${pid}/fd`).some((f) => { try { return fs.readlinkSync(`/proc/${pid}/fd/${f}`).startsWith(dir); } catch { return false; } }); } catch { return false; } };
+  // writable again, so the test's folders can be removed
+  const done = () => { for (const c of procs) { try { process.kill(-c.pid, 'SIGKILL'); } catch {} } spawnSync('chmod', ['-R', 'u+rwX', B.home]); };
+  return { ...B, t, entry, run, start, alive, moved, holding, done };
 }
 
-test('the /tmp guard: a spared writer, or a session\'s own shell, holds the folder: nothing stopped, nothing moved, and the next run picks another', async () => {
+test('the /tmp guard: a spared writer holds the biggest entry: nothing stopped or moved, and it never goes down the list', async () => {
   const G = guardBox();
   try {
     const big = G.entry('pg-data', 3);
     G.entry('small', 2);
-    // a "claude" that writes there, and a shell under it writing there too
-    const claude = G.start(path.join(G.bin, 'claude'), `exec 3>>"${big}/f"\nsh -c 'exec 4>>"${big}/f"; while :; do sleep 1; done' &\nwhile :; do sleep 1; done`);
-    assert.ok(await until(() => fs.readdirSync(`/proc/${claude.pid}/fd`).some((f) => { try { return fs.readlinkSync(`/proc/${claude.pid}/fd/${f}`).startsWith(big); } catch { return false; } })));
-    const r = G.run();
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(G.alive(claude), 'the session is never stopped');
-    assert.ok(fs.existsSync(path.join(big, 'f')), 'and its folder not moved');
-    assert.match(G.read('.box/tmpguard.log'), /left \S+pg-data \(\d+ MB\) alone: pid \d+ \(claude\) writes there, and the box never stops it/);
-    assert.match(G.read('alerts'), /left \S+pg-data \(\d+ MB\) alone/);
-    assert.doesNotMatch(G.read('alerts'), /stopped/i);
-    // backed off: the next run takes the next biggest
+    const claude = G.start(path.join(G.bin, 'claude'), `exec 3>>"${big}/f"\nwhile :; do sleep 1; done`);
+    assert.ok(await until(() => G.holding(claude.pid, big)));
     assert.equal(G.run().status, 0);
-    assert.ok(fs.existsSync(path.join(big, 'f')));
-    assert.ok(!fs.existsSync(path.join(G.t, 'small')), 'the next entry it may act on');
-    assert.match(G.read('alerts'), /Nothing was writing \S+small; the box moved it to /);
+    assert.ok(G.alive(claude.pid), 'the session is never stopped');
+    assert.ok(fs.existsSync(path.join(big, 'f')), 'and its folder not moved');
+    assert.match(G.read('.box/tmpguard.log'), /left \S+pg-data \(\d+ MB\) alone for 24 hours: pid \d+ \(claude\) writes there, and the box never stops it/);
+    assert.doesNotMatch(G.read('alerts'), /stopped/i);
+    // backed off: the next runs do nothing, and never take the next entry
+    assert.equal(G.run().status, 0);
+    assert.equal(G.run().status, 0);
+    assert.ok(fs.existsSync(path.join(G.t, 'small', 'f')), 'never down the list');
+    assert.deepEqual(G.moved(), []);
+    assert.equal(G.read('alerts').trim().split('\n').length, 1, 'one alert, at most hourly after');
   } finally { G.done(); }
 });
 
-test('the /tmp guard: a reader is left running, a failed copy leaves /tmp as it was and no partial copy, and it acts only over its mark', async () => {
+test("the /tmp guard: a claude session's tool shell that writes is stopped, the session never", async () => {
   const G = guardBox();
   try {
-    const big = G.entry('cache', 3);
-    const reader = G.start(path.join(G.bin, 'reader'), `exec 3<"${big}/f"\ncd "${G.home}"\nwhile :; do sleep 1; done`);
-    assert.ok(await until(() => { try { return fs.readlinkSync(`/proc/${reader.pid}/cwd`) === G.home; } catch { return false; } }));
-    assert.equal(G.run({ DEVTEAM_TMP_GUARD_MB: '100' }).status, 0);
-    assert.equal(G.read('.box/tmpguard.log'), '', 'under its mark: nothing, whoever runs it');
-    // a file it can't read: the copy fails
+    const big = G.entry('build', 3);
+    const pidFile = path.join(G.home, 'tool-pid');
+    const claude = G.start(path.join(G.bin, 'claude'), `bash -c 'echo $$ > "${pidFile}"; exec 3>>"${big}/f"; while :; do sleep 1; done' &\nwhile :; do sleep 1; done`);
+    assert.ok(await until(() => { const p = Number(G.read('tool-pid')); return p > 0 && G.holding(p, big); }));
+    const tool = Number(G.read('tool-pid'));
+    assert.equal(G.run().status, 0);
+    assert.ok(await until(() => !G.alive(tool), 5000), 'the tool shell is stopped');
+    assert.ok(G.alive(claude.pid), 'the session is not');
+    assert.ok(!fs.existsSync(big));
+    assert.equal(G.moved().length, 1);
+    assert.match(G.read('alerts'), new RegExp(`I stopped what wrote \\S+build \\(repo unknown, pids ${tool}( \\d+)*\\)`));
+  } finally { G.done(); }
+});
+
+test('the /tmp guard: no entry holds half of /tmp, or the biggest holds a live socket: nothing moved; a long name is fine', async () => {
+  const G = guardBox();
+  try {
+    for (const n of ['a', 'b', 'c']) G.entry(n, 2);
+    assert.equal(G.run().status, 0);
+    assert.match(G.read('.box/tmpguard.log'), /alone for 24 hours: no single entry holds half of \/tmp/);
+    assert.equal(G.run().status, 0);
+    for (const n of ['a', 'b', 'c']) assert.ok(fs.existsSync(path.join(G.t, n, 'f')), `${n} untouched`);
+    assert.deepEqual(G.moved(), []);
+  } finally { G.done(); }
+  const S = guardBox();
+  const srv = net.createServer();
+  try {
+    const big = S.entry('x'.repeat(240), 3);
+    // a socket path is at most 108 bytes: made from inside the folder
+    const cwd = process.cwd();
+    process.chdir(big);
+    try { await new Promise((r, j) => { srv.once('error', j); srv.listen('s', r); }); } finally { process.chdir(cwd); }
+    assert.ok(fs.statSync(path.join(big, 's')).isSocket());
+    const r = S.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(S.read('.box/tmpguard.log'), /alone for 24 hours: it holds a live socket/);
+    assert.ok(fs.existsSync(path.join(big, 's')), 'the socket is where it was');
+    assert.equal(fs.readdirSync(path.join(S.home, '.box', 'tmpguard-backoff')).filter((f) => /^\d+$/.test(f)).length, 1, 'a marker by checksum, whatever the name\'s length');
+  } finally { srv.close(); S.done(); }
+});
+
+test('the /tmp guard: a read-only folder is moved whole; a failed copy, read-only too, leaves /tmp as it was and no partial copy, and backs off', async () => {
+  const G = guardBox();
+  try {
+    // a module cache: 0555 folders, 0444 files
+    const ro = G.entry('gomod', 3);
+    fs.chmodSync(path.join(ro, 'f'), 0o444);
+    fs.chmodSync(ro, 0o555);
+    const r = G.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(ro), 'removed from /tmp');
+    assert.deepEqual(fs.readdirSync(G.t), [], 'no quarantine left');
+    assert.equal(G.moved().length, 1);
+    assert.ok(fs.existsSync(path.join(G.home, 'tmp', G.moved()[0], 'gomod', 'f')), 'the whole copy');
+  } finally { G.done(); }
+  const F = guardBox();
+  try {
+    const big = F.entry('cache', 3);
+    const reader = F.start(path.join(F.bin, 'reader'), `exec 3<"${big}/f"\ncd "${F.home}"\nwhile :; do sleep 1; done`);
+    assert.ok(await until(() => { try { return fs.readlinkSync(`/proc/${reader.pid}/cwd`) === F.home; } catch { return false; } }));
+    assert.equal(F.run({ DEVTEAM_TMP_GUARD_MB: '100' }).status, 0);
+    assert.equal(F.read('.box/tmpguard.log'), '', 'under its mark: nothing, whoever runs it');
+    // a file it can't read, in a read-only folder: the copy fails, and cp leaves its copy read-only
     const locked = path.join(big, 'locked');
     fs.writeFileSync(locked, 'x');
     fs.chmodSync(locked, 0);
-    assert.equal(G.run().status, 0);
-    assert.ok(G.alive(reader), 'a reader is not a writer');
-    assert.ok(fs.existsSync(path.join(big, 'f')), 'the source stays');
-    assert.deepEqual(G.moved(), [], 'the partial copy is removed');
-    assert.match(G.read('.box/tmpguard.log'), /the copy to \S+ failed, so nothing was removed/);
-    // given up on: backed off, so a second run doesn't copy it again
+    fs.chmodSync(big, 0o555);
+    assert.equal(F.run().status, 0);
+    assert.ok(F.alive(reader.pid), 'a reader is not a writer');
+    assert.ok(fs.existsSync(path.join(big, 'f')), 'put back where it was');
+    assert.deepEqual(fs.readdirSync(F.t), ['cache'], 'no quarantine left');
+    assert.deepEqual(F.moved().flatMap((d) => fs.readdirSync(path.join(F.home, 'tmp', d))), [], 'the partial copy is removed');
+    assert.match(F.read('.box/tmpguard.log'), /the copy to \S+ failed, so nothing was removed/);
+    // backed off: a second run doesn't copy it again
+    fs.chmodSync(big, 0o755);
     fs.chmodSync(locked, 0o644);
-    assert.equal(G.run().status, 0);
+    const before = F.read('.box/tmpguard.log');
+    assert.equal(F.run().status, 0);
+    assert.equal(F.read('.box/tmpguard.log'), before, 'nothing done');
     assert.ok(fs.existsSync(path.join(big, 'f')));
-    assert.match(G.read('.box/tmpguard.log'), /no entry it may act on/);
-    // the backoff gone: moved, and the reader still running
-    fs.rmSync(path.join(G.home, '.box', 'tmpguard-backoff'), { recursive: true });
-    assert.equal(G.run().status, 0);
-    assert.ok(!fs.existsSync(big));
-    assert.equal(G.moved().length, 1);
-    assert.ok(G.alive(reader));
-  } finally { G.done(); }
+  } finally { F.done(); }
 });
 
 test('the scripts the image adds are plain POSIX sh, and the boot keeps what the guard moved', () => {

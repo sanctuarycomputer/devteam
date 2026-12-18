@@ -475,16 +475,18 @@ EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-tmpguard
 #!/bin/sh
 # /tmp past DEVTEAM_TMP_GUARD_MB (1.5 GB) of the platform's limit (Render evicts the box at 2 GB):
-# box-healthwatch runs this, and it acts only over that mark, whoever runs it. It takes the biggest
-# entry in /tmp it may act on (this user's, a plain name, no socket folder, none it gave up on in the
-# last 30 minutes) and stops what writes there: a process with its working folder inside, or a file
-# inside open for writing, and that process's parent shells. It never stops a claude session, tmux,
-# postgres, the box's own processes (its boot, gateway, hub and dashboards) or a pane's own shell:
-# when one of those holds the entry, it stops nothing, moves nothing, and says so. Then it copies the
-# entry to ~/tmp/tmpguard-<utc> and removes it from /tmp only after a whole copy (a failed copy is
-# removed instead), never with less than its size and 5 GB free there. It logs to
-# ~/.box/tmpguard.log, alerts the owner and tells the writer's repo. The owner's standing rule,
-# 2026-12-18. One run at a time; only this user's processes.
+# box-healthwatch runs this, and it acts only over that mark, whoever runs it (on the real /tmp the
+# mark is never under 512 MB). It acts on one entry only: the biggest in /tmp, and only when that
+# entry alone is at least half of /tmp. It never works down the list. It stops what writes there (a
+# process with its working folder inside, or a file inside open for writing, and that process's
+# parent shells), but never a claude session, tmux, a pane's own shell, postgres or the box's own
+# programs (its boot, gateway, hub and dashboards): when one of those writes there, it stops
+# nothing. It renames the entry inside /tmp (atomic: later writes land elsewhere), copies that to
+# ~/tmp/tmpguard-<utc>, and removes it only after a whole copy; a failed copy is removed and the
+# entry put back. It needs the entry's size and 5 GB free there. Whatever it can't do safely, it
+# says once, and leaves that entry alone for 24 hours, alerting at most hourly while it stays the
+# biggest. It logs to ~/.box/tmpguard.log, alerts the owner and tells the writer's repo. The
+# owner's standing rule, 2026-12-18. One run at a time; only this user's processes.
 box="$HOME/.box"
 mkdir -p "$box"
 exec 9>"$box/tmpguard.lock"
@@ -492,38 +494,51 @@ flock -n 9 || exit 0
 num() { case $1 in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 guard=$(num "$DEVTEAM_TMP_GUARD_MB" 1536)
 limit=$(num "$DEVTEAM_TMP_LIMIT_MB" 2048)
-tmpd=${DEVTEAM_TMP_DIR:-/tmp}
+tmpd=$(realpath -m "${DEVTEAM_TMP_DIR:-/tmp}" 2>/dev/null)
+[ -n "$tmpd" ] && [ "$tmpd" != / ] || exit 0
 # on the real /tmp, never under 512 MB, whatever the environment says
 [ "$tmpd" = /tmp ] && [ "$guard" -lt 512 ] && guard=512
 total=$(num "$(du -sxm "$tmpd" 2>/dev/null | cut -f1)" 0)
 [ "$total" -gt "$guard" ] || exit 0
 log="$box/tmpguard.log"
+[ -f "$log" ] && [ "$(wc -l < "$log")" -gt 5000 ] && tail -n 2000 "$log" > "$log.new" && mv -f "$log.new" "$log"
 back="$box/tmpguard-backoff"
 mkdir -p "$back"
 now=$(date -u +%FT%TZ)
 me=$(id -u)
-mark() { printf '%s' "$1" | tr '/' '_'; }
-# the biggest entry it may act on
-dir=""; sz=0
-for e in "$tmpd"/* "$tmpd"/.[!.]*; do
-  [ -e "$e" ] || continue
-  case ${e#"$tmpd"/} in
-    *[[:cntrl:]]*|tmux-*|.X11-unix|.ICE-unix|.font-unix|.XIM-unix|.Test-unix|cc-socks-*|systemd-*) continue ;;
-  esac
-  [ "$(stat -c %u "$e" 2>/dev/null)" = "$me" ] || continue
-  b="$back/$(mark "$e")"
-  [ -e "$b" ] && [ $(($(date +%s) - $(num "$(stat -c %Y "$b" 2>/dev/null)" 0))) -lt 1800 ] && continue
-  s=$(num "$(du -sxm "$e" 2>/dev/null | cut -f1)" 0)
-  [ "$s" -gt "$sz" ] && { sz=$s; dir=$e; }
-done
-if [ -z "$dir" ]; then echo "$now /tmp at $total MB: no entry it may act on" >> "$log"; exit 0; fi
-# giving up on an entry: logged, the owner told, and left alone for 30 minutes
+say() { echo "$now $*" >> "$log"; }
+# a command's errors into the log, each line with the time
+logged() { "$@" 2>&1 >/dev/null | while IFS= read -r l; do say "$l"; done; }
+alert() { box-alert "$1" >/dev/null 2>&1; }
+# an entry's backoff marker, by a checksum of its path (any length of name)
+mark() { echo "$back/$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; }
+age() { echo $(($(date +%s) - $(num "$(stat -c %Y "$1" 2>/dev/null)" 0))); }
+# the single biggest entry
+top=$(du -sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | sort -rn | head -n 1)
+sz=$(num "$(printf '%s\n' "$top" | cut -f1)" 0)
+dir=$(printf '%s\n' "$top" | cut -f2-)
+case $dir in "$tmpd"/?*) ;; *) exit 0 ;; esac
+m=$(mark "$dir")
+# left alone: an alert at most hourly, and nothing else
+if [ -e "$m" ] && [ "$(age "$m")" -lt 86400 ]; then
+  [ -e "$m.alerted" ] && [ "$(age "$m.alerted")" -lt 3600 ] && exit 0
+  : > "$m.alerted"
+  alert "/tmp is at $total MB of the platform's $limit MB limit, and its biggest entry, $dir ($sz MB), is one the box left alone. Look now: see ~/.box/tmpguard.log."
+  exit 0
+fi
 giveup() {
-  : > "$back/$(mark "$dir")"
-  echo "$now /tmp at $total MB: left $dir ($sz MB) alone: $1" >> "$log"
-  box-alert "/tmp is at $total MB of the platform's $limit MB limit. The box left $dir ($sz MB) alone: $1. See ~/.box/tmpguard.log." >/dev/null 2>&1
+  : > "$m"; : > "$m.alerted"
+  say "/tmp at $total MB: left $dir ($sz MB) alone for 24 hours: $1"
+  alert "/tmp is at $total MB of the platform's $limit MB limit. The box left $dir ($sz MB) alone: $1. Look now: see ~/.box/tmpguard.log."
   exit 0
 }
+case ${dir#"$tmpd"/} in
+  *[[:cntrl:]]*) giveup "its name has control characters" ;;
+  tmux-*|ssh-*|.X11-unix|.ICE-unix|.font-unix|.XIM-unix|.Test-unix|cc-socks-*|systemd-*) giveup "it is a socket folder" ;;
+esac
+[ $((sz * 2)) -ge "$total" ] || giveup "no single entry holds half of /tmp ($total MB)"
+[ "$(stat -c %u "$dir" 2>/dev/null)" = "$me" ] || giveup "it is another user's"
+[ -n "$(find "$dir" -type s -print -quit 2>/dev/null)" ] && giveup "it holds a live socket"
 comm() { cat "/proc/$1/comm" 2>/dev/null; }
 ppid() { awk '$1 == "PPid:" { print $2 }' "/proc/$1/status" 2>/dev/null; }
 # never stopped: by name, or the box's own programs by their exact path
@@ -536,10 +551,10 @@ spared() {
   esac
   return 1
 }
-# a pane's own shell, or a claude session's tool shell
-in_session() { case $(comm "$(ppid "$1")") in claude|tmux*) return 0 ;; esac; return 1; }
+# a pane's own shell (its parent is tmux); a claude session's tool shells may be stopped
+pane_shell() { case $(comm "$(ppid "$1")") in tmux*) return 0 ;; esac; return 1; }
 is_shell() { case $(comm "$1") in sh|bash|dash|zsh|ksh|fish) return 0 ;; esac; return 1; }
-# what holds it: a working folder inside it, or a file inside it open for writing. One pass over
+# what writes there: a working folder inside it, or a file inside it open for writing. One pass over
 # /proc; each link's target compared as a plain prefix, never as a pattern.
 tab=$(printf '\t')
 holds=$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%p\t%l\n' 2>/dev/null | while IFS=$tab read -r link to; do
@@ -559,19 +574,19 @@ for i in $holds; do
 done
 for i in $holders; do
   if spared "$i"; then giveup "pid $i ($(comm "$i")) writes there, and the box never stops it"; fi
-  if in_session "$i"; then giveup "pid $i ($(comm "$i")) writes there, and it is a session's or a pane's own shell"; fi
+  if pane_shell "$i"; then giveup "pid $i ($(comm "$i")) writes there, and it is a pane's own shell"; fi
 done
 # room for the copy, before anything is stopped
 free=$(num "$(df -Pm "$HOME/tmp" 2>/dev/null | awk 'NR == 2 { print $4 }')" 0)
 [ "$free" -gt $((sz + 5120)) ] || giveup "$HOME/tmp has only $free MB free, under its size and 5 GB"
-# each holder, and its parent shells up to (never including) what is spared or a session
+# each writer, and its parent shells up to (never including) what is spared or a pane's shell
 stop=""; repo=""
 for i in $holders; do
   stop="$stop $i"
   c=$(readlink "/proc/$i/cwd" 2>/dev/null)
   case $c in "$HOME"/code/?*) r=${c#"$HOME"/code/}; repo=${r%%/*} ;; esac
   j=$(ppid "$i")
-  while [ -n "$j" ] && [ "$j" -gt 1 ] && [ "$(stat -c %u "/proc/$j" 2>/dev/null)" = "$me" ] && is_shell "$j" && ! spared "$j" && ! in_session "$j"; do
+  while [ -n "$j" ] && [ "$j" -gt 1 ] && [ "$(stat -c %u "/proc/$j" 2>/dev/null)" = "$me" ] && is_shell "$j" && ! spared "$j" && ! pane_shell "$j"; do
     stop="$stop $j"
     c=$(readlink "/proc/$j/cwd" 2>/dev/null)
     [ -n "$repo" ] || case $c in "$HOME"/code/?*) r=${c#"$HOME"/code/}; repo=${r%%/*} ;; esac
@@ -581,7 +596,7 @@ done
 stop=$(printf '%s\n' "$stop" | tr ' ' '\n' | grep -x '[0-9][0-9]*' | sort -un | tr '\n' ' ')
 stop=${stop% }
 if [ -n "$stop" ]; then
-  for k in $stop; do echo "$now stop pid=$k comm=$(comm "$k") cwd=$(readlink "/proc/$k/cwd" 2>/dev/null)" >> "$log"; done
+  for k in $stop; do say "stop pid=$k comm=$(comm "$k") cwd=$(readlink "/proc/$k/cwd" 2>/dev/null)"; done
   # shellcheck disable=SC2086
   kill -TERM $stop 2>/dev/null
   sleep 2
@@ -589,20 +604,29 @@ if [ -n "$stop" ]; then
   for k in $stop; do [ -d "/proc/$k" ] && [ "$(stat -c %u "/proc/$k" 2>/dev/null)" = "$me" ] && ! spared "$k" && kill -KILL "$k" 2>/dev/null; done
 fi
 said=${stop:+I stopped what wrote $dir (repo ${repo:-unknown}, pids $stop) and }
+# renamed inside /tmp first (the same file system: atomic), then copied, then removed
+name=${dir#"$tmpd"/}
+q="$tmpd/.tmpguard-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mv "$dir" "$q" 2>/dev/null || giveup "${said:+after stopping pids $stop, }it could not be renamed in /tmp"
 dest="$HOME/tmp/tmpguard-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$dest"
-if ! cp -a "$dir" "$dest/" 2>>"$log"; then
-  rm -rf "$dest"
+if ! cp -a "$q" "$dest/$name" 2>/dev/null; then
+  # the partial copy goes, whatever modes cp gave it; the entry goes back
+  chmod -R u+rwX "$dest" 2>/dev/null
+  logged rm -rf "$dest"
+  [ -e "$dest" ] && say "could not remove the partial copy $dest"
+  logged mv "$q" "$dir"
   giveup "${said:+after stopping pids $stop, }the copy to $HOME/tmp failed, so nothing was removed"
 fi
-if rm -rf "$dir" 2>>"$log"; then
-  moved="moved it to $dest (nothing deleted)"
-else
-  : > "$back/$(mark "$dir")"
-  moved="copied it to $dest, but could not remove all of it from /tmp"
+chmod -R u+rwX "$q" 2>/dev/null
+logged rm -rf "$q"
+if [ -e "$q" ]; then
+  dir=$q; m=$(mark "$q")
+  giveup "${said:+after stopping pids $stop, }it was copied to $dest/$name, but the rest of $q could not be removed"
 fi
-echo "$now /tmp at $total MB: $dir ($sz MB) $moved; stopped: ${stop:-none}; repo: ${repo:-unknown}" >> "$log"
-box-alert "/tmp reached $total MB of the platform's $limit MB limit. ${said:-Nothing was writing $dir; the box }$moved. See ~/.box/tmpguard.log." >/dev/null 2>&1
+moved="moved it to $dest/$name (nothing deleted)"
+say "/tmp at $total MB: $dir ($sz MB) $moved; stopped: ${stop:-none}; repo: ${repo:-unknown}"
+alert "/tmp reached $total MB of the platform's $limit MB limit. ${said:-Nothing was writing $dir; the box }$moved. See ~/.box/tmpguard.log."
 [ -n "$repo" ] && box-tell "$repo" "From the box: /tmp reached $total MB, and the platform evicts the box at $limit MB. It stopped what wrote $dir (pids $stop) and $moved. Put large scratch in \$TMPDIR ($HOME/tmp), never /tmp, and do not rerun it into /tmp on resume." >/dev/null 2>&1
 exit 0
 EOF
