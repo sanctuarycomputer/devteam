@@ -121,6 +121,8 @@ const PROJECT = ['.gitignore', '.gitleaks.toml', 'AGENTS.md', 'docs/devteam/proj
 const TREE = path.join(tmp, 'tree');
 // in the tree, HEAD's files: no split.mjs runs
 const splitRun = SPLIT_TREE ? (() => { const x = extractHead(TREE); return { status: x.status, stdout: '{}', stderr: String(x.stderr ?? '') }; })() : run(process.execPath, [tool, '--repo', root, '--split-dir', splitDir, '--at', sha, '--out', TREE, '--json'], { cwd: tmp });
+// in the tree, an extract that fails names its error here, as the source's does above (task-3 F2)
+if (SPLIT_TREE) assert.equal(splitRun.status, 0, `HEAD extracts into the tree: ${splitRun.stderr}`);
 let J = {};
 try { J = JSON.parse(splitRun.stdout); } catch { /* A1 names it */ }
 const treeMade = splitRun.status === 0 && fs.existsSync(path.join(TREE, 'docs/devteam/scripts/cli.mjs'));
