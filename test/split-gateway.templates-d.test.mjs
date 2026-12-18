@@ -20,6 +20,8 @@ const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env,
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'split-gateway-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const lines = (t) => t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+// a split tree (kit-1775's test): HEAD is already split, so the split tool has nothing to split or verify there
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
 
 // The split dir: the manifests and the tool as this checkout has them, with the overlay areas this file
 // judges kept by name: the gateway's, and the tests' (kit-893), which takes over rewireGatewayReads.
@@ -53,7 +55,7 @@ function verifyWith(edit) {
   return { status: v.status, gw: j.report?.find((x) => x.source === 'cloud/gateway.mjs'), cli: j.report?.find((x) => x.source === 'docs/devteam/scripts/devteam.mjs') };
 }
 
-test('G7d: templates that is not a list of names is a problem', () => {
+test('G7d: templates that is not a list of names is a problem', { skip: SPLIT_TREE }, () => {
   const v = verifyWith((m) => ({ ...m, templates: 'CLIENT' }));
   assert.ok((v.gw?.problems ?? []).includes('manifest: templates must be a list of declaration names'), (v.gw?.problems ?? []).join(' | '));
   assert.equal(v.status, 1);

@@ -161,6 +161,9 @@ const ORDER = [
 // follow-up's citer, one answer and two, and one to three leftovers
 const covered = new Set();
 
+// the clear-wait acts the kit wrote when it released a hold (kit-1691)
+const clearWaits = (P) => { const d = path.join(P.F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).flatMap((x) => fs.readFileSync(path.join(d, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'clear-wait'); };
+
 // One seed's log: what is open, and how to close each item. Writes through hand lines in the kit's
 // shapes, git commits for merges and chore branches, and the fake forge's answers.
 function generate(P, seed, R) {
@@ -204,7 +207,9 @@ function generate(P, seed, R) {
     const open = cs.filter((c) => c.state === 'open');
     if (open.some((c) => c.form === 'q')) return { move: 'answer-question' };
     if (past && open.length) return { move: 'review-hold' };
-    if (!open.length) return { move: 'release' };
+    // every cause done: the kit releases the supervisor's hold at the tick (kit-1691) unless one is a
+    // question (an answer may say wait) or a chore (ended by an act's text); those read T2r
+    if (!open.length) return cs.some((c) => c.form === 'q' || c.form === 'chore') ? { move: 'release' } : { released: true };
     const followed = open.find((c) => !UNFOLLOWED.has(c.form));
     if (followed) return { via: followed.form === 'ticket' ? `ticket:${followed.ref}` : followed.ref };
     return { move: 'held' };
@@ -314,6 +319,7 @@ function checkOpen(moves, items, seed) {
     if (it.expect.none) { assert.equal(m, undefined, `no move: ${what}`); continue; }
     assert.ok(m, `a move: ${what}`);
     assert.ok(['owner', 'supervisor', 'planner', 'worker'].includes(m.holder), `a holder: ${what}`);
+    if (it.expect.released) assert.ok(!m.wait && !NEW_ROWS.includes(m.move), `released by the tick, no hold row: ${what}`);
     if (it.expect.move) assert.equal(m.move, it.expect.move, `its row: ${what}`);
     if (it.expect.words) assert.equal(m.words, it.expect.words, `its words: ${what}`);
     if (it.expect.via) assert.equal(m.via, it.expect.via, `via its cause: ${what}`);
@@ -344,6 +350,9 @@ test('waits A24: for generated logs every open item has exactly one move with a 
     assert.equal(lc.status, 0, `seed ${seed}: the generated lines are the kit's shapes: ${lc.err}${lc.out}`);
     const now = Date.now();
     checkOpen(look(P, now, `A24 seed ${seed} open`).moves, items, seed);
+    const freed = clearWaits(P).flatMap((a) => a.refs);
+    assert.deepEqual(items.filter((it) => it.expect.released).map((it) => it.subject.slice('ticket:'.length)).sort(), freed.filter((id) => id.startsWith(`e${seed}-`)).sort(), `seed ${seed}: a clear-wait act for each hold the kit released, and none other`);
+    assert.ok(items.some((it) => it.expect.released) && items.some((it) => it.expect.move === 'release'), `seed ${seed}: holds the kit released and T2r holds it left`);
     // later reads, for the owed, stalled and covering findings (A26)
     look(P, now + 3 * DAY, `A24 seed ${seed} +3d`);
     // close every item: the closing lines, then merges, then thread ready for each bound thread
@@ -397,7 +406,7 @@ test('waits A25: the incidents: a drain whose question was answered, a ticket he
     assert.equal(cached.moves.find((x) => x.subject === `goal:${G}`)?.move, 'release', `that observe-metrics run wrote Release the drain: ${JSON.stringify(cached.moves.find((x) => x.subject === `goal:${G}`))}`);
     look(P, Date.now(), 'A25 drain');
   });
-  await t.test('a ticket held on a ticket that merged reads T2r, owed after an hour', () => {
+  await t.test('a ticket held on a ticket that merged is released by the tick (kit-1691; it read T2r, owed after an hour, before)', () => {
     readyGoal(P, 'Held on a merge', 'incheld');
     addTicket(P, 'ih-01-first', 'incheld');
     addTicket(P, 'ih-02-after', 'incheld');
@@ -406,10 +415,10 @@ test('waits A25: the incidents: a drain whose question was answered, a ticket he
     P.tick();
     const { moves, findings } = look(P, Date.now() + HOUR + MIN, 'A25 held +1h');
     const m = moves.find((x) => x.subject === 'ticket:ih-02-after');
-    assert.equal(m?.move, 'release', `T2r: ${JSON.stringify(m)}`);
-    assert.match(m.words, /^Release it: /);
-    assert.deepEqual([m.holder, m.flag], ['supervisor', 'owed'], 'owed an hour on');
-    assert.ok(findings.some((f) => f.kind === 'move-owed' && f.subject === 'ticket:ih-02-after release:'), 'move-owed on it');
+    assert.equal(json(P.sup(['ticket', 'show', 'ih-02-after'])).held, null, 'released by the tick');
+    assert.deepEqual(clearWaits(P).filter((a) => a.refs.includes('ih-02-after')).map((a) => a.what), ['released ticket ih-02-after: every cause of its hold is done (ih-01-first)'], 'with one clear-wait act');
+    assert.ok(!m || (m.move !== 'release' && !m.wait), `no hold row now: ${JSON.stringify(m)}`);
+    assert.ok(!findings.some((f) => f.kind === 'move-owed' && f.subject.startsWith('ticket:ih-02-after release')), 'nothing owed on it');
   });
   await t.test('a ticket whose verification defers to beta can\'t merge until a follow-up is recorded, which then has its F2 move', () => {
     readyGoal(P, 'Deferred to beta', 'incdefer');

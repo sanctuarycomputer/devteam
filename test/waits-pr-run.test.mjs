@@ -45,6 +45,10 @@ function forge(P) {
 }
 const cache = (P) => path.join(P.F.old, 'docs/devteam/run/cache/waits.json');
 const hold = (P, id, causes, until = dayFromNow(7)) => P.sup(['ticket', 'hold', id, '--reason', `waits on ${causes.join(', ')}`, '--for', ...causes, '--until', until]);
+// a planner's hold: the kit releases only the supervisor's (kit-1691), so a planner's done hold still reads T2r
+const planHold = (P, id, causes, until = dayFromNow(7)) => P.F.ok(P.F.old, ['ticket', 'hold', id, '--reason', `waits on ${causes.join(', ')}`, '--for', ...causes, '--until', until], { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'prrun' });
+// the clear-wait acts the kit wrote when it released a hold (kit-1691)
+const clearWaits = (P) => { const d = path.join(P.F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).flatMap((x) => fs.readFileSync(path.join(d, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'clear-wait'); };
 // a supervisor line written by hand (a hold whose date has already gone by, which ticket hold refuses)
 function handLine(P, body) {
   const at = new Date().toISOString();
@@ -55,10 +59,14 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
   const P = project('wpr-forge', { forge: 'github', links: LINKED });
   readyGoal(P, 'PR and run causes', 'prrun');
   const F = forge(P);
-  await t.test('a merged PR, before the hold\'s date: Release it (T2r)', () => {
+  await t.test('a merged PR, before the hold\'s date: Release it (T2r) on a planner\'s hold; the supervisor\'s own the kit releases at that tick', () => {
     addTicket(P, 'pr-01-merged', 'prrun');
-    hold(P, 'pr-01-merged', ['pr:home#11']);
+    planHold(P, 'pr-01-merged', ['pr:home#11']);
+    addTicket(P, 'pr-14-sup', 'prrun');
+    hold(P, 'pr-14-sup', ['pr:home#11']);
     F.tick();
+    assert.equal(json(P.sup(['ticket', 'show', 'pr-14-sup'])).held, null, 'the supervisor\'s hold on the merged PR: released by the tick');
+    assert.deepEqual(clearWaits(P).map((a) => a.refs), [['pr-14-sup']], 'one clear-wait act, for it alone');
     assert.ok(fs.existsSync(cache(P)), 'observe-metrics wrote run/cache/waits.json');
     const m = P.raw('ticket:pr-01-merged');
     assert.equal(m.move, 'release', `T2r: ${JSON.stringify(m)}`);
@@ -68,6 +76,66 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     assert.deepEqual(m.wait?.causes.map((c) => c.state), ['resolved']);
     const w = json(fs.readFileSync(cache(P), 'utf8'));
     assert.equal(w.causes['pr:home#11']?.state, 'resolved', `waits.json: ${JSON.stringify(w)}`);
+  });
+  await t.test('a hold placed again while the tick reads the forge is the new hold: the kit releases neither, and writes no act', () => {
+    // the supervisor's first: the first ticket due is the one a stale copy of the log would read
+    addTicket(P, 'pr-15-held-again', 'prrun');
+    hold(P, 'pr-15-held-again', ['pr:home#11']);
+    addTicket(P, 'pr-16-owner-again', 'prrun');
+    hold(P, 'pr-16-owner-again', ['pr:home#11']);
+    // the first forge call runs the hook once: the supervisor holds pr-15 again on an open PR, the
+    // owner holds pr-16 again on the same cause, both written after the tick read the log
+    const bin = path.join(P.F.base, 'fake-forge');
+    fs.renameSync(path.join(bin, 'gh'), path.join(bin, 'gh.orig'));
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nhere=$(dirname "$0")\nif [ -f "$here/hook.mjs" ]; then "${process.execPath}" "$here/hook.mjs" || exit 1; rm -f "$here/hook.mjs"; fi\nexec "$here/gh.orig" "$@"\n`);
+    fs.chmodSync(path.join(bin, 'gh'), 0o755);
+    const logDir = path.join(P.F.old, 'docs/devteam/run/log');
+    fs.writeFileSync(path.join(bin, 'hook.mjs'), `import fs from 'node:fs';
+const line = (by, body) => { const at = new Date().toISOString(); fs.appendFileSync(${JSON.stringify(logDir)} + '/' + by + '-' + at.slice(0, 7) + '.jsonl', JSON.stringify({ v: 1, op: 'set', ...body, at, by }) + '\\n'); };
+line('owner', { type: 'ticket', id: 'pr-16-owner-again', held: 'the owner holds it again', held_for: ['pr:home#11'] });
+line('supervisor', { type: 'ticket', id: 'pr-15-held-again', held: 'waits on pr:home#13', held_for: ['pr:home#13'] });
+`);
+    try {
+      F.tick();
+    } finally {
+      fs.renameSync(path.join(bin, 'gh.orig'), path.join(bin, 'gh'));
+    }
+    assert.ok(!fs.existsSync(path.join(bin, 'hook.mjs')), 'the hook ran during the tick');
+    const a = json(P.sup(['ticket', 'show', 'pr-16-owner-again']));
+    assert.equal(a.held, 'the owner holds it again', "pr-16: the owner's new hold stands");
+    const b = json(P.sup(['ticket', 'show', 'pr-15-held-again']));
+    assert.deepEqual([b.held, b.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-15: the supervisor's new hold, on an open PR, stands");
+    assert.deepEqual(clearWaits(P).map((x) => x.refs), [['pr-14-sup']], 'no clear-wait act for either: the one act is still pr-14-sup\'s');
+    // the re-read skipped both: no release line was written for either (the owner's would be set aside, so only this sees it)
+    const logDir2 = path.join(P.F.old, 'docs/devteam/run/log');
+    const released = fs.readdirSync(logDir2).filter((x) => x.startsWith('supervisor-')).flatMap((x) => fs.readFileSync(path.join(logDir2, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'ticket' && ['pr-15-held-again', 'pr-16-owner-again'].includes(l.id) && l.held === null);
+    assert.deepEqual(released.map((l) => l.id), [], 'no release line for either: the re-read skipped both');
+  });
+  await t.test('a hold placed between the re-read and the release line stands: the supervisor\'s is never overwritten, the owner\'s sets the release aside; no act for either, a warning for each', () => {
+    addTicket(P, 'pr-17-late-sup', 'prrun');
+    hold(P, 'pr-17-late-sup', ['pr:home#11']);
+    addTicket(P, 'pr-18-late-owner', 'prrun');
+    hold(P, 'pr-18-late-owner', ['pr:home#11']);
+    // the hook runs once a ticket, after its re-read and before its release line
+    const logDir = path.join(P.F.old, 'docs/devteam/run/log');
+    const hook = path.join(P.F.base, 'before-release.mjs');
+    fs.writeFileSync(hook, `import fs from 'node:fs';
+const id = process.argv[2];
+const line = (by, body) => { const at = new Date().toISOString(); fs.appendFileSync(${JSON.stringify(logDir)} + '/' + by + '-' + at.slice(0, 7) + '.jsonl', JSON.stringify({ v: 1, op: 'set', ...body, at, by }) + '\\n'); };
+if (id === 'pr-17-late-sup') line('supervisor', { type: 'ticket', id, held: 'waits on pr:home#13', held_for: ['pr:home#13'] });
+if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the owner holds it again', held_for: ['pr:home#11'] });
+`);
+    const r = P.F.run(P.F.old, ['observe-metrics'], { ...F.env, DEVTEAM_TEST: '1', DEVTEAM_TEST_BEFORE_RELEASE: hook });
+    assert.equal(r.status, 0, r.err || r.out);
+    const a = json(P.sup(['ticket', 'show', 'pr-17-late-sup']));
+    assert.deepEqual([a.held, a.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-17: the supervisor's hold placed in the window stands");
+    const b = json(P.sup(['ticket', 'show', 'pr-18-late-owner']));
+    assert.equal(b.held, 'the owner holds it again', "pr-18: the owner's hold placed in the window stands");
+    const sup = fs.readdirSync(logDir).filter((x) => x.startsWith('supervisor-')).flatMap((x) => fs.readFileSync(path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    assert.deepEqual(sup.filter((l) => l.type === 'ticket' && l.id === 'pr-17-late-sup' && l.held === null).map((l) => l.id), [], 'pr-17: no release line was written (appendLog\'s unless, under the lock)');
+    assert.deepEqual(clearWaits(P).map((x) => x.refs), [['pr-14-sup']], 'no clear-wait act for either');
+    assert.match(r.err, /pr-17-late-sup's resolved hold was not released: the supervisor wrote to it while it was read, so it stands/, `the supervisor's case is warned of: ${r.err}`);
+    assert.match(r.err, /pr-18-late-owner's release was set aside \(held again by a higher writer\), so no clear-wait act was written/, `the owner's case is warned of: ${r.err}`);
   });
   await t.test('a PR closed unmerged, and a failed run: the wait failed (T2f)', () => {
     addTicket(P, 'pr-02-closed', 'prrun');
@@ -86,7 +154,7 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     addTicket(P, 'pr-04-run-ok', 'prrun');
     addTicket(P, 'pr-05-run-going', 'prrun');
     addTicket(P, 'pr-06-open-late', 'prrun');
-    hold(P, 'pr-04-run-ok', ['run:home:21']);
+    planHold(P, 'pr-04-run-ok', ['run:home:21']);
     hold(P, 'pr-05-run-going', ['run:home:23']);
     handLine(P, { type: 'ticket', id: 'pr-06-open-late', held: 'waits on its PR', held_for: ['pr:home#13'], held_until: dayFromNow(-2) });
     F.tick();
