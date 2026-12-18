@@ -28699,7 +28699,8 @@ function cmdSignals() {
     {
       const base = read(() => (ref ? settingsAt(ref, { orNull: true })?.salience : null)) ?? SETTINGS_DEFAULTS.salience;
       const r2 = (x) => +x.toFixed(2);
-      const suggest = (at, to, why, evidence) => {
+      const suggest = (at, to, why, ids) => {
+        const evidence = [...new Set(ids)];
         const leaf = at.split('.').slice(1), [lo, hi] = leaf.reduce((o, k) => o[k], SALIENCE_BOUNDS), was = leaf.reduce((o, k) => o[k], w);
         const v = Math.min(hi, Math.max(lo, to)), down = to < was;
         if (v === was) { limits.push(`${at} is ${was}, the kit's ${down ? 'least' : 'most'}: no ${down ? 'lower' : 'higher'} suggestion`); return; }
@@ -28731,7 +28732,8 @@ function cmdSignals() {
       const answered = [...woken].map(([k, t]) => no.find((d) => ms(d) >= t && list(d.signals).some((v) => key(v) === k))).filter(Boolean);
       if (woken.size && 2 * answered.length > woken.size) suggest('salience.act', r2(w.act + 0.05), `${answered.length} of ${woken.size} keys woken at act answered --no-action`, answered.map((d) => d.id));
       // the hourly cap replayed over the crossings (what wait held is in a run file, not the log): one comes
-      // late when wakes_per_hour others woke in the hour before it. Late on more than half the days: room up
+      // late when wakes_per_hour others woke in the hour before it, (t - 1 h, t] as wait counts its own window.
+      // Late on more than half the days: room up
       const cap = w.throttle.wakes_per_hour, woke = [], late = [];
       for (const c of crossings) if (woke.filter((t) => t > c.t - H && t <= c.t).length >= cap) late.push(c); else woke.push(c.t);
       const lateDays = new Set(late.map((c) => iso(c.t).slice(0, 10)));
@@ -28756,7 +28758,7 @@ function cmdSignals() {
     section("resting on agents' notes alone", alone, (a) => `${a.id} (${q(a.class)}, ${a.at}) on ${q(a.key)}, judged by ${a.judgment}: ${a.lines.length ? ids(a.lines) : 'no line of it in the log'}`);
     const said = (ok, why) => (ok ? 'pass' : `fail (${why.filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ')})`);
     out(`4. Tuning suggestions, from main's salience now: ${suggestions.length || 'none'}`);
-    for (const g of suggestions) { out(`     ${g.path} ${g.from} to ${g.to}: ${g.why} (${ids(g.evidence)})`); out(`       ${g.command}`); }
+    for (const g of suggestions) { out(`     ${g.path} ${g.from} to ${g.to}: ${g.why} (${ids(g.evidence)})`); out(`       ${g.command}`); if (g.evidence.length > 20) out(`       (the command's --evidence names the first 20 of ${g.evidence.length})`); }
     for (const l of limits) out(`     ${l}`);
     out(`check 1, every clear ask at ${BAR} or more and met: ${said(checks.asks, [[short.length, 'under the bar'], [unmet.length, 'unchecked']])}; ${asks.filter((a) => a.met?.how === 'closed').length} met only by the owner closing the thread`);
     out(`check 2, the throttle held and every tuned value decided: ${said(checks.throttle, [[breaches.length, 'past a limit'], [unbound.length, 'with no decision'], [over.length, "over the owner's value"], [unread.length, 'unreadable']])}; ${toRead} to read above; ${plural(left.length, 'bookkeeping act')} on a judged target not counted`);
@@ -70834,7 +70836,7 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
-  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone; then tuning suggestions with their evidence (act down for a clear ask under it, act up when most keys woken at it were answered --no-action, wakes_per_hour up when the hourly cap deferred wakes on most days), each inside the kit's ranges with the signal tune command; then pass or fail for each of the three
+  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone, and tuning suggestions with their evidence (act down for a clear ask under it, act up when most keys woken at it were answered --no-action, wakes_per_hour up when the hourly cap deferred wakes on most days), each inside the kit's ranges with the signal tune command; then pass or fail for each of the three
   signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   signal tune <production_sensors|salience> --to '<value as json>' --because "…" [--evidence <ids>] [--from-turn <u-id>]   supervisor: change one of your salience settings as a signal-tuning decision, from main's value to --to (the whole value), refused as merge would refuse it (the kit's ranges, the step, one change a week per value, the owner's hold; --from-turn: the owner's own turn in that Settings row's thread, at most 7 days old, cited once); prints the settings chore's edit

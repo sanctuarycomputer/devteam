@@ -49,6 +49,8 @@ function world(name) {
       write(by, { id, type, op: 'new', ...body }, t);
       return id;
     },
+    // a later line on a record (op set), as an owner's correction writes it
+    set: (by, type, id, body, t) => write(by, { id, type, op: 'set', ...body }, t),
     // every line in the log, as written
     lines: () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []),
     tunings: () => W.lines().filter((o) => o.type === 'decision' && o.class === 'signal-tuning'),
@@ -318,6 +320,33 @@ test('salience U2: wakes deferred by the hourly cap on most days suggest wakes_p
   assert.equal(at(capped('u2-cap-15', 15).W, 'salience.throttle.wakes_per_hour'), undefined, 'half the days is not most');
 });
 
+test("salience U2: an act cut that would leave orient over act - 0.05 waits for orient, and wakes_per_hour stops at the kit's most", () => {
+  onMain((j) => { j.salience = sal({ act: 0.4, orient: 0.35 }); });
+  const O = world('u2-orient');
+  O.ask('faint', NOW - DAY, { clarity: 0.1 });
+  assert.equal(at(O, 'salience.act'), undefined, 'no act cut under orient');
+  assert.match(replayText(O), /^     salience\.act to 0\.35 would leave orient \(0\.35\) over act − 0\.05: lower orient first$/m);
+  onMain((j) => { j.salience = sal({ throttle: { ...DEF.throttle, wakes_per_hour: 20 } }); });
+  const D0 = Math.floor(NOW / DAY) * DAY;
+  const W = world('u2-cap-most');
+  for (let d = 1; d <= 16; d++) for (let k = 0; k < 21; k++) W.ask(`m${d}-${k}`, D0 - d * DAY + 10 * HOUR + k * MIN);
+  assert.equal(at(W, 'salience.throttle.wakes_per_hour'), undefined, 'no suggestion past the range');
+  assert.match(replayText(W), /salience\.throttle\.wakes_per_hour is 20, the kit's most: no higher suggestion/);
+  // one --no-action naming two woken keys is evidence once
+  onMain((j) => { delete j.salience; });
+  const T = world('u2-twice');
+  T.ask('p', NOW - 3 * DAY); T.ask('q', NOW - 3 * DAY + MIN);
+  const both = T.put('supervisor', 'decision', { class: 'signal-explain', scope: 'no-action', what: 'looked at p and q', reversible: true, authority: 'constitution', signals: ['p', 'q'] }, NOW - 2 * DAY);
+  assert.deepEqual(at(T, 'salience.act').evidence, [both], 'each id once');
+  // the printed command names at most 20 ids, and says so
+  const V = world('u2-many');
+  for (let k = 0; k < 21; k++) V.ask(`f${k}`, NOW - DAY - k * MIN, { clarity: 0.3 });
+  const many = at(V, 'salience.act');
+  assert.equal(many.evidence.length, 21);
+  assert.equal(many.command.split('--evidence ')[1].split(',').length, 20);
+  assert.match(replayText(V), /^       \(the command's --evidence names the first 20 of 21\)$/m);
+});
+
 test('salience U3: signals --tuning lists every signal-tuning decision (key, from, to, reason, from_turn) and whether a merge carried it out', () => {
   onMain((j) => { j.sensors = SENSORS; delete j.salience; delete j.production_sensors; });
   const W = world('u3');
@@ -340,6 +369,27 @@ test('salience U3: signals --tuning lists every signal-tuning decision (key, fro
   assert.match(text, new RegExp(`^${done} \\S+ salience: salience\\.act 0\\.45 to 0\\.4; because: "because"; the owner's turn ${u}; carried out by ${by} \\(chore-settings at ${sha.slice(0, 12)}\\)$`, 'm'));
   assert.match(text, new RegExp(`^${open} \\S+ production_sensors: production_sensors\\.site none to \\{"check":"sha256:x"\\}; because: "because"; not carried out$`, 'm'));
   assert.match(text, new RegExp(`^${mine} \\S+ salience: salience\\.orient 0\\.3 to 0\\.28; because: "the replay says so"; not carried out$`, 'm'));
+});
+
+test('salience U3: signals --tuning stands alone, says when there are none, and gives the evidence, the carrying act\'s time, a reason from what and a correction', () => {
+  onMain((j) => { j.sensors = SENSORS; delete j.salience; delete j.production_sensors; });
+  const W = world('u3-more');
+  const none = W.run(['signals', '--tuning']);
+  assert.equal(none.status, 0, none.text);
+  assert.equal(none.out.trim(), 'no signal-tuning decisions');
+  assert.deepEqual(JSON.parse(W.run(['signals', '--tuning', '--json']).out), { tunings: [] });
+  for (const extra of [['--replay'], ['--at', iso(NOW)], ['--all'], ['--days', '30'], ['stray']]) {
+    const r = W.run(['signals', '--tuning', ...extra]);
+    assert.notEqual(r.status, 0, `--tuning ${extra.join(' ')} refuses: ${r.text}`);
+    assert.match(r.text, /usage: signals --tuning \[--json\]/);
+  }
+  const ask = W.ask('k', NOW - 3 * DAY);
+  const { d, a } = W.carried('salience', DEF, sal({ act: 0.4 }), NOW - 2 * DAY, { evidence: [ask] });
+  const bare = W.put('supervisor', 'decision', { class: 'signal-tuning', what: 'tune by hand', reversible: true, authority: 'constitution', tuning: { key: 'salience', from: DEF, to: sal({ act: 0.42 }) } }, NOW - DAY);
+  W.set('owner', 'decision', bare, { corrected: { reason: 'not that' } }, NOW - DAY + MIN);
+  const rows = JSON.parse(W.run(['signals', '--tuning', '--json']).out).tunings;
+  assert.deepEqual(rows.map((x) => [x.id, x.evidence, x.carried_by, x.carried_at, x.reason, x.corrected]), [[d, [ask], a, iso(NOW - 2 * DAY), 'because', false], [bare, [], null, null, 'tune by hand', true]]);
+  assert.match(W.run(['signals', '--tuning']).out, new RegExp(`^${bare} \\S+ salience: salience\\.act 0\\.45 to 0\\.42; because: "tune by hand"; not carried out; corrected$`, 'm'));
 });
 
 test("salience U4: help's observe section lists signal tune and signals --tuning with their flags", () => {
