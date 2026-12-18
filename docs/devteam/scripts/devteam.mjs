@@ -4295,33 +4295,61 @@ function foldLog(skip = null) {
   // moved (log-unsynced reads these, not every line)
   const tails = new Map();
   const kept = skip ? threadParsed(names, skip) : null;
-  // Main's copy of a file is read only where the checkout's differs (kit-1383): every checkout copy hashed
-  // as git stores a blob (one hash-object) against main's tree (one ls-tree), what durableText is told
-  // (atMain: the id of a copy that is main's blob, null for a file main lacks), and the blobs of the rest
-  // in one git call, each let go once its file is parsed. No tree or no hashes: every blob, as before.
+  // Main's copy of a file is read only where the checkout's differs (kit-1383): each checkout copy hashed
+  // here as git stores a blob, against main's blob id (one cat-file --batch-check, kept for the process by
+  // sha: a later fold at the same main asks git nothing for it), what durableText is told (atMain: the id of
+  // a copy that is main's blob, null for a file main lacks), and the blobs of the rest in one git call, each
+  // let go once its file is parsed. No ids: every blob, as before. The git calls are main's: one, or none.
   const sha = !kept && projectInRepo && mainRef() ? mainSha() : null;
   const rel = (f) => `${projectRel}/log/${f}`;
   const atMain = new Map();
   let read = [];
+  let ids = null;
   // tests only (DEVTEAM_TEST_FOLD_BLOBS, below): the read blobs' ids, the prefetch's git calls, files parsed
   const trace = process.env.DEVTEAM_TEST_FOLD_BLOBS ? { oids: [], calls: 0, late: 0, parsed: [] } : null;
   if (sha) {
-    const tree = gitTreeIds(sha, [`${projectRel}/log`]);
-    if (tree) {
-      const file = (f) => { const p = path.join(durableLogDir(), f); return fs.existsSync(p) && fs.statSync(p).isFile() ? p : null; };
-      const local = [];
-      for (const f of names) {
-        const e = tree.get(rel(f));
-        if (!e || e.type !== 'blob') atMain.set(f, null);
-        else if (!/[\n\r]/.test(f) && file(f)) local.push(f);
+    const file = (f) => { const p = path.join(durableLogDir(), f); return fs.existsSync(p) && fs.statSync(p).isFile() ? p : null; };
+    const asked = [...names].filter((f) => !/[\n\r]/.test(f));
+    // the checkout copies' blob ids, taken before main's are asked: a copy that changes after this is
+    // caught when durableText reads it, which hashes it again
+    const local = new Map();
+    const blobId = (p, len) => { const b = fs.readFileSync(p); return crypto.createHash(len === 64 ? 'sha256' : 'sha1').update(`blob ${b.length}\0`).update(b).digest('hex'); };
+    for (const f of asked) { const p = file(f); if (p) try { local.set(f, blobId(p, sha.length)); } catch {} }
+    const seen = (foldLog.mainIds ??= new Map());
+    const key = `${gitCommonDirOf()}\0${sha}`;
+    let known = seen.get(key);
+    // a file read at this main since (a write's showAt between two folds, a thread fold's prefetch) is known
+    // without asking git: null, main has none; a blob, its id (main's fold found these in atCommit too)
+    for (const f of asked) {
+      const k = atKey(sha, rel(f));
+      if (known?.has(rel(f)) || !atCommit.has(k)) continue;
+      if (!known) seen.set(key, (known = new Map()));
+      const o = atCommit.get(k);
+      known.set(rel(f), o ? { oid: o.oid, type: 'blob' } : null);
+    }
+    const need = asked.filter((f) => !known?.has(rel(f)));
+    if (need.length) {
+      let text = null;
+      try { text = gitTimed(() => execFileSync('git', ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { cwd: HOME_CWD, input: `${need.map((f) => `${sha}:${rel(f)}`).join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })); } catch {}
+      // a whole answer: one line per file asked, each ended by a newline; anything else marks nothing
+      const got = text?.endsWith('\n') ? text.slice(0, -1).split('\n') : null;
+      if (got && got.length === need.length) {
+        if (!known) seen.set(key, (known = new Map()));
+        need.forEach((f, i) => { const [oid, type] = got[i].split(' '); known.set(rel(f), FULL_SHA.test(oid ?? '') && type ? { oid, type } : null); });
       }
-      let oids = null;
-      if (local.length) try { oids = execFileSync('git', ['hash-object', '--no-filters', '--stdin-paths'], { cwd: HOME_CWD, input: `${local.map(file).join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).split('\n'); } catch {}
-      if (oids) local.forEach((f, i) => { if (oids[i] === tree.get(rel(f)).oid) atMain.set(f, oids[i]); });
+    }
+    if (known && asked.every((f) => known.has(rel(f)))) {
+      ids = new Map();
+      for (const f of asked) {
+        const e = known.get(rel(f));
+        ids.set(rel(f), e);
+        if (!e || e.type !== 'blob') atMain.set(f, null);
+        else if (local.get(f) === e.oid) atMain.set(f, e.oid);
+      }
     }
     read = [...names].filter((f) => !atMain.has(f)).sort();
     const calls = gitSpent.calls;
-    prefetchAt(sha, read.map(rel), HOME_CWD, tree);
+    prefetchAt(sha, read.map(rel), HOME_CWD, ids);
     if (trace) Object.assign(trace, { calls: gitSpent.calls - calls, oids: read.map((f) => atCommit.get(atKey(sha, rel(f)))?.oid).filter(Boolean) });
   }
   durableText.atMain = atMain;
