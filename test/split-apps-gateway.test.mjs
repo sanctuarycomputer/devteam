@@ -494,6 +494,7 @@ test('H4: a csp-hashes.json that is not v 1, holds a source that is no sha256 ha
 test("H5: an index.html linked out of the folder is a 500 at / and the gateway's 404 through the hook; one linked inside is served; a dangling one is the notice", { skip: skip() }, async () => {
   const p = await pair.http();
   const outside = path.join(scratch, 'builds', 'outside-index.html');
+  fs.mkdirSync(path.dirname(outside), { recursive: true }); // H5 alone: no build() has made the folder yet
   fs.writeFileSync(outside, '<!doctype html><title>outside the folder</title>');
   const out = await gw({ side: 'tree', hubApp: build((d) => { fs.rmSync(path.join(d, 'index.html')); fs.symlinkSync(outside, path.join(d, 'index.html')); }) });
   const r = await out.req('GET', '/', { headers: NAV });
