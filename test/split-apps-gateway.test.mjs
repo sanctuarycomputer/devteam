@@ -18,6 +18,13 @@
 // item stale with no drift included), any conflict, or a crash fails.
 // K1 holds this ticket's fourteen test patches in apps-tests to the lines the spec names, each with its
 // test-ledger entry.
+// In the split tree (package.json devteam.layout 2, kit-1776) the checkout is what ships: no split runs,
+// the tree is HEAD's own files extracted (as split.mjs hands a split commit back), with the fixture build
+// copied in, and there is no "source" gateway: every answer the tree's gateway gives is held to main's,
+// written here as literals (M_HUB, M_404, M_HEAD404, M_401 from test/gateway-page-seam.test.mjs's BASE,
+// M_S5 recorded from main's single file). At the source each literal is also held to the source gateway's
+// live answer, so a change on main that moves one fails here, naming it. A1 and K1 judge the split's report
+// and the overlay's patches, and skip in the tree, retired by name (test/split/ledger/retired/).
 // A scratch HOME and DEVTEAM_GATEWAY_DIR, ports away from 4320/4321, every other DEVTEAM_* unset.
 // Ports: +2 the stand-in hub, +50 the stand-in project dashboard (its scan block +50..+74); each
 // gateway listens on a port freePort finds.
@@ -69,15 +76,28 @@ for (const k of ['DEVTEAM_HUB_PAGE', 'DEVTEAM_HUB_APP', 'DEVTEAM_ALPHA', 'DEVTEA
 const clean = { PATH: process.env.PATH, HOME: process.env.HOME };
 const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env: clean, maxBuffer: 1 << 28, timeout: 240000, ...o });
 
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+const TOOL_ONLY = "the split tool's own check: it judges the split's report or the overlay's patches, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
+
 // ---- the split dir: the manifests, the split's lib and tool, and the areas under test ----
 const splitDir = path.join(scratch, 'split');
-fs.cpSync(splitSrc, splitDir, { recursive: true });
-for (const a of fs.readdirSync(path.join(splitDir, 'overlay'))) if (!AREAS.includes(a)) fs.rmSync(path.join(splitDir, 'overlay', a), { recursive: true, force: true });
+if (!SPLIT_TREE) {
+  fs.cpSync(splitSrc, splitDir, { recursive: true });
+  for (const a of fs.readdirSync(path.join(splitDir, 'overlay'))) if (!AREAS.includes(a)) fs.rmSync(path.join(splitDir, 'overlay', a), { recursive: true, force: true });
+}
 
 // ---- the tree at HEAD, with the fixture hub build as its docs/devteam/apps/hub/ ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 const TREE = path.join(scratch, 'tree');
-const splitRun = run(process.execPath, [path.join(splitDir, 'split.mjs'), '--repo', root, '--split-dir', splitDir, '--at', sha, '--out', TREE, '--json'], { cwd: scratch });
+// in the tree, HEAD's files as git has them: no split.mjs runs
+function extractHead() {
+  fs.mkdirSync(TREE);
+  const tar = spawnSync('git', ['-C', root, 'archive', '--format=tar', sha], { env: clean, maxBuffer: 1 << 30, timeout: 240000 });
+  if (tar.status !== 0) return { status: tar.status ?? 1, stdout: '{}', stderr: `git archive ${sha}: ${String(tar.stderr)}` };
+  const x = spawnSync('tar', ['-x', '-f', '-', '-C', TREE], { input: tar.stdout, env: clean, timeout: 240000 });
+  return { status: x.status ?? 1, stdout: '{}', stderr: String(x.stderr ?? '') };
+}
+const splitRun = SPLIT_TREE ? extractHead() : run(process.execPath, [path.join(splitDir, 'split.mjs'), '--repo', root, '--split-dir', splitDir, '--at', sha, '--out', TREE, '--json'], { cwd: scratch });
 let report = {};
 try { report = JSON.parse(splitRun.stdout); } catch { /* A1 names it */ }
 const treeMade = splitRun.status === 0 && fs.existsSync(path.join(TREE, 'cloud', 'gateway.mjs'));
@@ -142,7 +162,7 @@ for (const s of STALE) {
 const skip = () => MANIFEST_SKIP || DRIFT_SKIP;
 
 // ---- the gateways ----
-const G = { source: await import('../cloud/gateway.mjs'), tree: null };
+const G = { source: SPLIT_TREE ? null : await import('../cloud/gateway.mjs'), tree: null };
 let treeImport = null;
 if (treeMade) try { G.tree = await import(pathToFileURL(path.join(TREE, 'cloud', 'gateway.mjs')).href); } catch (e) { treeImport = e; }
 // the source's hub page: bytes no other file has
@@ -258,9 +278,10 @@ async function gw({ side = 'tree', scheme = 'http', hubApp, hubPage, envHubApp, 
 }
 // The shared pairs, made once on first use: a throw is each check's failure, never the file's.
 const once = (f) => { let p = null; return () => (p ??= f()); };
+// In the tree a pair has no source: its answers are main's literals below.
 const pair = {
-  http: once(async () => ({ tree: await gw({ side: 'tree' }), source: await gw({ side: 'source' }) })),
-  https: once(async () => ({ tree: await gw({ side: 'tree', scheme: 'https' }), source: await gw({ side: 'source', scheme: 'https' }) })),
+  http: once(async () => ({ tree: await gw({ side: 'tree' }), source: SPLIT_TREE ? null : await gw({ side: 'source' }) })),
+  https: once(async () => ({ tree: await gw({ side: 'tree', scheme: 'https' }), source: SPLIT_TREE ? null : await gw({ side: 'source', scheme: 'https' }) })),
 };
 
 // ---- comparing answers ----
@@ -282,15 +303,44 @@ function norm(r, g) {
   }
   return { status: r.status, headers, body: o(r.raw.toString('latin1')) };
 }
-// The tree's answer is the source's: status, every header but Date, the body.
+// The tree's answer is the source's: status, every header but Date, the body (at the source only: the
+// tree has no source gateway).
 function same(a, b, label) {
   assert.deepEqual(norm(a.r, a.g), norm(b.r, b.g), `${label}: the tree answers as the source does`);
 }
-// The policy the area sends, from the source's hub CSP, in the spec's words: script-src 'self' and
-// the hashes, 'self' first in style-src, font-src 'self' after img-src; every other directive kept.
-function want(sourceCsp, hashes) {
+
+// ---- main's answers, as literals (kit-1776) ----
+// norm()'s form: the gateway's origin <origin>, a host under the box's name <name>.box.localhost:<port>.
+// The hub route, the gateway's last 404 (a HEAD's has no body), and a signed-out fetch: main's, as
+// test/gateway-page-seam.test.mjs's BASE recorded them ("GET / (page)", "HEAD / (page)", "GET /nope (fetch)",
+// "signed out GET /nope (fetch)"), HSTS on https (cloud/gateway.mjs's hsts). M_S5: the box's other pages,
+// recorded from main's single file at the source (status, header names, policy; the bodies are the routes'
+// own data, never the build's, and S5 holds that no planted file answers).
+const HSTS = (scheme) => (scheme === 'https' ? [['strict-transport-security', 'max-age=31536000']] : []);
+const HUB_CSP = (scheme) => `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; frame-src ${scheme}://term.box.localhost:<port> ${scheme}://proj.box.localhost:<port>; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+const M_HUB = (scheme) => ({ status: 200, headers: [['content-type', 'text/html; charset=utf-8'], ['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ...HSTS(scheme), ['content-security-policy', HUB_CSP(scheme)], ['x-frame-options', 'DENY'], ['referrer-policy', 'no-referrer'], ['Connection', 'close'], ['Transfer-Encoding', 'chunked']] });
+const M_404 = (scheme = 'http') => ({ status: 404, headers: [['content-type', 'text/plain'], ['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ...HSTS(scheme), ['Connection', 'close'], ['Transfer-Encoding', 'chunked']], body: 'not found' });
+// '//' is refused before any route: main's 400, recorded at the source (kit-1776's first run)
+const M_400 = (scheme = 'http') => ({ ...M_404(scheme), status: 400, body: 'bad request' });
+const M_HEAD404 = (scheme = 'http') => ({ status: 404, headers: [['content-type', 'text/plain'], ['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ...HSTS(scheme), ['Connection', 'close']], body: '' });
+const M_401 = (scheme = 'http') => ({ status: 401, headers: [['content-type', 'text/plain; charset=utf-8'], ['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ...HSTS(scheme), ['Connection', 'close'], ['Transfer-Encoding', 'chunked']], body: 'sign in with your passkey' });
+// an answer is the literal: status, every header but Date in order, and the body where the literal has one
+function isMain(x, m, label) {
+  const t = norm(x.r, x.g);
+  assert.deepEqual(m.body === undefined ? { status: t.status, headers: t.headers } : t, m, label);
+}
+// at the source, the source gateway's answer to the same request is the literal: main's, so a literal that
+// main moved fails here, naming it (the source's hub page is a fixture, so a hub answer's body is not held)
+async function sourceIs(p, method, route, o, m, label) {
+  if (SPLIT_TREE) return;
+  const r = await p.source.req(method, route, o);
+  isMain({ r, g: p.source }, m.status === 200 ? { status: m.status, headers: m.headers } : m, `${label}: main's gateway gives the literal (update it if main moved)`);
+}
+// The policy the area sends, from main's hub CSP, in the spec's words: script-src 'self' and the hashes,
+// 'self' first in style-src, font-src 'self' after img-src; every other directive kept.
+function want(mainCsp, hashes) {
   const out = [];
-  for (const d of sourceCsp.split('; ')) {
+  for (const d of mainCsp.split('; ')) {
     if (d.startsWith('script-src ')) out.push(["script-src 'self'", ...hashes.map((h) => `'${h}'`)].join(' '));
     else if (d.startsWith('style-src ')) out.push(`style-src 'self' ${d.slice('style-src '.length)}`);
     else if (d.startsWith('img-src ')) out.push(d, "font-src 'self'");
@@ -299,15 +349,14 @@ function want(sourceCsp, hashes) {
   return out.join('; ');
 }
 const NODE_OWN = /^(?:Connection|Keep-Alive)$/; // what Node adds after a handler's headers (Date dropped)
-// A hub-route (or notice) answer of the tree against the source's for the same request: the tree's
-// header names are the source's (its transfer-encoding: chunked dropped) in order with content-length
-// added after the gateway's own, whose value is the body's length; every value but the CSP is the
-// source's; the CSP is want(<source's>, hashes); the body is the given bytes.
-function hubAnswer(a, b, { status = 200, type = 'text/html; charset=utf-8', body, hashes, label }) {
+// A hub-route (or notice) answer of the tree against main's hub answer m (M_HUB): the tree's header names
+// are main's (its transfer-encoding: chunked dropped) in order with content-length added after the
+// gateway's own, whose value is the body's length; every value but the CSP is main's; the CSP is
+// want(<main's>, hashes); the body is the given bytes.
+function hubAnswer(a, m, { status = 200, type = 'text/html; charset=utf-8', body, hashes, label }) {
   const t = norm(a.r, a.g);
-  const s = norm(b.r, b.g);
-  s.headers = s.headers.filter(([k, v]) => !(k.toLowerCase() === 'transfer-encoding' && v === 'chunked'));
-  assert.equal(b.r.status, 200, `${label}: the source's hub route answers 200`);
+  const s = { headers: m.headers.filter(([k, v]) => !(k.toLowerCase() === 'transfer-encoding' && v === 'chunked')) };
+  const mainOf = (k) => m.headers.find(([x]) => x.toLowerCase() === k)?.[1];
   assert.equal(a.r.status, status, `${label}: status`);
   assert.equal(a.r.headers['content-type'], type, `${label}: content-type`);
   const csp = a.r.headers['content-security-policy'] ?? '';
@@ -318,17 +367,17 @@ function hubAnswer(a, b, { status = 200, type = 'text/html; charset=utf-8', body
   assert.ok(csp.split('; ').includes("img-src 'self'"), `${label}: img-src 'self' (${csp})`);
   assert.doesNotMatch(csp, /data:/, `${label}: img-src has no data:`);
   assert.ok(csp.split('; ').includes("font-src 'self'"), `${label}: font-src 'self' (${csp})`);
-  assert.equal(a.r.headers['strict-transport-security'], b.r.headers['strict-transport-security'], `${label}: HSTS as the source's`);
+  assert.equal(a.r.headers['strict-transport-security'], mainOf('strict-transport-security'), `${label}: HSTS as main's`);
   const names = s.headers.map(([k]) => k);
   const at = names.findIndex((k) => NODE_OWN.test(k));
   const wantNames = [...names];
   wantNames.splice(at < 0 ? names.length : at, 0, 'content-length');
-  assert.deepEqual(t.headers.map(([k]) => k), wantNames, `${label}: the header order is the source's with content-length after the gateway's own`);
+  assert.deepEqual(t.headers.map(([k]) => k), wantNames, `${label}: the header order is main's with content-length after the gateway's own`);
   for (const [k, v] of t.headers) {
     const lk = k.toLowerCase();
     if (lk === 'content-length') assert.equal(v, String(a.r.raw.length), `${label}: content-length is the body's`);
-    else if (lk === 'content-security-policy') assert.equal(v, norm({ ...b.r, rawHeaders: ['content-security-policy', want(b.r.headers['content-security-policy'], hashes)] }, b.g).headers[0][1], `${label}: the policy is the source's hub policy with the area's changes`);
-    else assert.equal(v, s.headers.find(([x]) => x === k)?.[1], `${label}: ${k} is the source's`);
+    else if (lk === 'content-security-policy') assert.equal(v, want(mainOf('content-security-policy'), hashes), `${label}: the policy is main's hub policy with the area's changes`);
+    else assert.equal(v, s.headers.find(([x]) => x === k)?.[1], `${label}: ${k} is main's`);
   }
   assert.ok(a.r.raw.equals(body), `${label}: the body is the build's (${a.r.raw.length} bytes: ${a.r.raw.toString('utf8').slice(0, 120)})`);
 }
@@ -345,13 +394,10 @@ const fixtureFile = (f) => fs.readFileSync(path.join(FIXTURE, f));
 const NAV = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none', accept: 'text/html' };
 const FETCH = { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', 'sec-fetch-site': 'same-origin', accept: '*/*' };
 const HUB_PATHS = ['/', '/index.html', '/?x=1', '/index.html?x=1', '/./index.html'];
-// one request to both gateways of a pair: { tree: { r, g }, source: { r, g } }
-async function both(p, method, route, o = {}) {
-  return { tree: { r: await p.tree.req(method, route, o), g: p.tree }, source: { r: await p.source.req(method, route, o), g: p.source } };
-}
-const sourceCsp = async (p) => (await p.source.req('GET', '/', { headers: NAV })).headers['content-security-policy'];
+// one request to the tree's gateway of a pair: { r, g }
+const ask = async (p, method, route, o = {}) => ({ r: await p.tree.req(method, route, o), g: p.tree });
 
-test("A1: HEAD's split applies exactly apps-gateway's three overrides; nothing of apps-gateway, the gateway area or this ticket's patches is stale, and no conflict", { skip: skip() }, (t) => {
+test("A1: HEAD's split applies exactly apps-gateway's three overrides; nothing of apps-gateway, the gateway area or this ticket's patches is stale, and no conflict", { skip: (SPLIT_TREE && TOOL_ONLY) || skip() }, (t) => {
   assert.equal(splitRun.status, 0, `split: ${splitRun.stderr.slice(0, 1200)}`);
   assert.ok(treeMade, 'the tree is written');
   assert.deepEqual(itemsOf('apps-gateway'), OVERRIDES.map((o) => `override ${o}`), 'applied apps-gateway');
@@ -370,8 +416,10 @@ test("H1: the hub route serves the build's index.html under hubCsp with script-s
   for (const scheme of ['http', 'https']) {
     const p = await pair[scheme]();
     for (const route of HUB_PATHS) for (const [hn, headers] of [['page', NAV], ['fetch', FETCH]]) {
-      const x = await both(p, 'GET', route, { headers });
-      hubAnswer(x.tree, x.source, { body: index, hashes: [H_ROOT], label: `${scheme} GET ${route} (${hn})` });
+      const label = `${scheme} GET ${route} (${hn})`;
+      const x = { tree: await ask(p, 'GET', route, { headers }) };
+      hubAnswer(x.tree, M_HUB(scheme), { body: index, hashes: [H_ROOT], label });
+      await sourceIs(p, 'GET', route, { headers }, M_HUB(scheme), label);
       assert.match(x.tree.r.headers['content-security-policy'], new RegExp(`script-src 'self' '${H_ROOT.replace(/[+/]/g, '\\$&')}';`), `${scheme} GET ${route}: the / hash`);
       if (scheme === 'https') assert.ok(x.tree.r.headers['strict-transport-security'], `${scheme} GET ${route}: HSTS is sent`);
     }
@@ -402,16 +450,16 @@ test('H2: the hub folder is DEVTEAM_HUB_APP, else opts.hubApp, else the tree\'s 
 
 test('H3: with no build the hub route is the notice (503) under the policy with no hashes, a build placed later is served at once, and a DEVTEAM_HUB_APP naming a file is a 500', { skip: skip() }, async () => {
   const p = await pair.http();
-  const src = await p.source.req('GET', '/', { headers: NAV });
+  await sourceIs(p, 'GET', '/', { headers: NAV }, M_HUB('http'), 'GET /');
   const empty = path.join(scratch, 'builds', 'empty', 'hub');
   fs.mkdirSync(empty, { recursive: true });
   const g = await gw({ side: 'tree', hubApp: empty });
-  hubAnswer({ r: await g.req('GET', '/', { headers: NAV }), g }, { r: src, g: p.source }, { status: 503, body: NOTICE, hashes: [], label: 'GET / with an empty folder' });
+  hubAnswer({ r: await g.req('GET', '/', { headers: NAV }), g }, M_HUB('http'), { status: 503, body: NOTICE, hashes: [], label: 'GET / with an empty folder' });
   for (const f of ['index.html', 'csp-hashes.json']) fs.copyFileSync(path.join(FIXTURE, f), path.join(empty, f));
-  hubAnswer({ r: await g.req('GET', '/', { headers: NAV }), g }, { r: await p.source.req('GET', '/', { headers: NAV }), g: p.source }, { body: fixtureFile('index.html'), hashes: [H_ROOT], label: 'GET / after the build is copied in' });
+  hubAnswer({ r: await g.req('GET', '/', { headers: NAV }), g }, M_HUB('http'), { body: fixtureFile('index.html'), hashes: [H_ROOT], label: 'GET / after the build is copied in' });
   await g.close();
   const gone = await gw({ side: 'tree', hubApp: path.join(scratch, 'builds', 'no-such-folder') });
-  hubAnswer({ r: await gone.req('GET', '/', { headers: NAV }), g: gone }, { r: src, g: p.source }, { status: 503, body: NOTICE, hashes: [], label: 'GET / with no folder' });
+  hubAnswer({ r: await gone.req('GET', '/', { headers: NAV }), g: gone }, M_HUB('http'), { status: 503, body: NOTICE, hashes: [], label: 'GET / with no folder' });
   await gone.close();
   const file = path.join(scratch, 'builds', 'a-file');
   fs.writeFileSync(file, 'not a folder');
@@ -452,13 +500,14 @@ test("H5: an index.html linked out of the folder is a 500 at / and the gateway's
   assert.equal(r.status, 500, 'outside: GET / is 500');
   assert.ok(r.raw.equals(UNREADABLE), `outside: GET / says ${r.body}`);
   assert.equal(r.headers['content-security-policy'], undefined, 'outside: no CSP');
-  same({ r: await out.req('GET', '/%69ndex.html', { headers: FETCH }), g: out }, { r: await p.source.req('GET', '/%69ndex.html', { headers: FETCH }), g: p.source }, 'outside: GET /%69ndex.html');
+  await sourceIs(p, 'GET', '/%69ndex.html', { headers: FETCH }, M_404(), 'GET /%69ndex.html');
+  isMain({ r: await out.req('GET', '/%69ndex.html', { headers: FETCH }), g: out }, M_404(), "outside: GET /%69ndex.html: the gateway's 404");
   await out.close();
   const inside = await gw({ side: 'tree', hubApp: build((d) => { fs.renameSync(path.join(d, 'index.html'), path.join(d, 'home.html')); fs.symlinkSync('home.html', path.join(d, 'index.html')); }) });
-  hubAnswer({ r: await inside.req('GET', '/', { headers: NAV }), g: inside }, { r: await p.source.req('GET', '/', { headers: NAV }), g: p.source }, { body: fixtureFile('index.html'), hashes: [H_ROOT], label: 'inside: GET /' });
+  hubAnswer({ r: await inside.req('GET', '/', { headers: NAV }), g: inside }, M_HUB('http'), { body: fixtureFile('index.html'), hashes: [H_ROOT], label: 'inside: GET /' });
   await inside.close();
   const dangling = await gw({ side: 'tree', hubApp: build((d) => { fs.rmSync(path.join(d, 'index.html')); fs.symlinkSync(path.join(scratch, 'builds', 'no-such-file.html'), path.join(d, 'index.html')); }) });
-  hubAnswer({ r: await dangling.req('GET', '/', { headers: NAV }), g: dangling }, { r: await p.source.req('GET', '/', { headers: NAV }), g: p.source }, { status: 503, body: NOTICE, hashes: [], label: 'dangling: GET /' });
+  hubAnswer({ r: await dangling.req('GET', '/', { headers: NAV }), g: dangling }, M_HUB('http'), { status: 503, body: NOTICE, hashes: [], label: 'dangling: GET /' });
   await dangling.close();
 });
 
@@ -477,11 +526,13 @@ test('S1: every alpha-serving.json case but "bare /next", at the root, against t
       const r = await g.req('GET', route, { headers: FETCH });
       const bare = route.split('?')[0];
       if (bare === '/' || bare === '/index.html') {
-        hubAnswer({ r, g }, { r: await p.source.req('GET', route, { headers: FETCH }), g: p.source }, { body: fs.readFileSync(path.join(dir, 'index.html')), hashes: [H_ROOT], label: what });
+        hubAnswer({ r, g }, M_HUB('http'), { body: fs.readFileSync(path.join(dir, 'index.html')), hashes: [H_ROOT], label: what });
+        await sourceIs(p, 'GET', route, { headers: FETCH }, M_HUB('http'), what);
         continue;
       }
       if (c.status === 404) {
-        same({ r, g }, { r: await p.source.req('GET', route, { headers: FETCH }), g: p.source }, `${what}: the gateway's 404`);
+        isMain({ r, g }, M_404(), `${what}: the gateway's 404`);
+        await sourceIs(p, 'GET', route, { headers: FETCH }, M_404(), what);
         assert.doesNotMatch(r.body, new RegExp(TABLE.outside.text.trim()), `${what}: nothing of the outside file`);
         continue;
       }
@@ -499,28 +550,31 @@ test("S2: /threads/one/ through the hook is 200 under the hub's policy with /thr
     // the hook frames the last list read (it has no refreshWithin): the hub route reads it first
     await p.tree.req('GET', '/', { headers: NAV });
     const r = await p.tree.req('GET', '/threads/one/', { headers: NAV });
-    const src = await sourceCsp(p);
+    await sourceIs(p, 'GET', '/', { headers: NAV }, M_HUB(scheme), `${scheme} GET /`);
+    const m = Object.fromEntries(M_HUB(scheme).headers);
     assert.equal(r.status, 200, `${scheme}: 200`);
     assert.equal(r.headers['content-type'], 'text/html; charset=utf-8', `${scheme}: type`);
     assert.ok(r.raw.equals(fixtureFile('threads/one/index.html')), `${scheme}: the route's index.html`);
-    assert.equal(norm(r, p.tree).headers.find(([k]) => k === 'content-security-policy')?.[1], norm({ rawHeaders: ['content-security-policy', want(src, [H_THREAD])], raw: Buffer.alloc(0) }, p.source).headers[0][1], `${scheme}: the hub policy with /threads/one/'s hash`);
+    assert.equal(norm(r, p.tree).headers.find(([k]) => k === 'content-security-policy')?.[1], want(m['content-security-policy'], [H_THREAD]), `${scheme}: the hub policy with /threads/one/'s hash`);
     assert.equal(r.headers['x-frame-options'], 'DENY', `${scheme}: x-frame-options`);
     assert.equal(r.headers['referrer-policy'], 'no-referrer', `${scheme}: referrer-policy`);
-    const hsts = (await p.source.req('GET', '/', { headers: NAV })).headers['strict-transport-security'];
-    assert.equal(r.headers['strict-transport-security'], hsts, `${scheme}: HSTS as the hub route's`);
+    assert.equal(r.headers['strict-transport-security'], m['strict-transport-security'], `${scheme}: HSTS as the hub route's`);
   }
 });
 
-test('S3: a path with no file, any method but GET, and anything signed out answer as the source does', { skip: skip() }, async () => {
+test("S3: a path with no file, any method but GET, and anything signed out answer as main's gateway does", { skip: skip() }, async () => {
   const p = await pair.http();
   const asks = [
-    ...['/nope', '/hub.html', '/index.htm', '/index.html/', '/a/b/', '/threads/one/x', '/_next/', '/%2e%2e/x', '/%2fetc', '//'].map((r) => ['GET', r, true]),
-    ...['HEAD', 'POST', 'PUT', 'DELETE'].flatMap((m) => ['/', '/logo.svg'].map((r) => [m, r, true])),
-    ['GET', '/_next/static/chunks/app.js', false],
+    ...['/nope', '/hub.html', '/index.htm', '/index.html/', '/a/b/', '/threads/one/x', '/_next/', '/%2e%2e/x', '/%2fetc'].map((r) => ['GET', r, true, M_404()]),
+    ['GET', '//', true, M_400()],
+    ...['/', '/logo.svg'].map((r) => ['HEAD', r, true, M_HEAD404()]),
+    ...['POST', 'PUT', 'DELETE'].flatMap((m) => ['/', '/logo.svg'].map((r) => [m, r, true, M_404()])),
+    ['GET', '/_next/static/chunks/app.js', false, M_401()],
   ];
-  for (const [method, route, signedIn] of asks) {
-    const x = await both(p, method, route, { headers: FETCH, signedIn });
-    same(x.tree, x.source, `${signedIn ? '' : 'signed out '}${method} ${route}`);
+  for (const [method, route, signedIn, m] of asks) {
+    const label = `${signedIn ? '' : 'signed out '}${method} ${route}`;
+    await sourceIs(p, method, route, { headers: FETCH, signedIn }, m, label);
+    isMain(await ask(p, method, route, { headers: FETCH, signedIn }), m, `${label}: the tree answers as main's gateway does`);
   }
 });
 
@@ -538,20 +592,41 @@ test('S4: a file planted at a gateway route never answers for it, in any case or
   // as a page and as a fetch: a route family may refuse one of them (/public/… a fetch) before the hook
   for (const route of routes) for (const [hn, headers] of [['page', NAV], ['fetch', FETCH]]) {
     const t = { r: await g.req('GET', route, { headers }), g };
-    same(t, { r: await p.source.req('GET', route, { headers }), g: p.source }, `GET ${route} (${hn})`);
-    assert.ok(!(t.r.status === 200 && /SHADOW/.test(t.r.body)), `GET ${route} (${hn}): the planted file is not served`);
+    // at the source, the split tree against the source; in the tree there is no source (each route's own
+    // answer is S3's and S5's to hold to main's)
+    if (!SPLIT_TREE) same(t, { r: await p.source.req('GET', route, { headers }), g: p.source }, `GET ${route} (${hn})`);
+    assert.doesNotMatch(t.r.body, /SHADOW/, `GET ${route} (${hn}): the planted file is not served (status ${t.r.status})`);
   }
 });
 
-test("S5: the box's other pages, and the project's /sw.js, keep their policy and bytes", { skip: skip() }, async () => {
+// S5's answers on main: status, header names in order (Date dropped), the policy (null for none)
+const S5_ROUTES = ['/public', '/next/', '/box.json', '/instances.json', '/alpha.json', '/manifest.webmanifest', '/sw.js', '/dev/'];
+// recorded from main d8b54cf6 at the source (kit-1776); the source check below holds it to main's live answers
+const M_S5 = {
+  "GET /public": {"status":200,"names":["content-type","cache-control","x-content-type-options","content-security-policy","x-frame-options","referrer-policy","Connection","Transfer-Encoding"],"csp":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"},
+  "GET /next/": {"status":200,"names":["content-type","cache-control","x-content-type-options","content-security-policy","x-frame-options","referrer-policy","Connection","Transfer-Encoding"],"csp":"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"},
+  "GET /box.json": {"status":200,"names":["content-type","cache-control","x-content-type-options","Connection","Transfer-Encoding"],"csp":null},
+  "GET /instances.json": {"status":200,"names":["content-type","cache-control","x-content-type-options","Connection","Transfer-Encoding"],"csp":null},
+  "GET /alpha.json": {"status":200,"names":["content-type","cache-control","x-content-type-options","Connection","Transfer-Encoding"],"csp":null},
+  "GET /manifest.webmanifest": {"status":200,"names":["content-type","cache-control","x-content-type-options","Connection","Transfer-Encoding"],"csp":null},
+  "GET /sw.js": {"status":200,"names":["content-type","cache-control","x-content-type-options","Connection","Transfer-Encoding"],"csp":null},
+  "GET /dev/": {"status":200,"names":["content-type","cache-control","x-content-type-options","content-security-policy","x-frame-options","referrer-policy","Connection","Transfer-Encoding"],"csp":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"},
+  "the project's GET /sw.js": {"status":200,"names":["content-type","cache-control","Connection","Transfer-Encoding"],"csp":null},
+  "the project's GET /sw.js (serviceworker)": {"status":403,"names":["content-type","cache-control","x-content-type-options","Connection","Transfer-Encoding"],"csp":null},
+};
+const shapeOf = (x) => { const t = norm(x.r, x.g); return { status: t.status, names: t.headers.map(([k]) => k), csp: t.headers.find(([k]) => k === 'content-security-policy')?.[1] ?? null }; };
+test("S5: the box's other pages, and the project's /sw.js, keep main's status, headers and policy", { skip: skip() }, async () => {
   const p = await pair.http();
   const g = await shadowGw();
-  for (const route of ['/public', '/next/', '/box.json', '/instances.json', '/alpha.json', '/manifest.webmanifest', '/sw.js', '/dev/']) {
-    same({ r: await g.req('GET', route, { headers: NAV }), g }, { r: await p.source.req('GET', route, { headers: NAV }), g: p.source }, `GET ${route}`);
-  }
-  for (const [what, extra] of [['', {}], [' (serviceworker)', { 'sec-fetch-dest': 'serviceworker' }]]) {
-    const on = (x) => ({ ...FETCH, ...extra, host: `proj.${x.box}` });
-    same({ r: await g.req('GET', '/sw.js', { headers: on(g) }), g }, { r: await p.source.req('GET', '/sw.js', { headers: on(p.source) }), g: p.source }, `the project's GET /sw.js${what}`);
+  const asks = [...S5_ROUTES.map((route) => [`GET ${route}`, route, () => NAV]), ...[['', {}], [' (serviceworker)', { 'sec-fetch-dest': 'serviceworker' }]].map(([what, extra]) => [`the project's GET /sw.js${what}`, '/sw.js', (x) => ({ ...FETCH, ...extra, host: `proj.${x.box}` })])];
+  for (const [label, route, headers] of asks) {
+    if (!SPLIT_TREE) {
+      const s = { r: await p.source.req('GET', route, { headers: headers(p.source) }), g: p.source };
+      assert.deepEqual(shapeOf(s), M_S5[label], `${label}: main's gateway gives the literal (update it if main moved)`);
+    }
+    const t = { r: await g.req('GET', route, { headers: headers(g) }), g };
+    assert.doesNotMatch(t.r.body, /SHADOW/, `${label}: no planted file answers`);
+    assert.deepEqual(shapeOf(t), M_S5[label], `${label}: keeps main's status, headers and policy`);
   }
 });
 
@@ -744,7 +819,7 @@ function patchLines(text) {
   return { minus, plus, files };
 }
 const hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
-test("K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry", { skip: skip() }, async (t) => {
+test("K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry", { skip: (SPLIT_TREE && TOOL_ONLY) || skip() }, async (t) => {
   assert.deepEqual(Object.keys(EXPECT).map((f) => `${f}.patch`), PATCHES, 'EXPECT names the fourteen');
   const applied = itemsOf('apps-tests');
   for (const name of PATCHES) {
