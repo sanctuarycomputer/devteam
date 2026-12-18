@@ -4314,7 +4314,15 @@ function foldLog(skip = null) {
     // the checkout copies' blob ids, taken before main's are asked: a copy that changes after this is
     // caught when durableText reads it, which hashes it again
     const local = new Map();
-    const blobId = (p, len) => { const b = fs.readFileSync(p); return crypto.createHash(len === 64 ? 'sha256' : 'sha1').update(`blob ${b.length}\0`).update(b).digest('hex'); };
+    const chunk = Buffer.allocUnsafe(1 << 16);
+    const blobId = (p, len) => {
+      const fd = fs.openSync(p, 'r');
+      try {
+        const h = crypto.createHash(len === 64 ? 'sha256' : 'sha1').update(`blob ${fs.fstatSync(fd).size}\0`);
+        for (let n; (n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0;) h.update(chunk.subarray(0, n));
+        return h.digest('hex');
+      } finally { fs.closeSync(fd); }
+    };
     for (const f of asked) { const p = file(f); if (p) try { local.set(f, blobId(p, sha.length)); } catch {} }
     const seen = (foldLog.mainIds ??= new Map());
     const key = `${gitCommonDirOf()}\0${sha}`;
