@@ -126,6 +126,7 @@ const SHAPES = {
     need(o, 'threads', Array.isArray, 'not a list', errs);
     if (isObj(o.supervisor)) {
       if (Object.hasOwn(o.supervisor, 'prompts')) promptList(o.supervisor.prompts, errs, 'supervisor.prompts');
+      if (Array.isArray(o.supervisor.prompts) && o.supervisor.prompts.length === 0) errs.push('supervisor.prompts: an empty list (left out when no prompt is up)');
       if (o.supervisor.question != null) promptErrors(o.supervisor.question, errs, 'supervisor.question.');
     }
   },
@@ -280,16 +281,23 @@ export async function startLiveViewFake({ fixture = loadFixture(), now = () => D
   const live = (base) => ({ ...base, pos: state.pos, main: state.main, as_of: state.as_of, stale: stale() });
   function body(route) {
     if (route === '/api/inbox') return live(fx.inbox);
-    if (route === '/api/threads') return live({ ...fx.threads, supervisor: { ...fx.threads.supervisor, prompts: state.prompts ?? [] } });
+    if (route === '/api/threads') {
+      // supervisor.prompts is present only when a prompt is up, as today's route sends it (§7)
+      const { prompts: _p, ...supervisor } = fx.threads.supervisor;
+      return live({ ...fx.threads, supervisor: state.prompts?.length ? { ...supervisor, prompts: state.prompts } : supervisor });
+    }
     if (route === '/api/recent') return live(fx.recent);
     if (route === '/api/data') return live(fx.data);
     // a count set to null is one whose source hasn't answered yet (§6)
     const ages = { questions_as_of: state.questions === null ? null : state.as_of, prompts_as_of: state.prompts === null ? null : state.as_of, threads_as_of: state.as_of, ...state.ages };
     const prompts = state.prompts === null ? null : state.prompts.length;
     const set = Object.values(ages).filter((t) => t !== null);
-    return { ...live(fx.hello), questions: state.questions, prompts, inbox: state.questions === null || prompts === null ? null : state.questions + prompts, prompt_sessions: state.prompts ?? [], ...ages, as_of: set.length ? oldest(set) : null };
+    const asOf = set.length ? oldest(set) : null;
+    // hello's stale reads the as_of it serves, the oldest of its counts' ages (§3)
+    const helloStale = asOf === null ? state.refreshFailed : isStale({ ...state, as_of: asOf }, state.log, now());
+    return { ...live(fx.hello), questions: state.questions, prompts, inbox: state.questions === null || prompts === null ? null : state.questions + prompts, prompt_sessions: state.prompts ?? [], ...ages, as_of: asOf, stale: helloStale };
   }
-  const heads = (b, etag) => ({ etag, 'cache-control': 'private, no-cache', 'x-devteam-pos': String(b.pos), ...(b.main ? { 'x-devteam-main': b.main } : {}), 'x-devteam-as-of': b.as_of });
+  const heads = (b, etag) => ({ etag, 'cache-control': 'private, no-cache', 'x-devteam-pos': String(b.pos), ...(b.main ? { 'x-devteam-main': b.main } : {}), ...(b.as_of ? { 'x-devteam-as-of': b.as_of } : {}) });
   function answer(res, route, ifNoneMatch) {
     const b = body(route);
     const tag = etagOf(route, b);

@@ -33,14 +33,14 @@ test('C1: the position, its age and staleness', () => {
   ]);
   all(md, 'Age and staleness', [
     '`as_of`', '**log-derived fields only**', "hello's `child_as_of`", '**re-stamped**', 'at least once a minute',
-    'the re-stamp happens **after** that recomputation', '`stale`', 'more than 15 s old', 'its last refresh failed', '`newest_at`',
+    'the re-stamp happens **after** that recomputation', '`stale`', 'more than 15 s old', 'its last refresh failed', '**the one the view serves**', '`newest_at`',
   ]);
 });
 
 test('C2: the headers, the 304 and /api/inbox', () => {
   const md = contract();
   all(md, 'Headers and 304', [
-    '`x-devteam-pos`', '`x-devteam-main`', '`x-devteam-as-of`', 'on a **304 too**', '`x-devteam-stale` **keeps today\'s meaning**',
+    '`x-devteam-pos`', '`x-devteam-main`', '`x-devteam-as-of`', '**absent when `as_of` is null**', 'on a **304 too**', '`x-devteam-stale` **keeps today\'s meaning**',
     'a failed or late build', 'If-None-Match', 'does **not** include `as_of`', '**changes when `stale` does**', 'On all five routes', "hello's `questions_as_of`, `prompts_as_of` and `threads_as_of`", '**An error answer carries none of them**',
   ]);
   all(md, '/api/inbox', ['`sec-fetch-site` other than `same-origin`: 403', 'a question from the build has `placed: true`', '"v": 1', '"build": { "pos", "main", "as_of" }', '**`placed: false`**', '`ownerLesson`', '`questions.length + lessons.length`', 'Prompts are **not** in it']);
@@ -53,7 +53,7 @@ test('C3: hello: its counts, their ages and the wait', () => {
     '`questions_as_of`', '`prompts_as_of`', '`threads_as_of`', '`child_as_of`', "**the oldest of the three counts' ages**",
     '`child_as_of` stands apart', '/api/hello?wait=<etag>`', '**a change of the counts**', '**25 s**', 'At most **8**', '**a ninth**', '`{ "retry": 3 }`', '`retry-after: 3`', "**before a count's source has answered once**", '`child_as_of` is null until the first child run',
   ]);
-  all(md, '/api/threads, /api/recent and /api/data', ['`pos`, `main`, `as_of`, `stale` and `newest_at`', 'keep their shapes']);
+  all(md, '/api/threads, /api/recent and /api/data', ['`pos`, `main`, `as_of`, `stale` and `newest_at`', 'keep their shapes', '**`supervisor.prompts` present only when a prompt is up**']);
 });
 
 test('C4: prompts, hub counts, age on screen, samples and the caches', () => {
@@ -160,6 +160,7 @@ test('C7: the contract\'s value rules: inbox sums, the oldest age, two looks, th
   refused('hello', { ...hello, prompt_sessions: [{ ...hello.prompt_sessions[0], shown_at: hello.prompt_sessions[0].first_seen }] }, 'prompt_sessions[0].shown_at: less than 2 s', "a one-look prompt in hello's prompt_sessions");
   const threads = one('threads.json');
   refused('threads', { ...threads, supervisor: { ...threads.supervisor, prompts: [{ ...threads.supervisor.prompts[0], digest: 'X' }] } }, 'supervisor.prompts[0].digest:', "a bad prompt in /api/threads' supervisor.prompts");
+  refused('threads', { ...threads, supervisor: { ...threads.supervisor, prompts: [] } }, 'supervisor.prompts: an empty list', "an empty supervisor.prompts");
   const hub = one('hub-counts.json');
   refused('hub-counts', { ...hub, inbox: hub.questions }, 'inbox: not questions plus prompts', "the frame's inbox not questions plus prompts");
   const inbox = one('inbox.json');
@@ -303,6 +304,12 @@ test('C10: an answer 16 s old whose position is not the fake log\'s says stale; 
   for (const route of ROUTES) assert.equal((await get(fake.url + route)).body.stale, false, `${route}: 16 s old at the log's position: not stale`);
   fake.set({ as_of: ago(16000), log: { pos, main: 'd'.repeat(40) } });
   assert.equal((await get(`${fake.url}/api/inbox`)).body.stale, true, 'main moved: behind');
+  fake.set({ as_of: ago(1000), log: { pos: pos + 1, main }, ages: { questions_as_of: ago(20000) } });
+  const h20 = (await get(`${fake.url}/api/hello`)).body;
+  assert.deepEqual([Date.now() - Date.parse(h20.as_of) >= 20000, h20.stale], [true, true], "hello: a count 20 s old, behind the log: hello's own as_of is old, so stale");
+  fake.set({ log: { pos, main } });
+  assert.equal((await get(`${fake.url}/api/hello`)).body.stale, false, 'hello: a count 20 s old at the log\'s position: not stale');
+  fake.set({ ages: {} });
   fake.set({ as_of: ago(1000), log: { pos, main }, refreshFailed: true });
   assert.equal((await get(`${fake.url}/api/hello`)).body.stale, true, 'a failed refresh: stale');
   const now = Date.parse('2026-12-17T14:32:20.000Z');
@@ -328,6 +335,15 @@ test('C11: the failure, the prompts and the questions are settable, and hello\'s
   const s0 = (await get(`${fake.url}/api/hello`)).body;
   assert.deepEqual([s0.questions, s0.prompts, s0.inbox, s0.questions_as_of, s0.prompts_as_of], [null, null, null, null, null], 'before its sources answer: null counts, inbox and ages');
   assert.deepEqual(shapeErrors('hello', s0), [], 'a starting hello');
+  fake.set({ ages: { threads_as_of: null } });
+  const s1 = await get(`${fake.url}/api/hello`);
+  assert.deepEqual([s1.body.as_of, s1.headers['x-devteam-as-of']], [null, undefined], 'no age at all: as_of null and no x-devteam-as-of header');
+  fake.set({ ages: {} });
+  fake.set({ prompts: [] });
+  assert.equal(Object.hasOwn((await get(`${fake.url}/api/threads`)).body.supervisor, 'prompts'), false, "/api/threads leaves supervisor.prompts out when none is up");
+  fake.set({ prompts: null });
+  const th = (await get(`${fake.url}/api/threads`)).body;
+  assert.deepEqual([Object.hasOwn(th.supervisor, 'prompts'), shapeErrors('threads', th)], [false, []], 'and before the sampler has run');
   fake.set({ questions: 5, prompts: [p] });
   fake.set({ ages: { prompts_as_of: '2026-12-17T14:00:00.000Z' } });
   assert.equal((await get(`${fake.url}/api/hello`)).body.as_of, '2026-12-17T14:00:00.000Z', "hello's as_of is the oldest count's age");
@@ -407,6 +423,7 @@ test('C13: POST /api/live-sample takes a batch of at most 2 KB, and refuses in t
   }
   assert.equal((await post(url, batch)).status, 429, `past ${LIMITS.batchesPerMinute} batches in a minute`);
   assert.equal((await post(url, '{"v":1,')).status, 400, 'a bad batch past the limit is 400: the shape is checked before the count');
+  assert.equal((await post(url, { v: 1, samples: [] })).status, 400, 'JSON that is not a batch, past the limit, is 400: guard 5 before guard 6');
 });
 
 // ---- C14: the hub's rules ----

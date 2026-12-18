@@ -22,7 +22,7 @@ Positions are compared for **equality only**: "is this view at the log's positio
 ## 3. Age and staleness
 
 - `as_of` (a time): the latest moment the producer knew the view reflected the log at its position and the log was still there. It covers **log-derived fields only**: a field from elsewhere carries its own time (hello's `child_as_of`, §6). A kept answer is **re-stamped** (its `as_of` set to now, nothing else changed) when a check (a `stat` of each top-level file and a read of the main ref) finds the position unchanged **and** no time-dependent item in it has changed state. Time-dependent items (an item with a time in it: a default falling due, a detail closing) are recomputed at least once a minute, and the re-stamp happens **after** that recomputation, never before it, so a re-stamped view never shows an item whose time has passed.
-- `stale` (boolean): true when the producer knows it is behind (its position is not the log's **and** `as_of` is more than 15 s old), or its last refresh failed. A view at the log's position is never stale for age alone.
+- `stale` (boolean): true when the producer knows it is behind (its position is not the log's **and** `as_of` is more than 15 s old), or its last refresh failed. A view at the log's position is never stale for age alone. The `as_of` this reads is **the one the view serves**: hello's is the oldest of its counts' ages (§6), so a count that has not been re-stamped makes hello stale once it is behind; with a null `as_of`, hello is stale only when its refresh failed.
 - `newest_at` (a time, or null when the view includes no line): the `at` of the newest log line the view includes. The freshness measure reads it (§11).
 
 ## 4. Headers and 304
@@ -31,7 +31,7 @@ Every answer on the five routes of §5 to §7 (`/api/inbox`, `/api/hello`, `/api
 
 - `x-devteam-pos`: `pos`, in decimal;
 - `x-devteam-main`: `main`; absent when `main` is null;
-- `x-devteam-as-of`: `as_of`.
+- `x-devteam-as-of`: `as_of`; **absent when `as_of` is null** (a hello before its counts' sources answer, §6).
 
 They are sent on a **304 too**, so a reader takes the re-stamped `as_of` from a 304 and does not flash a view the server just confirmed as behind. The header values equal the JSON fields of the same answer. **An error answer carries none of them**: it states no position.
 
@@ -70,7 +70,7 @@ They are sent on a **304 too**, so a reader takes the re-stamped `as_of` from a 
 
 ## 7. /api/threads, /api/recent and /api/data
 
-Each answer gains `pos`, `main`, `as_of`, `stale` and `newest_at` at its top level, beside its existing fields, which keep their shapes (`/api/threads`' `supervisor`, `working`, `sessions`, `threads`; `/api/recent`'s `recent`, `events`; `/api/data`'s whole build). `/api/data` stays the slow view for what `/api/inbox` does not hold, now saying its age; `x-devteam-stale` on it keeps today's meaning (§4).
+Each answer gains `pos`, `main`, `as_of`, `stale` and `newest_at` at its top level, beside its existing fields, which keep their shapes (`/api/threads`' `supervisor`, `working`, `sessions`, `threads`, with **`supervisor.prompts` present only when a prompt is up**, as today, never an empty list; `/api/recent`'s `recent`, `events`; `/api/data`'s whole build). `/api/data` stays the slow view for what `/api/inbox` does not hold, now saying its age; `x-devteam-stale` on it keeps today's meaning (§4).
 
 ## 8. Prompts
 
