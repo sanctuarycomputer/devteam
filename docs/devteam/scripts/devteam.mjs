@@ -40465,23 +40465,22 @@ function cmdSupervisorPolicy() {
   // the Bash guard as this kit writes it (' bash-ok 42;, since v0.122.0) or as v0.102.0 to v0.121.x
   // did (node '<kit>' bash-ok): a policy is read as its session's start wrote it, and a sync rewrites none
   const hooked = /' bash-ok(?: 42;|")/.test(text) && text.includes("' stop-ok --supervisor");
-  // a policy from before the marker (every kit before this one): an older kit's start wrote it, and no
-  // start since has, as each start of this kit rewrites it with the marker
-  let premarker = false;
-  try { premarker = hooked && !JSON.parse(text).env?.DEVTEAM_SUPERVISOR_POLICY; } catch {}
   const id = supervisorSessionId();
   const start = onBox() ? `run: box-recover --force --fresh --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here --fresh`;
   // --fresh, since the session that fails is a setup or a hand start, whose own conversation recover
   // would take for the supervisor's; a resume, guarded, is the owner's choice
   const fix = `exit this session and ${start} (it starts the supervisor fresh, with its prompt${id ? `; without --fresh it resumes conversation ${id}, guarded` : ''})`;
-  const not = (why) => { process.exitCode = 1; out(`NOT guarded: ${why}, so it doesn't supervise: ${fix}`); };
+  const not = (why, how = fix) => { process.exitCode = 1; out(`NOT guarded: ${why}, so it doesn't supervise: ${how}`); };
+  // an agent the kit can't see and no marker: a hand start, or a guarded one an older kit started, whose
+  // policy set no marker (final-2 I1); nothing here tells them apart, so it fails closed and names the
+  // start that keeps the conversation, guarded
+  const resume = onBox() ? `run: box-recover --force --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here`;
+  const resumeFix = `exit this session and ${resume} (it resumes the supervisor's conversation with the guards${id ? `, ${id}` : ''}; with --fresh it starts it fresh instead)`;
   const agent = agentAncestor();
   if (!agent) {
     const marked = process.env.DEVTEAM_SUPERVISOR_POLICY;
     if (marked && realPath(marked) === realPath(policy) && hooked) return out(`guarded: its environment names ${policy}, which its policy sets (its agent can't be seen from here)`);
-    // an older kit's supervisor, under a sandbox: its policy set no marker to read (final-1 I1)
-    if (!marked && premarker) return out(`guarded as far as the kit can tell: its agent can't be seen from here, and ${policy} is an older kit's, written at the supervisor's start before its policy set a marker`);
-    return not(`no agent session can be seen running this command, and its environment names no supervisor policy of this repo's${marked ? ` (DEVTEAM_SUPERVISOR_POLICY=${marked})` : ''}`);
+    return not(`no agent session can be seen running this command, and its environment names no supervisor policy of this repo's${marked ? ` (DEVTEAM_SUPERVISOR_POLICY=${marked})` : ' (a supervisor an older kit started has none to show)'}`, resumeFix);
   }
   const claude = agent.args.slice(0, 2).some((a) => /(^|\/)claude(\.[cm]?js)?$/.test(a) || a.includes('/claude-code/') || a.includes('/claude/versions/'));
   if (!claude) return out(`guarded as far as the kit can: the agent (${path.basename(agent.args[1] ?? agent.args[0])}) isn't Claude Code, and the kit's guards are Claude Code's only`);

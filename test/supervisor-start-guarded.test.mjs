@@ -257,20 +257,23 @@ test('supervisor-policy --check: guarded only under an agent started with the su
     assert.match(unmarked.out, /^NOT guarded: no agent session can be seen running this command/);
     const otherMark = orphan({ DEVTEAM_SUPERVISOR_POLICY: path.join(F.base, 'other.json') });
     assert.equal(otherMark.status, 1, `unseen agent, another file's marker: ${otherMark.out}`);
+    // unseen with no marker, it names the start that keeps the conversation, guarded: it may be a
+    // supervisor an older kit started, whose policy set no marker (final-2 I1)
+    const resumeFix = /so it doesn't supervise: exit this session and run, in a terminal at '[^']+': node docs\/devteam\/scripts\/devteam\.mjs recover --force --here \(it resumes the supervisor's conversation with the guards[^)]*; with --fresh it starts it fresh instead\)\n/;
+    assert.match(unmarked.out, resumeFix);
     // a policy an older kit wrote at its start and no start since has rewritten (final-1 I1): v0.102 to
-    // v0.121 wrote the Bash guard as node '<kit>' bash-ok, and every kit before this one wrote no marker.
-    // Seen with it, guarded; unseen with no marker, guarded as far as the kit can tell, since the file
-    // is that older start's. The policy this kit writes, with no marker, stays not guarded (above).
+    // v0.121 wrote the Bash guard as node '<kit>' bash-ok, and no kit before this one wrote a marker.
+    // Seen with it, guarded. Unseen with no marker, not guarded whatever the file says (final-2 I1): a
+    // hand start in that repo looks the same from here; the message resumes it guarded.
     const oldShape = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node '${dt}' bash-ok`, timeout: 10 }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${dt}' stop-ok --supervisor` }] }] } };
     fs.writeFileSync(policy, `${JSON.stringify(oldShape, null, 2)}\n`);
     const old = run(claude, ['--settings', policy, '--resume', SID]);
     assert.equal(old.status, 0, `a v0.121 policy, its agent seen: ${old.out}`);
     assert.match(old.out, /^guarded: started with /);
     const oldUnseen = orphan({});
-    assert.equal(oldUnseen.status, 0, `a policy from before the marker, its agent unseen: ${oldUnseen.out}`);
-    assert.match(oldUnseen.out, /^guarded as far as the kit can tell: /);
-    fs.writeFileSync(policy, `${JSON.stringify({ hooks: { Stop: oldShape.hooks.Stop } }, null, 2)}\n`);
-    assert.equal(orphan({}).status, 1, 'a policy from before the marker with the Stop hook alone, its agent unseen');
+    assert.equal(oldUnseen.status, 1, `a policy from before the marker, its agent unseen: ${oldUnseen.out}`);
+    assert.match(oldUnseen.out, /^NOT guarded: no agent session can be seen running this command, [^\n]*\(a supervisor an older kit started has none to show\)/);
+    assert.match(oldUnseen.out, resumeFix);
     fs.writeFileSync(policy, full);
     // the policy file emptied since the start: not the guards
     fs.writeFileSync(policy, '{}\n');
