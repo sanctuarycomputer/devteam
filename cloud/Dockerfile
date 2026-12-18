@@ -514,7 +514,8 @@ alert() { box-alert "$1" >/dev/null 2>&1; }
 mark() { echo "$back/$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; }
 age() { echo $(($(date +%s) - $(num "$(stat -c %Y "$1" 2>/dev/null)" 0))); }
 # the single biggest entry
-top=$(du -sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | sort -rn | head -n 1)
+# (NUL-ended, so a newline in a name can't split it: it becomes \001, and the name check gives up)
+top=$(du -0sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | tr '\n\0' '\001\n' | sort -rn | head -n 1)
 sz=$(num "$(printf '%s\n' "$top" | cut -f1)" 0)
 dir=$(printf '%s\n' "$top" | cut -f2-)
 case $dir in "$tmpd"/?*) ;; *) exit 0 ;; esac
@@ -526,6 +527,15 @@ if [ -e "$m" ] && [ "$(age "$m")" -lt 86400 ]; then
   alert "/tmp is at $total MB of the platform's $limit MB limit, and its biggest entry, $dir ($sz MB), is one the box left alone. Look now: see ~/.box/tmpguard.log."
   exit 0
 fi
+# a passing state (too spread out, no room): one alert an hour for the whole box, nothing marked
+for_now() {
+  w="$back/box-wide"
+  [ -e "$w" ] && [ "$(age "$w")" -lt 3600 ] && exit 0
+  : > "$w"
+  say "/tmp at $total MB: left $dir ($sz MB) for now: $1"
+  alert "/tmp is at $total MB of the platform's $limit MB limit, and the box can't act now: $1. Look now: see ~/.box/tmpguard.log."
+  exit 0
+}
 giveup() {
   : > "$m"; : > "$m.alerted"
   say "/tmp at $total MB: left $dir ($sz MB) alone for 24 hours: $1"
@@ -536,9 +546,12 @@ case ${dir#"$tmpd"/} in
   *[[:cntrl:]]*) giveup "its name has control characters" ;;
   tmux-*|ssh-*|.X11-unix|.ICE-unix|.font-unix|.XIM-unix|.Test-unix|cc-socks-*|systemd-*) giveup "it is a socket folder" ;;
 esac
-[ $((sz * 2)) -ge "$total" ] || giveup "no single entry holds half of /tmp ($total MB)"
+[ $((sz * 2)) -ge "$total" ] || for_now "no single entry holds half of /tmp ($total MB)"
 [ "$(stat -c %u "$dir" 2>/dev/null)" = "$me" ] || giveup "it is another user's"
 [ -n "$(find "$dir" -type s -print -quit 2>/dev/null)" ] && giveup "it holds a live socket"
+# the entry read is the entry there, about the size read (it may still be growing)
+[ -e "$dir" ] || exit 0
+[ $(($(num "$(du -sxm -- "$dir" 2>/dev/null | cut -f1)" 0) * 10)) -ge $((sz * 9)) ] || exit 0
 comm() { cat "/proc/$1/comm" 2>/dev/null; }
 ppid() { awk '$1 == "PPid:" { print $2 }' "/proc/$1/status" 2>/dev/null; }
 # never stopped: by name, or the box's own programs by their exact path
@@ -578,7 +591,7 @@ for i in $holders; do
 done
 # room for the copy, before anything is stopped
 free=$(num "$(df -Pm "$HOME/tmp" 2>/dev/null | awk 'NR == 2 { print $4 }')" 0)
-[ "$free" -gt $((sz + 5120)) ] || giveup "$HOME/tmp has only $free MB free, under its size and 5 GB"
+[ "$free" -gt $((sz + 5120)) ] || for_now "$HOME/tmp has only $free MB free, too little to move $dir ($sz MB) with 5 GB to spare"
 # each writer, and its parent shells up to (never including) what is spared or a pane's shell
 stop=""; repo=""
 for i in $holders; do
@@ -608,16 +621,26 @@ said=${stop:+I stopped what wrote $dir (repo ${repo:-unknown}, pids $stop) and }
 name=${dir#"$tmpd"/}
 q="$tmpd/.tmpguard-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mv "$dir" "$q" 2>/dev/null || giveup "${said:+after stopping pids $stop, }it could not be renamed in /tmp"
-dest="$HOME/tmp/tmpguard-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$dest"
+dest=$(mktemp -d "$HOME/tmp/tmpguard-$(date -u +%Y%m%dT%H%M%SZ)-XXXX") || { logged mv -T "$q" "$dir"; giveup "it could not make a folder in $HOME/tmp"; }
+# anything written inside after this mark was still being written: the copy would miss it
+stamp="$dest/.copy-started"
+: > "$stamp"
 if ! cp -a "$q" "$dest/$name" 2>/dev/null; then
   # the partial copy goes, whatever modes cp gave it; the entry goes back
   chmod -R u+rwX "$dest" 2>/dev/null
   logged rm -rf "$dest"
   [ -e "$dest" ] && say "could not remove the partial copy $dest"
-  logged mv "$q" "$dir"
+  logged mv -T "$q" "$dir"
+  [ -e "$q" ] && say "could not put $q back as $dir"
   giveup "${said:+after stopping pids $stop, }the copy to $HOME/tmp failed, so nothing was removed"
 fi
+if [ -n "$(find "$q" -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+  rm -f "$stamp"
+  logged mv -T "$q" "$dir"
+  [ -e "$q" ] && say "could not put $q back as $dir"
+  giveup "${said:+after stopping pids $stop, }something still writes there (files changed during the copy); the copy is kept in $dest"
+fi
+rm -f "$stamp"
 chmod -R u+rwX "$q" 2>/dev/null
 logged rm -rf "$q"
 if [ -e "$q" ]; then

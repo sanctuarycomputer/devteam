@@ -122,6 +122,8 @@ test('box-events: no key says so in one line; with one, the key goes only in the
     { event: { id: 'evt-2', serviceId: 'srv-x', timestamp: '2026-12-18T18:46:37.478993Z', type: 'server_failed', details: { instanceID: 'srv-x-97qdc', reason: { evicted: true, evictionReason: 'Size of temporary storage volume /tmp exceeded the limit of 2GB' } } }, cursor: 'b' },
     { event: { id: 'evt-3', timestamp: '2026-12-18T17:00:00Z', type: 'deploy_ended', details: { deployId: 'dep-1', deployStatus: 'succeeded\u001b[2J' } } },
     { event: { id: 'evt-4', timestamp: '2026-12-18T16:00:00Z', type: 'deploy_started', details: { trigger: { commitId: 'abc', manual: true, reason: 'invalid' } } } },
+    // a reply that echoes the key: shown as ***
+    { event: { id: 'evt-5', timestamp: '2026-12-18T15:00:00Z', type: 'odd', details: { note: 'token rnd_secretKEY123 seen' } } },
   ];
   const server = http.createServer((req, res) => { seen = { url: req.url, auth: req.headers.authorization }; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(events)); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -145,9 +147,13 @@ test('box-events: no key says so in one line; with one, the key goes only in the
       '2026-12-18T18:46:37Z server_failed evicted: Size of temporary storage volume /tmp exceeded the limit of 2GB',
       '2026-12-18T17:00:00Z deploy_ended deployStatus=succeeded?[2J',
       '2026-12-18T16:00:00Z deploy_started trigger: manual=true reason=invalid',
+      '2026-12-18T15:00:00Z odd note=token *** seen',
     ]);
-    const bad = kitRun(B, ['machine', 'events', '3'], { DEVTEAM_RENDER_API: 'http://example.com/v1' });
-    assert.notEqual(bad.status, 0, 'the key goes to https or loopback only');
+    for (const elsewhere of ['http://example.com/v1', 'https://example.com/v1', 'https://api.render.com.example.com/v1']) {
+      const bad = kitRun(B, ['machine', 'events', '3'], { DEVTEAM_RENDER_API: elsewhere });
+      assert.equal(bad.status, 1, `the key goes to Render or loopback only, never ${elsewhere}`);
+      assert.match(bad.stderr, /must be https:\/\/api\.render\.com or loopback/);
+    }
     assert.equal(kitRun(B, ['machine', 'events', '0']).status, 2);
   } finally { server.close(); }
 });
@@ -310,10 +316,16 @@ test('the /tmp guard: no entry holds half of /tmp, or the biggest holds a live s
   try {
     for (const n of ['a', 'b', 'c']) G.entry(n, 2);
     assert.equal(G.run().status, 0);
-    assert.match(G.read('.box/tmpguard.log'), /alone for 24 hours: no single entry holds half of \/tmp/);
+    assert.match(G.read('.box/tmpguard.log'), /left \S+ \(\d+ MB\) for now: no single entry holds half of \/tmp/);
     assert.equal(G.run().status, 0);
     for (const n of ['a', 'b', 'c']) assert.ok(fs.existsSync(path.join(G.t, n, 'f')), `${n} untouched`);
     assert.deepEqual(G.moved(), []);
+    assert.equal(G.read('alerts').trim().split('\n').length, 1, 'one alert an hour for the box');
+    // a passing state marks no entry: once one grows to half of /tmp, it is acted on at once
+    fs.writeFileSync(path.join(G.t, 'b', 'g'), Buffer.alloc(6 * 1048576, 1));
+    assert.equal(G.run().status, 0);
+    assert.ok(!fs.existsSync(path.join(G.t, 'b')), 'the entry that filled /tmp is moved, not muted');
+    assert.equal(G.moved().length, 1);
   } finally { G.done(); }
   const S = guardBox();
   const srv = net.createServer();
@@ -372,6 +384,40 @@ test('the /tmp guard: a read-only folder is moved whole; a failed copy, read-onl
     assert.equal(F.read('.box/tmpguard.log'), before, 'nothing done');
     assert.ok(fs.existsSync(path.join(big, 'f')));
   } finally { F.done(); }
+});
+
+test('the /tmp guard: a name with a newline is never taken for the name before it', async () => {
+  const G = guardBox();
+  try {
+    const odd = G.entry('foo\nbar', 3);
+    const foo = G.entry('foo', 1);
+    const w = G.start(path.join(G.bin, 'writer'), `cd "${foo}"\nexec 3>>"${foo}/f"\nwhile :; do sleep 1; done`);
+    assert.ok(await until(() => G.holding(w.pid, foo)));
+    const r = G.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(G.alive(w.pid), 'nothing writing foo is stopped');
+    assert.ok(fs.existsSync(path.join(foo, 'f')) && fs.existsSync(path.join(odd, 'f')), 'neither moved');
+    assert.deepEqual(G.moved(), []);
+    assert.match(G.read('.box/tmpguard.log'), /alone for 24 hours: its name has control characters/);
+  } finally { G.done(); }
+});
+
+test('the /tmp guard: a write during the copy puts the folder back and keeps the copy', () => {
+  const G = guardBox();
+  try {
+    const big = G.entry('busy', 3);
+    // a writer the scan can't see, standing in as a cp that something writes beside: a file in the
+    // source changes after the copy began
+    fs.writeFileSync(path.join(G.bin, 'cp'), '#!/bin/sh\n/bin/cp "$@"; rc=$?\nsleep 0.1\necho late >> "$2/f"\nexit $rc\n', { mode: 0o755 });
+    const r = G.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.existsSync(path.join(big, 'f')), 'put back where it was');
+    assert.match(fs.readFileSync(path.join(big, 'f'), 'utf8').slice(-5), /late\n$/, 'with the late write');
+    assert.deepEqual(fs.readdirSync(G.t), ['busy'], 'no quarantine left');
+    assert.equal(G.moved().length, 1);
+    assert.ok(fs.existsSync(path.join(G.home, 'tmp', G.moved()[0], 'busy', 'f')), 'the copy is kept');
+    assert.match(G.read('.box/tmpguard.log'), /alone for 24 hours: something still writes there \(files changed during the copy\); the copy is kept in /);
+  } finally { G.done(); }
 });
 
 test('the scripts the image adds are plain POSIX sh, and the boot keeps what the guard moved', () => {

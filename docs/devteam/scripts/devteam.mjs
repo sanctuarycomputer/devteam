@@ -48780,21 +48780,26 @@ async function machineEvents() {
   const svc = plainWord(process.env.RENDER_SERVICE_ID) || plainWord([...bootEntries(readText(path.join(box, 'boot-ledger')))].reverse().find((e) => /^srv-/.test(e.service ?? ''))?.service);
   if (!svc) return out('box-events: no Render service id (RENDER_SERVICE_ID is unset and the boot ledger names none): this box may not be on Render.');
   const base = (process.env.DEVTEAM_RENDER_API || 'https://api.render.com/v1').replace(/\/+$/, '');
-  if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(base)) die(`machine events: DEVTEAM_RENDER_API must be an https address or loopback`);
+  if (!/^(https:\/\/api\.render\.com|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?)(\/|$)/.test(base)) die('machine events: DEVTEAM_RENDER_API must be https://api.render.com or loopback');
+  // the key never printed: anything shown has it as ***, whatever Render echoes back
+  const secret = key;
+  const hide = (t) => String(t).split(secret).join('***');
+  const say = (t) => out(hide(t));
+  const fail = (t) => die(hide(t));
   let res, body;
   try {
     res = await fetch(`${base}/services/${encodeURIComponent(svc)}/events?limit=${n}`, { headers: { authorization: `Bearer ${key}`, accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
     body = await res.text();
   } catch (e) {
-    return die(`box-events: Render's API did not answer (${String(e?.cause?.code ?? e?.name ?? 'error').replace(/[^\w-]/g, '')})`);
+    return fail(`box-events: Render's API did not answer (${String(e?.cause?.code ?? e?.name ?? 'error').replace(/[^\w-]/g, '')})`);
   }
   key = '';
   let j = null;
   try { j = JSON.parse(body); } catch {}
-  if (!res.ok) die(`box-events: Render answered ${res.status}${j && typeof j.message === 'string' ? `: ${j.message.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200)}` : ''}${res.status === 401 ? ` (is the key in ${keyFile} current?)` : ''}`);
-  if (!Array.isArray(j)) die("box-events: Render's answer was not a list of events");
-  if (!j.length) return out('box-events: no events');
-  for (const item of j) { const l = renderEventLine(item); if (l) out(l); }
+  if (!res.ok) fail(`box-events: Render answered ${res.status}${j && typeof j.message === 'string' ? `: ${j.message.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200)}` : ''}${res.status === 401 ? ` (is the key in ${keyFile} current?)` : ''}`);
+  if (!Array.isArray(j)) fail("box-events: Render's answer was not a list of events");
+  if (!j.length) return say('box-events: no events');
+  for (const item of j) { const l = renderEventLine(item); if (l) say(l); }
 }
 // The machine's own caps, not the host's: a platform caps CPU and memory in the cgroup, while
 // /proc/meminfo and the CPU count say what the whole host has (a 4-CPU, 16 GB box reads 32 CPUs, 123 GB).
