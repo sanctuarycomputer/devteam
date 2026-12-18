@@ -27402,7 +27402,10 @@ function hookCommandEvents(phase, command) {
       const owner = flags.owner !== undefined || flags['from-chat'] !== undefined || flags['from-turn'] !== undefined || (command === 'goal' && ['approve', 'decide'].includes(p0));
       const supervisorRole = process.env.DEVTEAM_ROLE === 'supervisor';
       if (!eventful && !(supervisorRole && !owner)) return null;
-      const writer = owner ? 'owner' : logWriter();
+      // a checkout that names no writer refuses the command's own writes in logWriter's words: the
+      // command says that itself, so nothing here is said or recorded, and nothing it writes fires
+      let writer;
+      try { writer = owner ? 'owner' : logWriter(); } catch { return null; }
       if (writerClass(writer) === 'outside') return null;
       // where the file ends, at its last whole line: a half-written line a crashed writer left is dropped by the next appendLog
       const file = path.join(liveLogDir(), logFileFor(writer, 'observation'));
