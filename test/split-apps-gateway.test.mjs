@@ -621,13 +621,17 @@ test("S5: the box's other pages, and the project's /sw.js, keep main's status, h
   const g = await shadowGw();
   const asks = [...S5_ROUTES.map((route) => [`GET ${route}`, route, () => NAV]), ...[['', {}], [' (serviceworker)', { 'sec-fetch-dest': 'serviceworker' }]].map(([what, extra]) => [`the project's GET /sw.js${what}`, '/sw.js', (x) => ({ ...FETCH, ...extra, host: `proj.${x.box}` })])];
   for (const [label, route, headers] of asks) {
+    let s = null;
     if (!SPLIT_TREE) {
-      const s = { r: await p.source.req('GET', route, { headers: headers(p.source) }), g: p.source };
+      s = { r: await p.source.req('GET', route, { headers: headers(p.source) }), g: p.source };
       assert.deepEqual(shapeOf(s), M_S5[label], `${label}: main's gateway gives the literal (update it if main moved)`);
     }
     const t = { r: await g.req('GET', route, { headers: headers(g) }), g };
     assert.doesNotMatch(t.r.body, /SHADOW/, `${label}: no planted file answers`);
     assert.deepEqual(shapeOf(t), M_S5[label], `${label}: keeps main's status, headers and policy`);
+    // at the source the split tree's answer is also the source's whole, bytes and every header value: in the
+    // tree there is no source, and the routes' bodies are their own data (the record holds no bytes)
+    if (s) same(t, s, label);
   }
 });
 
