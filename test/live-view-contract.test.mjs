@@ -338,6 +338,10 @@ test('C11: the failure, the prompts and the questions are settable, and hello\'s
   fake.set({ ages: { threads_as_of: null } });
   const s1 = await get(`${fake.url}/api/hello`);
   assert.deepEqual([s1.body.as_of, s1.headers['x-devteam-as-of']], [null, undefined], 'no age at all: as_of null and no x-devteam-as-of header');
+  assert.equal(s1.body.stale, false, 'no age at all, the refresh fine: not stale');
+  fake.set({ refreshFailed: true });
+  assert.equal((await get(`${fake.url}/api/hello`)).body.stale, true, 'no age at all and a failed refresh: stale');
+  fake.set({ refreshFailed: false });
   fake.set({ ages: {} });
   fake.set({ prompts: [] });
   assert.equal(Object.hasOwn((await get(`${fake.url}/api/threads`)).body.supervisor, 'prompts'), false, "/api/threads leaves supervisor.prompts out when none is up");
