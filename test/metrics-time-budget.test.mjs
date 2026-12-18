@@ -198,7 +198,10 @@ test('metrics answers as it did one read at a time: the findings, their order an
   const ack = F.runIn(F.old, ['ack', 'idle-capacity', 'not raised', '--reason', 'looked'], SUP, spy.env);
   assert.match(ack.err, /no current finding idle-capacity/);
   assert.ok(count(spy) > calls + 15, `ack starts ${count(spy)}`);
-  assert.deepEqual(spy.calls().split('\n').filter((c) => / --batch-check/.test(c) || (/^ls-tree .* -r -t /.test(c) && !/--name-only/.test(c))), [], 'no batched read outside the gate');
+  // the one batched read a writer makes: a log fold's ids of main's log files, asked at main's full sha, whose
+  // answer never changes (kit-1383, ruling d-20261218-061043575-supervisor); any other still fails here
+  const foldIds = 'cat-file --batch-check=%(objectname) %(objecttype)';
+  assert.deepEqual(spy.calls().split('\n').filter((c) => c !== foldIds && (/ --batch-check/.test(c) || (/^ls-tree .* -r -t /.test(c) && !/--name-only/.test(c)))), [], 'no batched read outside the gate');
 });
 
 // A git that, at the first call matching `when`, runs `land` and then is git. The clock the kit reads moves 4
