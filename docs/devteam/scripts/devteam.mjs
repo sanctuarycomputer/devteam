@@ -62358,9 +62358,15 @@ async function pollProbe(m, st) {
     res = drainStream(m);
     // listening time since the last poll, from its start to this one's (capped, so a long gap between
     // polls isn't counted): the wait for the checks above is in the next interval, not counted twice
-    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000);
+    // (never below 0: a last poll dated ahead, by a clock put right since, counts none: kit-1801)
+    if (res.listening && st.last_at) day.listen_ms += Math.max(0, Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000)) || 0;
   } else {
-    const since = st.cursor ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
+    // a cursor dated more than a minute after now (an ISO time saved while the clock ran ahead, the kit's
+    // own or the probe's) would skip every event until the clock reaches it: the window a sensor with no
+    // cursor reads instead. Any other cursor (an id, a page token) has no time to read, and goes back as
+    // the probe printed it (kit-1801)
+    const ahead = typeof st.cursor === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(st.cursor) && Date.parse(st.cursor) > Date.now() + 60000;
+    const since = (ahead ? null : st.cursor) ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
     res = await runSensorProbe(m, { since });
     // the run itself goes on beside the URL checks; its ingest (log writes) waits for them
     await httpChecksDone();
@@ -62396,7 +62402,16 @@ async function pollProbe(m, st) {
   else if (res.events.length || res.cursor != null) { st.clean_at = at; st.invalid = null; }
   return { sample: { ok: true, ms: res.ms, events: res.events.length, invalid: res.invalid.length }, alerts, done: res.done };
 }
-const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.parse(st.next_at) : Date.parse(st.last_at) + m.every_minutes * 60000 - 5000);
+// Due when never polled, when its last poll is dated more than a minute after now or can't be read (a
+// clock that ran ahead and was put right: kit-1801), or when its wait is over: a failing source's retry
+// wait (next_at, set by that same poll, so a right clock's), else its interval. A minute's slack keeps a
+// retry wait through an NTP step back of a few seconds.
+const sensorDue = (m, st) => {
+  const now = Date.now(), last = Date.parse(st.last_at ?? '');
+  if (!(last <= now + 60000)) return true;
+  const next = Date.parse(st.next_at ?? '');
+  return now >= (Number.isFinite(next) ? next : last + m.every_minutes * 60000 - 5000);
+};
 // Evidence that a sensor watches production (salience-settings@1), for the supervisor to mark it from
 // (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
 // http sensor's url host is a url link's host, or this project's own name on the box's gateway
