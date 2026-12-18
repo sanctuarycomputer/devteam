@@ -11079,15 +11079,7 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
   const a = settingsAt(main), b = settingsAt(landed);
   if (!a || !b) return { fails: [], carry: [] };
   const fails = [], carry = [];
-  const DAY = 86400000;
-  const ago = (at) => Math.floor((now - Date.parse(at)) / DAY);
-  // decisions are the supervisor's alone: the log refuses anyone else's decision line on every read
-  const tunings = logObjects('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && T.KEYS.includes(d.tuning.key));
-  // a decision is carried out once: by the signal-tuning act merge logs when its change lands (T.mergeAct);
-  // an act written by hand (act --decision) lands nothing, so it carries nothing and frees no hold (final-2 F1)
-  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string' && T.mergeAct(x)).map((x) => [x.decision, x]));
-  // every landed change, value by value, oldest first
-  const history = tunings.filter((d) => carriedBy.has(d.id)).flatMap((d) => T.changed(d.tuning.key, d.tuning.from, d.tuning.to).map((p) => ({ path: p, at: carriedBy.get(d.id).created_at, turn: d.tuning.from_turn ?? null, decision: d.id, act: carriedBy.get(d.id).id }))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  const { tunings, carriedBy, history } = T.landed();
   for (const key of T.KEYS) {
     const from = a[key], to = b[key];
     if (canonical(from ?? null) === canonical(to ?? null)) continue;
@@ -11102,29 +11094,53 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
       fails.push(near ? `changes ${off.join(', ') || key} otherwise than ${near.id} decided: land exactly the decision's change (${key} to ${T.shown(near.tuning.to)}), or decide again` : `changes ${named}, and no signal-tuning decision not yet carried out names that change (${key} from main's value to what lands): decide it (signal tune ${key} --to '<value>' --because "<why>"), or take it out of this PR`);
       continue;
     }
-    const turn = typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null;
-    const mine = [];
-    if (turn) { const why = T.turnWhy(turn, key, d, tunings, now); if (why) mine.push(`${d.id}'s from_turn ${turn} ${why}`); }
-    // the kit's ranges hold for every change, the owner's tweak included
-    for (const p of salienceSettingsProblems({ sensors: b.sensors, [key]: to })) if (p.startsWith(`settings ${key}`)) mine.push(`${p} (${d.id})`);
-    for (const p of paths) {
-      const step = key === 'salience' && !turn ? T.stepWhy(p, T.leaf(from, p), T.leaf(to, p)) : null;
-      if (step) mine.push(`${p} ${step} (${d.id})`);
-      const last = history.filter((h) => h.path === p).at(-1);
-      if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
-      // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
-      const held = turn ? null : last?.turn ? last : null;
-      // an owner turn older than the one behind the value can't carry a change over it (final-2b F1)
-      const newer = turn && last?.turn && last.turn !== turn && Date.parse(logGet(turn)?.created_at) < Date.parse(logGet(last.turn)?.created_at) ? last : null;
-      if (newer) mine.push(`${p} was set by the owner's newer turn ${newer.turn} (${newer.decision}): ${d.id}'s from_turn ${turn} is older, so it can't change what the owner set after it`);
-      if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
-    }
+    const mine = T.valueFails({ key, a, b, d, tunings, history, now, label: d.id });
     if (mine.length) fails.push(...mine);
     else carry.push(d);
   }
   return { fails, carry };
 }
 tuningBindingFails.KEYS = ['production_sensors', 'salience'];
+// the signal-tuning decisions, the act that carried out each landed one, and every landed change, value by
+// value, oldest first (merge's and signal tune's one reading of the log)
+tuningBindingFails.landed = () => {
+  const T = tuningBindingFails;
+  // decisions are the supervisor's alone: the log refuses anyone else's decision line on every read
+  const tunings = logObjects('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && T.KEYS.includes(d.tuning.key));
+  // a decision is carried out once: by the signal-tuning act merge logs when its change lands (T.mergeAct);
+  // an act written by hand (act --decision) lands nothing, so it carries nothing and frees no hold (final-2 F1)
+  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string' && T.mergeAct(x)).map((x) => [x.decision, x]));
+  const history = tunings.filter((d) => carriedBy.has(d.id)).flatMap((d) => T.changed(d.tuning.key, d.tuning.from, d.tuning.to).map((p) => ({ path: p, at: carriedBy.get(d.id).created_at, turn: d.tuning.from_turn ?? null, decision: d.id, act: carriedBy.get(d.id).id }))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  return { tunings, carriedBy, history };
+};
+// why the change decision d makes to key (main's settings a to b) can't land, value by value: the kit's
+// ranges, the step, the 7-day pace, the owner's hold and from_turn. merge (label: the decision's id) and
+// signal tune, before it writes d, both ask this, so the two refuse the same things in the same words.
+tuningBindingFails.valueFails = ({ key, a, b, d, tunings, history, now, label }) => {
+  const T = tuningBindingFails;
+  const DAY = 86400000;
+  const ago = (at) => Math.floor((now - Date.parse(at)) / DAY);
+  const from = a[key], to = b[key];
+  const paths = T.changed(key, from, to);
+  const turn = typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null;
+  const mine = [];
+  if (turn) { const why = T.turnWhy(turn, key, d, tunings, now); if (why) mine.push(`${label}'s from_turn ${turn} ${why}`); }
+  // the kit's ranges hold for every change, the owner's tweak included
+  for (const p of salienceSettingsProblems({ sensors: b.sensors, [key]: to })) if (p.startsWith(`settings ${key}`)) mine.push(`${p} (${label})`);
+  for (const p of paths) {
+    const step = key === 'salience' && !turn ? T.stepWhy(p, T.leaf(from, p), T.leaf(to, p)) : null;
+    if (step) mine.push(`${p} ${step} (${label})`);
+    const last = history.filter((h) => h.path === p).at(-1);
+    if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
+    // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
+    const held = turn ? null : last?.turn ? last : null;
+    // an owner turn older than the one behind the value can't carry a change over it (final-2b F1)
+    const newer = turn && last?.turn && last.turn !== turn && Date.parse(logGet(turn)?.created_at) < Date.parse(logGet(last.turn)?.created_at) ? last : null;
+    if (newer) mine.push(`${p} was set by the owner's newer turn ${newer.turn} (${newer.decision}): ${label}'s from_turn ${turn} is older, so it can't change what the owner set after it`);
+    if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
+  }
+  return mine;
+};
 // the act merge logs for a landing: its last ref is the settings chore's merge-chore act, and it names the sha that act
 // merged (40 hex: merge may write '; pin …' right after it, final-3 F1). A hand copy of both is not told apart (final-3b F1).
 tuningBindingFails.mergeAct = (x) => {
