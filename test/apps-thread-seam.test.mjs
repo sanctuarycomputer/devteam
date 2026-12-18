@@ -13,6 +13,7 @@
 //   node test/apps-thread-seam.test.mjs --print-before   prints the strings BEFORE holds, from the code as it is
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
@@ -22,7 +23,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadPart as sharedLoadPart } from './lib/load-part.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
+// kit-1926: a Node with no module.registerHooks skips first, as test/split-start-up.test.mjs does: loadPart needs it
+const hooked = !!module.registerHooks;
+const NO_TYPES = (hooked ? false : 'this Node has no module.registerHooks') || (process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)');
 const test = (name, fn) => nodeTest(name, { skip: NO_TYPES }, fn);
 const DASH = 'apps/dashboard/src/', PARTS = `${DASH}views/thread-parts/`;
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -155,6 +158,29 @@ if (!PRINT) test('loadPart: an import it cannot fake fails the load, and what it
   for (const f of ['after-code.ts', 'after-comment.ts']) await assert.rejects(sharedLoadPart(dir, f), /in a way loadPart can't fake/, f);
   assert.equal(globalThis[Symbol.for('kit-1758 side ran')], undefined, 'the module it names never ran');
 }));
+// kit-1926: on a Node with no module.registerHooks (18, 20, 22 before 22.15) both seam files load, skip saying why, and
+// exit 0; here the hook is taken away by a preload. The child gets KIT_1926_NO_HOOKS_CHILD, and with it this test is
+// not declared at all, so it never runs itself whatever the skip says.
+if (!PRINT && !process.env.KIT_1926_NO_HOOKS_CHILD) test('no module.registerHooks: both seam files skip, saying why, and exit 0', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-1926-'));
+  try {
+    const pre = path.join(dir, 'no-hooks.cjs');
+    fs.writeFileSync(pre, "delete require('node:module').registerHooks;\n");
+    const env = { ...process.env, KIT_1926_NO_HOOKS_CHILD: '1' };
+    delete env.NODE_TEST_CONTEXT;
+    for (const f of ['apps-page-seam.test.mjs', 'apps-thread-seam.test.mjs']) {
+      const r = spawnSync(process.execPath, ['--require', pre, '--test-reporter=tap', path.join(ROOT, 'test', f)], { cwd: ROOT, env, encoding: 'utf8', timeout: 120_000 });
+      const said = `${f}:\n${r.stdout}\n${r.stderr}`;
+      assert.doesNotMatch(`${r.stdout}${r.stderr}`, /registerHooks is not a function/, said);
+      assert.equal(r.status, 0, said);
+      assert.match(r.stdout, /# SKIP this Node has no module\.registerHooks/, said);
+      assert.match(r.stdout, /^# skip(?:ped)? [1-9]/m, said);
+      assert.match(r.stdout, /^# pass 0$/m, said);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 if (!PRINT) test("stubs: each part's boot hook is run once by thread's client, after bootThread", () => {
   const src = read(`${DASH}views/thread/client.tsx`);
