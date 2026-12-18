@@ -27397,7 +27397,7 @@ function hookDrainStart() { hookQueueTrace({ stub: 'drain' }); }
 // command's own line (its ticket, goal, kind and subject, title or session name), so a line another
 // process wrote before the command started, or alongside it about something else, is never taken for
 // the command's. before-merge (a ticket merge only) may refuse: the dispatcher dies with what it
-// returns, unless the owner runs the merge (no DEVTEAM_ROLE at all, outside the supervisor's pane), when
+// returns, unless the owner runs the merge (where ownerWriter would let the owner's command run), when
 // the event is the owner's and a block is only said. After a supervisor's command it starts the queue's
 // drain (hookDrainStart). Nothing here ever fails a command: an exception is caught, said as a warning and
 // recorded as a hook-error observation (once a day per command and writer), and the command's own result
@@ -27415,7 +27415,10 @@ function hookCommandEvents(phase, command) {
     if (phase === 'before') {
       hookCommandEvents.state = null;
       const [p0] = positional;
-      const ticketMerge = command === 'merge' && !!p0 && ['plan', 'chore', 'session', 'dry-run'].every((k) => flags[k] === undefined);
+      // a ticket merge as cmdMerge reads its flags: a plan's name, a chore's or a session's (a bare one is none; an
+      // empty --chore= or --session= the command refuses), and --dry-run's value (an empty one is no dry run)
+      const ticketMerge = command === 'merge' && !!p0 && !flagStr('plan') && flagStr('chore') === undefined
+        && flagStr('session') === undefined && !flags['dry-run'];
       const eventful = (command === 'send' && flagStr('kind') === 'review-request') || (command === 'phase' && p0 === 'verify') || ticketMerge
         || (command === 'goal' && ['add', 'impact', 'approve', 'decide'].includes(p0)) || command === 'observe' || command === 'worker' || command === 'planner';
       // the owner's command, where the command itself writes its line as the owner: observe and goal add with
@@ -27445,12 +27448,14 @@ function hookCommandEvents(phase, command) {
           offset = nl < 0 ? size - n : size - n + nl + 1;
         } finally { fs.closeSync(fd); }
       } catch (e) { if (e.code !== 'ENOENT') throw e; }
-      // a merge the owner runs from their own terminal writes as the supervisor, but it is the owner's command:
-      // no DEVTEAM_ROLE (any role set is an agent's) and not the supervisor's pane, as ownerWriter tells them;
-      // every other merge that gets this far is the supervisor's
-      const pane = process.env.TMUX_PANE;
-      const supervisorsPane = !!pane && !!process.env.TMUX && (process.env.DEVTEAM_SUPERVISOR === pane || markedPane(runDir) === pane);
-      const as = ticketMerge && !process.env.DEVTEAM_ROLE && !supervisorsPane ? 'owner' : writer;
+      // a merge the owner runs from their own terminal writes as the supervisor, but it is the owner's command
+      // where ownerWriter would let the owner's command run: DEVTEAM_ROLE unset or empty, no session (no worker's,
+      // planner's or thread's variable set at all, no session branch, no folder under .worktrees, DEVTEAM_HOME
+      // only in home's checkout) and not the supervisor's pane. Its refusal (a throw, dieThrows being on) leaves
+      // the merge the supervisor's, as every other merge that gets this far is
+      let ownersMerge = false;
+      if (ticketMerge) try { ownerWriter(''); ownersMerge = true; } catch {}
+      const as = ownersMerge ? 'owner' : writer;
       hookCommandEvents.state = { command, writer, as, file, offset, since: nowIso(), eventful, drain: supervisorRole && !owner && writer === 'supervisor' };
       if (ticketMerge && writer === 'supervisor' && !['worker', 'planner', 'responder', 'session'].includes(process.env.DEVTEAM_ROLE) && flags.turn === undefined && tickets().has(p0)) {
         const t = tickets().get(p0);
@@ -27500,16 +27505,17 @@ function hookCommandEvents(phase, command) {
         const base = head && R.mainRef() ? R.git(['merge-base', R.mainRef(), head]) : null;
         return base ? R.changedFiles(base, head) : [];
       };
-      // the command's own line: one per command, the first that is its own
+      // the command's own line: one per command, the first that is its own; what was typed is compared as appendLog
+      // writes it, a claim link redacted (a title, a subject, a detail)
       const own = lines.find((l) => {
         if (command === 'send') return l.type === 'message' && l.kind === 'review-request' && writerClass(l.by) === 'ticket' && l.to === p0;
         if (command === 'phase') return l.type === 'phase' && l.to === 'verify' && writerClass(l.by) === 'ticket';
         if (command === 'merge') return l.type === 'act' && l.class === 'merge-word' && (l.refs ?? [])[0] === p0 && String(l.what ?? '').startsWith(`merged ticket/${p0} at `);
-        if (command === 'goal' && p0 === 'add') return l.type === 'goal' && l.op === 'new' && l.title === flagStr('title');
+        if (command === 'goal' && p0 === 'add') return l.type === 'goal' && l.op === 'new' && l.title === redactClaimLinks(flagStr('title'));
         if (command === 'goal' && p0 === 'impact') return l.type === 'decision' && l.class === 'goal-impact' && (l.refs ?? [])[0] === p1;
         if (command === 'goal') return l.type === 'goal' && l.op === 'set' && l.id === p1 && l.decision?.verdict !== undefined;
         // never a hook's own record (no recursion), and never a reading
-        if (command === 'observe') return l.type === 'observation' && l.op === 'new' && l.kind === flagStr('kind') && l.subject === flagStr('subject') && String(l.detail ?? '').startsWith(redactClaimLinks(String(flagStr('detail') ?? '')).slice(0, 64)) && l.kind !== 'reading' && l.source !== 'hook' && !String(l.detector ?? '').startsWith('hook:');
+        if (command === 'observe') return l.type === 'observation' && l.op === 'new' && l.kind === flagStr('kind') && l.subject === redactClaimLinks(flagStr('subject')) && String(l.detail ?? '').startsWith(redactClaimLinks(String(flagStr('detail') ?? '')).slice(0, 64)) && l.kind !== 'reading' && l.source !== 'hook' && !String(l.detector ?? '').startsWith('hook:');
         if (command === 'worker' || command === 'planner') {
           const m = l.type === 'act' && l.class === 'worker-slots' ? /^(made|resumed) (worker|planner) (\S+) in /.exec(String(l.what ?? '')) : null;
           return !!m && m[2] === command && m[3] === (command === 'worker' ? p0 : `plan-${p0}`);
