@@ -112,6 +112,15 @@ test('M2: with DEVTEAM_TEST_HOOK_BLOCK=before-merge:<msg>, merge refuses with <m
     assert.match(o.err, /a hook asked to refuse merge console-05-owner \(update the api docs first\); the owner's merge goes on/);
     assert.deepEqual(events().map((e) => [e.event, e.ctx.writer, e.ctx.role]), [['before-merge', 'owner', 'owner'], ['after-merge', 'owner', 'owner']], 'the owner\'s merge, the owner\'s events');
     assert.equal(acts(own).length, 1, 'merged');
+    // a pane only counts with both TMUX and TMUX_PANE set, as ownerWriter reads it (task-1-4 F1): with no pane, an
+    // unset DEVTEAM_SUPERVISOR is no match; with no TMUX, the marked pane is not this one
+    for (const [mine, extra] of [['console-07-nopane', { TMUX: tmux }], ['console-08-notmux', { TMUX_PANE: '%8' }]]) {
+      ready(F, mine);
+      fresh();
+      const m = merge([mine], { DEVTEAM_TEST_HOOK_BLOCK: 'before-merge:update the api docs first', ...extra }, {});
+      assert.equal(m.status, 0, `${mine}: ${m.err}`);
+      assert.deepEqual(events().map((e) => [e.event, e.ctx.writer]), [['before-merge', 'owner'], ['after-merge', 'owner']], `${mine}: the owner's merge`);
+    }
   } finally { F.done(); }
 });
 

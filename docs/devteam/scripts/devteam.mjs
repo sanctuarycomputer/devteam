@@ -27536,7 +27536,7 @@ function hookCommandEvents(phase, command) {
       if (writerClass(by) !== 'outside') {
         const record = { type: 'observation', ...hookRecord('hook-error', { name: 'dispatcher', event, ref: command, ms: 0, detail: `hook events ${phase} ${command} skipped: ${message}` }) };
         // one line per hook, kind, ref and writer a UTC day (hook-run@1): a fault that lasts is said on every
-        // command and written once; that day's lines are in the writer's live file for this month
+        // command and written once; that day's lines are in the file appendLog writes the writer's observations to
         let lines = [];
         try { lines = fs.readFileSync(path.join(liveLogDir(), logFileFor(by, 'observation')), 'utf8').split('\n').flatMap((l) => { try { const o = JSON.parse(l); return isObj(o) ? [o] : []; } catch { return []; } }); } catch {}
         if (!hookDuplicate(record, by, nowIso().slice(0, 10), lines)) appendLog(fitObservation(record, by));
