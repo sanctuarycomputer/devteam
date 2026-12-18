@@ -27372,16 +27372,17 @@ function hookDrainStart() { hookQueueTrace({ stub: 'drain' }); }
 // lifecycle-events@1 at the dispatcher (kit-1621): the events a command fires just before it runs
 // (phase 'before') and once its promise has resolved with no failing exit code (phase 'after', inside
 // the dispatcher's promise chain, after the dashboard's reply). Before, it notes where the log file the
-// command writes to ends (the owner's for an --owner, --from-chat or --from-turn command and for goal
-// approve|decide, whose verdict is always the owner's), and the time; after, it reads only the whole
+// command writes to ends (the owner's for observe and goal add with --owner and for goal approve|decide,
+// whose verdict is always the owner's), and the time; after, it reads only the whole
 // lines appended past that offset, by that writer, stamped at or after that time, and of those only the
 // command's own line (its ticket, goal, kind and subject, title or session name), so a line another
 // process wrote before the command started, or alongside it about something else, is never taken for
 // the command's. before-merge (a ticket merge only) may refuse: the dispatcher dies with what it
-// returns, unless the owner runs the merge (no DEVTEAM_ROLE=supervisor), when the event is the owner's
-// and a block is only said. After a supervisor's command it starts the queue's drain (hookDrainStart).
-// Nothing here ever fails a command: an exception is caught, said as a warning and recorded as a
-// hook-error observation, and the command's own result and exit code stand. Inside a hook
+// returns, unless the owner runs the merge (no DEVTEAM_ROLE at all, outside the supervisor's pane), when
+// the event is the owner's and a block is only said. After a supervisor's command it starts the queue's
+// drain (hookDrainStart). Nothing here ever fails a command: an exception is caught, said as a warning and
+// recorded as a hook-error observation (once a day per command and writer), and the command's own result
+// and exit code stand. Inside a hook
 // (DEVTEAM_HOOK_DEPTH) it does nothing. While DEVTEAM_TEST is set, DEVTEAM_TEST_HOOK_THROW=before|after
 // throws inside it.
 function hookCommandEvents(phase, command) {
@@ -27398,8 +27399,12 @@ function hookCommandEvents(phase, command) {
       const ticketMerge = command === 'merge' && !!p0 && ['plan', 'chore', 'session', 'dry-run'].every((k) => flags[k] === undefined);
       const eventful = (command === 'send' && flagStr('kind') === 'review-request') || (command === 'phase' && p0 === 'verify') || ticketMerge
         || (command === 'goal' && ['add', 'impact', 'approve', 'decide'].includes(p0)) || command === 'observe' || command === 'worker' || command === 'planner';
-      // the owner's own line: an --owner command, the owner's words the supervisor records, and a goal's verdict
-      const owner = flags.owner !== undefined || flags['from-chat'] !== undefined || flags['from-turn'] !== undefined || (command === 'goal' && ['approve', 'decide'].includes(p0));
+      // the owner's command, where the command itself writes its line as the owner: observe and goal add with
+      // --owner (as they read it), and a goal's verdict, always the owner's. No other command is made the
+      // owner's by a flag: merge, send, phase, worker and planner read no --owner, --from-chat or --from-turn,
+      // and the supervisor recording the owner's words (--from-chat, --from-turn) runs its own command
+      const owner = command === 'goal' && ['approve', 'decide'].includes(p0) ? true
+        : (command === 'observe' || (command === 'goal' && p0 === 'add')) && !!flags.owner;
       const supervisorRole = process.env.DEVTEAM_ROLE === 'supervisor';
       if (!eventful && !(supervisorRole && !owner)) return null;
       // a checkout that names no writer refuses the command's own writes in logWriter's words: the
@@ -27421,8 +27426,12 @@ function hookCommandEvents(phase, command) {
           offset = nl < 0 ? size - n : size - n + nl + 1;
         } finally { fs.closeSync(fd); }
       } catch (e) { if (e.code !== 'ENOENT') throw e; }
-      // a merge the owner runs from their own terminal writes as the supervisor, but it is the owner's command
-      const as = ticketMerge && !supervisorRole ? 'owner' : writer;
+      // a merge the owner runs from their own terminal writes as the supervisor, but it is the owner's command:
+      // no DEVTEAM_ROLE (any role set is an agent's) and not the supervisor's pane, as ownerWriter tells them;
+      // every other merge that gets this far is the supervisor's
+      const pane = process.env.TMUX_PANE;
+      const supervisorsPane = !!pane && !!process.env.TMUX && (process.env.DEVTEAM_SUPERVISOR === pane || markedPane(runDir) === pane);
+      const as = ticketMerge && !process.env.DEVTEAM_ROLE && !supervisorsPane ? 'owner' : writer;
       hookCommandEvents.state = { command, writer, as, file, offset, since: nowIso(), eventful, drain: supervisorRole && !owner && writer === 'supervisor' };
       if (ticketMerge && writer === 'supervisor' && !['worker', 'planner', 'responder', 'session'].includes(process.env.DEVTEAM_ROLE) && flags.turn === undefined && tickets().has(p0)) {
         const t = tickets().get(p0);
@@ -27481,7 +27490,7 @@ function hookCommandEvents(phase, command) {
         if (command === 'goal' && p0 === 'impact') return l.type === 'decision' && l.class === 'goal-impact' && (l.refs ?? [])[0] === p1;
         if (command === 'goal') return l.type === 'goal' && l.op === 'set' && l.id === p1 && l.decision?.verdict !== undefined;
         // never a hook's own record (no recursion), and never a reading
-        if (command === 'observe') return l.type === 'observation' && l.op === 'new' && l.kind === flagStr('kind') && l.subject === flagStr('subject') && String(l.detail ?? '').startsWith(String(flagStr('detail') ?? '').slice(0, 64)) && l.kind !== 'reading' && l.source !== 'hook' && !String(l.detector ?? '').startsWith('hook:');
+        if (command === 'observe') return l.type === 'observation' && l.op === 'new' && l.kind === flagStr('kind') && l.subject === flagStr('subject') && String(l.detail ?? '').startsWith(redactClaimLinks(String(flagStr('detail') ?? '')).slice(0, 64)) && l.kind !== 'reading' && l.source !== 'hook' && !String(l.detector ?? '').startsWith('hook:');
         if (command === 'worker' || command === 'planner') {
           const m = l.type === 'act' && l.class === 'worker-slots' ? /^(made|resumed) (worker|planner) (\S+) in /.exec(String(l.what ?? '')) : null;
           return !!m && m[2] === command && m[3] === (command === 'worker' ? p0 : `plan-${p0}`);
@@ -27524,7 +27533,14 @@ function hookCommandEvents(phase, command) {
       // command fires in this phase, or for a command with none of its own (the supervisor's drain), every event
       const EVENTS_OF = { merge: ['before-merge', 'after-merge'], send: [null, 'spec-ready,plan-ready'], phase: [null, 'build-done'], goal: [null, 'goal-proposed,goal-judged,goal-approved'], observe: [null, 'observation-recorded'], worker: [null, 'session-start'], planner: [null, 'work-start,session-start'] };
       const event = EVENTS_OF[command]?.[phase === 'before' ? 0 : 1] ?? EVENTS_OF[command]?.[1] ?? Object.keys(HOOK_EVENTS).join(',');
-      if (writerClass(by) !== 'outside') appendLog(fitObservation({ type: 'observation', ...hookRecord('hook-error', { name: 'dispatcher', event, ref: command, ms: 0, detail: `hook events ${phase} ${command} skipped: ${message}` }) }, by));
+      if (writerClass(by) !== 'outside') {
+        const record = { type: 'observation', ...hookRecord('hook-error', { name: 'dispatcher', event, ref: command, ms: 0, detail: `hook events ${phase} ${command} skipped: ${message}` }) };
+        // one line per hook, kind, ref and writer a UTC day (hook-run@1): a fault that lasts is said on every
+        // command and written once; that day's lines are in the writer's live file for this month
+        let lines = [];
+        try { lines = fs.readFileSync(path.join(liveLogDir(), logFileFor(by, 'observation')), 'utf8').split('\n').flatMap((l) => { try { const o = JSON.parse(l); return isObj(o) ? [o] : []; } catch { return []; } }); } catch {}
+        if (!hookDuplicate(record, by, nowIso().slice(0, 10), lines)) appendLog(fitObservation(record, by));
+      }
     } catch {}
   } finally {
     dieThrows = was;
