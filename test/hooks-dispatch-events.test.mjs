@@ -144,6 +144,12 @@ test('C4: observe fires observation-recorded with the new observation\'s id, kin
     fresh();
     const oo = ok(F.old, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'mine', '--owner']).split('\n')[0].trim();
     assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'owner', role: 'owner', observation: oo, kind: 'idea', source: 'owner' } }]);
+    // with no role and no --owner, in home's main checkout, the line is the supervisor's and so is its event: only a
+    // merge is the owner's by where it runs (task-1-6 F2); no role, so no drain
+    fresh();
+    const on = ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'no role']).split('\n')[0].trim();
+    assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'supervisor', role: 'supervisor', observation: on, kind: 'note', source: 'supervisor' } }], 'no role: the supervisor\'s line');
+    assert.equal(drains(), 0, 'no role: no drain');
     // observe reads no --from-chat or --from-turn: the supervisor's observation with either is the supervisor's, its
     // event fired and the drain started (final-1b F1)
     for (const flag of [['--from-chat'], ['--from-turn', 'turn-1']]) {

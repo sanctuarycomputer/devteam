@@ -156,7 +156,9 @@ test('M3: merge --dry-run, --plan, --chore and --session fire nothing; a merge t
   try {
     const id = 'console-03-other';
     ready(F, id);
-    for (const args of [['--plan', 'hde'], ['--chore', 'hde-tidy'], ['--session', 't-20261201-000000000-owner'], ['--chore', 'hde-tidy', '--dry-run'], [id, '--dry-run']]) {
+    // with the ticket's id too: a plan's or a chore's name picks that merge, and a session's is refused (task-1-6 F1)
+    for (const args of [['--plan', 'hde'], ['--chore', 'hde-tidy'], ['--session', 't-20261201-000000000-owner'], ['--chore', 'hde-tidy', '--dry-run'], [id, '--dry-run'],
+      [id, '--plan', 'hde'], [id, '--chore', 'hde-tidy'], [id, '--session', 't-20261201-000000000-owner']]) {
       fresh();
       merge(args);
       assert.deepEqual(events(), [], `merge ${args.join(' ')} fires nothing`);
