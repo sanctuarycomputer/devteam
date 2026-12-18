@@ -1,6 +1,6 @@
 // A URL check of a host with several addresses (happy eyeballs, autoSelectFamily). Node gives each address
 // 250 ms before it tries the next. With a reachable address first and one the box can't reach after it
-// (often IPv6), a prober starved for a moment gave the first up at 250 ms, the second failed, and an up site
+// (often IPv6; Node 26's undici names it a connect timeout), a prober starved for a moment gave the first up at 250 ms, the second failed, and an up site
 // read 'connection timed out' in about a second, far inside timeout_s. Such a try is now tried again, and
 // the second try gives each address longer. The first try keeps Node's default, so a host whose first
 // address is dead still answers fast. No network: a preload answers the lookup of a made-up name with
@@ -21,6 +21,8 @@ const held = [];
 after(() => { for (const c of held) c.destroy(); for (const s of servers) s.kill('SIGKILL'); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 const HOST = 'dual-family.sensor.invalid';
+// Node 18 has happy eyeballs off (autoSelectFamily): one address at a time, no per-address timer to test
+const noHappyEyeballs = !net.getDefaultAutoSelectFamily?.() && 'happy eyeballs (autoSelectFamily) is off in this Node';
 
 // a server on 127.0.0.1 that answers its own random path 200 (anything else 404); it takes its port itself
 async function server(name) {
@@ -37,10 +39,19 @@ s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}
   return { port: Number(fs.readFileSync(up, 'utf8')), path: own };
 }
 
-// the preload: HOST resolves to these addresses, in order; with stallMs the thread is held once the connect is out
+// the preload: HOST resolves to these addresses, in order; with stallMs the thread is held once the connect
+// is out. Each connect to HOST appends the per-address time it starts with (net's default, read as the
+// connect starts) to the attempts file, after a first line with the process's own default.
 function preload(name, addresses, stallMs) {
   const file = path.join(tmp, `${name}-lookup.mjs`);
-  fs.writeFileSync(file, `import dns from 'node:dns';
+  const attempts = path.join(tmp, `${name}-attempts`);
+  fs.writeFileSync(file, `import dns from 'node:dns'; import net from 'node:net'; import fs from 'node:fs';
+fs.appendFileSync(${JSON.stringify(attempts)}, 'default ' + net.getDefaultAutoSelectFamilyAttemptTimeout() + '\\n');
+const connect = net.connect;
+net.connect = function (...a) {
+  if (a[0]?.host === ${JSON.stringify(HOST)}) fs.appendFileSync(${JSON.stringify(attempts)}, 'connect ' + net.getDefaultAutoSelectFamilyAttemptTimeout() + '\\n');
+  return connect.apply(this, a);
+};
 const orig = dns.lookup;
 dns.lookup = function (host, opts, cb) {
   if (typeof opts === 'function') { cb = opts; opts = {}; }
@@ -52,7 +63,11 @@ dns.lookup = function (host, opts, cb) {
   });
 };
 `);
-  return file;
+  const read = () => {
+    const lines = fs.readFileSync(attempts, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+    return { def: Number(lines.find((l) => l[0] === 'default')?.[1]), connects: lines.filter((l) => l[0] === 'connect').map((l) => Number(l[1])) };
+  };
+  return { file, read };
 }
 
 // a dead address on this box: a listener on 127.0.0.2 at port, stopped, its accept queue full, so a
@@ -105,9 +120,11 @@ function fixture(name, sensors, nodeOptions) {
 }
 const pathToUrl = (p) => new URL(`file://${p}`).href;
 
-test('a reachable address first and an unreachable one of the other family on a starved prober: tried again with longer per address, up', async () => {
+test('a reachable address first and one of the other family that fails at once, on a starved prober: tried again with longer per address, up', { skip: noHappyEyeballs }, async () => {
   const S = await server('starved');
-  const F = fixture('starved', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, preload('starved', [{ address: '127.0.0.1', family: 4 }, { address: '2001:db8::1', family: 6 }], 600));
+  // ::1 at the server's port fails at once on any machine: nothing listens there (refused), or there is no IPv6 loopback
+  const P = preload('starved', [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }], 600);
+  const F = fixture('starved', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, P.file);
   const r = F.dt(['sensor', 'poll', '--name', 'web', '--json']);
   assert.equal(r.status, 0, `poll: ${r.stderr}`);
   const s = F.samples('web').at(-1);
@@ -117,16 +134,23 @@ test('a reachable address first and an unreachable one of the other family on a 
   assert.ok(s.retried.ms < 5000, `and it failed well inside timeout_s (${s.retried.ms} ms)`);
   assert.equal(s.familyTimedOut, undefined, 'no internal flag in the sample');
   assert.deepEqual(JSON.parse(r.stdout).alerts, [], 'no outage');
+  // the per-address time each try started with: Node's own on the first, the raised one (2.5 s, under half
+  // of timeout_s) on the retry alone
+  const a = P.read();
+  assert.deepEqual(a.connects, [a.def, 2500], `the first try at Node's default (${a.def} ms), the retry at 2500 ms`);
 });
 
-test('a dead first address and a live second: the first try keeps Node\'s default, fast and not retried', { skip: process.platform !== 'linux' && 'needs 127.0.0.2 on loopback' }, async () => {
+test('a dead first address and a live second: the first try keeps Node\'s default, fast and not retried', { skip: noHappyEyeballs || (process.platform !== 'linux' && 'needs 127.0.0.2 on loopback') }, async () => {
   const S = await server('dead');
   await deadAddress(S.port);
-  const F = fixture('dead', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, preload('dead', [{ address: '127.0.0.2', family: 4 }, { address: '127.0.0.1', family: 4 }], 0));
+  const P = preload('dead', [{ address: '127.0.0.2', family: 4 }, { address: '127.0.0.1', family: 4 }], 0);
+  const F = fixture('dead', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, P.file);
   const r = F.dt(['sensor', 'poll', '--name', 'web', '--json']);
   assert.equal(r.status, 0, `poll: ${r.stderr}`);
   const s = F.samples('web').at(-1);
   assert.equal(s.ok, true, `up (${JSON.stringify(s)})`);
   assert.equal(s.retried, undefined, 'answered on the first try');
-  assert.ok(s.ms < 2000, `the dead address was left after Node's 250 ms, not a longer wait (${s.ms} ms)`);
+  assert.ok(s.ms < 2000, `the dead address was left after Node's default, not a longer wait (${s.ms} ms)`);
+  const a = P.read();
+  assert.deepEqual(a.connects, [a.def], `one try, at Node's default (${a.def} ms)`);
 });
