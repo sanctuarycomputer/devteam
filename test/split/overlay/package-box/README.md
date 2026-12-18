@@ -5,7 +5,7 @@ From R, the box image runs the hub and its own commands from the stamped release
 - **`patches/dockerfile-package-box.patch`** applies to `cloud/Dockerfile` after `gateway/`'s patch (folder name order, kit-899):
   - The `hub.html` copy goes, because the tree deletes the page (pages-docs).
   - `ENV DEVTEAM_HUB_APP` names the install's hub app, which the tree's gateway reads (apps-gateway, kit-1021).
-  - The hub's window, the minute loop's `pane-state` and `limit-state`, and `box-recover`, `box-status`, `box-tell`, `box-alert` and `box-thread` run `/opt/devteam/cli.mjs`.
+  - The hub's window, the minute loop's `pane-state` and `limit-state`, the boot's `boot-notice`, and `box-recover`, `box-status`, `box-tell`, `box-alert`, `box-events` and `box-thread` run `/opt/devteam/cli.mjs`.
   - That is a link that a RUN after the alpha step makes. It names the install's `scripts/cli.mjs` (layout 2) or `scripts/devteam.mjs` (layout 1, the whole script). It does so only when `/opt/devteam/alpha/verified.json` is v1, says both checks passed, and names `@sanctuarycomputer/devteam` at the stamp, and the entry is a file inside the install.
   - Anything else names the kit's own entry: `/opt/devteam/kit/scripts/cli.mjs` where it is a file (the tree's; its `devteam.mjs` becomes the launcher with kit-966), else `devteam.mjs`. The build log says why. The RUN never fails the build: a release-prep PR builds a stamp that isn't published yet.
   - `/opt/devteam/kit` and the alpha step (its lines and its comment, kit-1059's) are as on main.
