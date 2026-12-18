@@ -28510,6 +28510,23 @@ function cmdSignals() {
   //               whose outside lines (the owner's, a sensor's, a check's) give under 0.45 without the rest
   //   3 notes     an act on a judged key with no line of the owner's, a sensor's or a check's behind it
   // S is worked out with the weights set now, as signals shows it.
+  // signals --tuning [--json] (kit-1318): every signal-tuning decision, oldest first, each value it moves, its
+  // reason and the owner's turn it carries, and the act a merge carried it out with (merge's own test,
+  // tuningBindingFails.mergeAct: an act written by hand carries nothing out)
+  if (command === 'signals' && flags.tuning !== undefined) {
+    const T = tuningBindingFails;
+    if (flags.tuning !== true || positional.length || ['replay', 'at', 'all', 'days'].some((f) => flags[f] !== undefined)) die('usage: signals --tuning [--json]');
+    const { tunings, carriedBy } = T.landed();
+    const val = (key, x, p) => (key === 'production_sensors' ? (isObj(x) && Object.hasOwn(x, p.slice('production_sensors.'.length)) ? T.shown(x[p.slice('production_sensors.'.length)]) : 'none') : T.shown(T.leaf(x, p)));
+    const rows = [...tunings].sort(byTime).map((d) => {
+      const a = carriedBy.get(d.id);
+      return { id: d.id, at: d.created_at, key: d.tuning.key, paths: T.changed(d.tuning.key, d.tuning.from, d.tuning.to), from: d.tuning.from, to: d.tuning.to, reason: d.rationale ?? d.what ?? null, evidence: Array.isArray(d.tuning.evidence) ? d.tuning.evidence : [], from_turn: typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null, carried_by: a?.id ?? null, carried_at: a?.created_at ?? null, merged: a ? /at ([0-9a-f]{40})(?![0-9a-f])/.exec(a.what)?.[1] ?? null : null, corrected: !!correctionOf(d) };
+    });
+    if (flags.json) return json({ tunings: rows.map(({ merged, ...r }) => r) });
+    if (!rows.length) return out('no signal-tuning decisions');
+    for (const r of rows) out(`${r.id} ${r.at} ${r.key}: ${r.paths.map((p) => `${p} ${val(r.key, r.from, p)} to ${val(r.key, r.to, p)}`).join('; ') || 'no value moves'}; because: ${quoteData(String(r.reason ?? '').slice(0, 200))}${r.from_turn ? `; the owner's turn ${r.from_turn}` : ''}; ${r.carried_by ? `carried out by ${r.carried_by} (chore-settings at ${String(r.merged).slice(0, 12)})` : 'not carried out'}${r.corrected ? '; corrected' : ''}`);
+    return;
+  }
   if (command === 'signals' && flags.replay !== undefined) {
     const H = 3600000, BAR = 0.45, usage = 'signals --replay [--days n] [--json]: n is a whole number of days, 1 to 365';
     const extra = ['at', 'all'].find((f) => flags[f] !== undefined);
@@ -28674,8 +28691,54 @@ function cmdSignals() {
     const alone = routed.filter(({ j }) => !by(j.key, j.t, outsider).length).map(({ r, j }) => ({ id: r.a.id, class: r.a.class ?? null, at: iso(r.t), key: j.key, judgment: j.d.id, lines: by(j.key, j.t).map((i) => i.id) }));
 
     const short = asks.filter((a) => a.under), unmet = asks.filter((a) => !a.met), toRead = escapes.length + refless.length + carried.length;
+
+    // 4: tuning suggestions (kit-1318), from main's salience now (w), each clamped to SALIENCE_BOUNDS, with the
+    // signal tune command that applies it to main's raw value (base). They write nothing and check nothing:
+    // signal tune checks a suggestion as it checks any change
+    const suggestions = [], limits = [];
+    {
+      const base = read(() => (ref ? settingsAt(ref, { orNull: true })?.salience : null)) ?? SETTINGS_DEFAULTS.salience;
+      const r2 = (x) => +x.toFixed(2);
+      const suggest = (at, to, why, evidence) => {
+        const leaf = at.split('.').slice(1), [lo, hi] = leaf.reduce((o, k) => o[k], SALIENCE_BOUNDS), was = leaf.reduce((o, k) => o[k], w);
+        const v = Math.min(hi, Math.max(lo, to)), down = to < was;
+        if (v === was) { limits.push(`${at} is ${was}, the kit's ${down ? 'least' : 'most'}: no ${down ? 'lower' : 'higher'} suggestion`); return; }
+        if (at === 'salience.act' && w.orient > v - 0.05 + 1e-9) { limits.push(`salience.act to ${v} would leave orient (${w.orient}) over act − 0.05: lower orient first`); return; }
+        const next = structuredClone(isObj(base) ? base : {});
+        let o = next;
+        for (const k of leaf.slice(0, -1)) o = isObj(o[k]) ? o[k] : (o[k] = {});
+        o[leaf.at(-1)] = v;
+        suggestions.push({ key: 'salience', path: at, from: was, to: v, why, evidence, command: `signal tune salience --to '${JSON.stringify(next)}' --because "${why}" --evidence ${evidence.slice(0, 20).join(',')}` });
+      };
+      // a clear ask under act: act down
+      const faint = asks.filter((a) => a.s < w.act - 1e-9);
+      if (faint.length) suggest('salience.act', r2(w.act - 0.05), 'a clear ask stayed under act', faint.map((a) => a.id));
+      // each time a key crossed act in the window, at one of its items: S there at act or more, a millisecond
+      // before under it. A thread's key never wakes wait (its turns do), so it is left out
+      const crossings = [], seen = new Set();
+      for (const [k, its] of items) {
+        if (k.startsWith('thread:')) continue;
+        for (const i of [...its].sort((x, y) => x.t - y.t)) {
+          if (!(i.t > from && i.t <= end) || seen.has(`${k}|${i.t}`)) continue;
+          if (S(k, i.t) >= w.act - 1e-9 && S(k, i.t - 1) < w.act - 1e-9) { seen.add(`${k}|${i.t}`); crossings.push({ key: k, t: i.t, id: i.id }); }
+        }
+      }
+      crossings.sort((x, y) => x.t - y.t || (x.id < y.id ? -1 : 1));
+      // over half the keys woken at act answered --no-action after they first crossed: act up
+      const woken = new Map();
+      for (const c of crossings) if (!woken.has(c.key)) woken.set(c.key, c.t);
+      const no = all('decision').filter((d) => d.class === 'signal-explain' && d.scope === 'no-action' && !correctionOf(d));
+      const answered = [...woken].map(([k, t]) => no.find((d) => ms(d) >= t && list(d.signals).some((v) => key(v) === k))).filter(Boolean);
+      if (woken.size && 2 * answered.length > woken.size) suggest('salience.act', r2(w.act + 0.05), `${answered.length} of ${woken.size} keys woken at act answered --no-action`, answered.map((d) => d.id));
+      // the hourly cap replayed over the crossings (what wait held is in a run file, not the log): one comes
+      // late when wakes_per_hour others woke in the hour before it. Late on more than half the days: room up
+      const cap = w.throttle.wakes_per_hour, woke = [], late = [];
+      for (const c of crossings) if (woke.filter((t) => t > c.t - H && t <= c.t).length >= cap) late.push(c); else woke.push(c.t);
+      const lateDays = new Set(late.map((c) => iso(c.t).slice(0, 10)));
+      if (2 * lateDays.size > days) suggest('salience.throttle.wakes_per_hour', cap + 2, `wakes deferred by the hourly cap on ${lateDays.size} of ${days} days`, late.map((c) => c.id));
+    }
     const checks = { asks: !short.length && !unmet.length, throttle: !breaches.length && !unbound.length && !over.length && !unread.length, notes: !alone.length };
-    if (flags.json) return json({ from: iso(from), to: iso(end), days, checks, asks, throttle: { breaches, unbound, over, unread, escapes, refless, carried, uncounted: left }, notes: { routed: routed.length, alone } });
+    if (flags.json) return json({ from: iso(from), to: iso(end), days, checks, asks, throttle: { breaches, unbound, over, unread, escapes, refless, carried, uncounted: left }, notes: { routed: routed.length, alone }, suggestions });
     const q = (v, n = 120) => quoteData(String(v ?? '').slice(0, n)), ids = (v) => `${v.slice(0, 5).join(', ')}${v.length > 5 ? `, and ${v.length - 5} more` : ''}`;
     const section = (title, rows, line) => { out(`   ${title}: ${rows.length || 'none'}`); for (const r of rows) out(`     ${line(r)}`); };
     out(`signals --replay: the ${plural(days, 'day')} up to the log's newest line, ${iso(from)} to ${iso(end)}`);
@@ -28692,6 +28755,9 @@ function cmdSignals() {
     out(`3. Routed acts: ${routed.length || 'none'}`);
     section("resting on agents' notes alone", alone, (a) => `${a.id} (${q(a.class)}, ${a.at}) on ${q(a.key)}, judged by ${a.judgment}: ${a.lines.length ? ids(a.lines) : 'no line of it in the log'}`);
     const said = (ok, why) => (ok ? 'pass' : `fail (${why.filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ')})`);
+    out(`4. Tuning suggestions, from main's salience now: ${suggestions.length || 'none'}`);
+    for (const g of suggestions) { out(`     ${g.path} ${g.from} to ${g.to}: ${g.why} (${ids(g.evidence)})`); out(`       ${g.command}`); }
+    for (const l of limits) out(`     ${l}`);
     out(`check 1, every clear ask at ${BAR} or more and met: ${said(checks.asks, [[short.length, 'under the bar'], [unmet.length, 'unchecked']])}; ${asks.filter((a) => a.met?.how === 'closed').length} met only by the owner closing the thread`);
     out(`check 2, the throttle held and every tuned value decided: ${said(checks.throttle, [[breaches.length, 'past a limit'], [unbound.length, 'with no decision'], [over.length, "over the owner's value"], [unread.length, 'unreadable']])}; ${toRead} to read above; ${plural(left.length, 'bookkeeping act')} on a judged target not counted`);
     out(`check 3, no routed act on agents' notes alone: ${said(checks.notes, [[alone.length, "on agents' notes alone"]])}`);
@@ -70768,9 +70834,11 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
-  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone; then pass or fail for each of the three
+  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone; then tuning suggestions with their evidence (act down for a clear ask under it, act up when most keys woken at it were answered --no-action, wakes_per_hour up when the hourly cap deferred wakes on most days), each inside the kit's ranges with the signal tune command; then pass or fail for each of the three
   signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
+  signal tune <production_sensors|salience> --to '<value as json>' --because "…" [--evidence <ids>] [--from-turn <u-id>]   supervisor: change one of your salience settings as a signal-tuning decision, from main's value to --to (the whole value), refused as merge would refuse it (the kit's ranges, the step, one change a week per value, the owner's hold; --from-turn: the owner's own turn in that Settings row's thread, at most 7 days old, cited once); prints the settings chore's edit
+  signals --tuning [--json]   every signal-tuning decision: its key, each value from and to, the reason, the owner's turn it carries, and the act a merge carried it out with
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
