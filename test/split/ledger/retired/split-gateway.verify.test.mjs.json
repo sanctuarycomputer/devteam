@@ -1,0 +1,46 @@
+{
+  "file": "test/split-gateway.verify.test.mjs",
+  "source_sha256": "dcad66b2b0c48c35649a1f331951e80f9fede7de056638e6118831378e53ee16",
+  "authors": [
+    "kit-1777-release-and-gateway-tests-on-the-package"
+  ],
+  "reviewer": "kit-1777's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "G1e: split --verify finds no problem in the gateway's modules",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "split --verify reads the single file and the manifest, the split's inputs; the tree has neither, and the package ships no part of the check.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "G1f: and none in the CLI's, so verify exits 0",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "split --verify reads the single CLI file and the manifest, the split's inputs; the tree has neither, and the package ships no part of the check.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "G7a: verify lists each fileParts read inside CLIENT and PAGES as accepted, in both",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It checks --verify's report of template reads, which the tool works out from the single file; nothing of it is shipped.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "G7b: the CLI's verify result is as before: no problems, no template reads, the independent count equal",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It checks --verify's report against the unedited manifest; a manifest is the tool's input, not shipped.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}
