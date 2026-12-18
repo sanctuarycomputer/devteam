@@ -46,6 +46,8 @@ test('supervisor.md §1: the session that adopted devteam, and one the kit didn\
   const first = section(md, /^1\. You are the owner's foreground agent session/, /^2\. /);
   assert.doesNotMatch(first, /you are already the supervisor/, 'the adopting session is not the supervisor');
   assert.match(first, /Before anything else, run `node docs\/devteam\/scripts\/devteam\.mjs supervisor-policy --check`[^.]*\. If it says `NOT guarded`[^]*you don't supervise[^]*do nothing else/, 'the check decides, and NOT guarded supervises nothing');
+  // final-3 F2: the owner is told the start the check printed, the resume as well as the fresh start (ruling m-20261218-040154449)
+  assert.match(first, /tell the owner what it printed, as it printed it \(exit this session and run the start it names: [^)]*`node docs\/devteam\/scripts\/devteam\.mjs recover --force --here --fresh` starts the supervisor fresh[^)]*`recover --force --here`[^)]*resumes this conversation with the guards[^)]*`box-recover --force --fresh --only <repo>`[^)]*`box-recover --force --only <repo>`\)/, 'both starts the check can print, the resume too');
   const item = section(md, /^2\. If /, /^3\. /);
   assert.match(item, /^2\. If the check passed but you were started without the kit's prompt/, 'only a guarded session takes the prompt and carries on');
 });
