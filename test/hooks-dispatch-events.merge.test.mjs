@@ -100,6 +100,32 @@ test('M2: with DEVTEAM_TEST_HOOK_BLOCK=before-merge:<msg>, merge refuses with <m
       assert.equal(trunk(), before, `${how}: nothing merged`);
       assert.equal(sizes(), was, `${how}: no line written`);
     }
+    // a flag merge reads as nothing (bare, or an empty value) leaves it a ticket merge, as cmdMerge reads its
+    // flags: the supervisor's, refused (final-2b F1)
+    for (const args of [[id, '--chore'], [id, '--plan'], [id, '--session'], [id, '--dry-run='], [id, '--plan=']]) {
+      fresh();
+      const s = merge(args, { DEVTEAM_TEST_HOOK_BLOCK: 'before-merge:update the api docs first' });
+      const how = args.slice(1).join(' ');
+      assert.notEqual(s.status, 0, `${how}: refused`);
+      assert.match(s.err, /merge console-02-blocked refused by a hook: update the api docs first/, `${how}: ${s.err}`);
+      assert.deepEqual(events().map((e) => [e.event, e.ctx.writer]), [['before-merge', 'supervisor']], `${how}: the supervisor's merge`);
+      assert.equal(trunk(), before, `${how}: nothing merged`);
+    }
+    // no role, but a session as ownerWriter tells one: a thread's variable set, a worker's or planner's blanked,
+    // or a folder under .worktrees (a detached worktree of home's, outside home's own checkout so that stays
+    // clean): the supervisor's, refused (final-2 I1, 2b F2)
+    const scratch = path.join(F.base, 'elsewhere', '.worktrees', 'rev-scratch');
+    F.g(['worktree', 'add', '-q', '--detach', scratch], F.old);
+    for (const [how, cwd, extra] of [['DEVTEAM_THREAD set', F.old, { DEVTEAM_THREAD: 't-20261201-000000000-owner' }], ['a blank DEVTEAM_TICKET', F.old, { DEVTEAM_TICKET: '' }],
+      ['a blank DEVTEAM_FEATURE', F.old, { DEVTEAM_FEATURE: '' }], ['a folder under .worktrees', scratch, {}]]) {
+      fresh();
+      const s = F.runIn(cwd, ['merge', id], {}, { DEVTEAM_TEST: '1', DEVTEAM_TEST_HOOK_TRACE: path.join(F.base, `trace-${how.replace(/\W+/g, '-')}.jsonl`), DEVTEAM_TEST_HOOK_BLOCK: 'before-merge:update the api docs first', ...extra });
+      const seen = fs.readFileSync(path.join(F.base, `trace-${how.replace(/\W+/g, '-')}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.event);
+      assert.notEqual(s.status, 0, `${how}: refused`);
+      assert.match(s.err, /merge console-02-blocked refused by a hook: update the api docs first/, `${how}: ${s.err}`);
+      assert.deepEqual(seen.map((e) => [e.event, e.ctx.writer, e.ctx.role]), [['before-merge', 'supervisor', 'supervisor']], `${how}: the supervisor's merge`);
+      assert.equal(trunk(), before, `${how}: nothing merged`);
+    }
     // the seam blocking another event lets the merge through
     fresh();
     assert.equal(merge([id], { DEVTEAM_TEST_HOOK_BLOCK: 'before-stop:not this one' }).status, 0);
@@ -114,7 +140,8 @@ test('M2: with DEVTEAM_TEST_HOOK_BLOCK=before-merge:<msg>, merge refuses with <m
     assert.equal(acts(own).length, 1, 'merged');
     // a pane only counts with both TMUX and TMUX_PANE set, as ownerWriter reads it (task-1-4 F1): with no pane, an
     // unset DEVTEAM_SUPERVISOR is no match; with no TMUX, the marked pane is not this one
-    for (const [mine, extra] of [['console-07-nopane', { TMUX: tmux }], ['console-08-notmux', { TMUX_PANE: '%8' }]]) {
+    // and DEVTEAM_ROLE set but empty is no role, as ownerWriter reads it (final-2 M3)
+    for (const [mine, extra] of [['console-07-nopane', { TMUX: tmux }], ['console-08-notmux', { TMUX_PANE: '%8' }], ['console-09-blankrole', { DEVTEAM_ROLE: '' }]]) {
       ready(F, mine);
       fresh();
       const m = merge([mine], { DEVTEAM_TEST_HOOK_BLOCK: 'before-merge:update the api docs first', ...extra }, {});

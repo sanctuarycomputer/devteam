@@ -111,6 +111,10 @@ test('C3: goal add fires goal-proposed with the new goal\'s id; goal impact fire
     fresh();
     const go = ok(F.old, ['goal', 'add', '--title', 'Owner goal', '--owner']).split('\n').pop().trim();
     assert.deepEqual(events(), [{ event: 'goal-proposed', ctx: { writer: 'owner', role: 'owner', goal: go } }], 'goal add --owner');
+    // a claim link in the title is redacted as it is written: the line is still the command's own (final-2b F3)
+    fresh();
+    const gl = ok(F.old, ['goal', 'add', '--title', 'see https://box.example/auth/claim#abcdef0123456789', '--owner']).split('\n').pop().trim();
+    assert.deepEqual(events(), [{ event: 'goal-proposed', ctx: { writer: 'owner', role: 'owner', goal: gl } }], 'a title with a claim link');
     fresh();
     const judged = ok(F.old, ['goal', 'impact', goal, '3', '--rationale', 'moves the number the strategy watches'], SUP).split('\n').pop().trim();
     assert.deepEqual(events(), [{ event: 'goal-judged', ctx: { writer: 'supervisor', role: 'supervisor', goal, decision: judged } }]);
@@ -153,6 +157,10 @@ test('C4: observe fires observation-recorded with the new observation\'s id, kin
     fresh();
     const oc = ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'see https://box.example/auth/claim#abcdef0123456789 for it'], SUP).split('\n')[0].trim();
     assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'supervisor', role: 'supervisor', observation: oc, kind: 'note', source: 'supervisor' } }], 'a detail with a claim link');
+    // and in the subject (final-2b F3)
+    fresh();
+    const osl = ok(F.old, ['observe', '--subject', 'https://box.example/auth/claim#abcdef0123456789', '--kind', 'note', '--detail', 'x'], SUP).split('\n')[0].trim();
+    assert.deepEqual(events(), [{ event: 'observation-recorded', ctx: { writer: 'supervisor', role: 'supervisor', observation: osl, kind: 'note', source: 'supervisor' } }], 'a subject with a claim link');
     // a goal reading, metrics (as the supervisor, which may write findings) and observe-import, a command this kit hasn't
     fresh();
     ok(F.old, ['goal', 'reading', F.goal, '--run'], SUP);
