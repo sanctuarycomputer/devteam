@@ -285,6 +285,18 @@ test('kit-1714: a start whose own entry was pruned before git locked it is tried
   } finally { F.done(); }
 });
 
+test('kit-1714: a start whose own entry, numbered by git, was pruned is tried again and succeeds', async () => {
+  // git numbers a taken entry name (chore-m1 for the worktree chore-m); that entry is its own too
+  const F = raceFixture('wt-race-pruned-numbered');
+  try {
+    F.first(prunedTry(F, 'chore-m', 'chore-m1'));
+    const r = await F.start('m');
+    assert.equal(r.status, 0, `the start outlives its pruned numbered entry: ${r.err}`);
+    assert.deepEqual(F.codes(), ['128', '0'], 'tried again, once');
+    assert.equal(F.at('refs/heads/chore-m'), F.at('refs/remotes/origin/main'));
+  } finally { F.done(); }
+});
+
 test('kit-1714: a start whose own entry could not be made, the worktrees folder pruned under it, is tried again and succeeds', async () => {
   // prune removes .git/worktrees once it is empty: an add between making that folder and making its
   // entry dies on its entry's mkdir (git 2.56.1 builtin/worktree.c:501-508)
@@ -356,6 +368,14 @@ test('kit-1714: a locked failure of any other cause is tried once', async (t) =>
       assert.equal(r.status, 1);
       assert.deepEqual(F.codes(), ['128'], 'one try');
       assert.match(r.err, /chore-u\/locked' for writing: No such file or directory\s*$/, 'git\'s words, and no more');
+    });
+    await t.test('a sibling\'s locked file whose name begins with its own, not there', async () => {
+      fs.rmSync(path.join(F.bin, 'tries'), { force: true });
+      F.first(`echo ${JSON.stringify(PRUNED('chore-n-b'))} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('n');
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /chore-n-b\/locked' for writing: No such file or directory\s*$/, 'git\'s words, and no more');
     });
     await t.test('its worktree folder named, not its entry', async () => {
       fs.rmSync(path.join(F.bin, 'tries'), { force: true });
