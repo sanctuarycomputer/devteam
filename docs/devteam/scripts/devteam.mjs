@@ -30397,9 +30397,10 @@ function choreWorktree(slugName, { reset = false, setup = false, responder = fal
   if (!flags['dry-run']) fetchPastHalfMade(['fetch', '--quiet', 'origin', main]);
   const base = resolveCommit(`origin/${main}`) ? `origin/${main}` : main;
   const existed = fs.existsSync(wt);
-  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
+  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out.
+  // The add with --no-track (kit-1714): the branch is pushed by name and its upstream never read, and two adds at once each writing one into .git/config fail on its lock
   if (!existed) {
-    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '-B', `chore-${slugName}`, wt, start ?? base];
+    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--no-track', '-B', `chore-${slugName}`, wt, start ?? base];
     const ref = `refs/heads/chore-${slugName}`;
     const branchConfig = () => git(['config', '--local', '--get-regexp', `^branch\\.chore-${slugName.replaceAll('.', '\\.')}\\.[^.]+$`], mainRoot);
     const was = { tip: resolveCommit(ref), config: branchConfig() };
