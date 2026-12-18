@@ -61625,6 +61625,18 @@ const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `$
 const HTTP_RETRY_PAUSE_MS = 2000;
 // No answer in time: the abort timer (TimeoutError) or undici's own connect timeout.
 const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
+// How long one address of a host may take to connect before fetch moves on to the next (happy eyeballs,
+// autoSelectFamily). Node's 250 ms is too short for a starved prober: with a reachable address first and
+// an unreachable one (often IPv6) after it, the first was given up at 250 ms, the second failed, and an up
+// site read 'connection timed out' in about a second, far inside timeout_s (and a retry fails the same
+// way). Here an address gets up to HTTP_FAMILY_ATTEMPT_MS, at most half of timeout_s so the next address
+// still has the other half, and never less than the process's own default. Process-wide (net's default):
+// only the sensor poll runs URL checks, and the overall timeout_s is unchanged.
+const HTTP_FAMILY_ATTEMPT_MS = 2500;
+const httpFamilyAttemptMs = (m) => {
+  httpFamilyAttemptMs.floor ??= net.getDefaultAutoSelectFamilyAttemptTimeout?.() ?? 250;
+  return Math.max(httpFamilyAttemptMs.floor, Math.min(HTTP_FAMILY_ATTEMPT_MS, Math.floor((m.timeout_s * 1000) / 2)));
+};
 // The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
 // tries of timeout_s and the pause between them.
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
@@ -61688,6 +61700,7 @@ async function httpCheckOnce(m, attempt = 1) {
     // unless the sensor expects that status (or sets follow_redirects).
     // tests only: the fetch fails with this error code, as getaddrinfo or a socket would (no resolver asked)
     const fake = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_SENSOR_ERROR_CODE : '';
+    if (!fake) net.setDefaultAutoSelectFamilyAttemptTimeout?.(httpFamilyAttemptMs(m));
     const pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
     // tests only: a starved prober, its thread held without CPU while the request is out
     const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
