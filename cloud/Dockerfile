@@ -412,6 +412,149 @@ COPY --chmod=755 <<'EOF' /usr/local/bin/box-alert
 #!/bin/sh
 exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine alert -- "$@"
 EOF
+# box-events [n]: the box's own events from its platform (Render: deploys, failures, evictions and
+# their reasons), newest first, one line each. The key is read from ~/.box/render-api-key (the owner's,
+# mode 600) or RENDER_API_KEY, by the kit, into the request's header only: never printed, never on a
+# command line. Without one it says how the owner adds it. The first thing to run at any restart.
+COPY --chmod=755 <<'EOF' /usr/local/bin/box-events
+#!/bin/sh
+exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine events "$@"
+EOF
+COPY --chmod=755 <<'EOF' /usr/local/bin/box-healthwatch
+#!/bin/sh
+# The box's health sampler, started by the boot (devteam-dev) with BOX_BOOT_AT, the boot ledger's time
+# for this boot. Every 10 s it writes ~/.box/last-readings: /tmp in MB, the memory in use, the oom kill
+# count. That file is on the volume, so it outlives an eviction, and the next boot's restart notice
+# says what this boot last read (devteam.mjs machine boot-notice). /tmp is measured every minute, and
+# every tick while it is over 300 MB: the platform evicts the box when /tmp passes its limit (Render:
+# 2 GB; 2026-12-18, 137 evictions in 12 hours from one worker's copies). Over 1 GB it alerts the owner
+# once in 30 minutes, naming the biggest folder; over 1.5 GB box-tmpguard stops what writes there.
+# A minute's line goes to ~/.box/health.log. One sampler at a time. Cheap: a du a minute, a few reads.
+box="$HOME/.box"
+mkdir -p "$box"
+exec 9>"$box/healthwatch.lock"
+flock -n 9 || exit 0
+num() { case $1 in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+every=$(num "$DEVTEAM_SAMPLE_SECONDS" 10)
+watch=$(num "$DEVTEAM_TMP_WATCH_MB" 300)
+warn=$(num "$DEVTEAM_TMP_WARN_MB" 1024)
+guard=$(num "$DEVTEAM_TMP_GUARD_MB" 1536)
+limit=$(num "$DEVTEAM_TMP_LIMIT_MB" 2048)
+tmpd=${DEVTEAM_TMP_DIR:-/tmp}
+cg=${DEVTEAM_CGROUP:-/sys/fs/cgroup}
+boot=${BOX_BOOT_AT:-?}
+log="$box/health.log"
+tm=0; last=0
+while :; do
+  now=$(date +%s)
+  if [ $((now - last)) -ge 60 ] || [ "$tm" -gt "$watch" ]; then
+    tm=$(num "$(du -sxm "$tmpd" 2>/dev/null | cut -f1)" 0)
+    last=$now
+    measured=1
+  else
+    measured=
+  fi
+  m=$(num "$(cat "$cg/memory.current" 2>/dev/null)" 0); m=$((m / 1048576))
+  o=$(num "$(awk '$1 == "oom_kill" { print $2 }' "$cg/memory.events" 2>/dev/null)" 0)
+  at=$(date -u +%FT%TZ)
+  printf 'at=%s boot=%s tmp_mb=%s mem_mb=%s oom_kill=%s\n' "$at" "$boot" "$tm" "$m" "$o" > "$box/last-readings.new" && mv -f "$box/last-readings.new" "$box/last-readings"
+  if [ -n "$measured" ]; then
+    echo "$at tmp_mb=$tm mem_mb=$m oom_kill=$o load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" >> "$log"
+    [ "$(wc -l < "$log")" -gt 20000 ] && tail -n 10000 "$log" > "$log.new" && mv -f "$log.new" "$log"
+  fi
+  if [ "$tm" -gt "$guard" ]; then
+    box-tmpguard >/dev/null 2>&1 < /dev/null &
+  elif [ "$tm" -gt "$warn" ] && [ $((now - $(num "$(stat -c %Y "$box/tmp-alerted" 2>/dev/null)" 0))) -gt 1800 ]; then
+    : > "$box/tmp-alerted"
+    top=$(du -sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | sort -rn | head -n 1 | awk '{ print $2 " (" $1 " MB)" }')
+    box-alert "/tmp is at $tm MB of the platform's $limit MB limit (past it, the box is evicted). Biggest: ${top:-unknown}. Past $guard MB the box stops what writes there." >/dev/null 2>&1
+  fi
+  sleep "$every"
+done
+EOF
+COPY --chmod=755 <<'EOF' /usr/local/bin/box-tmpguard
+#!/bin/sh
+# /tmp past DEVTEAM_TMP_GUARD_MB (1.5 GB) of the platform's limit (Render evicts the box at 2 GB):
+# box-healthwatch runs this. It stops what holds files or its working folder in the biggest entry
+# in /tmp, with each one's parent shells (never a claude session, tmux, a node server or postgres),
+# moves that entry to ~/tmp/tmpguard-<utc> (moved, never deleted), logs to ~/.box/tmpguard.log,
+# alerts the owner and tells that repo's supervisor. The owner's standing rule, 2026-12-18. Sockets
+# (tmux's, X's) are never touched. One run at a time; only this user's processes.
+box="$HOME/.box"
+mkdir -p "$box"
+exec 9>"$box/tmpguard.lock"
+flock -n 9 || exit 0
+num() { case $1 in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+guard=$(num "$DEVTEAM_TMP_GUARD_MB" 1536)
+limit=$(num "$DEVTEAM_TMP_LIMIT_MB" 2048)
+tmpd=${DEVTEAM_TMP_DIR:-/tmp}
+log="$box/tmpguard.log"
+now=$(date -u +%FT%TZ)
+total=$(num "$(du -sxm "$tmpd" 2>/dev/null | cut -f1)" 0)
+[ "$total" -gt "$guard" ] || exit 0
+top=$(du -sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | sort -rn | head -n 1)
+sz=$(printf '%s\n' "$top" | cut -f1)
+dir=$(printf '%s\n' "$top" | cut -f2-)
+case $dir in
+  "$tmpd"/?*) ;;
+  *) echo "$now /tmp at $total MB: no entry to act on" >> "$log"; exit 0 ;;
+esac
+case ${dir#"$tmpd"/} in
+  tmux-*|.X11-unix|.ICE-unix|.font-unix|.XIM-unix|.Test-unix|cc-socks-*|systemd-*)
+    echo "$now /tmp at $total MB; the biggest, $dir ($sz MB), is a socket folder: left alone" >> "$log"; exit 0 ;;
+esac
+me=$(id -u)
+if [ "$(stat -c %u "$dir" 2>/dev/null)" != "$me" ]; then
+  echo "$now /tmp at $total MB; the biggest, $dir ($sz MB), is another user's: left alone" >> "$log"
+  box-alert "/tmp is at $total MB of the platform's $limit MB limit. The biggest, $dir ($sz MB), is another user's: nothing was stopped. See ~/.box/tmpguard.log." >/dev/null 2>&1
+  exit 0
+fi
+# never stopped: a claude session, tmux, postgres, the kit's hub, dashboards and gateway, this script and the box's init
+spared() {
+  case $(cat "/proc/$1/comm" 2>/dev/null) in claude|tmux*|postgres*|tini|ttyd) return 0 ;; esac
+  tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Eq 'devteam\.mjs (hub|dashboard)|gateway\.mjs|devteam-box|devteam-dev|box-healthwatch|box-tmpguard' && return 0
+  return 1
+}
+is_shell() { case $(cat "/proc/$1/comm" 2>/dev/null) in sh|bash|dash|zsh|ksh|fish) return 0 ;; esac; return 1; }
+# what holds it: a working folder or an open file inside it, in one pass over /proc (only this
+# user's processes can be read)
+writers=$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd/ -maxdepth 1 \( -lname "$dir" -o -lname "$dir/*" \) 2>/dev/null | sed -n 's#^/proc/\([0-9][0-9]*\)/.*#\1#p' | sort -un | grep -vx "$$")
+stop=""; repo=""
+for i in $writers; do
+  [ "$(stat -c %u "/proc/$i" 2>/dev/null)" = "$me" ] || continue
+  spared "$i" && { echo "$now $i ($(cat "/proc/$i/comm" 2>/dev/null)) holds $dir: spared" >> "$log"; continue; }
+  stop="$stop $i"
+  c=$(readlink "/proc/$i/cwd" 2>/dev/null)
+  case $c in "$HOME"/code/?*) r=${c#"$HOME"/code/}; repo=${r%%/*} ;; esac
+  # its parent shells, which would run it again (a loop, a script); never what is spared
+  j=$(awk '$1 == "PPid:" { print $2 }' "/proc/$i/status" 2>/dev/null)
+  while [ -n "$j" ] && [ "$j" -gt 1 ] && [ "$(stat -c %u "/proc/$j" 2>/dev/null)" = "$me" ] && is_shell "$j" && ! spared "$j"; do
+    # a shell whose own parent is a claude session or tmux is that session's tool shell or a pane: left
+    case $(cat "/proc/$(awk '$1 == "PPid:" { print $2 }' "/proc/$j/status" 2>/dev/null)/comm" 2>/dev/null) in claude|tmux*) break ;; esac
+    stop="$stop $j"
+    c=$(readlink "/proc/$j/cwd" 2>/dev/null)
+    [ -n "$repo" ] || case $c in "$HOME"/code/?*) r=${c#"$HOME"/code/}; repo=${r%%/*} ;; esac
+    j=$(awk '$1 == "PPid:" { print $2 }' "/proc/$j/status" 2>/dev/null)
+  done
+done
+stop=$(printf '%s\n' "$stop" | tr ' ' '\n' | grep -x '[0-9][0-9]*' | sort -un | tr '\n' ' ')
+stop=${stop% }
+for k in $stop; do echo "$now stop pid=$k comm=$(cat "/proc/$k/comm" 2>/dev/null) cwd=$(readlink "/proc/$k/cwd" 2>/dev/null)" >> "$log"; done
+if [ -n "$stop" ]; then
+  # shellcheck disable=SC2086
+  kill -TERM $stop 2>/dev/null
+  sleep 2
+  # shellcheck disable=SC2086
+  kill -KILL $stop 2>/dev/null
+fi
+dest="$HOME/tmp/tmpguard-$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$dest"
+if mv "$dir" "$dest/" 2>>"$log"; then moved="moved it to $dest (nothing deleted)"; else moved="could not move it (see ~/.box/tmpguard.log)"; fi
+echo "$now /tmp at $total MB: $dir ($sz MB) $moved; stopped: ${stop:-none}; repo: ${repo:-unknown}" >> "$log"
+box-alert "/tmp reached $total MB of the platform's $limit MB limit. I stopped what wrote $dir (repo ${repo:-unknown}) and $moved. See ~/.box/tmpguard.log." >/dev/null 2>&1
+[ -n "$repo" ] && box-tell "$repo" "From the box: /tmp reached $total MB, and the platform evicts the box at $limit MB. It stopped what wrote $dir (pids $stop) and $moved. Put large scratch in \$TMPDIR ($HOME/tmp), never /tmp, and do not rerun it into /tmp on resume." >/dev/null 2>&1
+exit 0
+EOF
 # the owner's threads with the operator, from the hub's Overview: box-thread list --waiting, box-thread
 # show <id>, box-thread reply <id> "<words>" (kept in ~/operator/threads.jsonl). show says which
 # owner turns the gateway signed; the image's node and kit, with nothing from dev's environment
@@ -471,7 +614,8 @@ note() { echo "$(date -u +%FT%TZ) $*" >> "$HOME/box.log"; }
 # every build below inherit it. What a restart left there more than a day ago goes.
 mkdir -p "$HOME/tmp" && chmod 700 "$HOME/tmp"
 export TMPDIR="$HOME/tmp"
-find "$HOME/tmp" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} + 2>/dev/null
+# What box-tmpguard moved out of /tmp (tmpguard-<utc>) stays until someone looks at it and removes it.
+find "$HOME/tmp" -mindepth 1 -maxdepth 1 ! -name 'tmpguard-*' -mtime +1 -exec rm -rf {} + 2>/dev/null
 # Nothing runs git yet, so a lock in a repo is one a process killed by the restart left. Pane ids
 # start again at %0, so one noted before this boot could be another program's by now; its mark
 # (supervisor-pane-role) goes with it.
@@ -622,6 +766,26 @@ unset ad_out
 # .box/stopping is the box's stop under way (devteam-box marks it): a mark left from the last boot goes.
 mkdir -p operator .box
 rm -f .box/stopping
+# boot-ledger start
+# The boot ledger: a line a boot in ~/.box/boot-ledger (when, the platform's instance and service, the
+# deploy: its commit, else the image's kit release), and what the last boot's sampler read last, kept
+# as last-readings.prev before this boot's sampler starts. From them the kit words the operator's
+# restart notice (machine boot-notice): boots in the last hour, how long the last one lived, its last
+# /tmp, memory and oom kills, whether the deploy changed, and BOOT LOOP at 3 in an hour on one deploy.
+# On 2026-12-18 a box was evicted 137 times in 12 hours (/tmp past Render's 2 GB), and its operator,
+# told only "The box restarted." each time, never saw the loop. devteam-dev run again by hand counts
+# as a boot here too. Nothing here may stop the boot.
+boot_at=$(date -u +%FT%TZ)
+printf 'at=%s instance=%s service=%s deploy=%s\n' "$boot_at" "${RENDER_INSTANCE_ID:--}" "${RENDER_SERVICE_ID:--}" "${RENDER_GIT_COMMIT:-${DEVTEAM_KIT_RELEASE:--}}" >> .box/boot-ledger
+[ "$(wc -l < .box/boot-ledger)" -gt 1000 ] && tail -n 500 .box/boot-ledger > .box/boot-ledger.new && mv -f .box/boot-ledger.new .box/boot-ledger
+[ -f .box/last-readings ] && mv -f .box/last-readings .box/last-readings.prev
+# typed inside single quotes (start_operator): no quote or backslash gets through
+boot_notice=$(timeout 30 /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine boot-notice 2>/dev/null | head -n 1 | tr -d "'\\\\")
+[ -n "$boot_notice" ] || boot_notice='The box restarted.'
+note "boot: $boot_notice"
+# the sampler: /tmp, memory and oom kills into ~/.box/last-readings every 10 s, and the /tmp guard
+BOX_BOOT_AT=$boot_at box-healthwatch >/dev/null 2>&1 < /dev/null &
+# boot-ledger end
 start_operator() {
   timeout 20 tmux list-windows -t =home -F '#{window_name}' 2>/dev/null | grep -qx operator && return 0
   if timeout 20 tmux has-session -t =home 2>/dev/null; then
@@ -631,8 +795,8 @@ start_operator() {
     timeout 20 tmux new-window -d -t '=home:' -n shell -c "$HOME"
   fi
   ask='You are the sanctuarycomputer/devteam operator for this box. The boot is running box-recover, and what it prints lands in ~/.box/recover.log when it finishes (box-recover run by hand waits for it): read it, sort out anything NOT started, and make sure your supervisors are all up and running.'
-  case $1 in lost) why='The tmux server on this box stopped, and every window on it went with it; it was started again as at a boot.' ;; *) why='The box restarted.' ;; esac
-  if ls "$HOME"/.claude/projects/-data-home-operator/*.jsonl >/dev/null 2>&1; then c='--continue'; ask="$why $ask"; else c=''; fi
+  case $1 in lost) why='The tmux server on this box stopped, and every window on it went with it; it was started again as at a boot.' ;; *) why=${boot_notice:-The box restarted.} ;; esac
+  if ls "$HOME"/.claude/projects/-data-home-operator/*.jsonl >/dev/null 2>&1; then c='--continue'; ask="$why $ask"; else c=''; case $why in 'BOOT LOOP:'*) ask="$why $ask" ;; esac; fi
   # its job is in its system prompt, so what it's told, and what the owner tells it, stays plain English
   # (and holds no ' : it is typed inside one)
   timeout 20 tmux send-keys -t '=home:operator' -l "export DEVTEAM_ROLE=operator; claude $c --dangerously-skip-permissions --append-system-prompt \"\$(cat /opt/devteam/operator.md)\" '$ask'"
