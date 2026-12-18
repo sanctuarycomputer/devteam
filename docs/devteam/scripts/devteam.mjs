@@ -61615,7 +61615,8 @@ const watchEval = (() => {
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 // One URL check. Never throws: a failure is a sample like any other. No answer in timeout_s (the
-// abort timer, or the connect's own timeout) is tried once more after HTTP_RETRY_PAUSE_MS before it
+// abort timer, or the connect's own timeout), or a connect that timed out on every address of the host
+// (httpFamilyTimedOut), is tried once more after HTTP_RETRY_PAUSE_MS before it
 // counts: on a loaded box the timer can fire before an answer that came is handled (daily review
 // 2026-12-05, load 60-130: one fleet's sites 99.6-100% up while two others' read 80-89% from the same
 // box). The sample is the second try's (its ms the second try's alone), with retried: { error, ms } of
@@ -61625,18 +61626,16 @@ const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `$
 const HTTP_RETRY_PAUSE_MS = 2000;
 // No answer in time: the abort timer (TimeoutError) or undici's own connect timeout.
 const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
-// How long one address of a host may take to connect before fetch moves on to the next (happy eyeballs,
-// autoSelectFamily). Node's 250 ms is too short for a starved prober: with a reachable address first and
-// an unreachable one (often IPv6) after it, the first was given up at 250 ms, the second failed, and an up
-// site read 'connection timed out' in about a second, far inside timeout_s (and a retry fails the same
-// way). Here an address gets up to HTTP_FAMILY_ATTEMPT_MS, at most half of timeout_s so the next address
-// still has the other half, and never less than the process's own default. Process-wide (net's default):
-// only the sensor poll runs URL checks, and the overall timeout_s is unchanged.
+// A connect that timed out on one address after another (happy eyeballs, autoSelectFamily): Node gives each
+// address of a host but 250 ms before it tries the next. With a reachable address first and one the box
+// can't reach after it (often IPv6), a starved prober gave the first up at 250 ms, the second failed, and an
+// up site read 'connection timed out' (ETIMEDOUT) in about a second, well inside timeout_s. Such a try is
+// tried again like a timeout, and the second try gives each address HTTP_FAMILY_ATTEMPT_MS, at most half of
+// timeout_s so the next address still has the other half, never less than the process's own default.
+// The first try keeps Node's default: a host whose first address is dead still answers in well under a second.
+const httpFamilyTimedOut = (e, ms, m) => e?.name !== 'TimeoutError' && e?.cause?.code === 'ETIMEDOUT' && ms < m.timeout_s * 1000;
 const HTTP_FAMILY_ATTEMPT_MS = 2500;
-const httpFamilyAttemptMs = (m) => {
-  httpFamilyAttemptMs.floor ??= net.getDefaultAutoSelectFamilyAttemptTimeout?.() ?? 250;
-  return Math.max(httpFamilyAttemptMs.floor, Math.min(HTTP_FAMILY_ATTEMPT_MS, Math.floor((m.timeout_s * 1000) / 2)));
-};
+const httpFamilyAttemptMs = (m, floor) => Math.max(floor, Math.min(HTTP_FAMILY_ATTEMPT_MS, Math.floor((m.timeout_s * 1000) / 2)));
 // The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
 // tries of timeout_s and the pause between them.
 const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
@@ -61681,10 +61680,11 @@ async function httpCheck(m) {
   try {
     const lag = timerLag();
     const first = await httpCheckOnce(m, 1);
-    if (!first.timedOut) { delete first.timedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
+    if (!first.timedOut) { delete first.timedOut; delete first.familyTimedOut; return { ...first, ...via, lag_ms: lag.stop() }; }
     await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
-    const second = await httpCheckOnce(m, 2);
+    const second = await httpCheckOnce(m, 2, { patient: first.familyTimedOut });
     delete second.timedOut;
+    delete second.familyTimedOut;
     return { ...second, ...via, retried: { error: first.error, ms: first.ms }, lag_ms: lag.stop() };
   } finally {
     // woken on the next turn, not now: the poll whose check this was appends its sample first
@@ -61693,15 +61693,25 @@ async function httpCheck(m) {
 }
 // fail_kind on a failed try: an error answer (http-5xx, refused, dns, tls), a hang (timeout), or an
 // answer that isn't the expected page (mismatch); none for an error it can't place (EHOSTUNREACH).
-async function httpCheckOnce(m, attempt = 1) {
+async function httpCheckOnce(m, attempt = 1, { patient = false } = {}) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
     // unless the sensor expects that status (or sets follow_redirects).
     // tests only: the fetch fails with this error code, as getaddrinfo or a socket would (no resolver asked)
     const fake = process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_SENSOR_ERROR_CODE : '';
-    if (!fake) net.setDefaultAutoSelectFamilyAttemptTimeout?.(httpFamilyAttemptMs(m));
-    const pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    // a second try after httpFamilyTimedOut: each address gets longer. fetch reads net's default as it
+    // starts, so it is set for this call alone and put back at once (both sensor poll and sensor test
+    // run URL checks; other checks of the same poll keep the default)
+    const floor = net.getDefaultAutoSelectFamilyAttemptTimeout?.();
+    const raise = !fake && patient && floor != null;
+    if (raise) net.setDefaultAutoSelectFamilyAttemptTimeout(httpFamilyAttemptMs(m, floor));
+    let pending;
+    try {
+      pending = fake ? Promise.reject(Object.assign(new Error(`fetch failed: ${fake}`), { cause: { code: fake } })) : fetch(m.url, { signal: AbortSignal.timeout(m.timeout_s * 1000), redirect: m.follow_redirects ? 'follow' : 'manual', headers: { 'user-agent': 'devteam-sensor' } });
+    } finally {
+      if (raise) net.setDefaultAutoSelectFamilyAttemptTimeout(floor);
+    }
     // tests only: a starved prober, its thread held without CPU while the request is out
     const stall = process.env.DEVTEAM_TEST ? Number(process.env.DEVTEAM_TEST_SENSOR_STALL_MS) || 0 : 0;
     if (stall > 0 && attempt === (Number(process.env.DEVTEAM_TEST_SENSOR_STALL_TRY) || 1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall);
@@ -61732,7 +61742,9 @@ async function httpCheckOnce(m, attempt = 1) {
     // causes (ENOTFOUND, a name that doesn't exist, is the target's own: dns); a TLS handshake that ran
     // out of time is a hang, not a certificate's answer (ruling d-20261212-131755195)
     const kind = httpTimedOut(e) || ['ETIMEDOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT'].includes(c) ? 'timeout' : c === 'ECONNREFUSED' ? 'refused' : c === 'ENOTFOUND' ? 'dns' : /CERT|TLS|SSL|SIGNATURE/.test(c) || c === 'EPROTO' ? 'tls' : null;
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) };
+    const ms = Math.round(performance.now() - t0);
+    const familyTimedOut = httpFamilyTimedOut(e, ms, m);
+    return { ok: false, status: null, ms, error: err, ...(kind ? { fail_kind: kind } : {}), timedOut: httpTimedOut(e) || familyTimedOut, familyTimedOut };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).

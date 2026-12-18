@@ -1,29 +1,31 @@
-// A URL check of a host with addresses of two families gives each address time to connect, not Node's
-// 250 ms happy-eyeballs attempt (autoSelectFamily). With a reachable address first and one the box can't
-// reach after it (often IPv6), a prober starved for a moment gave the first up at 250 ms, the second
-// failed, and an up site read 'connection timed out' in about a second, far inside timeout_s; the retry
-// of a timeout failed the same way. No network: a preload answers the lookup of a made-up name with
-// 127.0.0.1 (a server here) then an IPv6 documentation address, and holds the thread 600 ms once the
-// connect is out, as a loaded box does.
+// A URL check of a host with several addresses (happy eyeballs, autoSelectFamily). Node gives each address
+// 250 ms before it tries the next. With a reachable address first and one the box can't reach after it
+// (often IPv6), a prober starved for a moment gave the first up at 250 ms, the second failed, and an up site
+// read 'connection timed out' in about a second, far inside timeout_s. Such a try is now tried again, and
+// the second try gives each address longer. The first try keeps Node's default, so a host whose first
+// address is dead still answers fast. No network: a preload answers the lookup of a made-up name with
+// addresses here, and can hold the thread once the connect is out, as a loaded box does.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { bareProject } from './lib/kit.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-http-family-'));
 const servers = [];
-after(() => { for (const s of servers) s.kill('SIGKILL'); fs.rmSync(tmp, { recursive: true, force: true }); });
+const held = [];
+after(() => { for (const c of held) c.destroy(); for (const s of servers) s.kill('SIGKILL'); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 const HOST = 'dual-family.sensor.invalid';
 
 // a server on 127.0.0.1 that answers its own random path 200 (anything else 404); it takes its port itself
-async function server() {
+async function server(name) {
   const own = `/up-${crypto.randomBytes(8).toString('hex')}`;
-  const file = path.join(tmp, 'server.mjs');
+  const file = path.join(tmp, `${name}-server.mjs`);
   const up = `${file}.up`;
   fs.writeFileSync(file, `import http from 'node:http'; import fs from 'node:fs';
 const s = http.createServer((req, res) => { if (req.url !== ${JSON.stringify(own)}) { res.writeHead(404); return res.end(); } res.writeHead(200); res.end('ok'); });
@@ -35,22 +37,38 @@ s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}
   return { port: Number(fs.readFileSync(up, 'utf8')), path: own };
 }
 
-// the preload: HOST resolves to 127.0.0.1 then 2001:db8::1, and the thread is held once the connect is out
-function preload(stallMs) {
-  const file = path.join(tmp, `lookup-${stallMs}.mjs`);
+// the preload: HOST resolves to these addresses, in order; with stallMs the thread is held once the connect is out
+function preload(name, addresses, stallMs) {
+  const file = path.join(tmp, `${name}-lookup.mjs`);
   fs.writeFileSync(file, `import dns from 'node:dns';
 const orig = dns.lookup;
 dns.lookup = function (host, opts, cb) {
   if (typeof opts === 'function') { cb = opts; opts = {}; }
   if (host !== ${JSON.stringify(HOST)}) return orig.call(this, host, opts, cb);
-  const all = [{ address: '127.0.0.1', family: 4 }, { address: '2001:db8::1', family: 6 }];
+  const all = ${JSON.stringify(addresses)};
   process.nextTick(() => {
     if (opts?.all) cb(null, all); else cb(null, all[0].address, all[0].family);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${stallMs});
+    if (${stallMs} > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${stallMs});
   });
 };
 `);
   return file;
+}
+
+// a dead address on this box: a listener on 127.0.0.2 at port, stopped, its accept queue full, so a
+// connect to it gets no answer (Linux routes all of 127/8 to loopback)
+async function deadAddress(port) {
+  const file = path.join(tmp, 'dead.cjs');
+  fs.writeFileSync(file, `require('node:net').createServer(() => {}).listen({ port: ${port}, host: '127.0.0.2', backlog: 1 }, () => process.stdout.write('up'));`);
+  const c = spawn(process.execPath, [file], { stdio: ['ignore', 'pipe', 'ignore'] });
+  servers.push(c);
+  await new Promise((r, j) => { c.stdout.once('data', r); c.once('exit', () => j(new Error('the dead listener did not start'))); });
+  process.kill(c.pid, 'SIGSTOP');
+  for (let i = 0; i < 20; i++) {
+    const connected = await new Promise((r) => { const s = net.connect({ host: '127.0.0.2', port, autoSelectFamily: false }); held.push(s); s.on('error', () => {}); const t = setTimeout(() => r(false), 500); s.once('connect', () => { clearTimeout(t); r(true); }); });
+    if (!connected) return;
+  }
+  assert.fail('the dead listener\'s queue never filled');
 }
 
 function fixture(name, sensors, nodeOptions) {
@@ -87,14 +105,28 @@ function fixture(name, sensors, nodeOptions) {
 }
 const pathToUrl = (p) => new URL(`file://${p}`).href;
 
-test('a host with a reachable address and an unreachable one of the other family reads up on a starved prober', async () => {
-  const S = await server();
-  const F = fixture('dual', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, preload(600));
+test('a reachable address first and an unreachable one of the other family on a starved prober: tried again with longer per address, up', async () => {
+  const S = await server('starved');
+  const F = fixture('starved', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, preload('starved', [{ address: '127.0.0.1', family: 4 }, { address: '2001:db8::1', family: 6 }], 600));
   const r = F.dt(['sensor', 'poll', '--name', 'web', '--json']);
   assert.equal(r.status, 0, `poll: ${r.stderr}`);
   const s = F.samples('web').at(-1);
-  assert.equal(s.ok, true, `up: the first address was given time to connect (${JSON.stringify(s)})`);
+  assert.equal(s.ok, true, `up: the second try gave the first address time to connect (${JSON.stringify(s)})`);
   assert.equal(s.status, 200, 'the server\'s answer');
-  assert.equal(s.retried, undefined, 'answered on the first try');
+  assert.equal(s.retried?.error, 'connection timed out', 'the first try, at Node\'s default, is recorded as retried');
+  assert.ok(s.retried.ms < 5000, `and it failed well inside timeout_s (${s.retried.ms} ms)`);
+  assert.equal(s.familyTimedOut, undefined, 'no internal flag in the sample');
   assert.deepEqual(JSON.parse(r.stdout).alerts, [], 'no outage');
+});
+
+test('a dead first address and a live second: the first try keeps Node\'s default, fast and not retried', { skip: process.platform !== 'linux' && 'needs 127.0.0.2 on loopback' }, async () => {
+  const S = await server('dead');
+  await deadAddress(S.port);
+  const F = fixture('dead', { web: { kind: 'http', url: `http://${HOST}:${S.port}${S.path}`, timeout_s: 10, down_after: 1 } }, preload('dead', [{ address: '127.0.0.2', family: 4 }, { address: '127.0.0.1', family: 4 }], 0));
+  const r = F.dt(['sensor', 'poll', '--name', 'web', '--json']);
+  assert.equal(r.status, 0, `poll: ${r.stderr}`);
+  const s = F.samples('web').at(-1);
+  assert.equal(s.ok, true, `up (${JSON.stringify(s)})`);
+  assert.equal(s.retried, undefined, 'answered on the first try');
+  assert.ok(s.ms < 2000, `the dead address was left after Node's 250 ms, not a longer wait (${s.ms} ms)`);
 });
