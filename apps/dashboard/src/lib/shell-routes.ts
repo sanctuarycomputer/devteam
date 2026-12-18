@@ -23,9 +23,9 @@ export const SHELL_ROUTES: { pages: string[]; peeks: string[]; links: Record<str
   },
   files: [[/(^|\/)docs\/devteam\/(governance|process)\//, 'governance'], [/(^|\/)strategy\.md$/, 'governance']],
   redirects: {
-    monitoring: 'sensors', health: 'sensors?st=fleet',
-    // permanent: the old Loop tab subjects open the Loop page (and its tab)
-    'loop/observe': 'loop', 'loop/orient': 'loop?lt=orient', 'loop/decide': 'loop?lt=decide', 'loop/act': 'loop?lt=act',
+    monitoring: 'sensors', health: 'sensors/fleet',
+    // permanent: the old Observe tab subject opens the Loop page (its other tabs' are canonical page heads, @11)
+    'loop/observe': 'loop',
     // the Inbox is the Threads panel's first tab (kit-100): its old heads open it over Overview
     inbox: 'overview?th=inbox', questions: 'overview?th=inbox',
   },
