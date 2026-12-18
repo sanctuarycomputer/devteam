@@ -1,0 +1,37 @@
+diff --git a/test/planner-asks-owner.fix-23.test.mjs b/test/planner-asks-owner.fix-23.test.mjs
+--- a/test/planner-asks-owner.fix-23.test.mjs
++++ b/test/planner-asks-owner.fix-23.test.mjs
+@@ -7,8 +7,24 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
++import module from 'node:module';
+ import { FEAT, P, PLANNER, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
++// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
++// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
++// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
++const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
++const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
++const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++const appState = (ctx) => Object.assign(ctx, {
++  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
++  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
++  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
++  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
++  threadState: { get TH() { return ctx.TH; } },
++  viewerState: { get TS() { return ctx.TS; } },
++});
+ 
+ const planRef = `planner:${FEAT}`;
+ const ago = (ms) => new Date(Date.now() - ms).toISOString();
+@@ -170,7 +186,7 @@
+ 
+ test('planner-asks-1 round 23, page (finals U and V, N1 and N2): the card names every pending turn and where it was written; the default line too; a long turn is "too long to link"', async () => {
+   const vm = await import('node:vm');
+-  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
++  const src = appText(...PENDING_FILES);
+   const A = { id: 'u-1', thread: 't-card', own_thread: true, at: '2026-12-07T15:00:00.000Z', text: 'Yearly' };
+   const B = { id: 'u-2', thread: 't-plan', at: '2026-12-07T15:05:00.000Z', text: 'How long is the trial?' };
+   const q = (more = {}) => ({ id: 'q-1', status: 'open', kind: 'clarification', question: 'q-1?', default: 'monthly', deadline: '2026-12-08T15:00:00.000Z', asked_by: 'plan-pricing', ...more });

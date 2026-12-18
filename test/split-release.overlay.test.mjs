@@ -101,9 +101,11 @@ function applied(patch) {
 
 // ---- the whole overlay at HEAD, once, here: S7 asserts its report (kit-1203, d-20261204-093757750) ----
 const ALL = fs.readdirSync(path.join(splitSrc, 'overlay'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-const whole = SPLIT_SKIP ? null : split(splitDir('all', ALL), sha, path.join(tmp, 'all'));
+// a split tree (kit-1775's test): HEAD is already split, so there is no overlay to apply or check
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
+const whole = SPLIT_SKIP || SPLIT_TREE ? null : split(splitDir('all', ALL), sha, path.join(tmp, 'all'));
 
-test('S7 with the whole overlay at HEAD, the conflict check is clean for this area, and each of its patches applies', { skip: SPLIT_SKIP }, () => {
+test('S7 with the whole overlay at HEAD, the conflict check is clean for this area, and each of its patches applies', { skip: SPLIT_TREE || SPLIT_SKIP }, () => {
   const all = ALL;
   assert.ok(all.includes(AREA), 'S7 the area is in the overlay');
   const t = whole;

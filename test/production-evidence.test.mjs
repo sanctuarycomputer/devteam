@@ -3,6 +3,7 @@
 // host the http sensor checks (a url link, or this project's own name on the box's gateway), and each
 // release act a sensor saw deploy within 2 hours, from the last 30 days. sensor status --json carries it
 // beside trust, and it never changes trust: only a mark does.
+// kit-1669: a release act dated after now is none, and a sensor names at most the newest 20 releases it saw.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -114,6 +115,43 @@ describe('production-evidence', { concurrency: 4 }, () => {
     assert.deepEqual(st.forged?.evidence, [], 'a worker\'s deploy line with detector sensor: none');
     assert.deepEqual(st.merged?.evidence, [], 'a deploy after an act that is no release: none');
     assert.deepEqual(st.read?.evidence, [], 'a sensor\'s line of another kind after a release: none');
+  });
+  test('kit-1669: a release act dated after now, or before the last 30 days, is no evidence, whatever deploy follows it', async () => {
+    const F = fixture('ahead', { sensors: { ahead: { kind: 'probe', probe: 'sensors/ahead.mjs' }, soon: { kind: 'probe', probe: 'sensors/soon.mjs' }, past: { kind: 'probe', probe: 'sensors/past.mjs' }, early: { kind: 'probe', probe: 'sensors/early.mjs' }, same: { kind: 'probe', probe: 'sensors/same.mjs' } } }, probes('ahead', 'soon', 'past', 'early', 'same'));
+    const now = Date.now();
+    release(F, now + 2 * D);
+    deploy(F, 'ahead', now + 2 * D + 1 * H, 'v9');
+    // an hour ahead: the clock of whoever wrote it ran fast, and its deploy is in the past
+    release(F, now + 1 * H);
+    deploy(F, 'soon', now - 1 * H, 'v8');
+    deploy(F, 'soon', now + 1 * H + 30 * 60000, 'v8.1');
+    // an hour before the 30 days, its deploy 90 min after it: inside them
+    release(F, now - 30 * D - 1 * H);
+    deploy(F, 'early', now - 30 * D + 30 * 60000, 'v6');
+    const rel = release(F, now - 1 * D);
+    deploy(F, 'past', now - 1 * D + 1 * H, 'v7');
+    deploy(F, 'same', now - 1 * D, 'v7');
+    const st = await status(F);
+    assert.deepEqual(st.past?.evidence, [`saw release ${rel}`], 'a release a day ago, a deploy an hour after: it saw it');
+    assert.deepEqual(st.same?.evidence, [`saw release ${rel}`], 'a deploy at the release\'s own millisecond: it saw it');
+    assert.deepEqual([st.ahead?.evidence, st.soon?.evidence], [[], []], 'a release dated 2 days or an hour after now: none, even with a deploy after it');
+    assert.deepEqual(st.early?.evidence, [], 'a release 30 days and an hour ago: none, though its deploy came inside the 30 days');
+  });
+  test('kit-1669: a sensor that saw more than 20 releases names the newest 20, oldest first, after how many older it left out', async () => {
+    const F = fixture('cap', { sensors: { many: { kind: 'probe', probe: 'sensors/many.mjs' }, twenty: { kind: 'probe', probe: 'sensors/twenty.mjs' } } }, probes('many', 'twenty'));
+    const now = Date.now();
+    // 25 releases, a day apart, the newest a day ago; many deployed after each, twenty after the newest 20
+    const rels = [];
+    for (let d = 25; d >= 1; d--) {
+      const at = now - d * D;
+      rels.push(release(F, at));
+      deploy(F, 'many', at + 1 * H, `v${d}`);
+      if (d <= 20) deploy(F, 'twenty', at + 1 * H + 60000, `v${d}`);
+    }
+    const st = await status(F);
+    const newest = rels.slice(-20).map((id) => `saw release ${id}`);
+    assert.deepEqual(st.twenty?.evidence, newest, 'exactly 20 seen: all named, and no cap');
+    assert.deepEqual(st.many?.evidence, ['saw release (5 older not listed: cap 20)', ...newest], '25 seen: the cap and how many it left out, then the newest 20');
   });
   test('salience V2: sensor status --json carries evidence beside trust; evidence never changes trust', async () => {
     const s = {
