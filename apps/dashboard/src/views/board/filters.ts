@@ -143,11 +143,12 @@ export function drawFilterPage(page: Loose) {
 }
 // Board and Progress on a route (in routeHead, once the entry is stamped): a fresh entry whose head has none of
 // the page's remembered keys gets them written into its hash (the shell's rememberedFilters), and a head that isn't
-// its canonical self (a key of no page, or another page's: #progress?feat=x) is replaced by it; in place, the
+// its canonical self (a key of no page, or another page's: #progress?feat=x) is replaced by it, and so is a
+// redirected head on any page (#goals?gt=met, #sensors/%, which the router couldn't decode); in place, the
 // stamp's page head with it, so a peek opened over it closes back to the filtered head.
 export function filterHead(fresh: Loose) {
   let p = parseHead(location.hash, SHELL_ROUTES);
-  if (p.link !== undefined || p.legacy || p.redirected || !boardState.FILTER_PAGES.includes(p.page)) return;
+  if (p.link !== undefined || p.legacy || (!p.redirected && !boardState.FILTER_PAGES.includes(p.page))) return;
   const r = fresh ? rememberedFilters(p.page, Object.keys(p.state), true) : null;
   if (r) p = { page: p.page, state: { ...p.state, ...r } };
   const head = headFor(p);
