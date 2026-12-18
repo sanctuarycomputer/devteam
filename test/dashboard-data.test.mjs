@@ -10,6 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { threadsFixture, fleetFixture, multiFixture, line, write, json, dashboardOnFreePort, PORTS, kit, freePort, serverUp, until } from './lib/kit.mjs';
+import { declIn, kitDecl } from './lib/kit-code.mjs';
 
 // `/api/data` serves exactly this
 const data = (F) => json(F.ok(F.old, ['dashboard-data']));
@@ -58,6 +59,14 @@ const knownClasses = () => {
   for (const c of ['fleet-drain', 'fleet-park', 'fleet-undrain', 'fleet-unpark', 'owner-setting', 'settings-edit']) set.add(c);
   for (const c of NOT_CLASSES) set.delete(c);
   return set;
+};
+// the fixture's kit with one key's line taken out of a words table: the script changed, and its text before
+const cutKey = (F, table, line) => {
+  const { file, text: decl } = kitDecl(path.join(F.old, 'docs/devteam'), table);
+  assert.match(decl, line, `the key's line in ${table}`);
+  const copy = path.join(F.old, 'docs/devteam', file), text = fs.readFileSync(copy, 'utf8');
+  fs.writeFileSync(copy, text.replace(decl, () => decl.replace(line, '')));
+  return { copy, text };
 };
 const missingNames = (set, words) => [...set].filter((c) => !words?.[c]);
 const firstId = (s) => s.split('\n')[0].trim();
@@ -114,15 +123,8 @@ test('every kind of decision has a plain name, and no class id shows', { timeout
   assert.equal(rule.class_name, null);
 
   // the self-test: a class whose name is taken out is caught
-  const copy = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const text = fs.readFileSync(copy, 'utf8');
+  const { copy, text } = cutKey(F, 'CLASS_WORDS', /^\s*'goal-order': .*\n/m);
   undo.push(() => fs.writeFileSync(copy, text));
-  const lines = text.split('\n');
-  const start = lines.findIndex((l) => l.startsWith('const CLASS_WORDS = '));
-  const end = lines.findIndex((l, i) => i > start && l.startsWith('});'));
-  const at = lines.findIndex((l, i) => i > start && i < end && /^\s*'goal-order': /.test(l));
-  assert.ok(start >= 0 && at > start, "a 'goal-order': line in CLASS_WORDS");
-  fs.writeFileSync(copy, lines.filter((_, i) => i !== at).join('\n'));
   assert.deepEqual(missingNames(set, data(F).class_words), ['goal-order']);
   fs.writeFileSync(copy, text);
 
@@ -499,7 +501,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
 const SETTING_GROUPS = ['Fleet and capacity', 'Agents and sessions', 'Merging and checks', 'Questions and findings', 'Upstream and releases', 'Production', 'Attention', 'Rhythm', 'Project and links'];
 const SETTINGS_BLOCK_RE = /```json devteam\s*\n([\s\S]*?)\n```/;
 // a const's object literal in the kit's source, from its opening line to the next `};`
-const sourceBlock = (src, start) => { const i = src.indexOf(start); assert.ok(i >= 0, `${start} in the kit`); const rest = src.slice(i); return rest.slice(0, rest.search(/^}\)?;/m) + 2); };
+const sourceBlock = (src, start) => declIn(src, start.match(/^const (\w+)/)[1]);
 // an entry the words check rejects: no name, no description, or a description longer than one short line
 const badWords = (all) => all.filter((e) => !e.name || e.name.startsWith('Unnamed setting') || !e.description || e.description.length > 140 || /\n/.test(e.description)).map((e) => e.key);
 
@@ -630,15 +632,8 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   noCredential(a, '(c)');
 
   // the self-test: a key whose words are taken out is caught, and its value hidden
-  const copy = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const text = fs.readFileSync(copy, 'utf8');
+  const { copy, text } = cutKey(F, 'SETTINGS_WORDS', /^\s*tick_minutes: .*\n/m);
   undo.push(() => fs.writeFileSync(copy, text));
-  const lines = text.split('\n');
-  const start = lines.findIndex((l) => l.startsWith('const SETTINGS_WORDS = '));
-  const end = lines.findIndex((l, i) => i > start && l.startsWith('});'));
-  const at = lines.findIndex((l, i) => i > start && i < end && /^\s*tick_minutes: /.test(l));
-  assert.ok(start >= 0 && at > start, 'a tick_minutes: line in SETTINGS_WORDS');
-  fs.writeFileSync(copy, lines.filter((_, i) => i !== at).join('\n'));
   const cut = data(F).settings_all;
   fs.writeFileSync(copy, text);
   const tick = entry(cut, 'tick_minutes');

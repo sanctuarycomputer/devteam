@@ -1,6 +1,6 @@
 // Private artifacts (supervisor.md, Artifacts: Private): "private": true in artifact.json is a page
-// that is never published. artifact check holds its title to PRIVATE and refuses one the log records
-// as published; the kit's manifest refuses it (so the gateway never gets one); clearing the flag is
+// that is never published, whatever its title. artifact check refuses one the log records as
+// published; the kit's manifest refuses it (so the gateway never gets one); clearing the flag is
 // the owner's, as an owner setting is: check-pr and merge refuse it without the owner's yes to a
 // governance-edit question whose change is exactly that clearing, used once; moving or copying a
 // private page into a non-private artifact is a clearing too. An older kit refuses the key outright.
@@ -50,19 +50,20 @@ const asker = (F) => (q, extra = []) => /q-\d+-\d+-supervisor/.exec(F.ok(F.old, 
 const copied = (src, dest) => new RegExp(`${ARTS}/${dest}: holds (a copy of|most of the lines of) ${ARTS}/${src}, which is private, in ${dest.split('/')[0]}, which isn't private where this lands, and no answer lands a copy\\. Remove or change those lines \\(or that file\\) here; or take them out of ${ARTS}/${src} first, in a PR of its own`);
 const clears = (slug) => ['--change', JSON.stringify({ artifacts: { [slug]: { private: false } } })];
 
-test('artifact check: a private artifact\'s title contains PRIVATE, private is a boolean, and none is published', () => {
+test('artifact check: a private artifact\'s title is ordinary, private is a boolean, and none is published', () => {
   const F = fleetFixture('private-check');
   try {
     const check = (slug) => F.run(F.old, ['artifact', 'check', slug]);
     draw(F.old, 'margins');
     assert.equal(check('margins').status, 0, said(check('margins')));
+    // no PRIVATE marker in the title is asked for: every artifact is unpublished until the owner publishes it
     draw(F.old, 'untitled', { title: 'The margins' });
-    refused(check('untitled'), /untitled\/artifact\.json: a private artifact's title contains PRIVATE/);
+    assert.equal(check('untitled').status, 0, said(check('untitled')));
     draw(F.old, 'lowercase', { title: 'private: the margins' });
-    refused(check('lowercase'), /a private artifact's title contains PRIVATE/);
+    assert.equal(check('lowercase').status, 0, said(check('lowercase')));
     draw(F.old, 'stringly', { private: 'yes' });
     refused(check('stringly'), /private is true or false/);
-    // not private: no PRIVATE needed, and false is a value like true
+    // not private: false is a value like true
     draw(F.old, 'open', { title: 'The margins', private: false });
     assert.equal(check('open').status, 0, said(check('open')));
     // a published copy on record: refused until the owner takes it down

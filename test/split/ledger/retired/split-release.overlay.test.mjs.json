@@ -1,0 +1,19 @@
+{
+  "file": "test/split-release.overlay.test.mjs",
+  "source_sha256": "cb211276f59b3040de1fb0e01c6ed9a4cd6d2e59e34accb53c934dbaf965be4b",
+  "authors": [
+    "kit-1777-release-and-gateway-tests-on-the-package"
+  ],
+  "reviewer": "kit-1777's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "S7 with the whole overlay at HEAD, the conflict check is clean for this area, and each of its patches applies",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It checks the whole overlay's report at HEAD: the conflict check and each patch applying. What the patches made is checked in the tree by split-release's S1 to S6, S10, S12 and S13 on the shipped files.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

@@ -80,7 +80,7 @@ export type ShellRoutes = {
 };
 /** A page head's state keys and their values. */
 export type HeadState = { [key: string]: string | null | undefined };
-/** A parsed page head; legacy when it came from a peek's link head, redirected when from a redirect. */
+/** A parsed page head; legacy when it came from a peek's link head, redirected when from a redirect or a rewritten subpage. */
 export type PageHead = { page: string; state: HeadState; legacy?: true; redirected?: true; link?: undefined };
 /** A parsed link head: the head, its kind, and the page it opens over on a cold load. */
 export type LinkHead = { link: string; kind: string; home: string };
@@ -308,9 +308,12 @@ export const threadsTabs: ThreadsTabs = (() => {
   };
 })();
 
-// ---- the URL (dashboard-shell@2): page heads (#<page>[?state], p the open peek or viewer) and link heads ----
+// ---- the URL (dashboard-shell@2): page heads (#<page>[/<subpage>][?state], p the open peek or viewer) and link heads ----
 export const STATE_KEYS: Record<string, readonly string[]> = { '*': ['th', 't', 'i', 'u', 'p'], board: ['goal', 'feat', 'repo', 'att'], progress: ['goal', 'narrow', 'show', 'pt', 'maint'], library: ['kind', 'goal'], goals: ['gt'], sensors: ['st'], loop: ['lt', 'kind', 'orient'] };
 export const stateKeys = (page: string): string[] => [...(STATE_KEYS[page] || []), ...STATE_KEYS['*']];
+// dashboard-shell@11: a page's subpages, each [its state key, its default, its values], written as the segment
+// after the page (#progress/changelog), never in the query; the default has no segment
+export const SUBPAGES: Record<string, readonly [key: string, dflt: string, values: readonly string[]]> = { progress: ['pt', 'overview', ['overview', 'changelog']], goals: ['gt', 'active', ['active', 'met', 'letgo']], sensors: ['st', 'production', ['production', 'fleet']], loop: ['lt', 'observe', ['observe', 'orient', 'decide', 'act']] };
 // A peek's or a viewer's head without '#' (a p value, or a legacy head's), as the canonical head of that view, or
 // null when it names none: its kind one of routes.peeks; a file by its query (path required); an artifact's
 // version main, wt/<worktree> or tree/<40 or 64 hex> (anything else is main), its slug an artifact slug, its page
@@ -356,7 +359,8 @@ export function parseHead(hash: unknown, routes: ShellRoutes): ParsedHead {
   if (Object.hasOwn(routes.redirects || {}, h)) { h = String(routes.redirects[h]).replace(/^#/, ''); redirected = true; }
   const q = h.indexOf('?'), s = h.indexOf('/');
   const first = h.slice(0, Math.min(q < 0 ? h.length : q, s < 0 ? h.length : s));
-  if (s >= 0 && (q < 0 || s < q) || first === 'file' || first === 'review-preview') {
+  const pages = routes.pages || [], slash = s >= 0 && (q < 0 || s < q);
+  if (!pages.includes(first) && (slash || first === 'file' || first === 'review-preview')) {
     const kind = first;
     let home = Object.hasOwn(routes.links || {}, kind) ? routes.links[kind] : 'overview';
     if (kind === 'file') {
@@ -369,21 +373,35 @@ export function parseHead(hash: unknown, routes: ShellRoutes): ParsedHead {
     if ((routes.peeks || []).includes(kind)) { const p = peekHead(h, routes); return { page: home, state: p ? { p } : {}, legacy: true }; }
     return { link: h, kind, home };
   }
-  const page = (routes.pages || []).includes(first) ? first : 'overview';
+  const page = pages.includes(first) ? first : 'overview';
   const got = new URLSearchParams(q < 0 ? '' : h.slice(q + 1));
   const state: HeadState = {};
   for (const k of stateKeys(page)) if (got.has(k)) state[k] = got.get(k);
   // i is a card in the Inbox tab: only with th=inbox or th=questions; p only a view routes.peeks names, as its canonical head
   if (state.i !== undefined && state.th !== 'inbox' && state.th !== 'questions') delete state.i;
   if (state.p !== undefined) { const p = peekHead(state.p, routes); if (p) state.p = p; else delete state.p; }
+  // the subpage (@11): the segment after the page, else the @10 query key; kept only when one of the page's values
+  // and not its default. A default, an unknown or empty segment, one past it, or the key in the query: rewritten
+  const segs = slash ? h.slice(s + 1, q < 0 ? h.length : q).split('/') : [];
+  const sub = Object.hasOwn(SUBPAGES, page) ? SUBPAGES[page] : null;
+  if (sub) {
+    const [key, dflt, values] = sub;
+    const v = segs[0] || state[key];
+    delete state[key];
+    if (values.includes(v) && v !== dflt) state[key] = v;
+    if (got.has(key) || segs.length > 1 || (segs.length && state[key] !== segs[0])) redirected = true;
+  } else if (segs.length) redirected = true;
   return redirected ? { page, state, redirected } : { page, state };
 }
 export function headFor(p: HeadLike): string {
   if (p.link !== undefined) return `#${p.link}`;
+  // the subpage as its segment (@11), only one of the page's values and not its default; its key never in the query
+  const sub = Object.hasOwn(SUBPAGES, p.page) ? SUBPAGES[p.page] : null;
+  const v = sub && p.state ? p.state[sub[0]] : undefined;
   const qs = new URLSearchParams();
-  for (const k of stateKeys(p.page)) if (p.state && p.state[k] !== undefined && p.state[k] !== null) qs.set(k, p.state[k]);
+  for (const k of stateKeys(p.page)) if ((!sub || k !== sub[0]) && p.state && p.state[k] !== undefined && p.state[k] !== null) qs.set(k, p.state[k]);
   const s = qs.toString();
-  return `#${p.page}${s ? `?${s}` : ''}`;
+  return `#${p.page}${sub && sub[2].includes(v) && v !== sub[1] ? `/${v}` : ''}${s ? `?${s}` : ''}`;
 }
 // history.state for an entry: { page, depth, openedHere }, page the entry's head without p. entry = { hash, state },
 // here = what was on screen (its stamp), cold = the visit's first route

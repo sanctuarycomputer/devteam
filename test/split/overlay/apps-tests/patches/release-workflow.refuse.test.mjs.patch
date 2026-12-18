@@ -1,0 +1,40 @@
+diff --git a/test/release-workflow.refuse.test.mjs b/test/release-workflow.refuse.test.mjs
+index 5095d683c3b00550b34de3f470baaf2f5681a780..b72c59003ebc9365c48d779719a20008e2a12502 100644
+--- a/test/release-workflow.refuse.test.mjs
++++ b/test/release-workflow.refuse.test.mjs
+@@ -1,4 +1,5 @@
+ // The release workflow's package check: what it refuses in the tarball, the alpha folder and its usage.
++// The split tree's copy (kit-1777): the package is layout 2, so a tree with apps stages them with --apps too.
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { execFileSync, spawnSync } from 'node:child_process';
+@@ -10,6 +11,8 @@ import { cliRead } from './lib/cli-source.mjs';
+ 
+ const treeList = (fx) => execFileSync('git', ['ls-files', '--', 'LICENSE', 'README.md', 'docs/devteam'], { cwd: fx.repo, encoding: 'utf8' }).split('\n').filter((f) => f && !path.posix.basename(f).startsWith('.'));
+ 
++const appsList = (a) => { const out = []; const walk = (dir, rel) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}${e.name}/`); else out.push(`docs/devteam/apps/${rel}${e.name}`); } }; walk(a, ''); return out; };
++
+ const alphaList = (a) => { const out = []; const walk = (dir, rel) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}${e.name}/`); else out.push(`docs/devteam/alpha/${rel}${e.name}`); } }; walk(a, ''); return out; };
+ 
+ const refusal = (fn) => { try { fn(); } catch (e) { return e.message; } return null; };
+@@ -62,9 +65,10 @@ test('R10 with no apps it packs no alpha folder, and refuses an alpha the tree\'
+ test('R11 npm pack --dry-run lists the expected files for test/fixtures/alpha-build, and the tarball is them with the tag\'s version', () => {
+   const fx = fixtureRepo('alpha-build', { apps: ['dashboard', 'hub'] });
+   const a = alphaDir(fx.d);
+-  const r = check(fx, ['--alpha', a]);
++  const apps = alphaDir(path.join(fx.d, 'root-build'));
++  const r = check(fx, ['--alpha', a, '--apps', apps]);
+   assert.equal(r.status, 0, `R11 packs (${r.err})`);
+-  const want = ['package.json', ...treeList(fx), ...alphaList(a)].sort();
++  const want = ['package.json', ...treeList(fx), ...alphaList(a), ...appsList(apps)].sort();
+   assert.deepEqual(read(path.join(fx.d, 'out', 'files.txt')).trim().split('\n'), want, 'R11 files.txt is the expected list');
+   assert.match(r.out, /^ok: @sanctuarycomputer\/devteam@1\.2\.3, \d+ files, packed by npm \d+\.\d+\.\d+$/m, 'R11 ok line');
+   const dry = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: fx.repo, env: env(fx.home), encoding: 'utf8', timeout: 120_000 });
+@@ -159,6 +163,6 @@ test('R14 package-check refuses bad usage, a bad --out or --alpha, the wrong fol
+   assert.equal(r5.status, 1, `R14 no package.json in the checkout: refused (${r5.err})`);
+   assert.match(r5.err, /^package-check: refusing: the checkout's package\.json is missing or isn't a JSON object$/m, 'R14 no package.json in the checkout: says so');
+   const other = fixtureRepo('apps-symlink', { apps: ['dashboard'], before: (repo) => fs.symlinkSync('package.json', path.join(repo, 'apps', 'dashboard', 'link.json')) });
+-  const r6 = check(other, ['--alpha', alphaDir(other.d, { apps: ['dashboard'] })]);
++  const r6 = check(other, ['--alpha', alphaDir(other.d, { apps: ['dashboard'] }), '--apps', alphaDir(path.join(other.d, 'root-build'), { apps: ['dashboard'] })]);
+   assert.equal(r6.status, 0, `R14 a symlink elsewhere under apps/ doesn't block (${r6.err})`);
+ });
