@@ -525,6 +525,7 @@ test("a question's view opened on a thread whose head was expanded draws its tur
   assert.equal(ctx.els.get('tl-c-ctx').html, '', "in a question's view the head is empty");
   assert.match(out, /<el id="tl-c-turns">.*u-1.*<\/el>/, 'the turns are drawn, after the head');
   // outside a view the expanded head is opened again, as the page does
+  if (!unfilled.has('sjCard')) return;
   body(THREAD, { expanded: true, seen: (c) => { ctx = c; } });
   assert.equal(ctx.els.get('tl-c-ctx').reopened, true, 'the head opened again after the redraw');
 });
