@@ -21,7 +21,8 @@
 // hands a split commit back), with a project its own init makes; every answer a check held to the source's
 // is held to main's, written here as literals (DASH_ANSWERS, recorded from main's single file). At the source
 // the recorded answers are also asserted equal to them. A1 and K1 judge the split's report and patches, and B0
-// the old page's meta policy: they skip in the tree, retired by name (test/split/ledger/retired/).
+// the old page's meta policy: they skip in the tree. K1 and B0 are retired by name (test/split/ledger/retired/);
+// A1 has no entry while it skips at the source too (a parity entry needs its test to run there).
 // Ports: +30/31 the hub and base, +32 the dashboard, +33 the browser view (the source's servers first,
 // stopped before the tree's start on the same ports); +60 the browser view started through the tree's devteam.mjs (M3)
 import { test, after } from 'node:test';

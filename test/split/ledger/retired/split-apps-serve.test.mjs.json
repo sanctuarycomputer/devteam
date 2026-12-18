@@ -1,20 +1,11 @@
 {
   "file": "test/split-apps-serve.test.mjs",
-  "source_sha256": "d2c6456bc2a3145f28fbf8e51e96648b3bceacde30f7f470837378ecc9cca7a3",
+  "source_sha256": "2b56eb301a435ec84fe88baec58634e27f7d5a74e105520f2b1e0073c0f57e01",
   "authors": [
     "kit-1776-split-tests-apps-and-image-on-the-package"
   ],
   "reviewer": "kit-1776's final reviewer (supervisor)",
   "tests": [
-    {
-      "name": "A1: HEAD's split applies exactly apps-serve's items and, among apps-tests', kit-984's two patches; none of either stale, no conflict naming them",
-      "tree": "skipped",
-      "why": "It judges only a second split's report and the overlay's patches: that HEAD's split applies exactly the apps-serve area's items and kit-984's two apps-tests patches, none stale, and no conflict naming either area. A split tree, like the package, is not split again (split.mjs hands a layout-2 commit back unchanged), so there is no report to read and no patch to apply.",
-      "split_tool": {
-        "ships_nothing": "It opens no shipped file, only the split's JSON report and the overlay's patch files. What the overrides do ships in lib/dashboard/ and lib/browser-view.mjs and is judged in the tree by this file's D, H, B, N, R and S checks against main's answers.",
-        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
-      }
-    },
     {
       "name": "K1: the tree changes only the kit-watch lines the spec names, and each test has its ledger entry",
       "tree": "skipped",
