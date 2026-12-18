@@ -48736,7 +48736,7 @@ function renderEventLine(item) {
   } else if (r !== undefined && r !== null) words.push(String(r));
   for (const [k, v] of Object.entries(d)) {
     if (k === 'reason' || /id$/i.test(k) || v === null || v === undefined) continue;
-    if (typeof v === 'object') { const inner = Object.entries(v).filter(([, x]) => x !== null && typeof x !== 'object' && x !== false && !/id$/i.test(String(x))).map(([a, x]) => `${a}=${x}`); if (inner.length) words.push(`${k}: ${inner.join(' ')}`); continue; }
+    if (typeof v === 'object') { const inner = Object.entries(v).filter(([a, x]) => x !== null && typeof x !== 'object' && x !== false && !/id$/i.test(a)).map(([a, x]) => `${a}=${x}`); if (inner.length) words.push(`${k}: ${inner.join(' ')}`); continue; }
     words.push(`${k}=${v}`);
   }
   const at = typeof e.timestamp === 'string' ? e.timestamp.replace(/\.\d+Z$/, 'Z') : '?';
@@ -48819,8 +48819,10 @@ function machineLine(last) {
   let r;
   try { [r] = memoryTail(memoryFile(), 1); } catch { r = undefined; }
   const most = r && Date.now() - Date.parse(r.at) <= MEMORY_FRESH_MS ? memoryMost(r) : '';
+  // /tmp against the platform's limit: only on a box, where the platform evicts at it
   const tl = tmpLimits();
-  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; ${tmpWords(tmpMb(), tl.limitMb, tl.warnMb)}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
+  const tmp = onBox() ? `; ${tmpWords(tmpMb(), tl.limitMb, tl.warnMb)}` : '';
+  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}${tmp}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
 }
 // What the last check-in saw, and what this one leaves for the next: kept at least DEVTEAM_STATUS_SECONDS
 // (20 minutes), so a run by hand in between doesn't hide a change from the next check-in.

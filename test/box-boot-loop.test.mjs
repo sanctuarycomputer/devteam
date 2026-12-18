@@ -95,7 +95,11 @@ test('box-status: the machine line shows /tmp against the limit, flagged HIGH pa
   const t = path.join(B.home, 'faketmp');
   fs.mkdirSync(path.join(t, 'big'), { recursive: true });
   fs.writeFileSync(path.join(t, 'big', 'f'), Buffer.alloc(3 * 1048576, 1));
-  const st = (env) => kitRun(B, ['machine', 'status', '--in', path.join(B.home, 'code')], { DEVTEAM_TMP_DIR: t, DEVTEAM_STATUS_SECONDS: '0', ...env });
+  // a box by its address (previewBox); on a laptop the line has no /tmp
+  const st = (env) => kitRun(B, ['machine', 'status', '--in', path.join(B.home, 'code')], { DEVTEAM_TMP_DIR: t, DEVTEAM_STATUS_SECONDS: '0', DEVTEAM_PUBLIC_URL: 'https://box.example.com', ...env });
+  const laptop = st({ DEVTEAM_PUBLIC_URL: '' });
+  assert.match(laptop.stdout, /^machine: disk \S+ free of \S+[^;]*; memory /m, laptop.stderr);
+  assert.doesNotMatch(laptop.stdout, /\/tmp/, 'not on a laptop');
   const hi = st({ DEVTEAM_TMP_WARN_MB: '1' });
   assert.match(hi.stdout, /^machine: disk \S+ free of \S+.*; \/tmp \d+ MB of 2048 MB HIGH; memory .*; load [\d.]+ [\d.]+ [\d.]+/m, hi.stderr);
   assert.match(st({ DEVTEAM_TMP_LIMIT_MB: '500' }).stdout, /; \/tmp \d+ MB of 500 MB; memory /m);
@@ -116,6 +120,7 @@ test('box-events: no key says so in one line; with one, the key goes only in the
     { event: { id: 'evt-1', serviceId: 'srv-x', timestamp: '2026-12-18T18:46:55.391303Z', type: 'server_available', details: {} }, cursor: 'a' },
     { event: { id: 'evt-2', serviceId: 'srv-x', timestamp: '2026-12-18T18:46:37.478993Z', type: 'server_failed', details: { instanceID: 'srv-x-97qdc', reason: { evicted: true, evictionReason: 'Size of temporary storage volume /tmp exceeded the limit of 2GB' } } }, cursor: 'b' },
     { event: { id: 'evt-3', timestamp: '2026-12-18T17:00:00Z', type: 'deploy_ended', details: { deployId: 'dep-1', deployStatus: 'succeeded\u001b[2J' } } },
+    { event: { id: 'evt-4', timestamp: '2026-12-18T16:00:00Z', type: 'deploy_started', details: { trigger: { commitId: 'abc', manual: true, reason: 'invalid' } } } },
   ];
   const server = http.createServer((req, res) => { seen = { url: req.url, auth: req.headers.authorization }; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(events)); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -124,20 +129,21 @@ test('box-events: no key says so in one line; with one, the key goes only in the
     fs.writeFileSync(path.join(B.home, '.box/render-api-key'), 'rnd_secretKEY123\n', { mode: 0o600 });
     fs.writeFileSync(path.join(B.home, '.box/boot-ledger'), 'at=2026-12-18T18:30:00Z instance=srv-ledger-a service=srv-ledger deploy=x\n');
     const r = await new Promise((resolve) => {
-      const c = spawn(process.execPath, [KIT, 'machine', 'events', '3'], { cwd: B.home, env: { ...B.env, DEVTEAM_RENDER_API: api } });
+      const c = spawn(process.execPath, [KIT, 'machine', 'events', '4'], { cwd: B.home, env: { ...B.env, DEVTEAM_RENDER_API: api } });
       let o = '', e = '';
       c.stdout.on('data', (d) => { o += d; });
       c.stderr.on('data', (d) => { e += d; });
       c.on('close', (code) => resolve({ code, o, e }));
     });
     assert.equal(r.code, 0, r.e);
-    assert.equal(seen.url, '/v1/services/srv-ledger/events?limit=3', 'the service the ledger noted, when the platform says none');
+    assert.equal(seen.url, '/v1/services/srv-ledger/events?limit=4', 'the service the ledger noted, when the platform says none');
     assert.equal(seen.auth, 'Bearer rnd_secretKEY123');
     assert.doesNotMatch(r.o + r.e, /secretKEY/, 'the key is never printed');
     assert.deepEqual(r.o.trim().split('\n'), [
       '2026-12-18T18:46:55Z server_available',
       '2026-12-18T18:46:37Z server_failed evicted: Size of temporary storage volume /tmp exceeded the limit of 2GB',
       '2026-12-18T17:00:00Z deploy_ended deployStatus=succeeded?[2J',
+      '2026-12-18T16:00:00Z deploy_started trigger: manual=true reason=invalid',
     ]);
     const bad = kitRun(B, ['machine', 'events', '3'], { DEVTEAM_RENDER_API: 'http://example.com/v1' });
     assert.notEqual(bad.status, 0, 'the key goes to https or loopback only');
@@ -217,7 +223,7 @@ test('the /tmp guard stops what writes the biggest folder and its loop, moves it
     assert.ok(fs.existsSync(path.join(B.home, 'tmp', moved[0], 'copy-of-data', 'f')), 'nothing deleted');
     assert.ok(fs.existsSync(path.join(t, 'tmux-1000')), 'the socket folder untouched');
     assert.match(B.read('.box/tmpguard.log'), new RegExp(`stop pid=${writer.pid} comm=sh`));
-    assert.match(B.read('alerts'), /^\/tmp reached \d+ MB of the platform's 2048 MB limit\. I stopped what wrote \S+copy-of-data \(repo acme\) and moved it to /);
+    assert.match(B.read('alerts'), /^\/tmp reached \d+ MB of the platform's 2048 MB limit\. I stopped what wrote \S+copy-of-data \(repo acme, pids [\d ]+\) and moved it to /);
     assert.match(B.read('tells'), /^acme From the box: \/tmp reached \d+ MB/);
   } finally { try { process.kill(-writer.pid, 'SIGKILL'); } catch {} }
 });
@@ -233,9 +239,81 @@ test('the /tmp guard leaves a socket folder alone, and does nothing under its th
   assert.equal(run('100').status, 0);
   assert.equal(B.read('.box/tmpguard.log'), '', 'under the threshold: nothing');
   assert.equal(run('1').status, 0);
-  assert.match(B.read('.box/tmpguard.log'), /is a socket folder: left alone/);
+  assert.match(B.read('.box/tmpguard.log'), /no entry it may act on/, 'a socket folder is never one');
   assert.ok(fs.existsSync(path.join(t, 'tmux-1000', 'f')));
   assert.equal(B.read('alerts'), '');
+});
+
+// a /tmp of the test's own, a guard over 1 MB, and a stand-in for a process: a script whose name is
+// its comm (claude, to be spared), in the background
+function guardBox() {
+  const B = box();
+  const t = path.join(B.home, 'faketmp');
+  fs.mkdirSync(t);
+  const guard = path.join(B.bin, 'box-tmpguard');
+  fs.writeFileSync(guard, script('box-tmpguard'), { mode: 0o755 });
+  const entry = (name, mb) => { const d = path.join(t, name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'f'), Buffer.alloc(mb * 1048576, 1)); return d; };
+  const run = (env = {}) => spawnSync('sh', [guard], { cwd: B.home, encoding: 'utf8', env: { ...B.env, DEVTEAM_TMP_DIR: t, DEVTEAM_TMP_GUARD_MB: '1', ...env }, timeout: 60000 });
+  const procs = [];
+  const start = (file, body, opts = {}) => { fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); const c = spawn(file, [], { detached: true, stdio: 'ignore', ...opts }); procs.push(c); return c; };
+  const alive = (c) => { try { process.kill(c.pid, 0); return c.exitCode === null && c.signalCode === null; } catch { return false; } };
+  const moved = () => fs.readdirSync(path.join(B.home, 'tmp')).filter((d) => d.startsWith('tmpguard-'));
+  const done = () => { for (const c of procs) { try { process.kill(-c.pid, 'SIGKILL'); } catch {} } };
+  return { ...B, t, entry, run, start, alive, moved, done };
+}
+
+test('the /tmp guard: a spared writer, or a session\'s own shell, holds the folder: nothing stopped, nothing moved, and the next run picks another', async () => {
+  const G = guardBox();
+  try {
+    const big = G.entry('pg-data', 3);
+    G.entry('small', 2);
+    // a "claude" that writes there, and a shell under it writing there too
+    const claude = G.start(path.join(G.bin, 'claude'), `exec 3>>"${big}/f"\nsh -c 'exec 4>>"${big}/f"; while :; do sleep 1; done' &\nwhile :; do sleep 1; done`);
+    assert.ok(await until(() => fs.readdirSync(`/proc/${claude.pid}/fd`).some((f) => { try { return fs.readlinkSync(`/proc/${claude.pid}/fd/${f}`).startsWith(big); } catch { return false; } })));
+    const r = G.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(G.alive(claude), 'the session is never stopped');
+    assert.ok(fs.existsSync(path.join(big, 'f')), 'and its folder not moved');
+    assert.match(G.read('.box/tmpguard.log'), /left \S+pg-data \(\d+ MB\) alone: pid \d+ \(claude\) writes there, and the box never stops it/);
+    assert.match(G.read('alerts'), /left \S+pg-data \(\d+ MB\) alone/);
+    assert.doesNotMatch(G.read('alerts'), /stopped/i);
+    // backed off: the next run takes the next biggest
+    assert.equal(G.run().status, 0);
+    assert.ok(fs.existsSync(path.join(big, 'f')));
+    assert.ok(!fs.existsSync(path.join(G.t, 'small')), 'the next entry it may act on');
+    assert.match(G.read('alerts'), /Nothing was writing \S+small; the box moved it to /);
+  } finally { G.done(); }
+});
+
+test('the /tmp guard: a reader is left running, a failed copy leaves /tmp as it was and no partial copy, and it acts only over its mark', async () => {
+  const G = guardBox();
+  try {
+    const big = G.entry('cache', 3);
+    const reader = G.start(path.join(G.bin, 'reader'), `exec 3<"${big}/f"\ncd "${G.home}"\nwhile :; do sleep 1; done`);
+    assert.ok(await until(() => { try { return fs.readlinkSync(`/proc/${reader.pid}/cwd`) === G.home; } catch { return false; } }));
+    assert.equal(G.run({ DEVTEAM_TMP_GUARD_MB: '100' }).status, 0);
+    assert.equal(G.read('.box/tmpguard.log'), '', 'under its mark: nothing, whoever runs it');
+    // a file it can't read: the copy fails
+    const locked = path.join(big, 'locked');
+    fs.writeFileSync(locked, 'x');
+    fs.chmodSync(locked, 0);
+    assert.equal(G.run().status, 0);
+    assert.ok(G.alive(reader), 'a reader is not a writer');
+    assert.ok(fs.existsSync(path.join(big, 'f')), 'the source stays');
+    assert.deepEqual(G.moved(), [], 'the partial copy is removed');
+    assert.match(G.read('.box/tmpguard.log'), /the copy to \S+ failed, so nothing was removed/);
+    // given up on: backed off, so a second run doesn't copy it again
+    fs.chmodSync(locked, 0o644);
+    assert.equal(G.run().status, 0);
+    assert.ok(fs.existsSync(path.join(big, 'f')));
+    assert.match(G.read('.box/tmpguard.log'), /no entry it may act on/);
+    // the backoff gone: moved, and the reader still running
+    fs.rmSync(path.join(G.home, '.box', 'tmpguard-backoff'), { recursive: true });
+    assert.equal(G.run().status, 0);
+    assert.ok(!fs.existsSync(big));
+    assert.equal(G.moved().length, 1);
+    assert.ok(G.alive(reader));
+  } finally { G.done(); }
 });
 
 test('the scripts the image adds are plain POSIX sh, and the boot keeps what the guard moved', () => {
