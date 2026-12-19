@@ -1,0 +1,6 @@
+{
+  "file": "test/artifact-private.test.mjs",
+  "ticket": "kit-1771-apps-port-canvas-library-and-small",
+  "sha256": "164bfa565f112aff131b391ef558d9b1b02c8972e6183f5735d6606b262289ea",
+  "source_sha256": "54c33146fcccd124fad5c14f5fad5c9c979107787c3849c9a9c28897222dc94c"
+}

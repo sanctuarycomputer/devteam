@@ -95,9 +95,12 @@ export function hubAddr(url: string, mayPush = false) {
 
 /* hubVisible start */
 // dashboard-shell@3 §10's hub-visible: a project's frame hears true when its tab is selected, false
-// when it is left, and where it stands after every hub-base. Sent to the frame's origin alone.
+// when it is left, and where it stands after every hub-base. The value also follows the hub's own
+// browser tab: false while that tab is hidden. Sent to the frame's origin alone.
 let hubShown: string | null = null;
-export function hubVisible(it: Loose, visible = hs.selected === it?.x.root) {
+// the hub's own browser tab is shown
+const hubOn = () => document.visibilityState === 'visible';
+export function hubVisible(it: Loose, visible = hs.selected === it?.x.root && hubOn()) {
   const f = it?.frame;
   const url = it ? hs.urlOf(it.x) : null;
   if (!(f instanceof HTMLIFrameElement) || !url) return;
@@ -109,7 +112,7 @@ export function hubShow(key: string | null) {
   hubShown = key;
   if (was) hubVisible(was, false);
   const now = hs.items.get(key as string);
-  if (now) hubVisible(now, true);
+  if (now) hubVisible(now, hubOn());
 }
 /* hubVisible end */
 
@@ -188,4 +191,7 @@ export function installRoute() {
     else if (root !== hs.selected) select(root);
     nav.hubPopAt = location.hash;
   });
+  // hubVisible's load statement (kit-639), which hub.html runs where that region sits, after hubHistory's:
+  // the hub's own tab hidden or shown: the shown frame hears where it stands now
+  document.addEventListener('visibilitychange', () => { const it = hs.items.get(hs.selected as string); if (it) hubVisible(it); });
 }

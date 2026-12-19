@@ -469,8 +469,11 @@ const atCommit = new Map();
 const atKey = (sha, p, cwd) => `${gitCommonDirOf(cwd)}\0${sha}\0${p}`;
 const asGitText = (o) => (o ? o.bytes.toString('utf8').replace(/\n$/, '') : null);
 // Whether this command only reads (GIT_READ_ONLY): the reads below that are batched by object id, or kept for
-// the run, serve those commands alone. One that decides or writes reads git as it always has (kit-1815).
-const batchedReads = () => !!gitReadCache && GIT_READ_ONLY.has(command);
+// the run, serve those commands, and ack and observe-metrics in their read phases, the one place their cache is
+// on (readsAtOneSha): each collects every finding there, minutes of git one file at a time (kit-1881). Any
+// other command that decides or writes reads git as it always has (kit-1815). A command added here is a
+// choice: test/metrics-time-budget.test.mjs lists every one.
+const batchedReads = () => !!gitReadCache && (GIT_READ_ONLY.has(command) || ['ack', 'observe-metrics'].includes(command));
 function prefetchAt(sha, paths, cwd = HOME_CWD, ids = null) {
   if (batchedReads()) return prefetchMany(paths.map((p) => [sha, p]), cwd, ids);
   if (!FULL_SHA.test(sha ?? '')) return;
@@ -3498,10 +3501,13 @@ const isWorktreeCheckout = () => ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_
 // What the responder is told when it runs a supervisor's command: who does it, and how to hand it over.
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
-  if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
+  // who this writes as, read once when first asked: each read is a git process (kit-1881)
+  let w;
+  const writer = () => (w ??= logWriter());
+  if (process.env.DEVTEAM_ROLE === 'responder' || writer() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
-  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(writer()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
+  if (writer() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -12145,6 +12151,8 @@ function pastHalfMade(run, { common, wt = null, clock = {}, before = () => {}, a
   const dir = path.join(common, 'worktrees');
   const half = (name) => { try { return fs.readFileSync(path.join(dir, name, 'commondir'), 'utf8') === ''; } catch (e) { return e.code === 'ENOENT' ? false : null; } };
   const entries = () => { try { return fs.readdirSync(dir); } catch { return []; } };
+  // the name git gives this add's entry: the worktree's folder name, or it with a number after
+  const ownName = (name) => { const b = path.basename(wt); return name === b || (name.startsWith(b) && /^\d+$/.test(name.slice(b.length))); };
   const own = (name) => { if (!wt) return false; const at = path.join(dir, name); try { return realPathMade(path.resolve(at, fs.readFileSync(path.join(at, 'gitdir'), 'utf8').trim())) === realPathMade(path.join(wt, '.git')); } catch { return false; } };
   for (let waited = false; ;) {
     before();
@@ -12152,6 +12160,21 @@ function pastHalfMade(run, { common, wt = null, clock = {}, before = () => {}, a
     const r = run();
     if (r.ok) return { ...r, waited, note: '' };
     after();
+    // its own entry, gone before git locked it (kit-1714): a git worktree prune (the kit's own, gc's,
+    // or git 2.54's auto maintenance) drops an entry with neither locked nor gitdir at once, and the
+    // worktrees folder once it is empty. git names the entry's locked, or the entry it could not
+    // make, under the common dir (<common>/worktrees/<n>, not the worktree's own .worktrees/<n>);
+    // tried again, on the same clock
+    const under = path.basename(common).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const lost = wt && new RegExp(`(?:^|[\\s'"«/])${under}/worktrees/([^/\\s'"«»]+)(?:/locked)?(?=['"»:\\s]|$)`).exec(r.err ?? '')?.[1];
+    if (lost && ownName(lost) && !fs.existsSync(path.join(dir, lost)) && !fs.existsSync(wt)) {
+      waited = true;
+      clock.end ??= performance.now() + LIMIT_S * 1000;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      const why = stop();
+      if (performance.now() < clock.end && !why) continue;
+      return { ...r, waited, note: `\n${why ?? `this add's own entry ${lost} in ${dir} was removed before git could lock it, for ${LIMIT_S} s: a git worktree prune (git's auto maintenance, after a fetch or a commit) may be running alongside`}` };
+    }
     const name = /worktrees\/([^/\n]+)\/commondir/.exec(r.err ?? '')?.[1];
     const seen = name !== undefined && (listed.includes(name) || entries().includes(name)) && !own(name);
     if (!seen || (wt && fs.existsSync(wt)) || half(name) === null) return { ...r, waited, note: '' };
@@ -12173,9 +12196,11 @@ function worktreeAddOrDie(args, wt, { root, common }) {
   }, { common, wt });
   if (!r.ok) die(`git ${last.join(' ')} failed: ${r.words}${r.note}`);
 }
-// a fetch past the same state, for a start that carries on when the fetch fails
+// a fetch past the same state, for a start that carries on when the fetch fails; with no auto
+// maintenance after it, whose worktree prune (git 2.54+) would remove another add's entry before
+// that add locks it (kit-1714)
 function fetchPastHalfMade(args, clock) {
-  return pastHalfMade(() => { const r = gitRun(args); return { ...r, ok: r.status === 0 }; }, { common: commonDir, clock });
+  return pastHalfMade(() => { const r = gitRun(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]); return { ...r, ok: r.status === 0 }; }, { common: commonDir, clock });
 }
 // What a killed process left behind: its exit hook never ran (a restart, a timeout, a kill), so its
 // temp checkouts stay under home's .worktrees and pile up. Only ones that are ours: on git's own
@@ -30398,9 +30423,10 @@ function choreWorktree(slugName, { reset = false, setup = false, responder = fal
   if (!flags['dry-run']) fetchPastHalfMade(['fetch', '--quiet', 'origin', main]);
   const base = resolveCommit(`origin/${main}`) ? `origin/${main}` : main;
   const existed = fs.existsSync(wt);
-  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
+  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out.
+  // The add with --no-track (kit-1714): the branch is pushed by name and its upstream never read, and two adds at once each writing one into .git/config fail on its lock
   if (!existed) {
-    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '-B', `chore-${slugName}`, wt, start ?? base];
+    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--no-track', '-B', `chore-${slugName}`, wt, start ?? base];
     const ref = `refs/heads/chore-${slugName}`;
     const branchConfig = () => git(['config', '--local', '--get-regexp', `^branch\\.chore-${slugName.replaceAll('.', '\\.')}\\.[^.]+$`], mainRoot);
     const was = { tip: resolveCommit(ref), config: branchConfig() };
@@ -41362,7 +41388,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine boot-notice | machine events [n] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -41384,6 +41410,8 @@ function cmdMachine() {
   if (sub === 'tell') return machineTell(words);
   if (sub === 'memory') return cmdMachineMemory();
   if (sub === 'health') return machineHealth();
+  if (sub === 'boot-notice') return machineBootNotice();
+  if (sub === 'events') return machineEvents();
   if (sub === 'prune') return machinePrune();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
@@ -48668,6 +48696,140 @@ const boxHealthRoom = (() => {
   };
 })();
 /* box-health-room end */
+/* box-boots start */
+// The box's boot ledger and its last readings (cloud/Dockerfile's devteam-dev and box-healthwatch):
+// a line a boot in ~/.box/boot-ledger (at=, instance=, service=, deploy=), and the sampler's newest
+// reading in ~/.box/last-readings (at=, boot=, tmp_mb=, mem_mb=, oom_kill=), which the boot keeps as
+// last-readings.prev before the new sampler starts. On 2026-12-18 a box was evicted 137 times in 12
+// hours for /tmp past the platform's 2 GB, and its operator, told only "The box restarted." each
+// time, restored it each time and never saw the loop: the notice now says what the ledger shows.
+// Pure: the text in, the words out. Nothing in a line goes into the notice unless it is plain
+// (the notice is typed inside single quotes).
+const BOOT_LOOP_COUNT = 3;
+const BOOT_LOOP_WINDOW_MS = 3600000;
+const kvLine = (l) => Object.fromEntries([...String(l).matchAll(/(?:^|\s)([a-z_]+)=(\S*)/g)].map((m) => [m[1], m[2]]));
+const plainWord = (s) => String(s ?? '').replace(/[^\w.:-]/g, '').slice(0, 64);
+const bootEntries = (text) => String(text ?? '').split('\n').map(kvLine).filter((e) => Number.isFinite(Date.parse(e.at)));
+function spanWords(ms) {
+  if (!(ms >= 0)) return 'an unknown time';
+  const m = Math.round(ms / 60000);
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+const shortDeploy = (d) => { const w = plainWord(d); return /^[0-9a-f]{12,}$/.test(w) ? w.slice(0, 7) : w || 'unknown'; };
+// /tmp's size against the platform's limit, for box-status's machine line and the notice; HIGH over warnMb
+function tmpWords(mb, limitMb = 2048, warnMb = 1024) {
+  if (!Number.isFinite(mb)) return '/tmp ? MB';
+  return `/tmp ${mb} MB of ${limitMb} MB${mb > warnMb ? ' HIGH' : ''}`;
+}
+// the sentence the operator's restart notice opens with: { text, loop }
+function bootNotice(ledgerText, readingsText, { limitMb = 2048, warnMb = 1024 } = {}) {
+  const all = bootEntries(ledgerText);
+  const cur = all[all.length - 1];
+  if (!cur) return { text: 'The box restarted.', loop: false };
+  const prev = all[all.length - 2];
+  const t = Date.parse(cur.at);
+  const recent = all.filter((e) => t - Date.parse(e.at) < BOOT_LOOP_WINDOW_MS && Date.parse(e.at) <= t);
+  const same = recent.filter((e) => (e.deploy ?? '') === (cur.deploy ?? ''));
+  if (!prev) return { text: `The box restarted (its first recorded boot, deploy ${shortDeploy(cur.deploy)}).`, loop: false };
+  const r = kvLine(String(readingsText ?? '').trim().split('\n').pop() ?? '');
+  const num = (v) => (/^\d+$/.test(v ?? '') ? Number(v) : NaN);
+  const ours = r.boot === prev.at && Number.isFinite(Date.parse(r.at));
+  const lived = ours ? `lived ${spanWords(Date.parse(r.at) - Date.parse(prev.at))}` : `lived at most ${spanWords(t - Date.parse(prev.at))}`;
+  const mem = num(r.mem_mb);
+  const oom = num(r.oom_kill);
+  const readings = ours
+    ? `its last readings: /tmp ${Number.isFinite(num(r.tmp_mb)) ? num(r.tmp_mb) : '?'} MB of the ${limitMb} MB limit${num(r.tmp_mb) > warnMb ? ' (HIGH)' : ''}, memory ${Number.isFinite(mem) ? `${(mem / 1024).toFixed(1)} GB` : '?'}, ${Number.isFinite(oom) ? oom : '?'} oom kills (as of ${plainWord(r.at)})`
+    : 'it left no readings';
+  const deploy = (prev.deploy ?? '') === (cur.deploy ?? '') ? `same deploy ${shortDeploy(cur.deploy)}` : `a new deploy, ${shortDeploy(prev.deploy)} to ${shortDeploy(cur.deploy)}`;
+  if (same.length >= BOOT_LOOP_COUNT) {
+    return { loop: true, text: `BOOT LOOP: the box restarted ${same.length} times in the last hour on the same deploy (${shortDeploy(cur.deploy)}). The previous boot ${lived}; ${readings}. Diagnose before restoring further: run box-events first, then follow Boot loop in your instructions, and write a diagnosis line in NOTES.md for this restart.` };
+  }
+  return { loop: false, text: `The box restarted (boot ${recent.length} in the last hour; the previous boot ${lived}; ${readings}; ${deploy}).` };
+}
+// One Render service event as a line: time, type, then the eviction reason, or the details' plain
+// values (ids left out). Control characters shown as ?, and the line cut at 300.
+function renderEventLine(item) {
+  const e = item && typeof item === 'object' && item.event && typeof item.event === 'object' ? item.event : item;
+  if (!e || typeof e !== 'object') return null;
+  const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+  const d = e.details && typeof e.details === 'object' ? e.details : {};
+  const words = [];
+  const r = d.reason;
+  if (r && typeof r === 'object') {
+    if (r.evicted) words.push(`evicted: ${r.evictionReason ?? 'no reason given'}`);
+    for (const [k, v] of Object.entries(r)) if (!['evicted', 'evictionReason'].includes(k) && v !== null && typeof v !== 'object' && v !== false) words.push(`${k}=${v}`);
+  } else if (r !== undefined && r !== null) words.push(String(r));
+  for (const [k, v] of Object.entries(d)) {
+    if (k === 'reason' || /id$/i.test(k) || v === null || v === undefined) continue;
+    if (typeof v === 'object') { const inner = Object.entries(v).filter(([a, x]) => x !== null && typeof x !== 'object' && x !== false && !/id$/i.test(a)).map(([a, x]) => `${a}=${x}`); if (inner.length) words.push(`${k}: ${inner.join(' ')}`); continue; }
+    words.push(`${k}=${v}`);
+  }
+  const at = typeof e.timestamp === 'string' ? e.timestamp.replace(/\.\d+Z$/, 'Z') : '?';
+  return clean(`${at} ${e.type ?? '?'}${words.length ? ` ${words.join('; ')}` : ''}`).slice(0, 300);
+}
+/* box-boots end */
+// /tmp in MB (du, on its own file system, 10 s at most), or NaN: box-status's machine line.
+// DEVTEAM_TMP_DIR stands in for /tmp in tests.
+function tmpMb() {
+  const r = spawnSync('du', ['-sxm', process.env.DEVTEAM_TMP_DIR || '/tmp'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const n = /^(\d+)\s/.exec(r.stdout ?? '')?.[1];
+  return n === undefined ? NaN : Number(n);
+}
+const tmpLimits = () => {
+  const n = (k, d) => { const v = Number(process.env[k]); return Number.isFinite(v) && v > 0 ? v : d; };
+  return { limitMb: n('DEVTEAM_TMP_LIMIT_MB', 2048), warnMb: n('DEVTEAM_TMP_WARN_MB', 1024) };
+};
+// machine boot-notice: the sentence the box's restart notice opens with, from ~/.box/boot-ledger and
+// the readings the last boot's sampler left (~/.box/last-readings.prev). Read-only; never fails.
+function machineBootNotice() {
+  const box = path.join(os.homedir(), '.box');
+  out(bootNotice(readText(path.join(box, 'boot-ledger')), readText(path.join(box, 'last-readings.prev')), tmpLimits()).text);
+}
+// machine events [n]: the box's own Render service events, newest first, one line each (box-events).
+// The key: ~/.box/render-api-key (its first line; the owner makes it, mode 600) or RENDER_API_KEY. It
+// goes only into the request's header: never printed, never on a command line. The service: the
+// platform's RENDER_SERVICE_ID, else the one the boot ledger last noted. DEVTEAM_RENDER_API stands
+// in for Render's API in tests, and only an https address or loopback is taken.
+async function machineEvents() {
+  const n = positional[1] === undefined ? 10 : Number(positional[1]);
+  if (!Number.isInteger(n) || n < 1 || n > 100) die('usage: machine events [n] (1 to 100, 10 when left out)', 2);
+  const box = path.join(os.homedir(), '.box');
+  const keyFile = path.join(box, 'render-api-key');
+  let key = '';
+  if (fs.existsSync(keyFile)) {
+    key = (readText(keyFile) ?? '').split('\n')[0].trim();
+    try { if (fs.statSync(keyFile).mode & 0o077) warn(`${keyFile} can be read by others: chmod 600 it`); } catch {}
+  }
+  if (!key) key = (process.env.RENDER_API_KEY ?? '').trim();
+  if (!key) return out(`box-events: no Render API key. The owner adds one: a key from dashboard.render.com (Account settings, API keys) alone on the first line of ${keyFile}, then chmod 600 it.`);
+  const svc = plainWord(process.env.RENDER_SERVICE_ID) || plainWord([...bootEntries(readText(path.join(box, 'boot-ledger')))].reverse().find((e) => /^srv-/.test(e.service ?? ''))?.service);
+  if (!svc) return out('box-events: no Render service id (RENDER_SERVICE_ID is unset and the boot ledger names none): this box may not be on Render.');
+  const base = (process.env.DEVTEAM_RENDER_API || 'https://api.render.com/v1').replace(/\/+$/, '');
+  if (!/^(https:\/\/api\.render\.com|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?)(\/|$)/.test(base)) die('machine events: DEVTEAM_RENDER_API must be https://api.render.com or loopback');
+  // the key never printed: anything shown has it as ***, whatever Render echoes back
+  const secret = key;
+  const hide = (t) => String(t).split(secret).join('***');
+  const say = (t) => out(hide(t));
+  const fail = (t) => die(hide(t));
+  let res, body;
+  try {
+    res = await fetch(`${base}/services/${encodeURIComponent(svc)}/events?limit=${n}`, { headers: { authorization: `Bearer ${key}`, accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+    body = await res.text();
+  } catch (e) {
+    return fail(`box-events: Render's API did not answer (${String(e?.cause?.code ?? e?.name ?? 'error').replace(/[^\w-]/g, '')})`);
+  }
+  key = '';
+  let j = null;
+  try { j = JSON.parse(body); } catch {}
+  if (!res.ok) fail(`box-events: Render answered ${res.status}${j && typeof j.message === 'string' ? `: ${j.message.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200)}` : ''}${res.status === 401 ? ` (is the key in ${keyFile} current?)` : ''}`);
+  if (!Array.isArray(j)) fail("box-events: Render's answer was not a list of events");
+  if (!j.length) return say('box-events: no events');
+  for (const item of j) { const l = renderEventLine(item); if (l) say(l); }
+}
 // The machine's own caps, not the host's: a platform caps CPU and memory in the cgroup, while
 // /proc/meminfo and the CPU count say what the whole host has (a 4-CPU, 16 GB box reads 32 CPUs, 123 GB).
 function machineLine(last) {
@@ -48691,7 +48853,10 @@ function machineLine(last) {
   let r;
   try { [r] = memoryTail(memoryFile(), 1); } catch { r = undefined; }
   const most = r && Date.now() - Date.parse(r.at) <= MEMORY_FRESH_MS ? memoryMost(r) : '';
-  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
+  // /tmp against the platform's limit: only on a box, where the platform evicts at it
+  const tl = tmpLimits();
+  const tmp = onBox() ? `; ${tmpWords(tmpMb(), tl.limitMb, tl.warnMb)}` : '';
+  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}${tmp}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
 }
 // What the last check-in saw, and what this one leaves for the next: kept at least DEVTEAM_STATUS_SECONDS
 // (20 minutes), so a run by hand in between doesn't hide a change from the next check-in.
@@ -49741,7 +49906,7 @@ const IMAGE_RUNS = {
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)
     'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'FAILURES_SHOWN', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
-    'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
+    'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'box-boots', 'tmpMb', 'tmpLimits', 'machineBootNotice', 'machineEvents', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
     'OPERATOR_THREAD_ID', 'OPERATOR_SUBJECT_MAX', 'OPERATOR_STARTING_MS', 'box', 'gatewayProofProblem', 'proofBody', 'operatorSession', 'operatorDir', 'operatorThreadsFile', 'operatorId', 'OPERATOR_PARTS',
     'operatorSubjectProblem', 'operatorLines', 'operatorThreads', 'operatorAppend', 'operatorLocked', 'tmuxAsk', 'OPERATOR_PANE_FORMAT', 'OPERATOR_MARK', 'operatorPaneRows', 'operatorPanes',
@@ -62361,9 +62526,15 @@ async function pollProbe(m, st) {
     res = drainStream(m);
     // listening time since the last poll, from its start to this one's (capped, so a long gap between
     // polls isn't counted): the wait for the checks above is in the next interval, not counted twice
-    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000);
+    // (never below 0: a last poll dated ahead, by a clock put right since, counts none: kit-1801)
+    if (res.listening && st.last_at) day.listen_ms += Math.max(0, Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000)) || 0;
   } else {
-    const since = st.cursor ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
+    // a cursor dated more than a minute after now (an ISO time saved while the clock ran ahead, the kit's
+    // own or the probe's) would skip every event until the clock reaches it: the window a sensor with no
+    // cursor reads instead. Any other cursor (an id, a page token) has no time to read, and goes back as
+    // the probe printed it (kit-1801)
+    const ahead = typeof st.cursor === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(st.cursor) && Date.parse(st.cursor) > Date.now() + 60000;
+    const since = (ahead ? null : st.cursor) ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
     res = await runSensorProbe(m, { since });
     // the run itself goes on beside the URL checks; its ingest (log writes) waits for them
     await httpChecksDone();
@@ -62399,7 +62570,16 @@ async function pollProbe(m, st) {
   else if (res.events.length || res.cursor != null) { st.clean_at = at; st.invalid = null; }
   return { sample: { ok: true, ms: res.ms, events: res.events.length, invalid: res.invalid.length }, alerts, done: res.done };
 }
-const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.parse(st.next_at) : Date.parse(st.last_at) + m.every_minutes * 60000 - 5000);
+// Due when never polled, when its last poll is dated more than a minute after now or can't be read (a
+// clock that ran ahead and was put right: kit-1801), or when its wait is over: a failing source's retry
+// wait (next_at, set by that same poll, so a right clock's), else its interval. A minute's slack keeps a
+// retry wait through an NTP step back of a few seconds.
+const sensorDue = (m, st) => {
+  const now = Date.now(), last = Date.parse(st.last_at ?? '');
+  if (!(last <= now + 60000)) return true;
+  const next = Date.parse(st.next_at ?? '');
+  return now >= (Number.isFinite(next) ? next : last + m.every_minutes * 60000 - 5000);
+};
 // Evidence that a sensor watches production (salience-settings@1), for the supervisor to mark it from
 // (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
 // http sensor's url host is a url link's host, or this project's own name on the box's gateway
@@ -70759,7 +70939,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine boot-notice | machine events [n] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; the sentence the box's restart notice opens with, from its boot ledger (boot-notice: how many boots in the last hour, how long the last lived, its last /tmp, memory and oom readings, whether the deploy changed, BOOT LOOP at 3 in an hour on one deploy); the box's own Render events, one line each (events, box-events: the key from ~/.box/render-api-key or RENDER_API_KEY, never printed); what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
