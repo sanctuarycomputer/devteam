@@ -46,20 +46,20 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   const re = /restarting: /;
   const GAP_MS = 500; // three equal polls span two polls (about 2 s), and a write every 500 ms changes the file between any two
   const MARKS = 'abcdefghijklmnopqrstuvwxy';
-  const put = (...edits) => { const fd = fs.openSync(t.dt, 'r+'); try { for (const [at, s] of edits) fs.writeSync(fd, s, at); } finally { fs.closeSync(fd); } };
+  const put = (...edits) => { const fd = fs.openSync(t.kf, 'r+'); try { for (const [at, s] of edits) fs.writeSync(fd, s, at); } finally { fs.closeSync(fd); } };
   let before;
   let startsBefore;
   for (let tries = 1; ; tries++) {
     before = d.count(re);
     startsBefore = d.starts().length;
-    const text = fs.readFileSync(t.dt, 'utf8');
+    const text = fs.readFileSync(t.kf, 'utf8');
     const at = Buffer.byteLength(text.slice(0, text.indexOf('started (kit ') + 'started (kit '.length));
     const count = Buffer.byteLength(text) + '// churn '.length; // the counter's digits in the line appended below
     let last = Date.now();
     let gap = 0;
     const churnEnd = last + Math.max(4000, restartMs + 1000);
     for (let i = 0; Date.now() < churnEnd; i++) {
-      if (i === 0) fs.appendFileSync(t.dt, '// churn 000000\n');
+      if (i === 0) fs.appendFileSync(t.kf, '// churn 000000\n');
       put([count, String(i).padStart(6, '0')], [at, MARKS[i % MARKS.length]]);
       gap = Math.max(gap, Date.now() - last);
       last = Date.now();
