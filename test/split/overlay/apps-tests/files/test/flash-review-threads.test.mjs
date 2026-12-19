@@ -11,8 +11,8 @@
 // design system's specimens drew the review pane's banner), joined, with JSX's className= read as class=; css() is the
 // .css of the same files; fnText() takes the lib's `export` before a function. The poll is stopped by its function
 // (f === window.load), since the build minifies its name. Every assert is main's
-// (the toasts and the #e-rv copy-back check since kit-1601), but for the two kit-1539 adds; the refused first words'
-// subtest is skipped until the app has kit-1614's own message for a Send queued behind them.
+// (the toasts and the #e-rv copy-back check since kit-1601, the refused first words' flashes since kit-1670), but for
+// the two kit-1539 adds and A3's report asserts, which are A3r's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -402,7 +402,7 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.ok(mine.some((l) => l.type === 'thread' && l.op === 'set' && l.by === 'owner' && l.status === 'open' && l.at > resolvedAt), `the log has the owner's reopen after it: ${J(mine.slice(-3))}`);
   });
 
-  await t.test("flash review A3: a thread whose first words weren't saved shows its refusal (the press flash) with Open, the Send queued behind them beside it (kit-1614), the draft put back", { skip: 'the app\'s port of kit-1614 (79f5f39c2): its queued Send still takes the first refusal\'s flash' }, async () => {
+  await t.test("flash review A3: a thread whose first words weren't saved shows its refusal (the press flash) with Open, the Send queued behind them beside it (kit-1614), the draft put back", async () => {
     await reset();
     await p.ev("thGo({ th: null, t: null }); true");
     await p.ev("document.querySelector('[data-tl-new]').click(); true");
@@ -432,8 +432,8 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     assert.match(box, /Second words/, 'the second words put back');
   });
 
-  // kit-1706: A3's steps and main's report asserts (main :413-431), apart from A3, which stays skipped until the app's
-  // port of kit-1614 (kit-1670): the reports don't depend on its flashes
+  // kit-1706: A3's steps and main's report asserts (main :413-431), a subtest of their own since A3 was skipped until
+  // the app had kit-1614's flashes (kit-1670)
   await t.test("failure reports A3r: a thread whose first words weren't saved, and the Send queued behind them, are each reported with nothing the owner or the server said", async () => {
     await reset();
     await p.ev("thGo({ th: null, t: null }); true");
