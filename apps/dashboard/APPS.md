@@ -278,6 +278,10 @@ kit-1664: data's `afterPress` (`views/data/boot.ts`, beside `holding()`, as inde
 
 kit-1706: data's `views/data/failures.ts` holds index.html's `reportFailure` and its queue (#1292); `press`, the fleet ask, the Send (`report`), the review draft (an optional seam of review's lib, wired by `views/review/wire.ts`), the upload and the terminal answer report as the page's do, and a press that works or `loadNow`'s good read sends what waits. Data's `index.tsx` exports `reportFailure`, called by review (its wiring), thread (the terminal answer) and attachments (the upload). Carry-overs test/flash-review-threads.test.mjs calls in the page: `reportFailure`, `flushFailures`, `failQueue` and `failWho`, registered by data's client, and `upload`, by attachments' `pills.ts`.
 
+kit-1782: carry-overs the tests read in the page: `answerPress` and `avHandOver` (test/flash-not-saved.test.mjs), registered by data's client; `moveGoal` (the same test), by goals' client; `T_LENS_SAYS` (test/artifact-pages.test.mjs) and `TH_MARK` (test/artifact-handover-reminder.card.test.mjs), by threads-core's client, each a getter whose assignment throws, as for a const.
+
+kit-1616: kit-739's overlay flashes (`peek-load:`, `thread-load:`, `file-load:`, `diagram:`, `viewer:`, `versions:`, and the shell's `threadsTabs.render(id, el, { onError })` behind `tab-draw:`) are the app's, as index.html has them. What a draw last said is a Map on the function itself (`attrs.said`, `openThread.said`, …), so `views/peeks/drawer.ts` clears them on the modules' own functions, never on peek-kinds' index.tsx wrappers. Carry-overs test/flash-overlays.test.mjs reads in the page: `renderMermaid`, and `FILES` and `FILE_FLIGHT`, getters whose assignment throws, as for a const (peek-kinds' client); `showPreview` and `closeArtifact` (viewer's); `showUpload` (attachments'); `inboxPaneHtml` (threads-panel's, through which the Inbox tab draws).
+
 ### `apps/dashboard/src/views/attachments/index.tsx`
 
 The attachments view (index.html at 8ea96ace). Its 13 functions other views call:

@@ -115,7 +115,8 @@ export function bootThreadsPanel() {
     e.preventDefault();
     inboxGo();
   });
-  threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el: Loose) => { el.innerHTML = inboxPaneHtml(); } });
+  // kit-1616: through window, as index.html calls it by name, so a test that replaces it sees the tab's draw (kit-1103's rule)
+  threadsTabs.register({ id: 'inbox', label: 'Inbox', render: (el: Loose) => { el.innerHTML = ((window as Loose).inboxPaneHtml ?? inboxPaneHtml)(); } });
   // Terminal (kit-614, terminal@1): Supervisor | Shell, then the shown one's box, drawn by #term-js; disabled in the /view/ tab
   threadsTabs.register({ id: 'terminal', label: 'Terminal', disabled: !!viewer(), render: (el: Loose) => { const w = isTermTab(threadState.TH.th) && (threadState.TH.th !== 'session' || (TERM as Loose).sessionT) ? threadState.TH.th : 'supervisor'; el.innerHTML = termBarHtml(w); termRender(w, $('th-term')); } });
   // Terminal's Supervisor | Shell (a sub bar in the pane): a click or an arrow key is thGo's, a new entry, or under a
