@@ -312,6 +312,9 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     await p.ev("window.__heads = []; addEventListener('hashchange', (e) => __heads.push(new URL(e.newURL).hash)); void 0");
     await p.click('#loop-tabs [data-tab="orient"]');
     await soon("location.hash === '#loop/orient' && document.querySelector('#loop-tabs [data-tab=\"orient\"]').getAttribute('aria-selected') === 'true'", 'Orient chosen, at #loop/orient');
+    // the tab is drawn at the press, before its hashchange comes (pageTabGo, as index.html): wait for that, then for any later one
+    await soon('__heads.length > 0', "the press's hashchange");
+    await p.ev('new Promise((r) => setTimeout(r, 300))');
     assert.deepEqual(await p.ev('JSON.stringify(__heads)').then(JSON.parse), ['#loop/orient'], 'the one address the press wrote');
   });
 
