@@ -77,11 +77,13 @@ test('the Inbox in the panel (part 8 of 9: every control: the secrets, the overr
     await focusIn(IN(`textarea[data-q="${q5}"]`), "q5's note");
     await p.type('use the old key');
     await press(IN(`[data-reply="${q5}"]`), "q5's Reply");
-    assert.equal((await posted('/api/answer', q5)).answer, 'use the old key', 'the reply');
+    // Reply posts the note alone, never a pick (kit-1694)
+    { const b = await posted('/api/answer', q5); assert.deepEqual([Object.hasOwn(b, 'choice'), b.answer], [false, 'use the old key'], 'the reply: no choice key'); }
     await gone(q5);
     await show(`q:${q6}`, `q-${q6}`);
     await press(IN(`[data-cant="${q6}"]`), "q6's Can't right now");
-    assert.equal((await posted('/api/answer', q6)).answer, 'Can’t right now');
+    // Can't right now goes as the pick, the note apart (kit-1694)
+    { const b = await posted('/api/answer', q6); assert.deepEqual([b.choice, b.answer], ['Can’t right now', '']); }
     await gone(q6);
 
     // Overrule on the defaulted question's Answered card

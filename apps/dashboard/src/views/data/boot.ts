@@ -547,7 +547,8 @@ export function bootData() {
       const answer = cant.dataset.dontuse !== undefined ? "Don't use this sensor" : cant.dataset.reply !== undefined ? note : note ? `Can’t right now: ${note}` : 'Can’t right now';
       if (answer.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('That answer', answer.length, Q_WORDS_MAX); return; }
       const seen = seenHash(id);
-      answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
+      // Can't right now goes as the pick, its note apart (kit-1694): the server never reads a pick from the words
+      answerPress(id, card, errId, answer, () => ({ action: 'answer', body: cant.dataset.cant !== undefined ? { id, answer: note, choice: 'Can’t right now', seen } : { id, answer, seen } }));
       return;
     }
     // A named record's own control on an owner-action card: what the Knowledge page and the goal's hold
@@ -604,8 +605,9 @@ export function bootData() {
       if (err) err.textContent = '';
       const goalId = btn.dataset.goalAsk;
       const qv = (shell.DATA as Loose).questions.find((x: Loose) => x.id === id);
-      // a card with choices sends the owner's words and their pick apart (qApart)
-      const apart = qApart(qv);
+      // a card with choices sends the owner's words and their pick apart (qApart); so does an owner-action's
+      // card with Done or Can't right now picked (kit-1694), its note alone the words
+      const apart = qApart(qv) || (isOa(qv) && !!picked);
       // Done on an owner-action whose named records aren't all done: never an answer, however often it is
       // pressed. Each unchanged record says so, and the line above Send says what to do instead.
       if (isOa(qv) && picked === 'Done') {
