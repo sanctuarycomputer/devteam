@@ -71,6 +71,9 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
   // and as Fedora installs it: node links to node-22, so process.execPath, which starts the runner, is node-22
   const node22 = path.join(tmp, 'bin', 'node-22');
   fs.symlinkSync(process.execPath, node22);
+  // a name no install the kit knows of uses: taken only when it is the kit's own program (below)
+  const bare22 = path.join(tmp, 'bin', 'node22');
+  fs.symlinkSync(process.execPath, bare22);
 
   // the takeover's kills: recorded; signalled only to the case's own pid, and only while `live`
   let target = 0, live = false;
@@ -114,6 +117,7 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
   ];
   const fake = (s) => [
     [false, `an editor (vim) holding ${s} and the words`, M, vim, [at(M, s), ...RUN]],
+    [false, `node22 ${s}, asked by a kit on another node`, M, bare22, [at(M, s), ...RUN]],
     [false, `a timeout wrapper around node ${s}`, M, 'timeout', ['60', node, at(M, s), ...RUN]],
     [false, `node running another script, handed ${s} and the words`, M, node, [at(M, 'x.mjs'), at(M, s), ...RUN]],
     [false, `node -e <code>, handed ${s} and the words`, M, node, ['-e', code, at(M, s), ...RUN]],
@@ -142,10 +146,11 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
   const lines = [
     [true, 'the node the kit runs on, its path split at a space', spaced, spaced.split(' ')],
     [true, 'the node the kit runs on, under a name of its own', odd, [odd]],
-    [true, 'node22', node, ['/usr/bin/node22']],
+    [true, 'node22, the node the kit runs on', '/usr/bin/node22', ['/usr/bin/node22']],
     [false, 'a timeout wrapper around a node whose path has a space', spaced, ['timeout', '60', ...spaced.split(' ')]],
     [false, "another program, named as the first word of node's path, running another script", spaced, [spaced.split(' ')[0], 'x.mjs']],
     [false, 'node --no-print (it evaluates the next argument and exits at once)', node, [node, '--no-print']],
+    [false, 'node -- --no-deprecation (-- ends the options, so node runs a file of that name)', node, [node, '--', '--no-deprecation']],
     [false, 'nodemon', node, ['/usr/bin/nodemon']],
     [false, 'node-gyp', node, ['/usr/bin/node-gyp']],
   ];
@@ -168,13 +173,16 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
         const p = spawn(prog.prog ?? prog, args, { cwd, detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: { PATH: process.env.PATH, HOME }, ...(prog.argv0 ? { argv0: prog.argv0 } : {}) });
         kids.push(p);
         // a program that can't be started emits error and never exit
-        const gone = new Promise((r) => { p.on('exit', r); p.on('error', r); });
+        let refused = null;
+        const gone = new Promise((r) => { p.on('exit', r); p.on('error', (e) => { refused ??= e; r(); }); });
+        // a wait on this process that ends at once, with the reason, when it could not be started (EAGAIN on a full box)
+        const wait = (f, say) => until(() => { if (refused) throw new Error(`${what}: could not start: ${refused.message}`, { cause: refused }); return f(); }, `${what}: ${say}`);
         const ends = (a, tail) => a.length > tail.length && a.slice(-tail.length).join('\0') === tail.join('\0');
         try {
-          await until(() => ends(cmdline(p.pid) ?? [], args), `${what}: up`);
+          await wait(() => ends(cmdline(p.pid) ?? [], args), 'up');
           let pid = p.pid;
           // the child's whole command line: between its fork and its exec it is still timeout's
-          if (ask === 'child') pid = await until(() => childrenOf(p.pid).find((c) => (cmdline(c) ?? []).join('\0') === args.slice(1).join('\0')), `${what}: the child up`);
+          if (ask === 'child') pid = await wait(() => childrenOf(p.pid).find((c) => (cmdline(c) ?? []).join('\0') === args.slice(1).join('\0')), 'the child up');
           // each asker: what isRunner says, and whether a takeover of a stale lock naming this pid kills it
           // (signalled for real only by the last); one assertion over all three
           const got = {}, wanted = {};
