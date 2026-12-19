@@ -11,7 +11,6 @@ import { bootShell, viewOnly, viewToast } from './page';
 import { pageTabGo } from './page-tab';
 import { shell, viewer } from './state';
 import { VIEW_WRITES } from '../../lib/shell-view-only';
-import { hubRoute } from '../../lib/hub-route';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 
 expose('bindDbTable', bindDbTable);
@@ -56,6 +55,3 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'VIEWER', { get
 if (typeof window !== 'undefined') Object.defineProperty(window, 'PAGE_VERSION', { get: () => shell.PAGE_VERSION, set: (v: any) => { shell.PAGE_VERSION = v; }, configurable: false });
 // index.html's top-level `const SHELL_ROUTES` (:1929), read by test/dashboard-shell.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'SHELL_ROUTES', { get: () => SHELL_ROUTES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
-// kit-1772: index.html's top-level `let HUB_BASE = null, HUB_ORIGIN = null` (:18999), read by test/dashboard-hub-route.test.mjs; lib/hub-route.ts keeps them
-if (typeof window !== 'undefined') Object.defineProperty(window, 'HUB_BASE', { get: () => hubRoute.HUB_BASE, set: (v: any) => { hubRoute.HUB_BASE = v; }, configurable: false });
-if (typeof window !== 'undefined') Object.defineProperty(window, 'HUB_ORIGIN', { get: () => hubRoute.HUB_ORIGIN, set: (v: any) => { hubRoute.HUB_ORIGIN = v; }, configurable: false });
