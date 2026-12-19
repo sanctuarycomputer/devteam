@@ -469,8 +469,11 @@ const atCommit = new Map();
 const atKey = (sha, p, cwd) => `${gitCommonDirOf(cwd)}\0${sha}\0${p}`;
 const asGitText = (o) => (o ? o.bytes.toString('utf8').replace(/\n$/, '') : null);
 // Whether this command only reads (GIT_READ_ONLY): the reads below that are batched by object id, or kept for
-// the run, serve those commands alone. One that decides or writes reads git as it always has (kit-1815).
-const batchedReads = () => !!gitReadCache && GIT_READ_ONLY.has(command);
+// the run, serve those commands, and ack and observe-metrics in their read phases, the one place their cache is
+// on (readsAtOneSha): each collects every finding there, minutes of git one file at a time (kit-1881). Any
+// other command that decides or writes reads git as it always has (kit-1815). A command added here is a
+// choice: test/metrics-time-budget.test.mjs lists every one.
+const batchedReads = () => !!gitReadCache && (GIT_READ_ONLY.has(command) || ['ack', 'observe-metrics'].includes(command));
 function prefetchAt(sha, paths, cwd = HOME_CWD, ids = null) {
   if (batchedReads()) return prefetchMany(paths.map((p) => [sha, p]), cwd, ids);
   if (!FULL_SHA.test(sha ?? '')) return;
@@ -3498,10 +3501,13 @@ const isWorktreeCheckout = () => ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_
 // What the responder is told when it runs a supervisor's command: who does it, and how to hand it over.
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
-  if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
+  // who this writes as, read once when first asked: each read is a git process (kit-1881)
+  let w;
+  const writer = () => (w ??= logWriter());
+  if (process.env.DEVTEAM_ROLE === 'responder' || writer() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
-  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(writer()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
+  if (writer() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -12145,6 +12151,8 @@ function pastHalfMade(run, { common, wt = null, clock = {}, before = () => {}, a
   const dir = path.join(common, 'worktrees');
   const half = (name) => { try { return fs.readFileSync(path.join(dir, name, 'commondir'), 'utf8') === ''; } catch (e) { return e.code === 'ENOENT' ? false : null; } };
   const entries = () => { try { return fs.readdirSync(dir); } catch { return []; } };
+  // the name git gives this add's entry: the worktree's folder name, or it with a number after
+  const ownName = (name) => { const b = path.basename(wt); return name === b || (name.startsWith(b) && /^\d+$/.test(name.slice(b.length))); };
   const own = (name) => { if (!wt) return false; const at = path.join(dir, name); try { return realPathMade(path.resolve(at, fs.readFileSync(path.join(at, 'gitdir'), 'utf8').trim())) === realPathMade(path.join(wt, '.git')); } catch { return false; } };
   for (let waited = false; ;) {
     before();
@@ -12152,6 +12160,21 @@ function pastHalfMade(run, { common, wt = null, clock = {}, before = () => {}, a
     const r = run();
     if (r.ok) return { ...r, waited, note: '' };
     after();
+    // its own entry, gone before git locked it (kit-1714): a git worktree prune (the kit's own, gc's,
+    // or git 2.54's auto maintenance) drops an entry with neither locked nor gitdir at once, and the
+    // worktrees folder once it is empty. git names the entry's locked, or the entry it could not
+    // make, under the common dir (<common>/worktrees/<n>, not the worktree's own .worktrees/<n>);
+    // tried again, on the same clock
+    const under = path.basename(common).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const lost = wt && new RegExp(`(?:^|[\\s'"«/])${under}/worktrees/([^/\\s'"«»]+)(?:/locked)?(?=['"»:\\s]|$)`).exec(r.err ?? '')?.[1];
+    if (lost && ownName(lost) && !fs.existsSync(path.join(dir, lost)) && !fs.existsSync(wt)) {
+      waited = true;
+      clock.end ??= performance.now() + LIMIT_S * 1000;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      const why = stop();
+      if (performance.now() < clock.end && !why) continue;
+      return { ...r, waited, note: `\n${why ?? `this add's own entry ${lost} in ${dir} was removed before git could lock it, for ${LIMIT_S} s: a git worktree prune (git's auto maintenance, after a fetch or a commit) may be running alongside`}` };
+    }
     const name = /worktrees\/([^/\n]+)\/commondir/.exec(r.err ?? '')?.[1];
     const seen = name !== undefined && (listed.includes(name) || entries().includes(name)) && !own(name);
     if (!seen || (wt && fs.existsSync(wt)) || half(name) === null) return { ...r, waited, note: '' };
@@ -12173,9 +12196,11 @@ function worktreeAddOrDie(args, wt, { root, common }) {
   }, { common, wt });
   if (!r.ok) die(`git ${last.join(' ')} failed: ${r.words}${r.note}`);
 }
-// a fetch past the same state, for a start that carries on when the fetch fails
+// a fetch past the same state, for a start that carries on when the fetch fails; with no auto
+// maintenance after it, whose worktree prune (git 2.54+) would remove another add's entry before
+// that add locks it (kit-1714)
 function fetchPastHalfMade(args, clock) {
-  return pastHalfMade(() => { const r = gitRun(args); return { ...r, ok: r.status === 0 }; }, { common: commonDir, clock });
+  return pastHalfMade(() => { const r = gitRun(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]); return { ...r, ok: r.status === 0 }; }, { common: commonDir, clock });
 }
 // What a killed process left behind: its exit hook never ran (a restart, a timeout, a kill), so its
 // temp checkouts stay under home's .worktrees and pile up. Only ones that are ours: on git's own
@@ -30398,9 +30423,10 @@ function choreWorktree(slugName, { reset = false, setup = false, responder = fal
   if (!flags['dry-run']) fetchPastHalfMade(['fetch', '--quiet', 'origin', main]);
   const base = resolveCommit(`origin/${main}`) ? `origin/${main}` : main;
   const existed = fs.existsSync(wt);
-  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
+  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out.
+  // The add with --no-track (kit-1714): the branch is pushed by name and its upstream never read, and two adds at once each writing one into .git/config fail on its lock
   if (!existed) {
-    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '-B', `chore-${slugName}`, wt, start ?? base];
+    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--no-track', '-B', `chore-${slugName}`, wt, start ?? base];
     const ref = `refs/heads/chore-${slugName}`;
     const branchConfig = () => git(['config', '--local', '--get-regexp', `^branch\\.chore-${slugName.replaceAll('.', '\\.')}\\.[^.]+$`], mainRoot);
     const was = { tip: resolveCommit(ref), config: branchConfig() };
