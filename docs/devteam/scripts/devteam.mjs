@@ -32108,6 +32108,30 @@ function eachLine(f, fn, from = 0, chunk = Number(process.env.DEVTEAM_TEST_READ_
     return { end, tail: pos > end };
   } finally { fs.closeSync(fd); }
 }
+// eachLine from the file's end: its lines newest first to fn (return false to stop), a chunk at a time.
+// It reads at most maxBytes back, and a line that starts before that is not given: memory stays under
+// that bound whatever the file's size. The last line is given with its newline or without.
+function eachLineBack(f, fn, maxBytes, chunk = Number(process.env.DEVTEAM_TEST_READ_CHUNK) || 1 << 20) {
+  const fd = fs.openSync(f, 'r');
+  try {
+    let pos = fs.fstatSync(fd).size;
+    const stop = Math.max(0, pos - maxBytes);
+    // the line being gathered: its pieces, last first, joined once so a character is never cut in two
+    let carry = [];
+    const give = (head) => { const line = Buffer.concat([head, ...carry.reverse()]).toString('utf8'); carry = []; return fn(line); };
+    while (pos > stop) {
+      const len = Math.min(chunk, pos - stop);
+      pos -= len;
+      const b = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) { const n = fs.readSync(fd, b, got, len - got, pos + got); if (!n) break; got += n; }
+      let end = got;
+      for (let nl; end > 0 && (nl = b.lastIndexOf(10, end - 1)) !== -1; end = nl) if (give(b.subarray(nl + 1, end)) === false) return;
+      if (end) carry.push(b.subarray(0, end));
+    }
+    if (pos === 0 && carry.length) give(Buffer.alloc(0));
+  } finally { fs.closeSync(fd); }
+}
 // The first bytes of a file up to `upTo` (at most 4 KB), hashed: a resumed parse checks it is still
 // the file it read (same start), not another one put in its place.
 function headHash(f, upTo) {
@@ -55071,18 +55095,28 @@ function unfiledOwnerAsks(text, shown = []) {
 }
 const UNFILED_ASKS_WHY = 'the owner answers in the Inbox and can lose an ask that lives only in words (supervisor.md §6, Every ask is an Inbox question)';
 // The last thing the session said, from a Stop hook's input: last_assistant_message where Claude Code
-// gives it, else the newest assistant entry with text in the transcript.
+// gives it (it leaves it out when the turn ended with no words), else the newest assistant entry with
+// text in the transcript. That is read from its end, and no further back than STOP_WORDS_BYTES: a
+// supervisor's runs past node's longest string (see eachLine), where reading it whole threw and the
+// check was lost. The longest stretch without a word in six transcripts of 500 MB to 2 GB was 5 MB.
+const STOP_WORDS_BYTES = 64 * 1024 * 1024;
 function stopHookLastWords(input) {
   if (typeof input?.last_assistant_message === 'string') return input.last_assistant_message;
-  const lines = (readText(String(input?.transcript_path ?? '')) ?? '').split('\n').filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let e;
-    try { e = JSON.parse(lines[i]); } catch { continue; }
-    const content = e?.type === 'assistant' ? e.message?.content : null;
-    const text = Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : typeof content === 'string' ? content : '';
-    if (text.trim()) return text;
-  }
-  return '';
+  const file = String(input?.transcript_path ?? '');
+  let said = '';
+  try {
+    if (!fs.statSync(file).isFile()) return '';
+    eachLineBack(file, (line) => {
+      let e;
+      try { e = JSON.parse(line); } catch { return true; }
+      const content = e?.type === 'assistant' ? e.message?.content : null;
+      const text = Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : typeof content === 'string' ? content : '';
+      if (!text.trim()) return true;
+      said = text;
+      return false;
+    }, STOP_WORDS_BYTES);
+  } catch { return ''; }
+  return said;
 }
 // For an agent's stop hook: exit 2 while the worker's last commit is newer than its last phase line;
 // for the supervisor's, while its last words ask the owner something no Inbox question holds.
