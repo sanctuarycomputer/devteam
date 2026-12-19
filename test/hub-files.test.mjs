@@ -219,32 +219,33 @@ test('hub files laptop: a file whose name one pass left unsettled goes on a turn
 });
 
 // --- the image's list (box-pins changed) -----------------------------------------------------------
-const kitText = fs.readFileSync(KIT, 'utf8');
+const KD = path.dirname(path.dirname(KIT));
 const SCRIPT = 'docs/devteam/scripts/devteam.mjs';
 function imageParts() {
-  return new Function(`return ${kitDecl(path.dirname(path.dirname(KIT)), 'IMAGE_RUNS').text.replace(/^const IMAGE_RUNS = /, '')}`)().parts;
+  return new Function(`return ${kitDecl(KD, 'IMAGE_RUNS').text.replace(/^const IMAGE_RUNS = /, '')}`)().parts;
 }
-// The upload code: every top-level declaration from the rules to the route that receives a file, each
-// with its source (its comments out).
+// A top-level declaration's name, and its source by name (kit-code@1), its comments out.
+const DECL = /^(?:export )?(?:async )?(?:function|const) (\w+)/;
+const sourceOf = (n) => `${kitDecl(KD, n).text.split('\n').filter((l) => !/^\s*\/\//.test(l)).map((l) => l.replace(/ \/\/ .*$/, '')).join('\n')}\n`;
+// The upload code: every top-level declaration from the upload rules' first (UPLOAD_MAX) to the route that
+// receives a file (receiveLaptopUpload), in the script that holds both, each with its source.
 function uploadCode() {
-  const from = kitText.indexOf('/* upload rules start */\n'), to = kitText.indexOf('\n}\n', kitText.indexOf('\nasync function receiveLaptopUpload('));
-  assert.ok(from !== -1 && to > from);
+  const { file } = kitDecl(KD, 'receiveLaptopUpload');
+  assert.equal(kitDecl(KD, 'UPLOAD_MAX').file, file, 'the upload rules and the route that receives a file are in one script');
+  const lines = fs.readFileSync(path.join(KD, file), 'utf8').split('\n');
+  const at = (n) => lines.findIndex((l) => DECL.exec(l)?.[1] === n);
+  const from = at('UPLOAD_MAX'), to = at('receiveLaptopUpload');
+  assert.ok(from !== -1 && to > from, file);
   const decls = new Map();
-  let name = null;
-  for (const l of kitText.slice(from, to + 2).split('\n')) {
-    const m = /^(?:async )?(?:function|const) (\w+)/.exec(l);
-    if (m) { name = m[1]; decls.set(name, ''); }
-    if (name && !/^\s*\/\//.test(l)) decls.set(name, `${decls.get(name)}${l.replace(/ \/\/ .*$/, '')}\n`);
-  }
+  for (const l of lines.slice(from, to + 1)) { const m = DECL.exec(l); if (m) decls.set(m[1], sourceOf(m[1])); }
   return decls;
 }
 // What the hub and operator-thread reach of it: named in their own parts, or in what those name.
 function reachedUploadCode() {
   const decls = uploadCode();
-  const body = (n) => { const i = kitText.search(new RegExp(`^(?:async )?(?:function|const) ${n}\\b`, 'm')); assert.ok(i !== -1, n); return kitText.slice(i, kitText.slice(i).search(/\n[}\]]\)?;?\n/) + i).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n'); };
   const reached = new Set();
   const read = (src) => { for (const n of decls.keys()) if (!reached.has(n) && new RegExp(`\\b${n}\\b`).test(src)) { reached.add(n); read(decls.get(n)); } };
-  for (const n of ['HUB_ACTIONS', 'startHub', 'deliverToOperator', 'cmdOperatorThread']) read(body(n));
+  for (const n of ['HUB_ACTIONS', 'startHub', 'deliverToOperator', 'cmdOperatorThread']) read(sourceOf(n));
   return { decls, reached };
 }
 
