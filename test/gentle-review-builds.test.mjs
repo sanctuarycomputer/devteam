@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { bareProject, fleetFixture, write, json, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { spawn } from 'node:child_process';
 import { runNode } from './lib/cli.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
 
 const SETTINGS = 'docs/devteam/project/settings.md';
 const linux = process.platform === 'linux';
@@ -322,6 +323,10 @@ test('the load measure: pre-existing debt and runs on uncommitted code left out,
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+// A child of the kit runs its entry: devteam.mjs at the source, cli.mjs in the package. Its name, for project r's kit,
+// as a pattern.
+const entryName = (r) => path.basename(kitEntry(path.join(r, 'docs/devteam'))).replace('.', '\\.');
+
 // A nice on PATH that writes down what it runs, then runs it with the real one.
 function niceSpy(base) {
   const dir = path.join(base, 'spy');
@@ -342,7 +347,7 @@ test("the wait loop's children (metrics) run gently, and not when the settings s
       try { await until(() => /metrics --json/.test(spy.said()) || w.exitCode !== null, 'a metrics child'); } finally { w.kill('SIGKILL'); }
     };
     await wait();
-    assert.match(spy.said(), /^-n 10 .*devteam\.mjs metrics --json$/m, 'metrics ran under nice -n 10');
+    assert.match(spy.said(), new RegExp(`^-n 10 .*${entryName(r)} metrics --json$`, 'm'), 'metrics ran under nice -n 10');
     fs.rmSync(path.join(base, 'nice.log'));
     editSettings(r, (j) => { j.review_build_nice = 0; });
     const w = spawn(process.execPath, [kitOf(r), 'wait', '--minutes', '1'], { cwd: r, env: { ...process.env, DEVTEAM_ROLE: 'supervisor', PATH: spy.PATH, DEVTEAM_TEST_WAIT_CYCLE_MS: '200', DEVTEAM_TEST_WAIT_TRACE: path.join(base, 'trace.jsonl') }, stdio: 'ignore' });
@@ -357,10 +362,10 @@ test("the dashboard's periodic children run gently; the first page's dashboard-d
   const spy = niceSpy(base);
   const { dash, port } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH });
   try {
-    await until(() => /devteam\.mjs hello --json/.test(spy.said()), 'a hello child under nice');
+    await until(() => new RegExp(`${entryName(r)} hello --json`).test(spy.said()), 'a hello child under nice');
     const res = await fetch(`http://127.0.0.1:${port}/api/data`);
     assert.equal(res.status, 200);
-    assert.match(spy.said(), /^-n 10 .*devteam\.mjs hello --json/m);
+    assert.match(spy.said(), new RegExp(`^-n 10 .*${entryName(r)} hello --json`, 'm'));
     assert.doesNotMatch(spy.said(), /dashboard-data/, 'the first build, with no page yet, ran at normal priority');
   } finally { await dash.stop(); fs.rmSync(base, { recursive: true, force: true }); }
 });
@@ -372,7 +377,7 @@ test("a dashboard-data build a page read waits on runs at normal priority, after
   // every build counts as quick (each read waits for its own) and none is reused
   const { dash, port } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH, DEVTEAM_DATA_QUICK_MS: '600000', DEVTEAM_DATA_REUSE_MS: '0', DEVTEAM_DATA_WAIT_MS: '600000' });
   try {
-    await until(() => /devteam\.mjs hello --json/.test(spy.said()), 'a hello child under nice: the spy works');
+    await until(() => new RegExp(`${entryName(r)} hello --json`).test(spy.said()), 'a hello child under nice: the spy works');
     const body = async () => { const res = await fetch(`http://127.0.0.1:${port}/api/data`); assert.equal(res.status, 200); return JSON.parse(await res.text()).generated_at; };
     const first = await body();
     let second = first;
@@ -402,7 +407,8 @@ test("the dashboard's accounts tick, which can relaunch sessions (and start the 
   const { dash } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH, DEVTEAM_ACCOUNTS_MS: '300' });
   try {
     let seenTick = null;
-    const tag = `${path.join(r, 'docs/devteam/scripts/devteam.mjs')} accounts-tick`;
+    // the kit's children run its entry: scripts/devteam.mjs at the source, scripts/cli.mjs in the package
+    const tag = `${kitEntry(path.join(r, 'docs/devteam'))} accounts-tick`;
     await until(() => (seenTick = findProc(tag)), 'an accounts-tick child');
     assert.equal(seenTick.nice, ownNice, `accounts-tick ran at the dashboard's own niceness: ${JSON.stringify(seenTick)}`);
     if (hasIonice) assert.doesNotMatch(seenTick.io, /prio 7|idle/, 'and its IO class');

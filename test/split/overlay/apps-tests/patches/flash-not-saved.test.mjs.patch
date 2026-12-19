@@ -1,0 +1,74 @@
+diff --git a/test/flash-not-saved.test.mjs b/test/flash-not-saved.test.mjs
+--- a/test/flash-not-saved.test.mjs
++++ b/test/flash-not-saved.test.mjs
+@@ -17,11 +17,14 @@
+ import { FRAMES, soonIn } from './lib/dashboard-page.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+-const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
+-const src = () => cliRead(fs.readFileSync, fs, INDEX, 'utf8');
++// kit-1782: in the tree the page is the dashboard app: the code and markup these checks read are its sources
++const APP = fileURLToPath(new URL('../apps/dashboard/src/', import.meta.url));
++const app = (f) => cliRead(fs.readFileSync, fs, path.join(APP, f), 'utf8');
++const FILES = fs.readdirSync(APP, { recursive: true }).filter((f) => /\.(?:tsx?|css)$/.test(f)).sort();
++const src = () => FILES.map(app).join('\n');
+ const J = JSON.stringify;
+-// a top-level function's text in index.html, to its closing brace at column 0
+-const fnText = (name) => { const s = src(); const i = s.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm')); assert.ok(i >= 0, `${name} in index.html`); return s.slice(i, s.indexOf('\n}\n', i) + 2); };
++// a top-level function's text in its app file, to its closing brace at column 0
++const fnText = (file, name) => { const s = app(file); const i = s.search(new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, 'm')); assert.ok(i >= 0, `${name} in ${file}`); return s.slice(i, s.indexOf('\n}\n', i) + 2); };
+ 
+ const RF = `(() => {
+   const si = window.setInterval;
+@@ -63,11 +66,12 @@
+   const s = src();
+   assert.equal(/id="saving"/.test(s), false, '#saving is gone');
+   // the sidebar's own region (the review pane's "Answered · saving…" is kit-735's, outside it)
+-  const side = s.slice(s.indexOf('<!-- html-side start -->'), s.indexOf('<!-- html-side end -->'));
++  const shell = app('views/shell/index.tsx');
++  const side = shell.slice(shell.indexOf('{/* html-side start */}'), shell.indexOf('{/* html-side end */}'));
+   assert.ok(side.length > 0, 'the html-side region');
+   assert.equal(/saving…/.test(side), false, 'the words are gone from the sidebar');
+   assert.equal(/savingNote/.test(s), false, 'nothing writes it');
+-  assert.equal(/addEventListener\('beforeunload', \(e\) => \{ if \(SAVING\)/.test(s), true, 'the beforeunload guard stays');
++  assert.equal(/addEventListener\('beforeunload', \(e: Loose\) => \{ if \(SAVING\)/.test(app('views/data/boot.ts')), true, 'the beforeunload guard stays');
+ });
+ 
+ test('flash saved A3: no refused-answer line or Dismiss is drawn on a card, nor styled', () => {
+@@ -78,28 +82,28 @@
+ });
+ 
+ test("flash saved A5: the viewer's hand-over passes saved: false to both its presses (it says its result in its own words)", () => {
+-  const f = fnText('avHandOver');
++  const f = fnText('views/viewer/notes/index.ts', 'avHandOver');
+   const calls = f.split("press('avn', {").slice(1).map((c) => c.slice(0, c.indexOf('\n    })')));
+   assert.equal(calls.length, 2, "two press('avn') calls");
+   assert.deepEqual(calls.map((c) => /\bsaved: false\b/.test(c)), [true, true], 'saved: false in each');
+ });
+ 
+ test('flash saved A5: a thread send passes saved: false (its card says "Sent.")', () => {
+-  assert.equal(/\bsaved: false\b/.test(fnText('tlSend')), true, 'saved: false in tlSend');
++  assert.equal(/\bsaved: false\b/.test(fnText('lib/thread-send.ts', 'tlSend')), true, 'saved: false in tlSend');
+ });
+ 
+ // ruling d-20261211-025325934: a toast at the foot lies over a thread card's Send for its 4 s, so the card's own presses
+ // say nothing either: the card shows what happened
+ test("flash saved A5: a thread card's acts and its unrebind pass saved: false (the card shows what happened)", () => {
+-  assert.equal(/\bsaved: false\b/.test(fnText('tlAct')), true, 'saved: false in tlAct');
+-  const s = src(), i = s.indexOf('press(`unrebind:${id}`, {');
++  assert.equal(/\bsaved: false\b/.test(fnText('views/thread/thread.ts', 'tlAct')), true, 'saved: false in tlAct');
++  const s = app('views/thread-parts/answer-chip.ts'), i = s.indexOf('press(`unrebind:${id}`, {');
+   // final-1 F1: each has its own Open (the card's button, else the composer); F3: a new thread's success clears its
+   // earlier refused try's flash; F4: an owner-action record is its own box for Open
+-  assert.equal(/\bopen: \(\) =>/.test(fnText('tlAct')), true, 'an open in tlAct');
+-  assert.equal(/if \(!t\) unflash\('press:tl:pending-\*'\)/.test(fnText('tlSend')), true, "a new thread's success clears press:tl:pending-*");
+-  assert.equal(/closest\('\.oa-rec, /.test(fnText('press')), true, ".oa-rec in Open's boxes");
++  assert.equal(/\bopen: \(\) =>/.test(fnText('views/thread/thread.ts', 'tlAct')), true, 'an open in tlAct');
++  assert.equal(/if \(!t\) unflash\('press:tl:pending-\*'\)/.test(fnText('lib/thread-send.ts', 'tlSend')), true, "a new thread's success clears press:tl:pending-*");
++  assert.equal(/closest\('\.oa-rec, /.test(fnText('views/data/press.ts', 'press')), true, ".oa-rec in Open's boxes");
+   assert.ok(i >= 0, 'the unrebind press');
+-  const call = s.slice(i, s.indexOf('\n  });', i));
++  const call = s.slice(i, s.indexOf('\n    } as Loose);', i));
+   assert.deepEqual([/\berrId: 'tl'/.test(call), /\bsaved: false\b/.test(call), /\bopen: \(\) =>/.test(call)], [true, true, true], "the unrebind press: errId 'tl' (its flash in Threads), saved: false, its own Open");
+ });
+ 

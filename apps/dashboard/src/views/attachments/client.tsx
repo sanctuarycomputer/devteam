@@ -11,11 +11,14 @@ import { qcardOf } from './answers';
 import { bootAttachments } from './boot';
 import { bootCompoundBox, cbGrow } from './compound-box';
 import { ATTACH, drawPills } from './pills';
+import { attachmentsState } from './state';
 
 expose('drawPills', drawPills);
 expose('qcardOf', qcardOf);
 expose('cbGrow', cbGrow);
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ATTACH', { get: () => ATTACH, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// kit-1772: index.html's top-level `const ANSWERED` (:12230), read by test/dashboard.presses.test.mjs; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'ANSWERED', { get: () => attachmentsState.ANSWERED, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 
 let booted = false; // bootAttachments() has run
 

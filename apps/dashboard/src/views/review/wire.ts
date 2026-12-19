@@ -16,7 +16,7 @@ import { $ } from '../shell/page';
 import { empty, esc, subj } from '../../lib/shell-page';
 import { rankRow } from '../../lib/words-plain';
 import { cardHead, linkOf, nextChip, nextTime, qblock, qinline, qplain, rankWhy, tlink, when, who, words } from '../words';
-import { answerPress, cardFields, press, putBackCard } from '../data';
+import { answerPress, cardFields, press, putBackCard, reportFailure } from '../data';
 import { compoundBox, markAnswered, seenHash, sendable } from '../attachments';
 import { Q_WORDS_MAX, qTooLong } from '../../lib/question-detail';
 import { peekHide } from '../peeks';
@@ -75,4 +75,6 @@ wireReview({
   Q_WORDS_MAX,
   qTooLong,
   sendable: (...a: Parameters<typeof sendable>) => sendable(...a),
+  // kit-1706: a draft that stops saving is reported for the operator
+  reportFailure: (...a: Parameters<typeof reportFailure>) => reportFailure(...a),
 });

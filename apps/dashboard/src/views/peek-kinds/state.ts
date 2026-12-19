@@ -8,7 +8,7 @@ export const peekKindsState = {
   // index.html:5947
   REC_SIGNAL_WORDS: { flapping: 'flapping', erroring: 'erroring', slow: 'slow', 'failing-long': 'failing a long time', idle: 'nothing to do', overdue: 'often late', quiet: 'never fails' },
   // index.html:5974
-  REC_BUILTIN: { retro: 'Retro', research: 'Research', 'kit-sync': 'Kit sync', sensors: 'Sensors' },
+  REC_BUILTIN: { retro: 'Retro', research: 'Research', 'kit-sync': 'Kit sync', sensors: 'Sensors', prune: 'Prune' },
   // index.html:5975
   REC_PROPOSAL: { open: 'waiting on you', registering: 'you said Yes · being registered', stopping: 'you said Yes · being stopped' },
   // index.html:6520

@@ -12,6 +12,7 @@ import { threadsCoreState } from '../threads-core/state';
 import { tlStart } from '../threads-panel';
 import { actView, linkify, scopeWords, when, who, words } from '../words';
 import { DEC_KIND, routine } from './ooda';
+import { LOOP_N, loopBar } from './loop-bar';
 import { loopState } from './state';
 type Loose = any;
 
@@ -26,7 +27,7 @@ export const LOOP_COLS = {
   act: ['Act', 'Kind', 'Reversible', 'When', ''],
 };
 export const LOOP_BOX = { observe: 'observations', orient: 'knowledge', decide: 'decisions-feed', act: 'acts-feed' };
-// Orient's kinds, as its Kind filter offers them (the URL's kind on #loop?lt=orient)
+// Orient's kinds, as its Kind filter offers them (the URL's kind on #loop/orient)
 // ORIENT_KINDS: loopState's (src/views/loop/state.ts holds it; kit-989)
 export const KNOW_STATUS = { accepted: 'kept', candidate: 'proposed', stale: 'stale' };
 // Decide's two header toggles, kept in page memory (STATE_KEYS.loop has no key for them)
@@ -116,7 +117,10 @@ export function loopDraw(tab: Loose, o: Loose = (shell.DATA as Loose)?.ooda) {
   const el = $((LOOP_BOX as Loose)[tab]);
   if (!el || !o) return;
   const rows = loopState.LOOP_ROWS![tab](o);
-  for (const id of [`n-${tab}`, `c-${tab}`]) { const c = $(id); if (c && c.textContent !== String(rows.length || '')) c.textContent = (rows.length || '' as Loose); }
+  const c = $(`c-${tab}`);
+  if (c && c.textContent !== String(rows.length || '')) c.textContent = (rows.length || '' as Loose);
+  LOOP_N[tab as keyof typeof LOOP_N] = rows.length || '';
+  loopBar();
   const html = pageTable(`loop:${tab}`, (LOOP_COLS as Loose)[tab], rows);
   if ((el as Loose).__html === html) return;
   (el as Loose).__html = html;

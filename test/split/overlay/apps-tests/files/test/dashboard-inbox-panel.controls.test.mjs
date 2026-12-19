@@ -2,7 +2,7 @@ import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
+import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, PEEK_ON, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
 
 // kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
 // with no lib-dist/, every test skips locally; under CI the file fails
@@ -39,7 +39,8 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
     // the body posted to url for a question (or lesson) id
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
-    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+    // kit-734: an answer's card leaves at the press, so its going no longer says a read without it was drawn: the data's too
+    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))}) && !RAW.questions.some((q) => q.id === '${id}')`, `${id}'s card left the Inbox, and the data`)
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left
@@ -86,7 +87,9 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
       .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(`[window.__staleN, ${COUNTS}]`))}`));
     await p.ev(FRAMES);
     // q1 gone, the terminal's prompt still up: q 7 (five questions, the review and the prompt), .tt and the title 9
-    assert.deepEqual(await p.ev(COUNTS), ['7', '9', '9'], 'the tab says q, 7; .tt and the title say 9');
+    // kit-734: q1's card leaves at the press, so its going no longer says a read was drawn: the counts are waited for
+    await soon(`RAW.questions.some((q) => q.id === '${q1}') && JSON.stringify(${COUNTS}) === '["7","9","9"]'`, 'the tab says q, 7; .tt and the title say 9, with q1 still open in the data')
+      .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await p.ev(COUNTS))}`));
     await p.ev('window.__stale = false; void 0');
     await gone(q1);
     // one redraw after the data says q1 is answered: Q's subject is no longer in the Inbox, so no pin of Q's in the panel
@@ -134,10 +137,13 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
     // stays (spec §2.7)
     await show(`lesson:${fx.L1}`, `k-${fx.L1}`);
     await press(IN(`#k-${fx.L1} a[href^="#observation/"]`), "the lesson's evidence link");
-    await soon("location.hash.startsWith('#observation/') && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 'the peek open beside the panel');
-    const peekHash = await p.ev('location.hash');
+    await soon(`${PEEK_ON('overview', 'observation/')} && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek open beside the panel');
+    const overHash = await p.ev('location.hash');
     await show(`q:${q2}`, `q-${q2}`);
     await focusIn(TA, "q2's note, the peek open");
+    // (kit-268: q2's view, its i, joins the page's head under the peek, by replaceState; p kept, last)
+    const peekHash = await p.ev('location.hash');
+    assert.equal(peekHash, await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(overHash)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, i: ${JSON.stringify(q2)} } }; })())`), "q2's view under the peek");
     await p.key('Escape');
     await p.ev(FRAMES);
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');
@@ -195,7 +201,8 @@ test('the Inbox in the panel (part 9 of 9: every control: the terminal\'s card, 
     // the body posted to url for a question (or lesson) id
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
-    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+    // kit-734: an answer's card leaves at the press, so its going no longer says a read without it was drawn: the data's too
+    const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))}) && !RAW.questions.some((q) => q.id === '${id}')`, `${id}'s card left the Inbox, and the data`)
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left

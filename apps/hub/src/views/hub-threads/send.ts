@@ -1,7 +1,7 @@
 // kit-1011 (ruling m-20261129-230908207): hub-threads, reading and sending: the operator's threads polled and posted, a send kept pending until the server has it (H 2908-2937, 3011-3124): ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
-import { T_ENCODED_MAX, T_TITLE_MAX, T_TURN_MAX, tBytes, tLanded, tlDraftKey, tLine, tOverlay, tPendId, tPendingTurn, tThread, tWire } from '../../lib/hub-threads-rules';
+import { T_ENCODED_MAX, T_TITLE_MAX, T_TURN_MAX, tBytes, tLanded, tlDraftKey, tLine, tOverlay, tPendId, tPendingTurn, tThread, tTooLong, tWire } from '../../lib/hub-threads-rules';
 import { hubAddr, selectOverview, tlHash } from '../hub-shell';
 import { flash, unflash } from '@shared/flash/flash';
 import { $ } from '../hub-shell/panes';
@@ -91,8 +91,7 @@ export function tlSend() {
   if (!typed && !files.length) return;
   if (why) { err.textContent = why; return; }
   const text = typed || filesWords(files.length);
-  if (tBytes(text) > T_TURN_MAX) { err.textContent = `At most ${T_TURN_MAX} bytes; this is ${tBytes(text)}. Characters outside plain English take two to four each.`; return; }
-  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = 'This has too many quotation marks, backslashes or control characters to keep; shorten it.'; return; }
+  if (tBytes(text) > T_TURN_MAX || tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = tTooLong(text); return; }
   const key = $('tl-card').dataset.key;
   const t = TL.open ? TL.threads.find((x: Loose) => x.id === TL.open) : null;
   const draft = TL.draft;

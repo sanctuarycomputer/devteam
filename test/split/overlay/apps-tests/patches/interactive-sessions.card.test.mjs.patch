@@ -1,0 +1,44 @@
+diff --git a/test/interactive-sessions.card.test.mjs b/test/interactive-sessions.card.test.mjs
+index dcaa6d4..c76af5c 100644
+--- a/test/interactive-sessions.card.test.mjs
++++ b/test/interactive-sessions.card.test.mjs
+@@ -8,13 +8,19 @@ import fs from 'node:fs';
+ import vm from 'node:vm';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+-const html = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
++// kit-1769: the page is the app's now. tlSend is lib/thread-send.ts's and tCardState lib/threads-core-rules.ts's, as the
++// dashboard's build compiles them to apps/dashboard/lib-dist/: html holds thread-send's (with none, each test skips;
++// under CI the file fails)
++const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
++const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
++if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
++const html = UNBUILT ? '' : cliRead(fs.readFileSync, fs, new URL('lib/thread-send.js', LIB), 'utf8');
+ const MIN = 60000;
+ const T = 't-20261205-000000000-owner';
+ const S = `session-${T}`;
+ const who = "this thread's agent";
+ 
+-test("IT-1 card: tlSend reads a thread agent's send words: sent, starting, at work, waits, couldn't start, not taken", () => {
++test("IT-1 card: tlSend reads a thread agent's send words: sent, starting, at work, waits, couldn't start, not taken", { skip: UNBUILT }, () => {
+   const fn = html.slice(html.indexOf('function tlSend('), html.indexOf('\n}\n', html.indexOf('function tlSend(')));
+   const at = fn.indexOf('TL.typed[p.real] =');
+   const rhs = fn.slice(at + 'TL.typed[p.real] ='.length, fn.indexOf(';\n', at));
+@@ -32,11 +38,12 @@ test("IT-1 card: tlSend reads a thread agent's send words: sent, starting, at wo
+   ]);
+ });
+ 
+-test("IT-1 card: the card's line for a thread agent's turn, in plain words, with no raw id", () => {
+-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
+-  const c = vm.createContext({ TextEncoder, URL });
+-  vm.runInContext(`${src}\n;globalThis.api = { tCardState };`, c);
+-  const card = c.api.tCardState;
++test("IT-1 card: the card's line for a thread agent's turn, in plain words, with no raw id", { skip: UNBUILT }, async () => {
++  // the lib wired with threadsCoreState alone, as the block loaded by itself in vm
++  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
++  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
++  lib.wireThreadsCore({ threadsCoreState });
++  const card = lib.tCardState;
+   const turn = (minAgo, more = {}) => ({ turns: [{ by: 'owner', at: new Date(Date.now() - minAgo * MIN).toISOString(), text: 'hi', ...more }] });
+   const pend = turn(0, { id: undefined });
+   const landed = (minAgo) => turn(minAgo, { id: 'u-20261205-000000001-owner', routed_to: 'session', routed_session: S });

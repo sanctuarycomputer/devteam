@@ -16,6 +16,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'split.mjs');
+// In the split tree (package.json devteam.layout 2, kit-1776) L11, the split's read of a commit, skips: retired by name
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+const TOOL_ONLY = "the split tool's own check: it judges what the split writes or reports, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
 const RULES = path.join(root, 'test', 'split', 'overlay', 'load-time', 'rules.mjs');
 const { checks, rules, LIB, NAMED, ENTRY_FILE, ACORN } = await import(pathToFileURL(RULES).href);
 const { items } = await import(pathToFileURL(path.join(root, 'test', 'split', 'lib', 'js.mjs')).href);
@@ -275,7 +278,7 @@ test('L10: functions() remembers each text for the process, and a caller that so
   assert.notEqual(again[0], functions.memo.get(unit)[0], 'each answer holds fresh objects');
 });
 
-test("L11: a rule reading through the view gets what git show gives: null for a missing path, the listing for a folder", () => {
+test("L11: a rule reading through the view gets what git show gives: null for a missing path, the listing for a folder", { skip: SPLIT_TREE && TOOL_ONLY }, () => {
   const sd = path.join(tmp, 'l11-split');
   fs.mkdirSync(path.join(sd, 'overlay', 'read-probe'), { recursive: true });
   fs.copyFileSync(path.join(root, 'test', 'split', 'manifest-gateway.json'), path.join(sd, 'manifest-gateway.json'));

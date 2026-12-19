@@ -13,6 +13,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { testDir, kit, sessionOf, line, pastDeadline, hasTmux, freePort, serverUp, write, review, json, until, statusWithHost } from './kit.mjs';
 import { runNode } from './cli.mjs';
+import { oldLayout } from './old-layout.mjs';
 
 // The fixture: set by useFixture, so a fork can point every step at its own copy.
 export let tmp, origin, repo, DT, body;
@@ -2207,6 +2208,13 @@ http.createServer((req, res) => {
   });
 
   step('a standing owner rule approves upstream syncs, only when the kit files are upstream\'s verbatim', () => {
+    // in the split tree the kit is the launcher, so every sync here would be a launcher sync that must pin its tag:
+    // for this step main's kit is an old-layout one, which upstream's tags copy (kit-1859); at the source nothing changes
+    const launcher = oldLayout(repo);
+    if (launcher !== null) {
+      git(['commit', '-qm', 'an old-layout kit', '--', 'docs/devteam/scripts/devteam.mjs']);
+      git(['push', '-q', 'origin', 'HEAD:main']);
+    }
     // an upstream with a tagged release that changes one kit file
     const up = path.join(tmp, 'upstream');
     fs.mkdirSync(up);
@@ -2386,6 +2394,12 @@ http.createServer((req, res) => {
     assert.notEqual(tampered.status, 0);
     assert.match(tampered.out + tampered.err, /these differ: .*worker\.md/);
     git(['worktree', 'remove', '--force', wt('sync')]);
+    // and the launcher back on main: a forked step puts back what it changes (kit.test.mjs, FORKS)
+    if (launcher !== null) {
+      write(DT, launcher);
+      git(['commit', '-qm', 'the launcher back', '--', 'docs/devteam/scripts/devteam.mjs']);
+      git(['push', '-q', 'origin', 'HEAD:main']);
+    }
   });
 
   step('a planner in flight is watched like a worker: listed, and flagged when its window is gone', () => {

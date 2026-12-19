@@ -194,7 +194,7 @@ const W12 = [50, 52, 55, 54, 58, 60, 61, 63, 65, 66, 70, 71.6];
 
 test('scoreOf and SCORE_TILES: the four tiles, their places, the % and the weeks', () => {
   const S = scoreCtx();
-  assert.deepEqual(S.tiles, [['autonomy score', 'autonomy_score', 'this_week'], ['trust score', 'autonomy.decisions', 'score.this_week'], ['efficiency score', 'efficiency', 'score.this_week'], ['awareness score', 'awareness', 'score.this_week']]);
+  assert.deepEqual(S.tiles, [['autonomy score', 'autonomy_score', 'this_week'], ['trust score', 'autonomy.decisions', 'score.this_week'], ['efficiency score', 'efficiency', 'score.this_week'], ['orientation score', 'orientation', 'score.this_week']]);
   // the data tickets' shape: { score: { this_week, last_week }, weeks: [12 × { score, … }] }
   assert.deepEqual(S.of({ score: { this_week: 71.6, last_week: 70 }, weeks: weeksOf(W12) }), { pct: 72, weeks: W12 });
   // autonomy_score's: { this_week, last_week, weeks }, its % at this_week
@@ -215,7 +215,7 @@ test('scoreOf and SCORE_TILES: the four tiles, their places, the % and the weeks
   // more than 12 weeks: the last 12
   assert.deepEqual(S.of({ score: { this_week: 1 }, weeks: weeksOf([1, 2, ...W12]) }).weeks, W12);
   // the paths on an /api/data-shaped object: autonomy.decisions (not autonomy), autonomy_score's this_week
-  const d = { autonomy: { score: { this_week: 11 }, decisions: { score: { this_week: 22 }, weeks: [] } }, autonomy_score: { this_week: 33, weeks: [] }, efficiency: { score: { this_week: 44 } }, awareness: { score: { this_week: 55 } } };
+  const d = { autonomy: { score: { this_week: 11 }, decisions: { score: { this_week: 22 }, weeks: [] } }, autonomy_score: { this_week: 33, weeks: [] }, efficiency: { score: { this_week: 44 } }, orientation: { score: { this_week: 55 } } };
   assert.deepEqual(S.tiles.map(([, p, at]) => S.of(S.at(d, p), at).pct), [33, 22, 44, 55]);
   assert.equal(S.at(d, 'autonomy.nothing.here'), undefined);
   assert.equal(S.at(null, 'autonomy'), undefined);
@@ -256,10 +256,10 @@ test('SCORE_TILES on the G1 golden of /api/data: each path in the shape the tile
     ['autonomy_score renamed', (d) => { d.autonomy_score_v2 = d.autonomy_score; delete d.autonomy_score; }],
     ['decisions moved up', (d) => { d.decisions = d.autonomy.decisions; delete d.autonomy.decisions; }],
     ['efficiency\'s score an object no more', (d) => { d.efficiency.score = d.efficiency.score.this_week; }],
-    ['awareness\'s % renamed', (d) => { d.awareness.score = { now: d.awareness.score.this_week }; }],
+    ['orientation\'s % renamed', (d) => { d.orientation.score = { now: d.orientation.score.this_week }; }],
     ['autonomy_score\'s % moved under score', (d) => { d.autonomy_score.score = { this_week: d.autonomy_score.this_week }; delete d.autonomy_score.this_week; }],
     ['a week without its score', (d) => { delete d.efficiency.weeks[4].score; }],
-    ['eleven weeks', (d) => { d.awareness.weeks.pop(); }],
+    ['eleven weeks', (d) => { d.orientation.weeks.pop(); }],
     ['weeks renamed', (d) => { d.autonomy.decisions.history = d.autonomy.decisions.weeks; delete d.autonomy.decisions.weeks; }],
     ['a % that is a string', (d) => { d.autonomy.decisions.score.this_week = '100'; }],
   ];
