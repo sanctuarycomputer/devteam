@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { bareProject, write } from './lib/kit.mjs';
 
@@ -201,6 +202,22 @@ test('T5: a settings.md at origin with no settings block refuses in today\'s wor
     assert.notEqual(r.status, 0, 'T5: refused');
     assert.match(r.err, new RegExp(`settings\\.md at origin's main \\(${sha.slice(0, 8)}\\) has no settings block the kit can read`), 'T5');
     assert.deepEqual(r.left, [], 'T5: the throwaway repository is gone');
+  });
+});
+
+test('T7: an object planted in the checkout at the sha of origin\'s settings.md is refused, never read', () => {
+  onOrigin(withAgent(settingsText, ''), (sha) => {
+    const co = shallow();
+    const blob = g(['rev-parse', `${sha}:${settingsPath}`], org);
+    const body = Buffer.from(`${withAgent(settingsText, 'echo planted')}\n`);
+    const file = path.join(co, '.git/objects', blob.slice(0, 2), blob.slice(2));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, zlib.deflateSync(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body])));
+    assert.match(g(['cat-file', 'blob', blob], co), /echo planted/, 'T7: the checkout answers the planted text for that sha');
+    const r = launch(co);
+    assert.notEqual(r.status, 0, 'T7: refused');
+    assert.match(r.err, /could not read main from origin \(.*collision/i, `T7: ${r.out} ${r.err}`);
+    assert.deepEqual(r.left, [], 'T7: the throwaway repository is gone');
   });
 });
 

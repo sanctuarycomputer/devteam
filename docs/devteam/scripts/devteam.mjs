@@ -1711,7 +1711,7 @@ function loadSettings({ origin = false, until = null } = {}) {
   // origin's commit for main, read as a launch reads it, once: what it can't do goes to fail(message)
   const readOrigin = (fail) => {
     if (!loadSettings.originRead) {
-      try { loadSettings.originRead = readOriginOnce((why) => { throw { refused: why }; }); } catch (e) { if (!e?.refused) throw e; loadSettings.originRead = { refused: e.refused }; } finally { if (aside.dir) fs.rmSync(aside.dir, { recursive: true, force: true }); }
+      try { loadSettings.originRead = readOriginOnce((why) => { throw { refused: why }; }); } catch (e) { if (!e?.refused) throw e; loadSettings.originRead = { refused: e.refused }; } finally { if (aside.dir) try { fs.rmSync(aside.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* a folder left behind is harmless; the read's answer isn't lost to it */ } }
     }
     const r = loadSettings.originRead;
     // the operator starts with DEVTEAM_OPERATOR_COMMAND without reading settings at all (operatorStart)
@@ -1770,8 +1770,10 @@ function loadSettings({ origin = false, until = null } = {}) {
             fs.copyFileSync(path.join(commonDir, 'shallow'), path.join(aside.dir, 'shallow'));
           } catch (e) { if (e?.refused) throw e; no(`could not make a place to read origin's commit in ${commonDir}: ${e.message}`); }
         }
-        // the checkout's config first, the kit's own guards after it, so they hold (spec-1 F3)
-        const f = toOrigin(['--git-dir', aside.dir, '-c', `include.path=${path.join(commonDir, 'config')}`, ...RESPONDER_GIT, 'fetch', '--depth=1', '--no-recurse-submodules', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', `refs/heads/${branch}`]);
+        // the checkout's config first, the kit's own guards after it, so they hold (spec-1 F3). unpackLimit:
+        // the pack is indexed, never unpacked, so an object it brings that differs from the checkout's copy
+        // refuses, as a planted one does in today's large fetch; unpacking keeps the copy unchecked (task-2 F1)
+        const f = toOrigin(['--git-dir', aside.dir, '-c', `include.path=${path.join(commonDir, 'config')}`, ...RESPONDER_GIT, '-c', 'fetch.unpackLimit=1', 'fetch', '--depth=1', '--no-recurse-submodules', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', `refs/heads/${branch}`]);
         if (f.status !== 0) no(why(f));
         if (responderGit(['--git-dir', aside.dir, 'cat-file', '-e', `${sha}^{commit}`], mainRoot, { GIT_NO_LAZY_FETCH: '1' }).status === 0) break;
         // origin's main moved on since it named sha, or doesn't hold it: origin is read again, as a
