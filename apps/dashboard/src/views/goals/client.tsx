@@ -7,7 +7,7 @@ import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { closedGoalCardHtml, goalState, goalStepData } from './cards';
 import { drawFleet } from './fleet';
-import { bootGoals, renderGoals } from './order';
+import { bootGoals, moveGoal, renderGoals } from './order';
 import { goalsState } from './state';
 
 expose('closedGoalCardHtml', closedGoalCardHtml);
@@ -27,5 +27,7 @@ export default function GoalsClient(): null {
 }
 // index.html's `function goalStepData` (:4289), read by test/dashboard-overview-goals.test.mjs
 expose('goalStepData', goalStepData);
+// kit-1782: a carry-over: test/flash-not-saved.test.mjs calls it in the page (APPS.md, the kit-1782 line)
+expose('moveGoal', moveGoal);
 // index.html's top-level `let FLEET` (index.html:4323), read by test/dashboard-pages.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'FLEET', { get: () => goalsState.FLEET, set: (v: any) => { goalsState.FLEET = v; }, configurable: false });

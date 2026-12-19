@@ -1,0 +1,17 @@
+diff --git a/test/apps-compat.test.mjs b/test/apps-compat.test.mjs
+--- a/test/apps-compat.test.mjs
++++ b/test/apps-compat.test.mjs
+@@ -256,9 +256,10 @@
+ // the dashboard's base) and under policyFor's for the dashboard's /: no violation, and Terminal is defined (kit-1077).
+ // It needs the network (jsdelivr), as C3 does for the shell's fonts.
+ test("C6 index.html's xterm.js loads, integrity-checked, under the tree's dashboard policy and policyFor's, with no violation", { skip: canDrive ? false : 'no Chrome here', timeout: 60000 }, async (t) => {
+-  const page = cliRead(fs.readFileSync, fs, path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+-  const m = /\nconst TERM_LIB = \{\n {2}js: '([^']+)', jsSri: '([^']+)',\n {2}css: '([^']+)', cssSri: '([^']+)',/.exec(page);
+-  assert.ok(m, "index.html's TERM_LIB names xterm.js and its CSS, each with its integrity");
++  // kit-1782: in the tree the pins are the dashboard app's (views/terminal/term.ts loads them)
++  const page = cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', 'dashboard', 'src', 'lib', 'terminal-defs.ts'), 'utf8');
++  const m = /\nexport const TERM_LIB = \{\n {2}js: '([^']+)', jsSri: '([^']+)',\n {2}css: '([^']+)', cssSri: '([^']+)',/.exec(page);
++  assert.ok(m, "the app's TERM_LIB names xterm.js and its CSS, each with its integrity");
+   const [, js, jsSri, css, cssSri] = m;
+   assert.match(js, /^https:\/\/cdn\.jsdelivr\.net\/npm\/@xterm\/xterm@5\.5\.0\/lib\/xterm\.js$/, 'TERM_LIB.js is @xterm/xterm@5.5.0 from jsdelivr');
+   assert.match(jsSri, /^sha384-[A-Za-z0-9+/]{64}$/, "TERM_LIB.jsSri is a sha384 integrity");
