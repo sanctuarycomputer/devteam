@@ -59,6 +59,75 @@ test('C1: an ending the tick recorded ends that set-aside alone, and a wait is n
   assert.equal(r([], pick('Yes until it changes', { acks: { ...ACKS, kind: 'production-key-in-worktrees', detail: 'silent for 20 min (phase build)' } })), null, 'no end on a wait, though the question offered it');
 });
 
+// The tick's end of a no-end set-aside (observeFindings), with its readers stood in: each run is given the
+// findings, what git can't read, and what the misses file held; the endings it writes are kept.
+test('C10: a run that read only part ends nothing; a rise ends it at once; a bad misses file reads as none', () => {
+  const D = '3 files are tracked';
+  const it = (over = {}) => ({ kind: 'tracked-runtime-file', subject: 'a', detail: D, severity: 'medium', sev: 2, ...over });
+  const world = () => {
+    const w = { misses: {}, lines: [], bad: '', refuse: false };
+    const o = { id: 'o-1', kind: 'finding-ack', source: 'question', subject: 'tracked-runtime-file a' };
+    const ctx = vm.createContext({
+      DAY: 864e5, SEV: { high: 3, medium: 2, low: 1 }, dieThrows: false, path, mainRoot: '/x', runPath: (p) => p, mainRef: () => 'origin/main', nowIso: () => now, warn: () => {},
+      logObjects: () => [o], fitObservation: (x) => x, jsonOr: (_f, d) => w.misses ?? d, writeJsonAtomic: (_f, v) => { w.misses = JSON.parse(JSON.stringify(v)); },
+      gitStatus: (args) => ({ status: args[0] === w.bad ? 128 : 0 }),
+      appendLog: (l) => { if (l.kind !== 'set-aside-ended') return; if (w.refuse) throw new Error('refused'); w.lines.push(l); },
+    });
+    const observe = vm.runInContext(`${constText('MEASURED_DURATION', ';\n')}${constText('COUNTDOWN', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${fnText('observeFindings')}\n;globalThis.ackFacts = ackFacts;({ observeFindings })`, ctx).observeFindings;
+    const r = { facts: ctx.ackFacts(D, 'tracked-runtime-file', 'medium'), severity: 'medium', sev: 2, question: 'q-1', until: null };
+    ctx.ownerRuling = () => (w.lines.length ? null : r);
+    w.run = (findings = [], acknowledged = []) => { observe({ findings, acknowledged }); return w.lines.length; };
+    return w;
+  };
+  let w = world();
+  assert.deepEqual([w.run(), w.run(), w.run()], [0, 1, 1], 'positive control: the second miss ends it, once');
+  for (const [why, set, extra] of [
+    ['the checkout', (x) => { x.bad = 'ls-files'; }, []],
+    ['main', (x) => { x.bad = 'rev-parse'; }, []],
+    ['a link', () => {}, [{ kind: 'link-unreachable', subject: 'l', detail: 'x', severity: 'high' }]],
+    ['a repo', () => {}, [{ kind: 'repo-unreachable', subject: 'r', detail: 'x', severity: 'high' }]],
+  ]) {
+    w = world();
+    w.run();
+    set(w);
+    assert.deepEqual([w.run(extra), w.run([], extra)], [0, 0], `${why} out of reach: no second miss`);
+    w.bad = '';
+    assert.equal(w.run(), 1, `${why} out of reach: the first miss is kept`);
+  }
+  w = world();
+  assert.equal(w.run([it({ severity: 'high', sev: 3 })]), 1, 'more severe: ended at once');
+  w = world();
+  assert.equal(w.run([], [it({ ack: {} })]), 0, 'set aside, the same words: it holds');
+  assert.deepEqual(w.misses, {}, 'and it is no miss');
+  w.misses = null;
+  assert.deepEqual([w.run(), w.run()], [0, 1], 'a misses file that reads as nothing: the next miss is a first one');
+  w = world();
+  w.run();
+  w.refuse = true;
+  w.run();
+  w.refuse = false;
+  assert.equal(w.run(), 1, 'an ending the log refused is written at the next run');
+});
+
+test('C6: the reply says a wait stays up, when an older question still offered it no end', () => {
+  const wait = { kind: 'blocked-prompt', subject: 'kit-1', detail: 'a prompt is open in its pane', severity: 'medium', sev: 2, days: 30 };
+  const reply = (a) => {
+    const wrote = [];
+    const ctx = vm.createContext({
+      DAY: 864e5, isObj: (x) => !!x && typeof x === 'object' && !Array.isArray(x), dropLogCache: () => {}, logGet: () => ({}), questionView: () => pick('Yes until it changes', { acks: a }),
+      collectMetrics: () => ({ findings: [a], acknowledged: [] }), appendLog: (l) => { wrote.push(l); return { id: 'o-1', at: now }; }, fitRefs: () => [], findingObsRefs: () => [], dropUnattended: () => {},
+    });
+    const said = vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('MEASURED_DURATION', ';\n')}${constText('COUNTDOWN', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ACK_LENGTHS', '];\n')}${constText('ownerSaysYes', '\n};\n')}${constText('ownerAckDays', '\n};\n')}${constText('acksList', ';\n')}${constText('ackCanChange', ';\n')}${fnText('ackFromAnswer')}\n;ackFromAnswer('q-1', 'owner')`, ctx);
+    return { said, wrote: wrote.length };
+  };
+  const no = reply(wait);
+  assert.match(no.said, /^blocked-prompt kit-1 stays up: .*picks a length in days$/, 'the reply says it stays up');
+  assert.equal(no.wrote, 0, 'and nothing is written');
+  const yes = reply(ACKS);
+  assert.match(yes.said, /set aside until what it says changes/);
+  assert.equal(yes.wrote, 1, 'positive control: a kind that may have no end is set aside');
+});
+
 test('C2: a pick that names days ends then, as a plain Yes ends at the days asked', () => {
   for (const [choice, days] of [['Yes', 7], ['Yes for 2 weeks', 14], ['Yes for 30 days', 30], ['Yes for 90 days', 90]]) {
     const v = pick(choice);
@@ -245,5 +314,8 @@ test('C4, C6: the question offers the lengths, and words name the lengths', asyn
     const q4 = ask('tracked-runtime-file', '.aider.a');
     assert.match(view(q4).context, /"tracked-runtime-file: \.aider\.a" \(high when you set it aside, medium now\)/);
     assert.match(view(q4).context, /Your earlier answer set this aside; this question ends that/);
+    sup(['withdraw', q4, '--reason', 'asked about both instead']);
+    const q5 = sup(['ask', '--acks', `${K} ${S}`, '--acks', 'tracked-runtime-file .aider.a', '--question', 'Leave both reminders set aside?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'both at once']).split('\n').pop().trim();
+    assert.match(view(q5).context, /Your earlier answers set 2 of these aside; this question ends that, and no answer leaves it ended\./);
   });
 });

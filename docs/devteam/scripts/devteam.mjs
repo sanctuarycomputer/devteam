@@ -34555,6 +34555,8 @@ function ackFromAnswer(id, by) {
     const live = [...m.findings, ...m.acknowledged].find((x) => x.kind === a.kind && String(x.subject) === a.subject);
     if (!live) return `${what} is no longer a finding, so nothing was set aside`;
     if (!rulingHolds({ facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}) }, live)) return `${what} changed since it was asked (now ${live.base?.severity ?? live.severity}: ${live.detail}), so nothing was set aside: it is asked about again as it is now`;
+    // ownerRuling refuses it too: a question asked before its kind left ackCanChange's list still offers the pick
+    if (ownerAckDays(v, a) === Infinity && !ackCanChange(a)) return `${what} stays up: what it says never changes while it waits, so it isn't set aside with no end date; ask again (ask --acks) and the owner picks a length in days`;
     const key = `metrics:${a.kind}:${a.subject}`;
     const fields = { type: 'observation', source: 'question', kind: 'finding-ack', subject: what, detail: `the owner's Yes to ${id}`, source_ref: key };
     // the question first, always: ownerRuling reads it there
@@ -70968,7 +70970,7 @@ const HELP_OBSERVE = `Observe and orient
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
-  ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes the choices: Yes (those days, default 30), other lengths up to 90 days, Yes until it changes where the reminder can change, and No; only the owner's own pick (on the card, or their own terminal; never chat or a thread) sets it aside, for that long, ending early if its severity rises, its detail changes beyond its clock, or it is asked about again (ask --acks --new-because on a finding the owner's answer set aside ends that, unless the question is withdrawn)
+  ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes the choices: Yes (those days, default 30), other lengths up to 90 days, Yes until it changes where the reminder can change, and No; only the owner's own pick (on the card, or their own terminal; never chat or a thread) sets it aside, for that long, ending early if its severity rises, its detail changes beyond its clock, it is gone for two ticks (Yes until it changes), or it is asked about again (ask --acks --new-because on a finding the owner's answer set aside ends that, unless the question is withdrawn)
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
   self show   main's project/self.md, what the project is, printed as it is, either version; "not drafted yet" when main has none
