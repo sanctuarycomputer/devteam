@@ -5780,8 +5780,9 @@ function homeMergeShaFor(id) {
 }
 // When a finding first reached home's main: the commit time of the first commit on main whose kit
 // script added its token (a sync chore's commit, in a project). A finding about merges reads only
-// merges after it, so an upgrade raises nothing for history the kit couldn't have refused. Null
-// when the kit isn't tracked on main.
+// merges after it, so an upgrade raises nothing for history the kit couldn't have refused. Where main
+// has never held the kit's code (it lives in the gitignored .kit/), it is when main first pinned a
+// release that has the check (kit-1751). Null when main has neither.
 const upgradeAtCache = new Map();
 // IT-1's widening of merged-without-merge to a push to main: raised only for commits after this
 // token reached home's main, so an upgrade raises nothing for the history before it
@@ -5793,13 +5794,29 @@ function upgradeAt(token) {
   const file = `${kitRel ? `${kitRel}/` : ''}scripts/`;
   // fixed for main's commit, so kept across processes (a search of main's whole history)
   const sha = ref && !kitRel.startsWith('..') ? mainSha() : null;
-  const k = sha ? `u\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}` : null;
+  // the first release with each check. Every token upgradeAt is asked about has one: for a new check, the
+  // newest release's next patch version, which any release that carries the check is at or above (raised if
+  // a release ships before the check merges, or the date could be that release's)
+  const first = { 'merged-out-of-order': '0.20.1', 'merged-without-merge': '0.20.1', [PUSHED_TO_MAIN_TOKEN]: '0.116.0' }[token];
+  // u2: an answer kept by a kit that read no pins is asked again
+  const k = sha ? `u2\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}\0${first}` : null;
   let at = k ? factGet(k) : null;
   if (k && at === undefined) {
     const r = gitStatus(['log', '--reverse', '--format=%ct', `-S${token}`, sha, '--', file]);
     const rows = r.status === 0 ? r.stdout.toString('utf8').split('\n').filter(Boolean) : null;
     at = rows?.length ? Number(rows[0]) * 1000 : null;
-    if (rows) factSet(k, at);
+    let read = !!rows;
+    if (rows && at === null && first) {
+      // each landing on main that changed the pin, oldest first, with the version it pins
+      const p = gitStatus(['-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true', 'log', '--first-parent', '-m', '--reverse', '-p', '-U0', '--no-ext-diff', '--no-color', '--format=%x00%ct', sha, '--', ':(top)docs/devteam/package.json']);
+      read = p.status === 0;
+      const since = first.split('.').map(Number);
+      for (const c of read ? p.stdout.toString('utf8').split('\0') : []) {
+        const v = /^\+\s*"[^"]+": "(\d+)\.(\d+)\.(\d+)"/m.exec(c)?.slice(1).map(Number);
+        if (v && (v[0] - since[0] || v[1] - since[1] || v[2] - since[2]) >= 0) { at = Number.parseInt(c, 10) * 1000; break; }
+      }
+    }
+    if (read) factSet(k, at);
   }
   at ??= null;
   upgradeAtCache.set(token, at);
