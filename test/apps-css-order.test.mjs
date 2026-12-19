@@ -150,8 +150,9 @@ const builtPage = () => {
   const anchors = (sels) => sels.filter((s) => inSources.get(s) === 1 && onPage.get(s)?.length === 1).map((s) => onPage.get(s)[0]);
   return { built, files, inSources, onPage, anchors };
 };
-// the regions that have no anchor by nature: devteam-ui tokens holds only :root, written in other sheets too
-const UNANCHORED = ['devteam-ui tokens'];
+// the regions that have no anchor by nature: devteam-ui tokens holds only :root, written in other sheets too, and
+// css-loop-tabs holds no rule, in index.html either since kit-340 (kit-1772)
+const UNANCHORED = ['devteam-ui tokens', 'css-loop-tabs'];
 
 test('O4 on the built /, each region\'s rules come after every rule of the region before it, and no rule is there twice', { skip: builtAt ? false : NOT_BUILT }, () => {
   const { files, inSources, onPage, anchors } = builtPage();

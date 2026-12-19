@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, sessionOf, line, hasTmux, write, json, fleetFixture, until } from './lib/kit.mjs';
+import { editKit } from './lib/kit-line.mjs';
 
 test('fleet park: every session stops with a handoff, and a clone elsewhere picks it up with parity', () => {
   const F = fleetFixture('park');
@@ -83,11 +84,11 @@ test('fleet park: every session stops with a handoff, and a clone elsewhere pick
     g(['add', '-A'], ww);
     g(['commit', '-qm', 'WIP: park'], ww);
     // a branch that forked before a kit upgrade carries an older script: the main checkout's runs
-    const wtScript = path.join(ww, 'docs/devteam/scripts/devteam.mjs');
-    fs.writeFileSync(wtScript, fs.readFileSync(wtScript, 'utf8').replace('handoff: cmdHandoff, ', ''));
+    // in the script of its kit that names the command (kit-line@1: devteam.mjs at the source, a module in the package)
+    const wtScript = editKit(path.join(ww, 'docs/devteam'), 'handoff: cmdHandoff, ', '');
     assert.match(run(ww, ['handoff'], { ...WRK, DEVTEAM_OWN_KIT: '1' }, '').err, /unknown command "handoff"/, 'the stale copy lacks the command');
     assert.match(run(ww, ['handoff'], WRK, '').err, /the note is empty/, 'the main checkout\'s kit ran');
-    g(['checkout', '--', 'docs/devteam/scripts/devteam.mjs'], ww);
+    g(['checkout', '--', path.relative(ww, wtScript)], ww);
     ok(ww, ['phase', 'parked', '--note', 'parked'], WRK);
     assert.ok(!json(ok(old, ['metrics', '--json'], { DEVTEAM_PARK_SETTLE_MINUTES: '0' })).findings.some((f) => f.kind === 'park-unsettled'), 'parked: park-unsettled clears');
     st = json(ok(old, ['fleet', 'status', '--json'], SUP));

@@ -5,7 +5,19 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { after, cg, changedKit, changedRepo, fakeBins, leftNothing, lsOr, nextSmokeRun, onBranch, pinsEnv, SCRIPT, smokeRun, tmp } from './lib/machine-fixture.mjs';
+import { cg, changedKit, changedRepo, fakeBins, leftNothing, lsOr, nextSmokeRun, onBranch, pinsEnv, SCRIPT, smokeRun, tmp } from './lib/machine-fixture.mjs';
+import { editKit } from './lib/kit-line.mjs';
+
+// code added after an anchor in the kit's script that holds it (the one script at the source, a module in the
+// package), with an import it runs added to that module's imports region when it has none (onBranch's repo given)
+const kitAfterWith = (anchor, add, [name, from]) => (r) => {
+  const f = editKit(path.join(r, 'docs/devteam'), anchor, `${anchor}${add}`);
+  const t = fs.readFileSync(f, 'utf8');
+  if (new RegExp(`^import [^\\n]*\\b${name}\\b[^\\n]* from '${from}';$`, 'm').test(t)) return;
+  const region = '/* imports start */\n';
+  assert.equal(t.split(region).length, 2, `${f} has one imports region`);
+  fs.writeFileSync(f, t.replace(region, () => `${region}import { ${name} } from '${from}';\n`));
+};
 
 test('box-pins changed --smoke stopped by a signal exits 2 and leaves nothing', async () => {
   changedKit();
@@ -43,7 +55,7 @@ test('box-pins changed --smoke runs from a git hook\'s environment: GIT_DIR and 
 
 test('box-pins changed --smoke stopped mid-reader kills what the reader started too', async () => {
   // the --to kit, read by the image as a project's kit (DEVTEAM_ROLE=operator), hangs, then writes
-  onBranch('smoke-orphan', { [SCRIPT]: after('function cmdHello() {\n', "  if (process.env.DEVTEAM_ROLE === 'operator') { execFileSync('sleep', ['6']); const d = path.join(path.dirname(process.argv[1]), '..', 'run', 'late'); fs.mkdirSync(d, { recursive: true }); }\n") });
+  onBranch('smoke-orphan', kitAfterWith('function cmdHello() {\n', "  if (process.env.DEVTEAM_ROLE === 'operator') { execFileSync('sleep', ['6']); const d = path.join(path.dirname(process.argv[1]), '..', 'run', 'late'); fs.mkdirSync(d, { recursive: true }); }\n", ['execFileSync', 'node:child_process']));
   const tmpd = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'smoke-tmp-')));
   const trace = path.join(tmp, `smoke-trace-${nextSmokeRun()}.jsonl`);
   let killed = false;

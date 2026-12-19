@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, kit, freePort, write, bareProject, dashboardOnFreePort, until, hasTmux } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+import { kitFileOf } from './lib/kit-line.mjs';
 
 // ----- kit watch (kit-288): a dashboard runs the kit it serves. When its own kit files change
 // (scripts/devteam.mjs, dashboard/*.html|js|css) and settle, it finishes what is in flight and hands
@@ -43,17 +44,23 @@ function kwFixture(t, name) {
   execFileSync('git', ['add', '-A'], { cwd: root });
   execFileSync('git', [...KW_GIT, 'commit', '-qm', 'v0.0.1'], { cwd: root });
   const dt = path.join(root, 'docs/devteam/scripts/devteam.mjs');
-  return { base, root, dt, env: kwEnv(base), later, orig: fs.readFileSync(dt, 'utf8') };
+  return { base, root, dt, env: kwEnv(base), later, ...kwKitFile(root) };
+}
+// The script of the kit that holds the dashboard's start line (kit-line@1: devteam.mjs at the source, a module in
+// the package), kf, and its text, orig: what kitB marks. dt stays the command a dashboard runs.
+function kwKitFile(root) {
+  const kf = kitFileOf(path.join(root, 'docs/devteam'), 'started on http://');
+  return { kf, orig: fs.readFileSync(kf, 'utf8') };
 }
 // The new kit: the original script with a marker in its start line. With base, made in a clone and
 // fast-forwarded in, so the files and main move in one step and the kit reads as that release.
 function kitB(F, { base = null, text = null } = {}) {
   const b = text ?? F.orig.replace('started on http://', 'started (kit B) on http://');
   assert.notEqual(b, F.orig, 'the start line is marked');
-  if (!base) return void fs.writeFileSync(F.dt, b);
+  if (!base) return void fs.writeFileSync(F.kf, b);
   const c = path.join(F.base, `b-${crypto.randomBytes(3).toString('hex')}`);
   execFileSync('git', ['clone', '-q', F.root, c]);
-  fs.writeFileSync(path.join(c, 'docs/devteam/scripts/devteam.mjs'), b);
+  fs.writeFileSync(path.join(c, path.relative(F.root, F.kf)), b);
   const sf = path.join(c, 'docs/devteam/project/settings.md');
   fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/"upstream_base": "v[\d.]+"/, `"upstream_base": "${base}"`));
   execFileSync('git', [...KW_GIT, 'commit', '-qam', base], { cwd: c });

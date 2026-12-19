@@ -1,0 +1,7 @@
+{
+  "commit": "5ddf1f2a2008dd5552c908e61f28e2448753f07b",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1769-apps-port-streamed-replies"
+  },
+  "note": "IT-1 (#1006): its index.html lines (tCardState's words for a thread's own agent, tlSend's reading of them) reached the app in the same pull request (3f0694898); kit-1769-apps-port-streamed-replies ports interactive-sessions.card to read the app's code and closes the entry. Its cloud/gateway.mjs change is the package's own file."
+}

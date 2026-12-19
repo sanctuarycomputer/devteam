@@ -1,0 +1,7 @@
+{
+  "commit": "6ff48cb6038fc8ac50abac7661ffadb8ffcaeee4",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1769-apps-port-streamed-replies"
+  },
+  "note": "kit-718 (#1005), by part: the qt-stream-css region, tlCardBody's sig and feedThread's typing line, carried by kit-1758-thread-seam; tCardState's stopped reply (lib/threads-core-rules.ts), tlTyping (views/thread/bar.ts) and tlDot (views/thread-parts/session-line.ts), by kit-1769-apps-port-streamed-replies, which closes the entry."
+}

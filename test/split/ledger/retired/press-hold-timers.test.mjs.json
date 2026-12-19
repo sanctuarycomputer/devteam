@@ -1,0 +1,172 @@
+{
+  "file": "test/press-hold-timers.test.mjs",
+  "source_sha256": "62600fc1e5ca213540ad9709ea9a5f837a2a5fcfdbb6486ab863527321f116e1",
+  "authors": [
+    "kit-1782-tests-read-the-app-not-the-old-page"
+  ],
+  "reviewer": "kit-1782's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "TL.pressed, pointerup, the next press on another element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/thread/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointerup, the next press on another element: apps/dashboard/src/views/thread/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointerup, the next press on the same element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/thread/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointerup, the next press on the same element: apps/dashboard/src/views/thread/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointercancel, the next press on another element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/thread/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointercancel, the next press on another element: apps/dashboard/src/views/thread/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointercancel, the next press on the same element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/thread/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointercancel, the next press on the same element: apps/dashboard/src/views/thread/boot.ts"
+      }
+    },
+    {
+      "name": "FEED.pressed, pointerup, the next press on another element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/threads-panel/feed.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "FEED.pressed, pointerup, the next press on another element: apps/dashboard/src/views/threads-panel/feed.ts"
+      }
+    },
+    {
+      "name": "FEED.pressed, pointerup, the next press on the same element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/threads-panel/feed.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "FEED.pressed, pointerup, the next press on the same element: apps/dashboard/src/views/threads-panel/feed.ts"
+      }
+    },
+    {
+      "name": "FEED.pressed, pointercancel, the next press on another element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/threads-panel/feed.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "FEED.pressed, pointercancel, the next press on another element: apps/dashboard/src/views/threads-panel/feed.ts"
+      }
+    },
+    {
+      "name": "FEED.pressed, pointercancel, the next press on the same element: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/threads-panel/feed.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "FEED.pressed, pointercancel, the next press on the same element: apps/dashboard/src/views/threads-panel/feed.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointerup, the next press on another element: docs/devteam/dashboard/hub.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/hub.html, which the package doesn't have. The app half, the same case on apps/hub/src/views/hub-threads/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointerup, the next press on another element: apps/hub/src/views/hub-threads/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointerup, the next press on the same element: docs/devteam/dashboard/hub.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/hub.html, which the package doesn't have. The app half, the same case on apps/hub/src/views/hub-threads/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointerup, the next press on the same element: apps/hub/src/views/hub-threads/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointercancel, the next press on another element: docs/devteam/dashboard/hub.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/hub.html, which the package doesn't have. The app half, the same case on apps/hub/src/views/hub-threads/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointercancel, the next press on another element: apps/hub/src/views/hub-threads/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointercancel, the next press on the same element: docs/devteam/dashboard/hub.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/hub.html, which the package doesn't have. The app half, the same case on apps/hub/src/views/hub-threads/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointercancel, the next press on the same element: apps/hub/src/views/hub-threads/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointerup, a press outside: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/thread/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointerup, a press outside: apps/dashboard/src/views/thread/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointercancel, a press outside: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/thread/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointercancel, a press outside: apps/dashboard/src/views/thread/boot.ts"
+      }
+    },
+    {
+      "name": "FEED.pressed, pointerup, a press outside: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/threads-panel/feed.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "FEED.pressed, pointerup, a press outside: apps/dashboard/src/views/threads-panel/feed.ts"
+      }
+    },
+    {
+      "name": "FEED.pressed, pointercancel, a press outside: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/threads-panel/feed.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "FEED.pressed, pointercancel, a press outside: apps/dashboard/src/views/threads-panel/feed.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointerup, a press outside: docs/devteam/dashboard/hub.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/hub.html, which the package doesn't have. The app half, the same case on apps/hub/src/views/hub-threads/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointerup, a press outside: apps/hub/src/views/hub-threads/boot.ts"
+      }
+    },
+    {
+      "name": "TL.pressed, pointercancel, a press outside: docs/devteam/dashboard/hub.html",
+      "tree": "skipped",
+      "why": "It runs the listener pair cut from the old page's file, docs/devteam/dashboard/hub.html, which the package doesn't have. The app half, the same case on apps/hub/src/views/hub-threads/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/press-hold-timers.test.mjs",
+        "name": "TL.pressed, pointercancel, a press outside: apps/hub/src/views/hub-threads/boot.ts"
+      }
+    }
+  ]
+}

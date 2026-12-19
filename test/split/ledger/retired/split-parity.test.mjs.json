@@ -1,6 +1,6 @@
 {
   "file": "test/split-parity.test.mjs",
-  "source_sha256": "6faf5a68a690a12e6f7103980c3e841c8e5eb032e87923bed05e1291595fbb9e",
+  "source_sha256": "116aefd1e9637f49c0d69451e35d753bb2246e57380c7169cac03e5750cf5f02",
   "authors": [
     "kit-1778-retire-old-page-and-split-only-tests"
   ],

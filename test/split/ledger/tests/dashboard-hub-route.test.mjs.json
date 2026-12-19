@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-hub-route.test.mjs",
+  "ticket": "kit-1772-apps-port-tab-bars-peek-heads-chores",
+  "sha256": "e9bd4f86eba5a2c7c8f9d1e9c145a70d187b94dde2052de66d64d5f4b97b7eb6",
+  "source_sha256": "8ec0b5788321de0b410a2b8909ad5b9b478dfe5bc2cb26df12f9095b5e1b46c3",
+  "note": "kit-1772-apps-port-tab-bars-peek-heads-chores: hubRoutePost's posts are read from the app's src/lib/hub-route.ts, where they read index.html."
+}
