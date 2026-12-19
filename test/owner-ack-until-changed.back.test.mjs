@@ -102,6 +102,15 @@ test('C8, C1e: asking again undoes the owner\'s set-aside while asked; Yes until
   assert.ok(state().acked, 'set aside a third time');
   tick();
   assert.equal(endings().length, 1, 'a tick that finds it holding ends nothing');
+  // another ack over it, made while a re-ask since withdrawn was open: the finding is still there, so no miss
+  const q5 = asked('--new-because', 'round f, withdrawn');
+  ok(old, ['ack', R, S, '--reason', 'a day', '--owner']);
+  sup(['withdraw', q5, '--reason', 'asked by mistake']);
+  tick();
+  tick();
+  assert.equal(endings().length, 1, 'set aside by another ack is not gone');
+  elapse(old, 25 * H);
+  assert.ok(state().acked, 'the owner\'s answer still holds once that ack lapsed');
   const all = ['.aider.a', '.aider.b', '.aider.c'];
   const none = (why) => assert.equal(endings().length, 1, why);
   // one miss, then back: nothing ends, and the next miss is a first one again

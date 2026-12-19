@@ -27462,23 +27462,24 @@ function observeFindings(m) {
   // A set-aside with no end date (the owner's Yes until it changes) ends for good once its finding reads
   // otherwise or is more severe, or is gone from two of these runs in a row: ownerRuling reads the line
   // written here, one an ending. A git read that failed looks like a finding gone, so the first miss is
-  // only kept (run/set-aside-misses.json), and a run whose checkout or main doesn't read, or with a link
+  // only kept (run/cache/set-aside-misses.json), and a run whose checkout or main doesn't read, or with a link
   // or repo out of reach, counts for nothing. One answered since the run read the log is still among
   // m.findings as it was asked, so it stands.
   const standing = logObjects('observation').filter((o) => o.kind === 'finding-ack' && o.source === 'question').map((o) => ({ o, r: ownerRuling(o) })).filter(({ r }) => r && r.until === null);
-  const file = runPath('set-aside-misses.json');
+  const file = path.join(runPath('cache'), 'set-aside-misses.json');
   const before = jsonOr(file, {});
   if (!standing.length && !Object.keys(before ?? {}).length) return n;
   if ([...m.findings, ...m.acknowledged].some((x) => ['link-unreachable', 'repo-unreachable'].includes(x.kind)) || gitStatus(['ls-files', '-z'], mainRoot).status !== 0 || gitStatus(['rev-parse', '--verify', '--quiet', `${mainRef()}^{commit}`], mainRoot).status !== 0) return n;
   const misses = {};
   for (const { o, r } of standing) {
     const named = (x) => `${x.kind} ${x.subject}` === o.subject;
-    const raised = m.findings.filter(named);
-    if (m.acknowledged.some((x) => named(x) && x.ack?.question === r.question) || raised.some((x) => rulingHolds(r, x))) continue;
-    if (!raised.length && !before?.[o.id]) { misses[o.id] = nowIso(); continue; }
+    // set aside now, by this answer or another ack, its words are what count: that entry's severity may be the budget's
+    const present = [...m.findings, ...m.acknowledged].filter(named);
+    if (present.some((x) => (x.ack ? ackFacts(x.detail, x.kind, r.severity) === r.facts : rulingHolds(r, x)))) continue;
+    if (!present.length && !before?.[o.id]) { misses[o.id] = nowIso(); continue; }
     dieThrows = true;
     try {
-      appendLog({ type: 'observation', source: 'metrics', kind: 'set-aside-ended', subject: o.subject, detector: 'metrics', severity: 0, valence: 0, detail: `the owner's Yes until it changes (${r.question}) ended: ${raised.length ? 'what it says changed, or it grew more severe' : 'it is no longer a finding'}`, source_key: `set-aside-ended:${o.id}`, refs: [o.id, r.question] }, 'supervisor');
+      appendLog({ type: 'observation', source: 'metrics', kind: 'set-aside-ended', subject: o.subject, detector: 'metrics', severity: 0, valence: 0, detail: `the owner's Yes until it changes (${r.question}) ended: ${present.length ? 'what it says changed, or it grew more severe' : 'it is no longer a finding'}`, source_key: `set-aside-ended:${o.id}`, refs: [o.id, r.question] }, 'supervisor');
       n++;
     } catch (e) { warn(`the end of the set-aside of ${String(o.subject).slice(0, 200)} was not written: ${e?.message ?? e}`); if (before?.[o.id]) misses[o.id] = before[o.id]; } finally { dieThrows = false; }
   }
@@ -34422,14 +34423,17 @@ const ownerSaysYes = (v, label = 'Yes') => {
   const picked = v.in_words === false ? v.choice : v.in_words === null ? String(v.answer ?? '').split(' — ')[0] : null;
   return typeof picked === 'string' && sameAnswer(picked, label);
 };
-// Whether what a finding says can change, so a set-aside with no end can end. A reminder about a wait
-// reads the same as it waits: ackFacts masks its clock ("silent for #t"), the date it began ("down since
-// 2026-12-01T…") stays as it is, and the kinds named here word a wait with neither (a session, question,
-// goal, account or repo left waiting).
-const ackCanChange = (a) => !/#t|\b\d{4}-\d{2}-\d{2}(?!\d)/.test(ackFacts(a.detail, a.kind, a.severity)) && ![
-  'account-needs-login', 'accounts-exhausted', 'agent-exited', 'blocked-by-goal-hold', 'blocked-prompt', 'blocked-without-question', 'detail-follow-up', 'goal-drained',
-  'held-done-elsewhere', 'link-unreachable', 'other-account', 'owner-question-waiting', 'owner-setting-unlanded', 'park-unsent', 'parked-under-run', 'planner-gone',
-  'priority-inversion', 'repo-unreachable', 'responder-down', 'responder-stuck', 'sensor-credential-ready', 'settled-not-withdrawn', 'supervisor-at-limit',
+// Whether what a finding says can change, so a set-aside with no end can end: its kind states a measure
+// that moves or a settled fact, and its words carry no clock ("silent for #t", as ackFacts masks it) and
+// no date ("down since 2026-12-01T…"). Any other kind, one added later too, may word a wait on someone,
+// which reads the same for as long as it lasts: it takes the dated lengths.
+const ackCanChange = (a) => !/#t|\b\d{4}-\d{2}-\d{2}(?!\d)/.test(ackFacts(a.detail, a.kind, a.severity)) && [
+  'approval-unchecked', 'cert-expiring', 'chat-quote-not-found', 'chore-outgrown', 'cost-hotspot', 'cost-per-point-rising', 'costly-ticket', 'done-elsewhere-gone',
+  'escaped-defects', 'exterior-drift', 'exterior-stale', 'fast-tasks-unrouted', 'flaky-test', 'kit-memory', 'line-empty', 'link-behind-auth', 'load-failures',
+  'low-cache-hit', 'merged-out-of-order', 'merged-without-merge', 'mis-rated', 'package-pin-skipped', 'package-source-differs', 'parallelism-low', 'phase-hotspot',
+  'planner-rebind', 'planner-rebind-corrected', 'probe-costly', 'probe-drift', 'probe-merged', 'production-candidate', 'production-key-in-worktrees',
+  'production-mark-stale', 'rating-inflated', 'reply-slow', 'review-churn', 'self-drift', 'slow-gate', 'slow-test', 'thread-answer-unbound', 'thread-turn-unbound',
+  'tracked-runtime-file', 'unpriced-model', 'waiting-heavy',
 ].includes(a.kind);
 // The days the owner's own pick on an --acks question sets finding a aside for: Yes, the days asked
 // (clamped 1 to OWNER_ACK_DAYS_MAX); a length the question offered (ACK_LENGTHS), its days, Infinity for

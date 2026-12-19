@@ -102,7 +102,7 @@ const sinceDate = [
   asked('artificial-waits', 'graph', `2 artificial waits past the grace on 1 ticket; the oldest: kit-1 on kit-2 (touches) since ${SINCE}`),
   asked('sensor-discovery-due', 'sensors', 'production was last looked over on 2026-12-01', 'low'),
 ];
-// waits worded with neither a clock nor a date: a session, question, goal, account or repo left waiting
+// waits worded with neither a clock nor a date: a session, question, goal, account, repo, document or free slot left waiting, or a kind ackCanChange doesn't name
 const standingWaits = [
   asked('account-needs-login', 'a-1', 'cswap can no longer refresh this account'),
   asked('accounts-exhausted', 'cswap', 'every cswap account is at a usage limit', 'high'),
@@ -112,6 +112,16 @@ const standingWaits = [
   asked('blocked-without-question', 'kit-1', 'blocked with no open owner question naming it', 'high'),
   asked('detail-follow-up', 'q-1', 'detail question q-1: blue stands; the owner\'s answer now is "green"; no work that carries it has merged'),
   asked('goal-drained', 'g-1', '"Faster ticks" has finished its in-flight work'),
+  asked('goal-unjudged', 'g-1', '"Faster ticks" has no impact, so its questions are ordered as if it were worth having (2)', 'low'),
+  asked('idle-capacity', 'workers', '1/4 workers active'),
+  asked('idle-planning', 'planners', '0/2 planners active; nobody is planning "Faster ticks"'),
+  asked('question-unrated', 'q-1', 'May I publish the release?', 'low'),
+  asked('records-without-code', 'kit-1', 'kit-1: its records are on main and its code is not', 'high'),
+  asked('strategy-unwritten', 'strategy', '2 goals running and no strategy on main'),
+  asked('self-missing', 'self.md', 'the strategy is written and main has no self.md', 'high'),
+  asked('exterior-missing', 'exterior.md', 'main has self.md and a strategy linking it, and no exterior.md', 'high'),
+  asked('untracked-work', 'question:q-1', 'question q-1 is open, and every name it waits on has ended'),
+  asked('a-kind-added-later', 'x', 'the reviewer has not looked at it yet'),
   asked('held-done-elsewhere', 'kit-1', 'held as done elsewhere ("done in #12"), and 1 open ticket waits on it for good: kit-2'),
   asked('link-unreachable', 'docs', 'HTTP 503', 'high'),
   asked('other-account', 'kit-1', 'stopped at Claude Code\'s "This session belongs to another account" dialog: "Continue?"', 'high'),
