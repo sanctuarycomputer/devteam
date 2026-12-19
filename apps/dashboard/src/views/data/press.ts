@@ -1,6 +1,7 @@
 // kit-989: data's presses (index.html:8159-8286): an action shown at once, sent, and undone if the server refuses it.
 import { PLAIN_REFUSAL, TERSE_REFUSAL } from '../../lib/data-press';
 import { markAnswered, putAttach, takeAttach } from '../attachments';
+import { ANSWERED_HERE } from '../attachments/answers';
 import { flash, unflash } from '../../shared/flash/flash';
 import { attachmentsState } from '../attachments/state';
 import { peeksState } from '../peeks/state';
@@ -121,6 +122,7 @@ export function cardFields(id: Loose, card: Loose) {
 
 export function putBackCard(id: Loose, f: Loose) {
   attachmentsState.ANSWERED.delete(id);
+  ANSWERED_HERE.delete(id);
   if (f.note !== undefined) shell.drafts[id] = f.note;
   if (f.pick !== undefined) wordsState.picks[id] = f.pick;
 }
