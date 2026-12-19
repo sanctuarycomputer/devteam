@@ -20,11 +20,13 @@ import { expose } from '../../shared/compat';
 import { tButton, thWidth, tlHome, tlShowing } from '../../lib/threads-panel-rules';
 import { inboxGo, panelCounts, panelFilter, panelNow, panelPair, tCounts, thBack, thDraw, thGo, thInPanelId, thRoute, thRow, tlClose, tlGoTo, tlHide, tlHitAt, tlInPanel, tlInboxHome, tlOpen, tlPinMode, tlRefresh, tlRelay, tlRowOf, tlStart, tlTargetRect, tsPins, tsRect, tsWatch } from './panel';
 import { bootThreadsPanel } from './boot';
-import { FEED, feedDraw } from './feed';
+import { FEED, feedDraw, feedThread } from './feed';
 import { threadsPanelState } from './state';
 import { threadState } from '../thread/state';
 
 expose('feedDraw', feedDraw);
+// kit-1769: test/thread-streaming.page.test.mjs calls it in the page (the feed row's replying line)
+expose('feedThread', feedThread);
 expose('inboxGo', inboxGo);
 expose('panelCounts', panelCounts);
 expose('panelFilter', panelFilter);

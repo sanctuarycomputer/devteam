@@ -267,7 +267,6 @@ export const SWEEP = {
   'goals/cards.ts': ['badge', 'card', 'hold-bar', 'segmented', 'title-link'],
   'goals/order.ts': ['empty'],
   'loop/index.tsx': ['card', 'tab-bar'],
-  'overview/index.tsx': ['down-banner'],
   'overview/render.ts': ['badge', 'empty', 'row-line', 'rows', 'section', 'stat'],
   'peek-kinds/files.ts': ['loading'],
   'peek-kinds/goal-peek.ts': ['badge', 'card', 'loading', 'peek-section', 'timeline'],

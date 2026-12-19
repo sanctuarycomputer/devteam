@@ -3,7 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { after, cg, changed, changedKit, leftNothing, onBranch, SCRIPT, smokeRun, testHome } from './lib/machine-fixture.mjs';
+import { cg, changed, changedKit, leftNothing, onBranch, SCRIPT, smokeRun, testHome } from './lib/machine-fixture.mjs';
+import { editKit } from './lib/kit-line.mjs';
+
+// an edit to the kit's code, by text, in the script that holds it: the one script at the source, a module in the
+// package (onBranch's repo given)
+const kitAfter = (anchor, add) => (r) => { editKit(path.join(r, 'docs/devteam'), anchor, `${anchor}${add}`); };
 
 // --smoke: the image's readers of a project (as of --since) against a fixture on each kit. Each run
 // gets a TMPDIR of its own, so what the command leaves behind there is seen; the trace is the
@@ -44,7 +49,7 @@ test('box-pins changed --smoke names a project kit the image\'s readers can no l
     ['hello', 'function cmdHello() {\n', "  if (flags.json) return out('not json');\n", 'machine status'],
   ];
   for (const [name, anchor, add, command] of cases) {
-    onBranch(`smoke-${name}`, { [SCRIPT]: after(anchor, add) });
+    onBranch(`smoke-${name}`, kitAfter(anchor, add));
     const plain = changed(['--since', 'v9.1.0']);
     assert.equal(plain.status, 0, `${name} without --smoke: ${plain.stderr}${plain.stdout}`);
     const { r, tmpd } = smokeRun(['--since', 'v9.1.0']);

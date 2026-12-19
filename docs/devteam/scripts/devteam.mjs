@@ -469,8 +469,11 @@ const atCommit = new Map();
 const atKey = (sha, p, cwd) => `${gitCommonDirOf(cwd)}\0${sha}\0${p}`;
 const asGitText = (o) => (o ? o.bytes.toString('utf8').replace(/\n$/, '') : null);
 // Whether this command only reads (GIT_READ_ONLY): the reads below that are batched by object id, or kept for
-// the run, serve those commands alone. One that decides or writes reads git as it always has (kit-1815).
-const batchedReads = () => !!gitReadCache && GIT_READ_ONLY.has(command);
+// the run, serve those commands, and ack and observe-metrics in their read phases, the one place their cache is
+// on (readsAtOneSha): each collects every finding there, minutes of git one file at a time (kit-1881). Any
+// other command that decides or writes reads git as it always has (kit-1815). A command added here is a
+// choice: test/metrics-time-budget.test.mjs lists every one.
+const batchedReads = () => !!gitReadCache && (GIT_READ_ONLY.has(command) || ['ack', 'observe-metrics'].includes(command));
 function prefetchAt(sha, paths, cwd = HOME_CWD, ids = null) {
   if (batchedReads()) return prefetchMany(paths.map((p) => [sha, p]), cwd, ids);
   if (!FULL_SHA.test(sha ?? '')) return;
@@ -3498,10 +3501,13 @@ const isWorktreeCheckout = () => ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_
 // What the responder is told when it runs a supervisor's command: who does it, and how to hand it over.
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
-  if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
+  // who this writes as, read once when first asked: each read is a git process (kit-1881)
+  let w;
+  const writer = () => (w ??= logWriter());
+  if (process.env.DEVTEAM_ROLE === 'responder' || writer() === 'responder') die(responderRefusal(what));
   // IT-1: an owner thread's session never merges, asks, approves or changes settings
-  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
-  if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(writer()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
+  if (writer() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
 };
@@ -11117,15 +11123,7 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
   const a = settingsAt(main), b = settingsAt(landed);
   if (!a || !b) return { fails: [], carry: [] };
   const fails = [], carry = [];
-  const DAY = 86400000;
-  const ago = (at) => Math.floor((now - Date.parse(at)) / DAY);
-  // decisions are the supervisor's alone: the log refuses anyone else's decision line on every read
-  const tunings = logObjects('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && T.KEYS.includes(d.tuning.key));
-  // a decision is carried out once: by the signal-tuning act merge logs when its change lands (T.mergeAct);
-  // an act written by hand (act --decision) lands nothing, so it carries nothing and frees no hold (final-2 F1)
-  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string' && T.mergeAct(x)).map((x) => [x.decision, x]));
-  // every landed change, value by value, oldest first
-  const history = tunings.filter((d) => carriedBy.has(d.id)).flatMap((d) => T.changed(d.tuning.key, d.tuning.from, d.tuning.to).map((p) => ({ path: p, at: carriedBy.get(d.id).created_at, turn: d.tuning.from_turn ?? null, decision: d.id, act: carriedBy.get(d.id).id }))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  const { tunings, carriedBy, history } = T.landed();
   for (const key of T.KEYS) {
     const from = a[key], to = b[key];
     if (canonical(from ?? null) === canonical(to ?? null)) continue;
@@ -11140,29 +11138,53 @@ function tuningBindingFails(main, landed, { chore = null, now = Date.now() } = {
       fails.push(near ? `changes ${off.join(', ') || key} otherwise than ${near.id} decided: land exactly the decision's change (${key} to ${T.shown(near.tuning.to)}), or decide again` : `changes ${named}, and no signal-tuning decision not yet carried out names that change (${key} from main's value to what lands): decide it (signal tune ${key} --to '<value>' --because "<why>"), or take it out of this PR`);
       continue;
     }
-    const turn = typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null;
-    const mine = [];
-    if (turn) { const why = T.turnWhy(turn, key, d, tunings, now); if (why) mine.push(`${d.id}'s from_turn ${turn} ${why}`); }
-    // the kit's ranges hold for every change, the owner's tweak included
-    for (const p of salienceSettingsProblems({ sensors: b.sensors, [key]: to })) if (p.startsWith(`settings ${key}`)) mine.push(`${p} (${d.id})`);
-    for (const p of paths) {
-      const step = key === 'salience' && !turn ? T.stepWhy(p, T.leaf(from, p), T.leaf(to, p)) : null;
-      if (step) mine.push(`${p} ${step} (${d.id})`);
-      const last = history.filter((h) => h.path === p).at(-1);
-      if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
-      // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
-      const held = turn ? null : last?.turn ? last : null;
-      // an owner turn older than the one behind the value can't carry a change over it (final-2b F1)
-      const newer = turn && last?.turn && last.turn !== turn && Date.parse(logGet(turn)?.created_at) < Date.parse(logGet(last.turn)?.created_at) ? last : null;
-      if (newer) mine.push(`${p} was set by the owner's newer turn ${newer.turn} (${newer.decision}): ${d.id}'s from_turn ${turn} is older, so it can't change what the owner set after it`);
-      if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
-    }
+    const mine = T.valueFails({ key, a, b, d, tunings, history, now, label: d.id });
     if (mine.length) fails.push(...mine);
     else carry.push(d);
   }
   return { fails, carry };
 }
 tuningBindingFails.KEYS = ['production_sensors', 'salience'];
+// the signal-tuning decisions, the act that carried out each landed one, and every landed change, value by
+// value, oldest first (merge's and signal tune's one reading of the log)
+tuningBindingFails.landed = () => {
+  const T = tuningBindingFails;
+  // decisions are the supervisor's alone: the log refuses anyone else's decision line on every read
+  const tunings = logObjects('decision').filter((d) => d.class === 'signal-tuning' && isObj(d.tuning) && T.KEYS.includes(d.tuning.key));
+  // a decision is carried out once: by the signal-tuning act merge logs when its change lands (T.mergeAct);
+  // an act written by hand (act --decision) lands nothing, so it carries nothing and frees no hold (final-2 F1)
+  const carriedBy = new Map(logObjects('act').filter((x) => x.class === 'signal-tuning' && typeof x.decision === 'string' && T.mergeAct(x)).map((x) => [x.decision, x]));
+  const history = tunings.filter((d) => carriedBy.has(d.id)).flatMap((d) => T.changed(d.tuning.key, d.tuning.from, d.tuning.to).map((p) => ({ path: p, at: carriedBy.get(d.id).created_at, turn: d.tuning.from_turn ?? null, decision: d.id, act: carriedBy.get(d.id).id }))).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  return { tunings, carriedBy, history };
+};
+// why the change decision d makes to key (main's settings a to b) can't land, value by value: the kit's
+// ranges, the step, the 7-day pace, the owner's hold and from_turn. merge (label: the decision's id) and
+// signal tune, before it writes d, both ask this, so the two refuse the same things in the same words.
+tuningBindingFails.valueFails = ({ key, a, b, d, tunings, history, now, label }) => {
+  const T = tuningBindingFails;
+  const DAY = 86400000;
+  const ago = (at) => Math.floor((now - Date.parse(at)) / DAY);
+  const from = a[key], to = b[key];
+  const paths = T.changed(key, from, to);
+  const turn = typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null;
+  const mine = [];
+  if (turn) { const why = T.turnWhy(turn, key, d, tunings, now); if (why) mine.push(`${label}'s from_turn ${turn} ${why}`); }
+  // the kit's ranges hold for every change, the owner's tweak included
+  for (const p of salienceSettingsProblems({ sensors: b.sensors, [key]: to })) if (p.startsWith(`settings ${key}`)) mine.push(`${p} (${label})`);
+  for (const p of paths) {
+    const step = key === 'salience' && !turn ? T.stepWhy(p, T.leaf(from, p), T.leaf(to, p)) : null;
+    if (step) mine.push(`${p} ${step} (${label})`);
+    const last = history.filter((h) => h.path === p).at(-1);
+    if (last && now - Date.parse(last.at) < 7 * DAY && !turn && !T.paceExempt(key, p, a, b)) mine.push(`${p} changed ${ago(last.at)} days ago (${last.decision}, landed by ${last.act}): a value changes at most once in 7 days, unless the change re-marks a stale entry, unmarks one or carries the owner's tweak`);
+    // the owner's tweak holds until they change it again (d-20261213-194003532): no expiry
+    const held = turn ? null : last?.turn ? last : null;
+    // an owner turn older than the one behind the value can't carry a change over it (final-2b F1)
+    const newer = turn && last?.turn && last.turn !== turn && Date.parse(logGet(turn)?.created_at) < Date.parse(logGet(last.turn)?.created_at) ? last : null;
+    if (newer) mine.push(`${p} was set by the owner's newer turn ${newer.turn} (${newer.decision}): ${label}'s from_turn ${turn} is older, so it can't change what the owner set after it`);
+    if (held) mine.push(`${p} was set by the owner's turn ${held.turn} (${held.decision}, ${ago(held.at)} days ago): the supervisor leaves it as the owner set it until the owner changes it`);
+  }
+  return mine;
+};
 // the act merge logs for a landing: its last ref is the settings chore's merge-chore act, and it names the sha that act
 // merged (40 hex: merge may write '; pin …' right after it, final-3 F1). A hand copy of both is not told apart (final-3b F1).
 tuningBindingFails.mergeAct = (x) => {
@@ -12145,6 +12167,8 @@ function pastHalfMade(run, { common, wt = null, clock = {}, before = () => {}, a
   const dir = path.join(common, 'worktrees');
   const half = (name) => { try { return fs.readFileSync(path.join(dir, name, 'commondir'), 'utf8') === ''; } catch (e) { return e.code === 'ENOENT' ? false : null; } };
   const entries = () => { try { return fs.readdirSync(dir); } catch { return []; } };
+  // the name git gives this add's entry: the worktree's folder name, or it with a number after
+  const ownName = (name) => { const b = path.basename(wt); return name === b || (name.startsWith(b) && /^\d+$/.test(name.slice(b.length))); };
   const own = (name) => { if (!wt) return false; const at = path.join(dir, name); try { return realPathMade(path.resolve(at, fs.readFileSync(path.join(at, 'gitdir'), 'utf8').trim())) === realPathMade(path.join(wt, '.git')); } catch { return false; } };
   for (let waited = false; ;) {
     before();
@@ -12152,6 +12176,21 @@ function pastHalfMade(run, { common, wt = null, clock = {}, before = () => {}, a
     const r = run();
     if (r.ok) return { ...r, waited, note: '' };
     after();
+    // its own entry, gone before git locked it (kit-1714): a git worktree prune (the kit's own, gc's,
+    // or git 2.54's auto maintenance) drops an entry with neither locked nor gitdir at once, and the
+    // worktrees folder once it is empty. git names the entry's locked, or the entry it could not
+    // make, under the common dir (<common>/worktrees/<n>, not the worktree's own .worktrees/<n>);
+    // tried again, on the same clock
+    const under = path.basename(common).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const lost = wt && new RegExp(`(?:^|[\\s'"«/])${under}/worktrees/([^/\\s'"«»]+)(?:/locked)?(?=['"»:\\s]|$)`).exec(r.err ?? '')?.[1];
+    if (lost && ownName(lost) && !fs.existsSync(path.join(dir, lost)) && !fs.existsSync(wt)) {
+      waited = true;
+      clock.end ??= performance.now() + LIMIT_S * 1000;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      const why = stop();
+      if (performance.now() < clock.end && !why) continue;
+      return { ...r, waited, note: `\n${why ?? `this add's own entry ${lost} in ${dir} was removed before git could lock it, for ${LIMIT_S} s: a git worktree prune (git's auto maintenance, after a fetch or a commit) may be running alongside`}` };
+    }
     const name = /worktrees\/([^/\n]+)\/commondir/.exec(r.err ?? '')?.[1];
     const seen = name !== undefined && (listed.includes(name) || entries().includes(name)) && !own(name);
     if (!seen || (wt && fs.existsSync(wt)) || half(name) === null) return { ...r, waited, note: '' };
@@ -12173,9 +12212,11 @@ function worktreeAddOrDie(args, wt, { root, common }) {
   }, { common, wt });
   if (!r.ok) die(`git ${last.join(' ')} failed: ${r.words}${r.note}`);
 }
-// a fetch past the same state, for a start that carries on when the fetch fails
+// a fetch past the same state, for a start that carries on when the fetch fails; with no auto
+// maintenance after it, whose worktree prune (git 2.54+) would remove another add's entry before
+// that add locks it (kit-1714)
 function fetchPastHalfMade(args, clock) {
-  return pastHalfMade(() => { const r = gitRun(args); return { ...r, ok: r.status === 0 }; }, { common: commonDir, clock });
+  return pastHalfMade(() => { const r = gitRun(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]); return { ...r, ok: r.status === 0 }; }, { common: commonDir, clock });
 }
 // What a killed process left behind: its exit hook never ran (a restart, a timeout, a kill), so its
 // temp checkouts stay under home's .worktrees and pile up. Only ones that are ours: on git's own
@@ -28587,6 +28628,23 @@ function cmdSignals() {
   //               whose outside lines (the owner's, a sensor's, a check's) give under 0.45 without the rest
   //   3 notes     an act on a judged key with no line of the owner's, a sensor's or a check's behind it
   // S is worked out with the weights set now, as signals shows it.
+  // signals --tuning [--json] (kit-1318): every signal-tuning decision, oldest first, each value it moves, its
+  // reason and the owner's turn it carries, and the act a merge carried it out with (merge's own test,
+  // tuningBindingFails.mergeAct: an act written by hand carries nothing out)
+  if (command === 'signals' && flags.tuning !== undefined) {
+    const T = tuningBindingFails;
+    if (flags.tuning !== true || positional.length || ['replay', 'at', 'all', 'days'].some((f) => flags[f] !== undefined)) die('usage: signals --tuning [--json]');
+    const { tunings, carriedBy } = T.landed();
+    const val = (key, x, p) => (key === 'production_sensors' ? (isObj(x) && Object.hasOwn(x, p.slice('production_sensors.'.length)) ? T.shown(x[p.slice('production_sensors.'.length)]) : 'none') : T.shown(T.leaf(x, p)));
+    const rows = [...tunings].sort(byTime).map((d) => {
+      const a = carriedBy.get(d.id);
+      return { id: d.id, at: d.created_at, key: d.tuning.key, paths: T.changed(d.tuning.key, d.tuning.from, d.tuning.to), from: d.tuning.from, to: d.tuning.to, reason: d.rationale ?? d.what ?? null, evidence: Array.isArray(d.tuning.evidence) ? d.tuning.evidence : [], from_turn: typeof d.tuning.from_turn === 'string' ? d.tuning.from_turn : null, carried_by: a?.id ?? null, carried_at: a?.created_at ?? null, merged: a ? /at ([0-9a-f]{40})(?![0-9a-f])/.exec(a.what)?.[1] ?? null : null, corrected: !!correctionOf(d) };
+    });
+    if (flags.json) return json({ tunings: rows.map(({ merged, ...r }) => r) });
+    if (!rows.length) return out('no signal-tuning decisions');
+    for (const r of rows) out(`${r.id} ${r.at} ${r.key}: ${r.paths.map((p) => `${p} ${val(r.key, r.from, p)} to ${val(r.key, r.to, p)}`).join('; ') || 'no value moves'}; because: ${quoteData(String(r.reason ?? '').slice(0, 200))}${r.from_turn ? `; the owner's turn ${r.from_turn}` : ''}; ${r.carried_by ? `carried out by ${r.carried_by} (chore-settings at ${String(r.merged).slice(0, 12)})` : 'not carried out'}${r.corrected ? '; corrected' : ''}`);
+    return;
+  }
   if (command === 'signals' && flags.replay !== undefined) {
     const H = 3600000, BAR = 0.45, usage = 'signals --replay [--days n] [--json]: n is a whole number of days, 1 to 365';
     const extra = ['at', 'all'].find((f) => flags[f] !== undefined);
@@ -28751,8 +28809,56 @@ function cmdSignals() {
     const alone = routed.filter(({ j }) => !by(j.key, j.t, outsider).length).map(({ r, j }) => ({ id: r.a.id, class: r.a.class ?? null, at: iso(r.t), key: j.key, judgment: j.d.id, lines: by(j.key, j.t).map((i) => i.id) }));
 
     const short = asks.filter((a) => a.under), unmet = asks.filter((a) => !a.met), toRead = escapes.length + refless.length + carried.length;
+
+    // 4: tuning suggestions (kit-1318), from main's salience now (w), each clamped to SALIENCE_BOUNDS, with the
+    // signal tune command that applies it to main's raw value (base). They write nothing and check nothing:
+    // signal tune checks a suggestion as it checks any change
+    const suggestions = [], limits = [];
+    {
+      const base = read(() => (ref ? settingsAt(ref, { orNull: true })?.salience : null)) ?? SETTINGS_DEFAULTS.salience;
+      const r2 = (x) => +x.toFixed(2);
+      const suggest = (at, to, why, ids) => {
+        const evidence = [...new Set(ids)];
+        const leaf = at.split('.').slice(1), [lo, hi] = leaf.reduce((o, k) => o[k], SALIENCE_BOUNDS), was = leaf.reduce((o, k) => o[k], w);
+        const v = Math.min(hi, Math.max(lo, to)), down = to < was;
+        if (v === was) { limits.push(`${at} is ${was}, the kit's ${down ? 'least' : 'most'}: no ${down ? 'lower' : 'higher'} suggestion`); return; }
+        if (at === 'salience.act' && w.orient > v - 0.05 + 1e-9) { limits.push(`salience.act to ${v} would leave orient (${w.orient}) over act − 0.05: lower orient first`); return; }
+        const next = structuredClone(isObj(base) ? base : {});
+        let o = next;
+        for (const k of leaf.slice(0, -1)) o = isObj(o[k]) ? o[k] : (o[k] = {});
+        o[leaf.at(-1)] = v;
+        suggestions.push({ key: 'salience', path: at, from: was, to: v, why, evidence, command: `signal tune salience --to '${JSON.stringify(next)}' --because "${why}" --evidence ${evidence.slice(0, 20).join(',')}` });
+      };
+      // a clear ask under act: act down
+      const faint = asks.filter((a) => a.s < w.act - 1e-9);
+      if (faint.length) suggest('salience.act', r2(w.act - 0.05), 'a clear ask stayed under act', faint.map((a) => a.id));
+      // each time a key crossed act in the window, at one of its items: S there at act or more, a millisecond
+      // before under it. A thread's key never wakes wait (its turns do), so it is left out
+      const crossings = [], seen = new Set();
+      for (const [k, its] of items) {
+        if (k.startsWith('thread:')) continue;
+        for (const i of [...its].sort((x, y) => x.t - y.t)) {
+          if (!(i.t > from && i.t <= end) || seen.has(`${k}|${i.t}`)) continue;
+          if (S(k, i.t) >= w.act - 1e-9 && S(k, i.t - 1) < w.act - 1e-9) { seen.add(`${k}|${i.t}`); crossings.push({ key: k, t: i.t, id: i.id }); }
+        }
+      }
+      crossings.sort((x, y) => x.t - y.t || (x.id < y.id ? -1 : 1));
+      // over half the keys woken at act answered --no-action after they first crossed: act up
+      const woken = new Map();
+      for (const c of crossings) if (!woken.has(c.key)) woken.set(c.key, c.t);
+      const no = all('decision').filter((d) => d.class === 'signal-explain' && d.scope === 'no-action' && !correctionOf(d));
+      const answered = [...woken].map(([k, t]) => no.find((d) => ms(d) >= t && list(d.signals).some((v) => key(v) === k))).filter(Boolean);
+      if (woken.size && 2 * answered.length > woken.size) suggest('salience.act', r2(w.act + 0.05), `${answered.length} of ${woken.size} keys woken at act answered --no-action`, answered.map((d) => d.id));
+      // the hourly cap replayed over the crossings (what wait held is in a run file, not the log): one comes
+      // late when wakes_per_hour others woke in the hour before it, (t - 1 h, t] as wait counts its own window.
+      // Late on more than half the days: room up
+      const cap = w.throttle.wakes_per_hour, woke = [], late = [];
+      for (const c of crossings) if (woke.filter((t) => t > c.t - H && t <= c.t).length >= cap) late.push(c); else woke.push(c.t);
+      const lateDays = new Set(late.map((c) => iso(c.t).slice(0, 10)));
+      if (2 * lateDays.size > days) suggest('salience.throttle.wakes_per_hour', cap + 2, `wakes deferred by the hourly cap on ${lateDays.size} of ${days} days`, late.map((c) => c.id));
+    }
     const checks = { asks: !short.length && !unmet.length, throttle: !breaches.length && !unbound.length && !over.length && !unread.length, notes: !alone.length };
-    if (flags.json) return json({ from: iso(from), to: iso(end), days, checks, asks, throttle: { breaches, unbound, over, unread, escapes, refless, carried, uncounted: left }, notes: { routed: routed.length, alone } });
+    if (flags.json) return json({ from: iso(from), to: iso(end), days, checks, asks, throttle: { breaches, unbound, over, unread, escapes, refless, carried, uncounted: left }, notes: { routed: routed.length, alone }, suggestions });
     const q = (v, n = 120) => quoteData(String(v ?? '').slice(0, n)), ids = (v) => `${v.slice(0, 5).join(', ')}${v.length > 5 ? `, and ${v.length - 5} more` : ''}`;
     const section = (title, rows, line) => { out(`   ${title}: ${rows.length || 'none'}`); for (const r of rows) out(`     ${line(r)}`); };
     out(`signals --replay: the ${plural(days, 'day')} up to the log's newest line, ${iso(from)} to ${iso(end)}`);
@@ -28769,6 +28875,9 @@ function cmdSignals() {
     out(`3. Routed acts: ${routed.length || 'none'}`);
     section("resting on agents' notes alone", alone, (a) => `${a.id} (${q(a.class)}, ${a.at}) on ${q(a.key)}, judged by ${a.judgment}: ${a.lines.length ? ids(a.lines) : 'no line of it in the log'}`);
     const said = (ok, why) => (ok ? 'pass' : `fail (${why.filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ')})`);
+    out(`4. Tuning suggestions, from main's salience now: ${suggestions.length || 'none'}`);
+    for (const g of suggestions) { out(`     ${g.path} ${g.from} to ${g.to}: ${g.why} (${ids(g.evidence)})`); out(`       ${g.command}`); if (g.evidence.length > 20) out(`       (the command's --evidence names the first 20 of ${g.evidence.length})`); }
+    for (const l of limits) out(`     ${l}`);
     out(`check 1, every clear ask at ${BAR} or more and met: ${said(checks.asks, [[short.length, 'under the bar'], [unmet.length, 'unchecked']])}; ${asks.filter((a) => a.met?.how === 'closed').length} met only by the owner closing the thread`);
     out(`check 2, the throttle held and every tuned value decided: ${said(checks.throttle, [[breaches.length, 'past a limit'], [unbound.length, 'with no decision'], [over.length, "over the owner's value"], [unread.length, 'unreadable']])}; ${toRead} to read above; ${plural(left.length, 'bookkeeping act')} on a judged target not counted`);
     out(`check 3, no routed act on agents' notes alone: ${said(checks.notes, [[alone.length, "on agents' notes alone"]])}`);
@@ -28785,6 +28894,53 @@ function cmdSignals() {
     if (flags.json) return json({ at: new Date(at).toISOString(), orient: w.orient, act: w.act, signals: shown, ops });
     if (!shown.length) return out('no signals over the bar, and none owed');
     for (const [nth, k] of shown.entries()) out(`${k.s.toFixed(2)}${k.capped ? ' (capped: only agents\' notes)' : ''}  ${quoteData(k.key)}  ${k.owes ? `owed ${dues(listed[nth]).map((d) => `an ${d.what} by ${d.by}`).join(', ')}` : 'nothing owed'}  (${k.inputs.slice(0, 3).map((i) => `${i.id} ${i.cls} ${i.s.toFixed(2)}`).join(', ')}${k.inputs.length > 3 ? `, ${k.inputs.length - 3} more` : ''})`);
+    return;
+  }
+  // signal tune <production_sensors|salience> --to '<json>' --because "<why>" [--evidence <ids>] [--from-turn <u-id>]
+  // (kit-1318): one signal-tuning decision, from main's value (settingsAt, as merge reads it) to the one given.
+  // It is checked first by merge's own per-value rules (tuningBindingFails.valueFails), so what merge would
+  // refuse is refused here in the same words, and nothing is written; it prints the settings chore's edit.
+  // With --from-turn the decision quotes the owner's turn beside each value it moves (kit-1304 final-1 F3)
+  if (positional[0] === 'tune') {
+    const T = tuningBindingFails;
+    const usage = `usage: signal tune <production_sensors|salience> --to '<value as json>' --because "<why>" [--evidence <ids>] [--from-turn <u-id>]`;
+    if (positional.length !== 2 || !T.KEYS.includes(positional[1])) die(usage);
+    const key = positional[1];
+    supervisorOnly('signal tune');
+    let to;
+    try { to = JSON.parse(flagStr('to') ?? ''); } catch { to = undefined; }
+    if (!isObj(to)) die(`--to is the setting's whole value as JSON, an object (settings --get ${key} prints the value in force, main's)\n${usage}`);
+    const because = flagStr('because')?.trim();
+    if (!because) die(`signal tune needs --because "<why>"\n${usage}`);
+    if (because.length > 500) die('signal tune: --because is at most 500 characters');
+    const evidence = flags.evidence === undefined ? [] : String(flagStr('evidence') ?? '').split(/[,\s]+/).filter(Boolean);
+    if (flags.evidence !== undefined && !evidence.length) die(`--evidence names the ids behind the change\n${usage}`);
+    for (const id of evidence) if (!/^[a-z]-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(id) || !logGet(id)) die(`--evidence ${id.slice(0, 100)}: no such record in the log`);
+    const turn = flags['from-turn'] === undefined ? null : flagStr('from-turn')?.trim() ?? '';
+    if (turn !== null && !/^u-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/.test(turn)) die(`--from-turn is the owner's turn, a u-… id\n${usage}`);
+    const ref = mainRef();
+    const a = ref ? settingsAt(ref, { orNull: true }) : null;
+    if (!a) die(`signal tune: settings.md on main can't be read (${ref ?? 'no main ref resolves here'}): from is main's value, as merge reads it`);
+    const from = a[key];
+    if (!isObj(from)) die(`signal tune: ${key} on main is ${T.shown(from)}, not an object: fix it by hand in the settings chore first`);
+    if (canonical(from) === canonical(to)) die(`signal tune: changes nothing: ${key} on main is already that value`);
+    const tuning = { key, from, to, ...(evidence.length ? { evidence } : {}), ...(turn ? { from_turn: turn } : {}) };
+    const { tunings, carriedBy, history } = T.landed();
+    const fails = T.valueFails({ key, a, b: { ...a, [key]: to }, d: { id: null, tuning }, tunings, history, now: Date.now(), label: 'the decision' });
+    if (fails.length) die(`signal tune: refused, as merge would refuse it; nothing written:\n${fails.map((f) => `  refused: ${f}`).join('\n')}`);
+    authorise('signal-tuning', null, null, [], 'signal tune');
+    const val = (x, p) => (key === 'production_sensors' ? (isObj(x) && Object.hasOwn(x, p.slice('production_sensors.'.length)) ? T.shown(x[p.slice('production_sensors.'.length)]) : 'none') : T.shown(T.leaf(x, p)));
+    const moves = T.changed(key, from, to).map((p) => `${p} ${val(from, p)} to ${val(to, p)}`).join('; ') || `${key} (no value of the kit's moves)`;
+    const said = turn ? `; the owner's turn ${turn}: ${quoteData(String(logGet(turn)?.text ?? '').slice(0, 200))}` : '';
+    const line = { type: 'decision', class: 'signal-tuning', what: `tune ${key}: ${moves}${said}`, rationale: because, reversible: true, authority: 'constitution', refs: [...evidence, ...(turn ? [turn] : [])], tuning };
+    if (!lineFits(line, 'supervisor')) die(`signal tune: the decision doesn't fit one log line (${key}'s whole value, twice, with its evidence): name fewer --evidence ids`);
+    const d = appendLog(line, 'supervisor');
+    const open = tunings.filter((x) => x.tuning.key === key && !carriedBy.has(x.id) && !correctionOf(x)).map((x) => x.id);
+    out(`${d.id}: tune ${key}: ${moves}`);
+    out("the settings chore's edit, in settings.md's json devteam block:");
+    out(`  ${JSON.stringify(key)}: ${JSON.stringify(to)}`);
+    if (open.length) out(`open signal-tuning decisions on ${key}, not carried out: ${open.join(', ')}; merge carries the one that names exactly what lands`);
+    out(`next: devteam.mjs chore start settings (unless it is started), make that edit in .worktrees/chore-settings, devteam.mjs chore pr settings --title "settings: tune ${key}", then devteam.mjs merge --chore settings`);
     return;
   }
   // signal judge: the ready-to-act step, one judgment of a key over the act bar, a decision of class
@@ -30398,9 +30554,10 @@ function choreWorktree(slugName, { reset = false, setup = false, responder = fal
   if (!flags['dry-run']) fetchPastHalfMade(['fetch', '--quiet', 'origin', main]);
   const base = resolveCommit(`origin/${main}`) ? `origin/${main}` : main;
   const existed = fs.existsSync(wt);
-  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out
+  // add and reset with -c core.useReplaceRefs=false (kit-778): a replace ref or core.useReplaceRefs any session can set would otherwise swap the tree checked out.
+  // The add with --no-track (kit-1714): the branch is pushed by name and its upstream never read, and two adds at once each writing one into .git/config fail on its lock
   if (!existed) {
-    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '-B', `chore-${slugName}`, wt, start ?? base];
+    const add = ['-c', 'core.useReplaceRefs=false', 'worktree', 'add', '--quiet', '--no-track', '-B', `chore-${slugName}`, wt, start ?? base];
     const ref = `refs/heads/chore-${slugName}`;
     const branchConfig = () => git(['config', '--local', '--get-regexp', `^branch\\.chore-${slugName.replaceAll('.', '\\.')}\\.[^.]+$`], mainRoot);
     const was = { tip: resolveCommit(ref), config: branchConfig() };
@@ -41359,7 +41516,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine boot-notice | machine events [n] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -41381,6 +41538,8 @@ function cmdMachine() {
   if (sub === 'tell') return machineTell(words);
   if (sub === 'memory') return cmdMachineMemory();
   if (sub === 'health') return machineHealth();
+  if (sub === 'boot-notice') return machineBootNotice();
+  if (sub === 'events') return machineEvents();
   if (sub === 'prune') return machinePrune();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
@@ -48665,6 +48824,140 @@ const boxHealthRoom = (() => {
   };
 })();
 /* box-health-room end */
+/* box-boots start */
+// The box's boot ledger and its last readings (cloud/Dockerfile's devteam-dev and box-healthwatch):
+// a line a boot in ~/.box/boot-ledger (at=, instance=, service=, deploy=), and the sampler's newest
+// reading in ~/.box/last-readings (at=, boot=, tmp_mb=, mem_mb=, oom_kill=), which the boot keeps as
+// last-readings.prev before the new sampler starts. On 2026-12-18 a box was evicted 137 times in 12
+// hours for /tmp past the platform's 2 GB, and its operator, told only "The box restarted." each
+// time, restored it each time and never saw the loop: the notice now says what the ledger shows.
+// Pure: the text in, the words out. Nothing in a line goes into the notice unless it is plain
+// (the notice is typed inside single quotes).
+const BOOT_LOOP_COUNT = 3;
+const BOOT_LOOP_WINDOW_MS = 3600000;
+const kvLine = (l) => Object.fromEntries([...String(l).matchAll(/(?:^|\s)([a-z_]+)=(\S*)/g)].map((m) => [m[1], m[2]]));
+const plainWord = (s) => String(s ?? '').replace(/[^\w.:-]/g, '').slice(0, 64);
+const bootEntries = (text) => String(text ?? '').split('\n').map(kvLine).filter((e) => Number.isFinite(Date.parse(e.at)));
+function spanWords(ms) {
+  if (!(ms >= 0)) return 'an unknown time';
+  const m = Math.round(ms / 60000);
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+const shortDeploy = (d) => { const w = plainWord(d); return /^[0-9a-f]{12,}$/.test(w) ? w.slice(0, 7) : w || 'unknown'; };
+// /tmp's size against the platform's limit, for box-status's machine line and the notice; HIGH over warnMb
+function tmpWords(mb, limitMb = 2048, warnMb = 1024) {
+  if (!Number.isFinite(mb)) return '/tmp ? MB';
+  return `/tmp ${mb} MB of ${limitMb} MB${mb > warnMb ? ' HIGH' : ''}`;
+}
+// the sentence the operator's restart notice opens with: { text, loop }
+function bootNotice(ledgerText, readingsText, { limitMb = 2048, warnMb = 1024 } = {}) {
+  const all = bootEntries(ledgerText);
+  const cur = all[all.length - 1];
+  if (!cur) return { text: 'The box restarted.', loop: false };
+  const prev = all[all.length - 2];
+  const t = Date.parse(cur.at);
+  const recent = all.filter((e) => t - Date.parse(e.at) < BOOT_LOOP_WINDOW_MS && Date.parse(e.at) <= t);
+  const same = recent.filter((e) => (e.deploy ?? '') === (cur.deploy ?? ''));
+  if (!prev) return { text: `The box restarted (its first recorded boot, deploy ${shortDeploy(cur.deploy)}).`, loop: false };
+  const r = kvLine(String(readingsText ?? '').trim().split('\n').pop() ?? '');
+  const num = (v) => (/^\d+$/.test(v ?? '') ? Number(v) : NaN);
+  const ours = r.boot === prev.at && Number.isFinite(Date.parse(r.at));
+  const lived = ours ? `lived ${spanWords(Date.parse(r.at) - Date.parse(prev.at))}` : `lived at most ${spanWords(t - Date.parse(prev.at))}`;
+  const mem = num(r.mem_mb);
+  const oom = num(r.oom_kill);
+  const readings = ours
+    ? `its last readings: /tmp ${Number.isFinite(num(r.tmp_mb)) ? num(r.tmp_mb) : '?'} MB of the ${limitMb} MB limit${num(r.tmp_mb) > warnMb ? ' (HIGH)' : ''}, memory ${Number.isFinite(mem) ? `${(mem / 1024).toFixed(1)} GB` : '?'}, ${Number.isFinite(oom) ? oom : '?'} oom kills (as of ${plainWord(r.at)})`
+    : 'it left no readings';
+  const deploy = (prev.deploy ?? '') === (cur.deploy ?? '') ? `same deploy ${shortDeploy(cur.deploy)}` : `a new deploy, ${shortDeploy(prev.deploy)} to ${shortDeploy(cur.deploy)}`;
+  if (same.length >= BOOT_LOOP_COUNT) {
+    return { loop: true, text: `BOOT LOOP: the box restarted ${same.length} times in the last hour on the same deploy (${shortDeploy(cur.deploy)}). The previous boot ${lived}; ${readings}. Diagnose before restoring further: run box-events first, then follow Boot loop in your instructions, and write a diagnosis line in NOTES.md for this restart.` };
+  }
+  return { loop: false, text: `The box restarted (boot ${recent.length} in the last hour; the previous boot ${lived}; ${readings}; ${deploy}).` };
+}
+// One Render service event as a line: time, type, then the eviction reason, or the details' plain
+// values (ids left out). Control characters shown as ?, and the line cut at 300.
+function renderEventLine(item) {
+  const e = item && typeof item === 'object' && item.event && typeof item.event === 'object' ? item.event : item;
+  if (!e || typeof e !== 'object') return null;
+  const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+  const d = e.details && typeof e.details === 'object' ? e.details : {};
+  const words = [];
+  const r = d.reason;
+  if (r && typeof r === 'object') {
+    if (r.evicted) words.push(`evicted: ${r.evictionReason ?? 'no reason given'}`);
+    for (const [k, v] of Object.entries(r)) if (!['evicted', 'evictionReason'].includes(k) && v !== null && typeof v !== 'object' && v !== false) words.push(`${k}=${v}`);
+  } else if (r !== undefined && r !== null) words.push(String(r));
+  for (const [k, v] of Object.entries(d)) {
+    if (k === 'reason' || /id$/i.test(k) || v === null || v === undefined) continue;
+    if (typeof v === 'object') { const inner = Object.entries(v).filter(([a, x]) => x !== null && typeof x !== 'object' && x !== false && !/id$/i.test(a)).map(([a, x]) => `${a}=${x}`); if (inner.length) words.push(`${k}: ${inner.join(' ')}`); continue; }
+    words.push(`${k}=${v}`);
+  }
+  const at = typeof e.timestamp === 'string' ? e.timestamp.replace(/\.\d+Z$/, 'Z') : '?';
+  return clean(`${at} ${e.type ?? '?'}${words.length ? ` ${words.join('; ')}` : ''}`).slice(0, 300);
+}
+/* box-boots end */
+// /tmp in MB (du, on its own file system, 10 s at most), or NaN: box-status's machine line.
+// DEVTEAM_TMP_DIR stands in for /tmp in tests.
+function tmpMb() {
+  const r = spawnSync('du', ['-sxm', process.env.DEVTEAM_TMP_DIR || '/tmp'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const n = /^(\d+)\s/.exec(r.stdout ?? '')?.[1];
+  return n === undefined ? NaN : Number(n);
+}
+const tmpLimits = () => {
+  const n = (k, d) => { const v = Number(process.env[k]); return Number.isFinite(v) && v > 0 ? v : d; };
+  return { limitMb: n('DEVTEAM_TMP_LIMIT_MB', 2048), warnMb: n('DEVTEAM_TMP_WARN_MB', 1024) };
+};
+// machine boot-notice: the sentence the box's restart notice opens with, from ~/.box/boot-ledger and
+// the readings the last boot's sampler left (~/.box/last-readings.prev). Read-only; never fails.
+function machineBootNotice() {
+  const box = path.join(os.homedir(), '.box');
+  out(bootNotice(readText(path.join(box, 'boot-ledger')), readText(path.join(box, 'last-readings.prev')), tmpLimits()).text);
+}
+// machine events [n]: the box's own Render service events, newest first, one line each (box-events).
+// The key: ~/.box/render-api-key (its first line; the owner makes it, mode 600) or RENDER_API_KEY. It
+// goes only into the request's header: never printed, never on a command line. The service: the
+// platform's RENDER_SERVICE_ID, else the one the boot ledger last noted. DEVTEAM_RENDER_API stands
+// in for Render's API in tests, and only an https address or loopback is taken.
+async function machineEvents() {
+  const n = positional[1] === undefined ? 10 : Number(positional[1]);
+  if (!Number.isInteger(n) || n < 1 || n > 100) die('usage: machine events [n] (1 to 100, 10 when left out)', 2);
+  const box = path.join(os.homedir(), '.box');
+  const keyFile = path.join(box, 'render-api-key');
+  let key = '';
+  if (fs.existsSync(keyFile)) {
+    key = (readText(keyFile) ?? '').split('\n')[0].trim();
+    try { if (fs.statSync(keyFile).mode & 0o077) warn(`${keyFile} can be read by others: chmod 600 it`); } catch {}
+  }
+  if (!key) key = (process.env.RENDER_API_KEY ?? '').trim();
+  if (!key) return out(`box-events: no Render API key. The owner adds one: a key from dashboard.render.com (Account settings, API keys) alone on the first line of ${keyFile}, then chmod 600 it.`);
+  const svc = plainWord(process.env.RENDER_SERVICE_ID) || plainWord([...bootEntries(readText(path.join(box, 'boot-ledger')))].reverse().find((e) => /^srv-/.test(e.service ?? ''))?.service);
+  if (!svc) return out('box-events: no Render service id (RENDER_SERVICE_ID is unset and the boot ledger names none): this box may not be on Render.');
+  const base = (process.env.DEVTEAM_RENDER_API || 'https://api.render.com/v1').replace(/\/+$/, '');
+  if (!/^(https:\/\/api\.render\.com|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?)(\/|$)/.test(base)) die('machine events: DEVTEAM_RENDER_API must be https://api.render.com or loopback');
+  // the key never printed: anything shown has it as ***, whatever Render echoes back
+  const secret = key;
+  const hide = (t) => String(t).split(secret).join('***');
+  const say = (t) => out(hide(t));
+  const fail = (t) => die(hide(t));
+  let res, body;
+  try {
+    res = await fetch(`${base}/services/${encodeURIComponent(svc)}/events?limit=${n}`, { headers: { authorization: `Bearer ${key}`, accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+    body = await res.text();
+  } catch (e) {
+    return fail(`box-events: Render's API did not answer (${String(e?.cause?.code ?? e?.name ?? 'error').replace(/[^\w-]/g, '')})`);
+  }
+  key = '';
+  let j = null;
+  try { j = JSON.parse(body); } catch {}
+  if (!res.ok) fail(`box-events: Render answered ${res.status}${j && typeof j.message === 'string' ? `: ${j.message.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200)}` : ''}${res.status === 401 ? ` (is the key in ${keyFile} current?)` : ''}`);
+  if (!Array.isArray(j)) fail("box-events: Render's answer was not a list of events");
+  if (!j.length) return say('box-events: no events');
+  for (const item of j) { const l = renderEventLine(item); if (l) say(l); }
+}
 // The machine's own caps, not the host's: a platform caps CPU and memory in the cgroup, while
 // /proc/meminfo and the CPU count say what the whole host has (a 4-CPU, 16 GB box reads 32 CPUs, 123 GB).
 function machineLine(last) {
@@ -48688,7 +48981,10 @@ function machineLine(last) {
   let r;
   try { [r] = memoryTail(memoryFile(), 1); } catch { r = undefined; }
   const most = r && Date.now() - Date.parse(r.at) <= MEMORY_FRESH_MS ? memoryMost(r) : '';
-  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
+  // /tmp against the platform's limit: only on a box, where the platform evicts at it
+  const tl = tmpLimits();
+  const tmp = onBox() ? `; ${tmpWords(tmpMb(), tl.limitMb, tl.warnMb)}` : '';
+  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}${tmp}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
 }
 // What the last check-in saw, and what this one leaves for the next: kept at least DEVTEAM_STATUS_SECONDS
 // (20 minutes), so a run by hand in between doesn't hide a change from the next check-in.
@@ -49738,7 +50034,7 @@ const IMAGE_RUNS = {
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)
     'ACTION_FAILURES_MAX', 'hubFailuresFile', 'FAILURE_WORDS', 'FAILURE_RUN', 'FAILURE_ROLES', 'failureWhen', 'failureWriter', 'failureId', 'failureClean', 'failureIds', 'failureStrings', 'wordsSize', 'FAILURE_FILE_TYPES', 'fileExt', 'failureFold', 'failureLower', 'failureKey', 'failureUnquote', 'FAILURE_ID_TOKENS', 'failureScrub', 'FAILURE_CHECK', 'FAILURE_WITHHELD', 'failureVocab', 'failureVocabLoading', 'failureVocabLoad', 'failureKitWord', 'FAILURE_KIT_WORDS', 'FAILURE_KIT_REACH', 'failureLeaks', 'FAILURE_STRING_MAX', 'FAILURE_WORDS_MAX', 'failurePlain', 'FAILURE_PATH', 'failurePath', 'actionFailureLine', 'failureBy', 'FAILURE_SENDER_RATE', 'FAILURE_ALL_RATE', 'failureTimes', 'failureRateOk', 'failureSender', 'failureAllowed', 'failureHeldBack', 'appendActionFailure', 'appendActionFailureNow', 'ACTION_UNSURE', 'sentError', 'PAGE_FAILURE_KEYS', 'FAILURE_PAGE_SAID', 'FAILURE_PAGE_OTHER', 'FAILURE_KEYS', 'FAILURE_SAMPLES', 'failureShape', 'failureField', 'refusedFields', 'FAILURE_ROUTES', 'failureAction', 'pageFailure', 'pageFailureRateOk', 'readActionFailures', 'FAILURES_SHOWN', 'failurePairs', 'FAILURE_SAME_MS', 'failureGroups', 'failedSendsCount',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
-    'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
+    'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'box-boots', 'tmpMb', 'tmpLimits', 'machineBootNotice', 'machineEvents', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
     'OPERATOR_THREAD_ID', 'OPERATOR_SUBJECT_MAX', 'OPERATOR_STARTING_MS', 'box', 'gatewayProofProblem', 'proofBody', 'operatorSession', 'operatorDir', 'operatorThreadsFile', 'operatorId', 'OPERATOR_PARTS',
     'operatorSubjectProblem', 'operatorLines', 'operatorThreads', 'operatorAppend', 'operatorLocked', 'tmuxAsk', 'OPERATOR_PANE_FORMAT', 'OPERATOR_MARK', 'operatorPaneRows', 'operatorPanes',
@@ -62358,9 +62654,15 @@ async function pollProbe(m, st) {
     res = drainStream(m);
     // listening time since the last poll, from its start to this one's (capped, so a long gap between
     // polls isn't counted): the wait for the checks above is in the next interval, not counted twice
-    if (res.listening && st.last_at) day.listen_ms += Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000);
+    // (never below 0: a last poll dated ahead, by a clock put right since, counts none: kit-1801)
+    if (res.listening && st.last_at) day.listen_ms += Math.max(0, Math.min(Date.parse(at) - Date.parse(st.last_at), 10 * 60000)) || 0;
   } else {
-    const since = st.cursor ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
+    // a cursor dated more than a minute after now (an ISO time saved while the clock ran ahead, the kit's
+    // own or the probe's) would skip every event until the clock reaches it: the window a sensor with no
+    // cursor reads instead. Any other cursor (an id, a page token) has no time to read, and goes back as
+    // the probe printed it (kit-1801)
+    const ahead = typeof st.cursor === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(st.cursor) && Date.parse(st.cursor) > Date.now() + 60000;
+    const since = (ahead ? null : st.cursor) ?? new Date(Date.now() - m.every_minutes * 60000).toISOString();
     res = await runSensorProbe(m, { since });
     // the run itself goes on beside the URL checks; its ingest (log writes) waits for them
     await httpChecksDone();
@@ -62396,7 +62698,16 @@ async function pollProbe(m, st) {
   else if (res.events.length || res.cursor != null) { st.clean_at = at; st.invalid = null; }
   return { sample: { ok: true, ms: res.ms, events: res.events.length, invalid: res.invalid.length }, alerts, done: res.done };
 }
-const sensorDue = (m, st) => !st.last_at || Date.now() >= (st.next_at ? Date.parse(st.next_at) : Date.parse(st.last_at) + m.every_minutes * 60000 - 5000);
+// Due when never polled, when its last poll is dated more than a minute after now or can't be read (a
+// clock that ran ahead and was put right: kit-1801), or when its wait is over: a failing source's retry
+// wait (next_at, set by that same poll, so a right clock's), else its interval. A minute's slack keeps a
+// retry wait through an NTP step back of a few seconds.
+const sensorDue = (m, st) => {
+  const now = Date.now(), last = Date.parse(st.last_at ?? '');
+  if (!(last <= now + 60000)) return true;
+  const next = Date.parse(st.next_at ?? '');
+  return now >= (Number.isFinite(next) ? next : last + m.every_minutes * 60000 - 5000);
+};
 // Evidence that a sensor watches production (salience-settings@1), for the supervisor to mark it from
 // (production_sensors): deterministic, read-only, and never trust by itself. 'public link <id>' when an
 // http sensor's url host is a url link's host, or this project's own name on the box's gateway
@@ -70756,7 +71067,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine boot-notice | machine events [n] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; the sentence the box's restart notice opens with, from its boot ledger (boot-notice: how many boots in the last hour, how long the last lived, its last /tmp, memory and oom readings, whether the deploy changed, BOOT LOOP at 3 in an hour on one deploy); the box's own Render events, one line each (events, box-events: the key from ~/.box/render-api-key or RENDER_API_KEY, never printed); what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
@@ -70872,9 +71183,11 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   signals [--json] [--all] [--at <iso>]   each signal's salience (0 to 1), what is behind it, and what it is owed and by when: the keys over the bar or still owed; --all: every key; --at: from the lines written by then
-  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone; then pass or fail for each of the three
+  signals --replay [--days n] [--json]   the salience goal's measure over the last n days (30), read from the log: each owner ask with its S and the judgment, record or reply that met it; what went past the throttle, escaped its count or changed the numbers with no decision; and any routed act resting on agents' notes alone, and tuning suggestions with their evidence (act down for a clear ask under it, act up when most keys woken at it were answered --no-action, wakes_per_hour up when the hourly cap deferred wakes on most days), each inside the kit's ranges with the signal tune command; then pass or fail for each of the three
   signal judge <key|o-id> --action "…" --class <class|none> --target <ref> --p <0..1> --undoable yes|no [--reason "…"]   supervisor: judge what a signal over the act bar calls for; the kit records it (a signal-judgment decision) and prints its route by the ladder (act, ask, ask with a default, wait, or covered by a record): it grants nothing, and the key is judged again once its S rises 0.1, on lines of the owner's, a sensor's or a check's
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
+  signal tune <production_sensors|salience> --to '<value as json>' --because "…" [--evidence <ids>] [--from-turn <u-id>]   supervisor: change one of your salience settings as a signal-tuning decision, from main's value to --to (the whole value), refused as merge would refuse it (the kit's ranges, the step, one change a week per value, the owner's hold; --from-turn: the owner's own turn in that Settings row's thread, at most 7 days old, cited once); prints the settings chore's edit
+  signals --tuning [--json]   every signal-tuning decision: its key, each value from and to, the reason, the owner's turn it carries, and the act a merge carried it out with
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
