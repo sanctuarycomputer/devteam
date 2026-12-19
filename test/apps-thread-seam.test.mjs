@@ -58,6 +58,8 @@ if (!NO_TYPES) {
     Object.assign(parts, m);
     for (const x of [...(m.UNFILLED ?? []), ...(m[list] ?? [])]) unfilled.add(x);
   }
+  // kit-1773: filled, these two read the page's address through imports faked here: no turn is named
+  if (parts.headU && !unfilled.has('headU')) Object.assign(parts, { headU: () => null, tlMarkU: () => {} });
   // page-parts@1's copy-link button, which the turns draw
   const copy = await loadPart(`${DASH}lib/copy-link.ts`);
   parts.copyLinkButton = copy.copyLinkButton;
