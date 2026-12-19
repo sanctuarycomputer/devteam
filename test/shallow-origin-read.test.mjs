@@ -34,7 +34,7 @@ write(path.join(bin, 'tmux'), '#!/bin/sh\n[ "$1" = -V ] && { echo "tmux 3.3a"; e
 fs.chmodSync(path.join(bin, 'tmux'), 0o755);
 // this process and every command it runs: its own HOME, git config and temp folder, no session's variables
 for (const k of Object.keys(process.env)) if (/^(GIT_|TMUX)/.test(k) || (/^DEVTEAM_/.test(k) && !/^DEVTEAM_(TEST_.*|HUB_PORT)$/.test(k))) delete process.env[k];
-Object.assign(process.env, { HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', TMPDIR: tmp, DEVTEAM_BOX: 'off', LC_ALL: 'C' });
+Object.assign(process.env, { HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', TMPDIR: tmp, DEVTEAM_BOX: 'off', LC_ALL: 'C', GIT_SSH_COMMAND: 'false' }); // an alias left unresolved (D2) never reaches the network
 const g = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 }).trim();
 
 // the project, then COMMITS more on main, by fast-import; origin a bare copy; pr one commit off main~1
@@ -145,11 +145,12 @@ test('T2: a fetch that hangs refuses in today\'s words, inside the bound', () =>
   const co = shallow();
   const hang = path.join(base, 'hang-pack');
   // ls-remote is answered; every later call to origin never is
-  write(hang, `#!/bin/sh\nif [ -f "${hang}.asked" ]; then exec sleep 300; fi\n: > "${hang}.asked"\nexec git-upload-pack "$@"\n`);
+  write(hang, `#!/bin/sh\nif [ -f "${hang}.asked" ]; then : > "${hang}.hung"; exec sleep 300; fi\n: > "${hang}.asked"\nexec git-upload-pack "$@"\n`);
   fs.chmodSync(hang, 0o755);
   g(['config', 'remote.origin.uploadpack', hang], co);
   const was = held(co);
   const r = launch(co, undefined, { env: { DEVTEAM_LAUNCH_ORIGIN_MS: '5000' } });
+  assert.ok(fs.existsSync(`${hang}.hung`), 'T2: ls-remote was answered, and the fetch after it hung');
   assert.ok(r.ms < 20000, `T2: inside the bound, not after ${r.ms} ms`);
   assert.notEqual(r.status, 0, 'T2: refused');
   assert.match(r.err, /could not read main from origin \(it did not answer in time\)/, 'T2');
