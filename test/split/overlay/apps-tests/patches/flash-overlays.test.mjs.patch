@@ -1,5 +1,5 @@
 diff --git a/test/flash-overlays.test.mjs b/test/flash-overlays.test.mjs
-index 5a9525a4645166f8309d81cf77a72a2cd5b80eb9..c4aa46147ce8b2079931b983fac67bb911f767b3 100644
+index 5a9525a4645166f8309d81cf77a72a2cd5b80eb9..ab3c25ffddab999afab70b56bc995a4c257aeac2 100644
 --- a/test/flash-overlays.test.mjs
 +++ b/test/flash-overlays.test.mjs
 @@ -13,15 +13,20 @@ import { spawnSync } from 'node:child_process';
@@ -42,12 +42,9 @@ index 5a9525a4645166f8309d81cf77a72a2cd5b80eb9..c4aa46147ce8b2079931b983fac67bb9
  // no read of a peek or a file out: the page starts no second one, so a good one begun before a failure is set up would
  // land after it, and the failure never show (kit-1660). Looked at in the same evaluation that sets the failure up
  const IDLE = '!FILE_FLIGHT.size && !PEEK_FLIGHT.size';
-@@ -74,8 +82,10 @@ const REOPEN_FINE = async (p, soon, { arm, disarm, hash, key, shown, what }) =>
- const NO_RED = (root) => `document.querySelectorAll(${JSON.stringify(`${root} .err`)}).length`;
- const ART = 'flash-art';
+@@ -76,6 +84,8 @@ const ART = 'flash-art';
  
--test('flash overlay A0: index.html draws none of these failures as a red line or a viewer note', () => {
-+test('flash overlay A0: the dashboard app draws none of these failures as a red line or a viewer note', () => {
+ test('flash overlay A0: index.html draws none of these failures as a red line or a viewer note', () => {
    const s = src();
 +  // (a control: the casts are out, and each surface's own line is in what is read)
 +  for (const k of ["$('av-note').textContent", 'Could not load it just now.', 'Could not load the thread:', 'Versions could not be read', 'This file is gone', "This diagram didn't render:"]) assert.ok(s.includes(k), `A0 reads ${k}`);
@@ -65,7 +62,7 @@ index 5a9525a4645166f8309d81cf77a72a2cd5b80eb9..c4aa46147ce8b2079931b983fac67bb9
 -  const ctx = vm.createContext({});
 -  vm.runInContext(`${s.slice(a, b)}\n;globalThis.__tt = threadsTabs;`, ctx);
 -  const tt = ctx.__tt;
-+test('flash overlay A3: threadsTabs.render(id, el, { onError }) calls onError with the message and writes nothing; without onError it writes the red line as before; shell.md states the option; the hub draws no Threads tab', async () => {
++test('flash overlay A3: threadsTabs.render(id, el, { onError }) calls onError with the message and writes nothing; without onError it writes the red line as before; shell.md states the option', async () => {
 +  const { threadsTabs: tt } = await import(`${SHELL_LIB.href}?kit-1616`);
    tt.register({ id: 'bad', label: 'Bad', render: () => { throw new Error('it broke'); } });
    tt.register({ id: 'good', label: 'Good', render: (el) => { el.innerHTML = '<p>fine</p>'; } });
