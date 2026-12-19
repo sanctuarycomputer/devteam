@@ -288,6 +288,13 @@ test('K3: XDG_CACHE_HOME is used inside HOME only, so a scratch HOME keeps its o
     assert.ok(r.on.startsWith(path.join(home, ...FOLDER)), `${x}: ${r.on}`);
   }
   assert.deepEqual(fs.readdirSync(outside), [], 'nothing is written outside HOME');
+  // HOME itself, and a folder beside it whose name starts with HOME's: neither is inside HOME, so ~/.cache (kit-1897)
+  const beside = path.join(`${home}x`, 'c');
+  fs.mkdirSync(beside, { recursive: true, mode: 0o700 });
+  const where = (x) => { const { on } = cacheStart(same(), home, { env: { XDG_CACHE_HOME: x } }); return on.startsWith(path.join(home, ...FOLDER)) ? '~/.cache' : on; };
+  assert.deepEqual({ home: where(home), beside: where(beside) }, { home: '~/.cache', beside: '~/.cache' });
+  assert.ok(!fs.existsSync(path.join(home, 'devteam')), 'nothing is made in HOME itself');
+  assert.deepEqual(fs.readdirSync(beside), [], 'nothing is made beside HOME');
   // a link outside HOME that leads into it: Node gets the real path, so a later change of the link changes nothing
   fs.symlinkSync(inside, path.join(tmp, 'leads-in'));
   const r = cacheStart(same(), home, { env: { XDG_CACHE_HOME: path.join(tmp, 'leads-in') } });
@@ -419,6 +426,15 @@ test('K9: the trim takes only what the cache makes, in the folder it checked, an
   fs.chmodSync(path.join(full, '.cache'), 0o777);
   assert.deepEqual(trim(full, 0, { XDG_CACHE_HOME: xdg }), none, 'a folder between HOME and XDG_CACHE_HOME is open');
   assert.equal(under(f).length, 2);
+  // XDG_CACHE_HOME at HOME itself, and beside it with a name that starts with HOME's: neither is inside, so nothing goes (kit-1897)
+  const edge = newHome(), beside = path.join(`${edge}x`, 'c');
+  const atHome = kitIn(path.join(edge, 'devteam', 'compile'), key('a'), 3 * DAY), atSide = kitIn(path.join(beside, 'devteam', 'compile'), key('a'), 3 * DAY);
+  assert.deepEqual({ home: trim(edge, 0, { XDG_CACHE_HOME: edge }), beside: trim(edge, 0, { XDG_CACHE_HOME: beside }) }, { home: none, beside: none });
+  assert.deepEqual([atHome, atSide].map((p) => under(p).length), [2, 2]);
+  // a relative HOME: the entry keeps no cache then, so the trim takes nothing, even from an absolute XDG_CACHE_HOME inside it (kit-1897)
+  const rel = newHome(), relCache = path.join(rel, 'c'), relKit = kitIn(path.join(relCache, 'devteam', 'compile'), key('a'), 3 * DAY);
+  assert.deepEqual(trim(path.relative(trimmer, rel), 0, { XDG_CACHE_HOME: relCache }), none, 'a relative HOME');
+  assert.equal(under(relKit).length, 2);
   const toHome = path.join(tmp, 'trim-home-link'), led = newHome(), ledTo = kitIn(path.join(led, ...FOLDER), key('a'), 3 * DAY);
   fs.symlinkSync(led, toHome);
   assert.deepEqual(trim(toHome, 0), { freed: 1000, failed: [] }, 'a HOME that is a link');
