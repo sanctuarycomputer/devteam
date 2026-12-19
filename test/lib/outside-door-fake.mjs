@@ -9,8 +9,10 @@
 // caller's PATH that has one is left out (git and sh are linked into bin, in case it held them).
 //
 //   const fake = outsideDoorFake(dir, { visibility: 'PRIVATE', gitleaks: true, secrets: [] });
-//   spawnSync(…, { env: fake.env({ ...env }) })   // PATH; fake.env(base, ms) sets DEVTEAM_GH_TIMEOUT_MS too
-//   fake.visibility('PUBLIC' | 'INTERNAL' | 'PRIVATE' | 'FAIL' | 'HANG' | any text)
+//   spawnSync(…, { env: fake.env({ ...env }) })   // PATH; fake.env(base, ms) sets DEVTEAM_GH_TIMEOUT_MS too, and
+//                                                 // DEVTEAM_TEST, without which the kit ignores it (kit-1653)
+//   fake.visibility('PUBLIC' | 'INTERNAL' | 'PRIVATE' | 'FAIL' | 'HANG' | 'SLOW <ms> <text>' | any text)
+//                                                 // SLOW: <text>, after <ms>
 //   fake.gitleaks(false)                          // gitleaks off the path; true puts it back
 //   fake.secrets([{ rule: 'github-pat', secret: 'ghp_…' }])
 //   fake.scanMode('ok' | 'fail' | 'garbage' | 'fail-report')  // fail: exit 2, no report; garbage: not
@@ -48,7 +50,9 @@ fs.appendFileSync(path.join(state, 'gh-calls.jsonl'), JSON.stringify({ args, cwd
 if (!(args[0] === 'repo' && args[1] === 'view' && args.includes('--json') && args[args.indexOf('--json') + 1] === 'visibility')) { process.stderr.write('fake gh: only repo view --json visibility\\n'); process.exit(1); }
 const v = fs.readFileSync(path.join(state, 'visibility'), 'utf8');
 if (v === 'FAIL') { process.stderr.write('fake gh: HTTP 404: Not Found\\n'); process.exit(1); }
+const slow = /^SLOW (\\d+) ([\\s\\S]*)$/.exec(v);
 if (v === 'HANG') setInterval(() => {}, 1 << 30);
+else if (slow) setTimeout(() => process.stdout.write(slow[2] + '\\n'), Number(slow[1]));
 else process.stdout.write(v + '\\n');
 `;
 
@@ -98,7 +102,7 @@ export function outsideDoorFake(dir, { visibility = 'PRIVATE', gitleaks = true, 
   const calls = (f) => fs.readFileSync(path.join(state, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const fake = {
     dir, bin, state, PATH,
-    env: (base = process.env, ghTimeoutMs) => ({ ...base, PATH, ...(ghTimeoutMs === undefined ? {} : { DEVTEAM_GH_TIMEOUT_MS: String(ghTimeoutMs) }) }),
+    env: (base = process.env, ghTimeoutMs) => ({ ...base, PATH, ...(ghTimeoutMs === undefined ? {} : { DEVTEAM_TEST: '1', DEVTEAM_GH_TIMEOUT_MS: String(ghTimeoutMs) }) }),
     visibility: (v) => fs.writeFileSync(path.join(state, 'visibility'), v),
     gitleaks: (on) => { const f = path.join(bin, 'gitleaks'); if (on) fs.writeFileSync(f, GITLEAKS(state), { mode: 0o755 }); else fs.rmSync(f, { force: true }); },
     secrets: (list) => { scan = { ...scan, secrets: list }; writeScan(); },

@@ -8,12 +8,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { fleetFixture, line } from './lib/kit.mjs';
 import { outsideDoorFake } from './lib/outside-door-fake.mjs';
-import { kitProbe } from './lib/kit-code.mjs';
+import { kitProbe, kitInner, textFns } from './lib/kit-code.mjs';
+import { kitCode } from './lib/kit-line.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
+// the checkout's own kit (a fixture's holds its probe, a second copy of the script)
+const KIT = fileURLToPath(new URL('../docs/devteam', import.meta.url));
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
 const RATE = ['--stake', '1', '--urgency', '1'];
 // the real gitleaks, if this machine has one (looked up before any fake is on the PATH)
@@ -83,7 +87,9 @@ test('A2 the repo: PUBLIC, INTERNAL, a failed read and a timed-out read each ref
   fake.visibility('FAIL');
   refused(allowed(), 'repo-unread', 'A2: a failed read');
   fake.visibility('HANG');
-  refused(allowed('acme', { ghTimeoutMs: 1000 }), 'repo-timeout', 'A2: a timed-out read');
+  const hung = allowed('acme', { ghTimeoutMs: 1000 });
+  refused(hung, 'repo-timeout', 'A2: a timed-out read');
+  assert.match(hung.why, /within 1 s/, 'A2: DEVTEAM_GH_TIMEOUT_MS, under DEVTEAM_TEST, sets the timeout');
   fake.visibility('private');
   refused(allowed(), 'repo-unread', 'A2: lowercase private');
   fake.visibility('PRIVATE extra');
@@ -91,6 +97,52 @@ test('A2 the repo: PUBLIC, INTERNAL, a failed read and a timed-out read each ref
   fake.visibility('PRIVATE');
   assert.equal(allowed().ok, true, 'A2: the same door opens on PRIVATE');
   assert.equal(allowed('acme', { ghTimeoutMs: -5 }).ok, true, 'A2: a timeout that is no positive integer reads as 15 s');
+});
+
+// kit-1653: DEVTEAM_GH_TIMEOUT_MS is a test's knob, read only while DEVTEAM_TEST is set (non-empty); without it a
+// gh slower than the knob, and well inside the real bound, is waited for. The env is the fake's, with the knob, and
+// DEVTEAM_TEST given outright: '' (unset, as the kit reads it) or '1'.
+const knob = (ms, testing) => ({ ...fake.env(F.env({})), DEVTEAM_GH_TIMEOUT_MS: String(ms), DEVTEAM_TEST: testing ? '1' : '' });
+
+test('A28 outsideAllowed: without DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS is ignored and a gh slower than it is waited for; with it, the read times out', () => {
+  fresh();
+  answer(door('May this project keep outside:acme notes from its calls in git?'), 'Yes');
+  fake.visibility('SLOW 1000 PRIVATE');
+  const waited = allowed('acme', { env: knob(200, false) });
+  assert.equal(waited.ok, true, `A28: without DEVTEAM_TEST, gh gets its 15 s: ${JSON.stringify(waited)}`);
+  const short = allowed('acme', { env: knob(200, true) });
+  refused(short, 'repo-timeout', 'A28: with DEVTEAM_TEST');
+  assert.match(short.why, /within 0\.2 s/, 'A28: with DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS sets the timeout');
+});
+
+test('A29 the canvas editor\'s repo read (canvasSession\'s askRepo): without DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS is ignored; with it, the read times out', async () => {
+  fresh();
+  fake.visibility('SLOW 1000 PRIVATE');
+  // askRepo alone, taken by name from inside canvasSession, over the fixture's origin and the fake's gh
+  const { text } = kitInner(KIT, 'askRepo');
+  const indent = /^[ \t]*/.exec(text)[0];
+  const repoRead = (env) => textFns(text.split('\n').map((l) => (l.startsWith(indent) ? l.slice(indent.length) : l)).join('\n'), ['askRepo'], {
+    execFile: (cmd, args, opts, cb) => execFile(cmd, args, { ...opts, env }, cb),
+    mainRoot: old,
+    ghSpec: (u) => (/github\.com[:/]acme-co\/widgets/.test(u) ? 'acme-co/widgets' : null),
+    process: { env },
+    setTimeout, clearTimeout,
+    GH_MS: 5000,
+  }).askRepo().then((r) => ({ ...r })); // out of the vm's realm, for deepEqual
+  assert.deepEqual(await repoRead(knob(200, false)), { name: 'acme-co/widgets', public: false }, 'A29: without DEVTEAM_TEST, gh gets its 5 s');
+  // git's read of origin runs under the same timer, so only gh's answer is asserted: a slow git is no defect
+  assert.equal((await repoRead(knob(200, true))).public, null, 'A29: with DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS sets the timeout');
+});
+
+test('A30 no read of DEVTEAM_GH_TIMEOUT_MS in the kit counts without DEVTEAM_TEST', () => {
+  const reads = kitCode(KIT).flatMap((f) => fs.readFileSync(path.join(KIT, f), 'utf8').split('\n').map((l, i) => ({ at: `${f}:${i + 1}`, l })))
+    .filter(({ l }) => l.includes('DEVTEAM_GH_TIMEOUT_MS') && !/^\s*\/\//.test(l));
+  assert.ok(reads.length >= 3, `A30: the kit reads DEVTEAM_GH_TIMEOUT_MS (${reads.length} lines)`);
+  // a read is guarded only in one of the two forms the kit uses: DEVTEAM_TEST ? <read> : NaN, or (DEVTEAM_TEST && <read>)
+  const READ = '(?:Math\\.trunc\\()?Number\\(process\\.env\\.DEVTEAM_GH_TIMEOUT_MS\\)';
+  const GUARDED = new RegExp(`(?<![!\\w.])process\\.env\\.DEVTEAM_TEST \\? ${READ}\\)? : NaN|\\(process\\.env\\.DEVTEAM_TEST && ${READ}\\)`);
+  const bare = reads.filter(({ l }) => !GUARDED.test(l) || l.split('DEVTEAM_GH_TIMEOUT_MS').length !== 2);
+  assert.deepEqual(bare.map((r) => r.at), [], 'A30: each read is DEVTEAM_TEST ? <read> : NaN or (DEVTEAM_TEST && <read>), once a line');
 });
 
 test('A3 no question names outside:acme', () => {
