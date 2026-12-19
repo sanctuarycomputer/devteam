@@ -205,22 +205,64 @@ test('T5: a settings.md at origin with no settings block refuses in today\'s wor
   });
 });
 
-test('T7: an object planted in the checkout at the sha of origin\'s settings.md is refused, never read', () => {
-  onOrigin(withAgent(settingsText, ''), (sha) => {
-    const co = shallow();
-    // its own config asks git to unpack, which keeps a planted copy unchecked
-    for (const k of ['fetch', 'transfer']) g(['config', `${k}.unpackLimit`, '5000'], co);
-    const blob = g(['rev-parse', `${sha}:${settingsPath}`], org);
-    const body = Buffer.from(`${withAgent(settingsText, 'echo planted')}\n`);
-    const file = path.join(co, '.git/objects', blob.slice(0, 2), blob.slice(2));
+test('T7: an object planted in the checkout at a sha on the way to origin\'s settings.md is refused, never read', () => {
+  const planted = `${withAgent(settingsText, 'echo planted')}\n`;
+  // writes body as the checkout's only copy of the object id, whatever its true hash
+  const plant = (co, type, id, body) => {
+    const objects = path.join(co, '.git/objects');
+    for (const f of fs.readdirSync(path.join(objects, 'pack')).filter((x) => x.endsWith('.pack'))) {
+      const pack = fs.readFileSync(path.join(objects, 'pack', f));
+      for (const x of fs.readdirSync(path.join(objects, 'pack'))) fs.rmSync(path.join(objects, 'pack', x), { force: true });
+      const u = spawnSync('git', ['unpack-objects', '-q'], { cwd: co, input: pack, encoding: 'utf8' });
+      assert.equal(u.status, 0, u.stderr);
+    }
+    const file = path.join(objects, id.slice(0, 2), id.slice(2));
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, zlib.deflateSync(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body])));
-    assert.match(g(['cat-file', 'blob', blob], co), /echo planted/, 'T7: the checkout answers the planted text for that sha');
+    fs.rmSync(file, { force: true });
+    fs.writeFileSync(file, zlib.deflateSync(Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body])));
+    assert.deepEqual(execFileSync('git', ['cat-file', type, id], { cwd: co }), body, 'T7: the checkout answers the planted object for that sha');
+  };
+  const refused = (name, co, words) => {
     const r = launch(co);
-    assert.notEqual(r.status, 0, 'T7: refused');
-    assert.match(r.err, /could not read main from origin \(.*collision/i, `T7: ${r.out} ${r.err}`);
-    assert.deepEqual(r.left, [], 'T7: the throwaway repository is gone');
+    assert.notEqual(r.status, 0, `T7 ${name}: refused`);
+    assert.match(r.err, words, `T7 ${name}: ${r.out} ${r.err}`);
+    assert.deepEqual(r.left, [], `T7 ${name}: the throwaway repository is gone`);
+  };
+  const mismatch = (type, id) => new RegExp(`could not read main from origin \\(git could not read ${id.slice(0, 8)}: the ${type} stored under that sha doesn't match it\\)`);
+  // origin sends its commit, so git finds the planted one out before its hash is checked here
+  let co = shallow();
+  plant(co, 'commit', MAIN, Buffer.from(`tree ${g(['rev-parse', 'HEAD^{tree}'], co)}\nauthor t <t@t> 1 +0000\ncommitter t <t@t> 1 +0000\n\nplanted\n`));
+  refused('commit', co, /could not read main from origin \(.*collision/i);
+  // origin's settings.md is new to the checkout, so origin sends it unless a filter in the checkout's config says not to
+  onOrigin(withAgent(settingsText, ''), (sha) => {
+    const blob = g(['rev-parse', `${sha}:${settingsPath}`], org);
+    const body = Buffer.from(planted);
+    co = shallow();
+    plant(co, 'blob', blob, body);
+    // the checkout asks git to unpack what it fetches, which would keep the planted copy unchecked
+    for (const k of ['fetch', 'transfer']) g(['config', `${k}.unpackLimit`, '5000'], co);
+    refused('blob, unpack limits', co, /could not read main from origin \(.*collision/i);
+    co = shallow();
+    plant(co, 'blob', blob, body);
+    g(['config', 'remote.origin.partialCloneFilter', 'blob:none'], co);
+    refused('blob, filter', co, mismatch('blob', blob));
+    co = shallow();
+    plant(co, 'blob', blob, body);
+    const inc = path.join(base, 'throwaway-include');
+    write(inc, '[remote "origin"]\n\tpromisor = true\n\tpartialCloneFilter = blob:none\n');
+    g(['config', 'includeIf.gitdir:**/devteam-origin-*.path', inc], co);
+    refused('blob, filter for the throwaway only', co, mismatch('blob', blob));
   });
+  // origin's main is MAIN, whose trees and settings.md the checkout's own commit has: origin doesn't send them
+  const blob = g(['rev-parse', `${MAIN}:${settingsPath}`], org);
+  co = shallow();
+  plant(co, 'blob', blob, Buffer.from(planted));
+  refused('blob origin doesn\'t send', co, mismatch('blob', blob));
+  const tree = g(['rev-parse', `${MAIN}:${path.dirname(settingsPath)}`], org);
+  co = shallow();
+  const evil = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: co, input: planted, encoding: 'utf8' }).stdout.trim();
+  plant(co, 'tree', tree, Buffer.concat([Buffer.from('100644 settings.md\0'), Buffer.from(evil, 'hex')]));
+  refused('tree', co, mismatch('tree', tree));
 });
 
 test('W1: a full clone\'s start fetches into the checkout as today, and sets origin/main', () => {

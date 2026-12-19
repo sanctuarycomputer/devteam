@@ -1734,6 +1734,29 @@ function loadSettings({ origin = false, until = null } = {}) {
     };
     // git's own words: its first fatal line (a missing remote's last line is only "and the repository exists.")
     const why = (r) => { const said = String(r.stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean); return r.status === 124 ? 'it did not answer in time' : (said.find((l) => /^fatal: /.test(l)) ?? said.at(-1) ?? `git exited ${r.status}`).replace(/^fatal: /, '').slice(0, 200); };
+    // A file's text at a commit of the repository at gitDir, or null when no tree on the way has it, with
+    // the commit, each tree and the blob hashed against its sha (kit-1853). Git doesn't check an object's
+    // hash when it reads one, so a false object planted in the store would be read as the one it is named for.
+    const hashedAt = (gitDir, commit, file) => {
+      const object = (type, id) => {
+        const r = spawnSync('git', [...RESPONDER_GIT, '--git-dir', gitDir, 'cat-file', type, id], { cwd: mainRoot, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120000, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' } });
+        if (r.status !== 0) no(`git could not read ${id.slice(0, 8)}: ${why(r)}`);
+        const is = crypto.createHash(id.length === 64 ? 'sha256' : 'sha1').update(`${type} ${r.stdout.length}\0`).update(r.stdout).digest('hex');
+        if (is !== id) no(`git could not read ${id.slice(0, 8)}: the ${type} stored under that sha doesn't match it`);
+        return r.stdout;
+      };
+      let id = object('commit', commit).toString('latin1', 'tree '.length, 'tree '.length + commit.length);
+      for (const name of file.split('/')) {
+        // a tree's entries: "<mode> <name>", a zero byte, then the sha's bytes
+        const tree = object('tree', id);
+        id = null;
+        for (let from = 0, zero; !id && (zero = tree.indexOf(0, from)) !== -1; from = zero + 1 + commit.length / 2) {
+          if (tree.toString('utf8', tree.indexOf(' ', from) + 1, zero) === name) id = tree.toString('hex', zero + 1, zero + 1 + commit.length / 2);
+        }
+        if (!id) return null;
+      }
+      return object('blob', id).toString('utf8');
+    };
     // read here only, never fetched on the side (a partial clone's lazy fetch would run outside the deadline)
     const local = (args) => responderGit(args, mainRoot, { GIT_NO_LAZY_FETCH: '1' });
     let branch;
@@ -1815,13 +1838,19 @@ function loadSettings({ origin = false, until = null } = {}) {
     const ref = `origin's ${branch} (${sha.slice(0, 8)})`;
     // before settings.md first lands on main (adoption), the working tree is all there is, as below;
     // only a settings.md git says isn't there, never one git failed to read
-    const at = (args) => (aside.dir ? responderGit(['--git-dir', aside.dir, ...args], mainRoot, { GIT_NO_LAZY_FETCH: '1' }) : local(args));
-    const listed = at(['ls-tree', '--name-only', sha, '--', `${projectRel}/settings.md`]);
-    if (listed.status !== 0) no(`git could not read ${sha.slice(0, 8)}: ${why(listed)}`);
-    if (listed.stdout.trim()) {
-      const shown = at(['show', `${sha}:${projectRel}/settings.md`]);
-      if (shown.status !== 0) no(`git could not read settings.md at ${sha.slice(0, 8)}: ${why(shown)}`);
-      const block = String(shown.stdout ?? '').match(/```json devteam\s*\n([\s\S]*?)\n```/);
+    let text = null;
+    if (aside.dir) text = hashedAt(aside.dir, sha, `${projectRel}/settings.md`);
+    else {
+      const listed = local(['ls-tree', '--name-only', sha, '--', `${projectRel}/settings.md`]);
+      if (listed.status !== 0) no(`git could not read ${sha.slice(0, 8)}: ${why(listed)}`);
+      if (listed.stdout.trim()) {
+        const shown = local(['show', `${sha}:${projectRel}/settings.md`]);
+        if (shown.status !== 0) no(`git could not read settings.md at ${sha.slice(0, 8)}: ${why(shown)}`);
+        text = String(shown.stdout ?? '');
+      }
+    }
+    if (text !== null) {
+      const block = text.match(/```json devteam\s*\n([\s\S]*?)\n```/);
       let own = null;
       try { own = JSON.parse(block?.[1]); } catch {}
       // never the kit's defaults or the working tree in place of the owner's commands: a block that
