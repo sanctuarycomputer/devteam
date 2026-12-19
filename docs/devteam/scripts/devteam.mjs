@@ -22619,6 +22619,8 @@ const ARTIFACT_VERSIONS_MAX = 200;
 function artifactVersions(slug) {
   const ref = mainRef();
   let main = [];
+  // main's tip holds no page by this slug (deleted, kit-1679)
+  let gone = true;
   if (ref) {
     const folder = `${ARTIFACTS_REL}/${slug}`;
     const raw = git(['log', '--format=%x01%H %cI', '--raw', '--no-abbrev', '-t', '-m', '--first-parent', '--no-renames', ref, '--', folder], mainRoot);
@@ -22648,6 +22650,7 @@ function artifactVersions(slug) {
     // a folder missing on main is an empty answer (""), not a failure: only null is
     if (nowLs === null) die(`${slug}: could not read main's history`);
     const nowTree = treeNow(nowLs);
+    gone = !nowTree;
     const nowFp = nowTree ? treeFingerprint(nowTree) : null;
     // one entry per content, at the first commit that made it: walked oldest first, the first of each
     // fingerprint kept (a tree git can't fingerprint stands alone, by its id), then newest first again,
@@ -22665,10 +22668,12 @@ function artifactVersions(slug) {
     });
   }
   // the drafts with content of their own: a copy of any of main's is none, and copies of one page are
-  // one entry, the copy made first (on a tie, the first listed), each dated by its page's last change
+  // one entry, the copy made first (on a tie, the first listed), each dated by its page's last change.
+  // Once main has deleted the page, every draft the Library lists is one: a copy of an earlier entry
+  // restores the page (draftArtifacts lists one only then, kit-949), listed beside that entry (kit-1679)
   const onMain = new Set(main.map((e) => e.fp).filter(Boolean));
   const byFp = new Map();
-  for (const a of draftArtifacts().filter((d) => d.slug === slug && !onMain.has(d.fp))) {
+  for (const a of draftArtifacts().filter((d) => d.slug === slug && (!onMain.has(d.fp) || gone))) {
     const time = draftChangedAt(a);
     let v;
     if (a.remote) v = { kind: 'draft', at: a.at, worktree: a.at, branch: a.branch, commit: a.commit, time, fp: a.fp, url: `/artifact/origin/${encodeURIComponent(a.branch)}/${slug}/` };
