@@ -92,9 +92,10 @@ function fixture(t) {
     g('add', '-A');
     g('commit', '-qm', 'as folded before');
   };
-  // git first on PATH, for the fold's one ask of main's blob ids (cat-file --batch-check): it fails, or it first
-  // cuts the checkout copy that is main's back to its first two lines (a writer's change after the fold hashed
-  // the copies, before it reads them); any other call is git's
+  // git first on PATH, for the fold's one ask of main's blob ids (cat-file --batch-check): it fails, its answer
+  // comes a line short, or it first cuts the checkout copy that is main's back to its first two lines (a writer's
+  // change after the fold hashed the copies, before it reads them); any other call is git's. Each call's
+  // arguments are a line of calls()
   const shim = (mode) => {
     const dir = path.join(base, `git-${mode}`);
     write(path.join(dir, 'cut.cjs'), `const fs = require('fs');
@@ -102,10 +103,12 @@ const p = ${JSON.stringify(p(FILE.same))};
 fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\\n').slice(0, 2).map((l) => l + '\\n').join(''));
 fs.writeFileSync(${JSON.stringify(path.join(dir, 'cut'))}, '');
 `);
-    const ask = mode === 'fail' ? 'exit 1' : `"${process.execPath}" "${path.join(dir, 'cut.cjs')}"`;
-    write(path.join(dir, 'git'), `#!/bin/sh\nif [ "$1" = cat-file ]; then\n  case "$2" in --batch-check*) ${ask} ;; esac\nfi\nexec "${REAL_GIT}" "$@"\n`);
+    const ask = { fail: 'exit 1', short: `"${REAL_GIT}" "$@" | sed '$d'; touch "${path.join(dir, 'cut')}"; exit 0`, cut: `"${process.execPath}" "${path.join(dir, 'cut.cjs')}"`, count: ':' }[mode];
+    const log = path.join(dir, 'calls');
+    write(log, '');
+    write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nif [ "$1" = cat-file ]; then\n  case "$2" in --batch-check*) ${ask} ;; esac\nfi\nexec "${REAL_GIT}" "$@"\n`);
     fs.chmodSync(path.join(dir, 'git'), 0o755);
-    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')) };
+    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')), calls: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) };
   };
   return { g, fold, before, shim, root };
 }
@@ -165,4 +168,63 @@ test('a read-only command (its git reads batched and kept by id) reads and holds
   assert.equal(trace[0].calls, 1, 'main\'s blobs in one git call');
   assert.equal(trace[0].late, 0, 'each blob let go as soon as its file is parsed');
   assert.equal(trace[0].held, 0, 'no log file\'s blob held after the fold, by path or by id');
+});
+
+test('a file main lacks is read from the checkout with no git call', (t) => {
+  const F = fixture(t);
+  const git = F.shim('count');
+  const { objects, trace } = F.fold({ PATH: git.PATH });
+  assert.equal(trace.length, 1, 'one fold');
+  assert.ok(objects.some((o) => o.id === oid(W.new, 30)), 'the file main lacks is folded');
+  // the whole command's reads of blobs, not only the fold's prefetch: one more here is a read of a file main lacks
+  assert.equal(git.calls().filter((c) => c === 'cat-file --batch').length, 1, 'the differing blobs in one call, and no other');
+});
+
+test('when git answers fewer ids than it was asked, a fold reads every blob, and folds the same', (t) => {
+  const F = fixture(t);
+  const short = F.shim('short');
+  const r = F.fold({ PATH: short.PATH });
+  assert.ok(short.fired(), 'the answer came a line short (the shim ran)');
+  assert.ok(Object.values(FILE).filter((f) => f !== FILE.gone).every((f) => r.trace[0].read.includes(f)), 'every file the log folders list is read, none marked from a short answer');
+  F.before();
+  assert.deepEqual(r.objects, F.fold().objects, 'the same objects as the fold before kit-1383');
+});
+
+// goal reading --run folds the log, fetches main, then writes the reading. The supervisor's file is the same here
+// and on main at the fold, and main's has one line more after the fetch: the write starts the live copy from main's
+// text as it is then, not from what the fold learned of the file (durableText.atMain).
+test('what a fold learned of a file is gone when main moves and the same process writes it', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-fold-moved-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = bareProject(base, 'p');
+  const g = (cwd, ...a) => execFileSync(REAL_GIT, ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const when = new Date().toISOString();
+  const file = `supervisor-${when.slice(0, 7)}.jsonl`;
+  const stamp = `${when.slice(0, 10).replace(/-/g, '')}-${when.slice(11, 23).replace(/[:.]/g, '')}`;
+  const goal = `g-${stamp}-supervisor`;
+  const line = (o) => `${JSON.stringify({ v: 1, op: 'new', at: when, by: 'supervisor', ...o })}\n`;
+  write(path.join(root, LOG, file), line({ id: goal, type: 'goal', title: 'Gaps', outcome: 'none left', measure: { description: 'gaps', target: 0, unit: 'gaps', direction: 'down', source: 'repo', check: 'echo 3' } }));
+  g(root, 'add', '-A');
+  g(root, 'commit', '-qm', 'main');
+  const origin = path.join(base, 'origin.git'), other = path.join(base, 'other');
+  g(base, 'clone', '-q', '--bare', root, origin);
+  g(root, 'remote', 'add', 'origin', origin);
+  g(root, 'fetch', '-q', 'origin');
+  g(base, 'clone', '-q', origin, other);
+  const later = `o-${stamp}-supervisor`;
+  fs.appendFileSync(path.join(other, LOG, file), line({ id: later, type: 'observation', subject: 'kit', kind: 'note', detail: 'landed meanwhile' }));
+  g(other, 'commit', '-qam', 'one line more');
+  g(other, 'push', '-q', 'origin', 'main');
+  const was = g(root, 'rev-parse', 'origin/main');
+  const live = path.join(root, LIVE, file);
+  fs.rmSync(live, { force: true });
+  const trace = path.join(base, 'blobs.jsonl');
+  const r = spawnSync(process.execPath, ['docs/devteam/scripts/devteam.mjs', 'goal', 'reading', goal, '--run'], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: base, DEVTEAM_ROLE: 'supervisor', DEVTEAM_TEST_FOLD_BLOBS: trace }, timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.notEqual(g(root, 'rev-parse', 'origin/main'), was, 'main moved while the command ran');
+  const first = JSON.parse(fs.readFileSync(trace, 'utf8').split('\n')[0]);
+  assert.ok(!first.read.includes(file), 'the fold took the checkout copy for main\'s');
+  const ids = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepEqual(ids.slice(0, 2).map((l) => l.id), [goal, later], 'the live copy starts from main\'s text after the fetch');
+  assert.equal(ids[2]?.kind, 'reading', 'then the reading');
 });
