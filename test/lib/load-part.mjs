@@ -18,7 +18,10 @@ const IMPORT = /^[ \t]*import\s+(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|
 // each load's state, by id: whether it has finished, its fakes and their maker; the rewritten source reads its own entry
 const REG = (globalThis[Symbol.for('kit-1758 loadPart')] ??= new Map());
 const MARK = '#kit-1758-part=';
-if (!globalThis[Symbol.for('kit-1758 loadPart hook')]) {
+// kit-1926: a Node without module.registerHooks (18, 20, 22 before 22.15) can load no part; importing this file there
+// sets no hook, and the seam tests skip before they call loadPart, as test/split-start-up.test.mjs does
+const hooked = !!module.registerHooks;
+if (hooked && !globalThis[Symbol.for('kit-1758 loadPart hook')]) {
   globalThis[Symbol.for('kit-1758 loadPart hook')] = true;
   module.registerHooks({
     resolve(specifier, context, next) {

@@ -1,0 +1,19 @@
+{
+  "file": "test/split-gateway.templates.test.mjs",
+  "source_sha256": "89515e334100784252ecba3d5fda68cf961bb1b06297594e7de4ef92219ed682",
+  "authors": [
+    "kit-1777-release-and-gateway-tests-on-the-package"
+  ],
+  "reviewer": "kit-1777's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "G7c: a read outside a named template is still refused, and a templates name that is no declaration is a problem",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It runs --verify with an edited manifest's templates; a manifest is the tool's input, not shipped.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

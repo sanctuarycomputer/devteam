@@ -1,0 +1,7 @@
+{
+  "commit": "49a8a2b663aacb8826ba6b9b01248607665d1521",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1769-apps-port-streamed-replies"
+  },
+  "note": "kit-761 (#1201): tlCtx's first subject, carried by kit-1758-thread-seam (views/threads-panel/panel.ts); kit-1769-apps-port-streamed-replies checks thread-made-subject.edges in the tree and closes the entry."
+}

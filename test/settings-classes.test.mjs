@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { oldLayout } from './lib/old-layout.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const GOV = 'docs/devteam/governance/quality.md';
@@ -34,7 +35,15 @@ function choreOf(F, slug, files, { upstreamBase } = {}) {
 let n = 0;
 // one fleet for the file (a fixture costs ~10 s): each test makes its own chores, slugs apart, and answers
 let F;
-before(() => { F = fleetFixture('kit-classes'); });
+// in the split tree the kit is the launcher, and every sync here would be a launcher sync that must pin its tag:
+// the fleet's main gets an old-layout kit, as these tests mean (kit-1859); at the source nothing changes
+before(() => {
+  F = fleetFixture('kit-classes');
+  if (oldLayout(F.old) !== null) {
+    F.g(['commit', '-qam', 'an old-layout kit'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
+  }
+});
 after(() => F?.done());
 const answer = (F, cls) => { const q = F.ok(F.old, ['ask', '--question', `Land it? (${++n})`, '--recommendation', 'yes', '--class', cls, '--reasons', 'owner-only'], SUP); F.ok(F.old, ['answer', q, 'yes']); return q; };
 

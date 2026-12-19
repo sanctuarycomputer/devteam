@@ -3,7 +3,7 @@
 // page-parts@1 (kit-1759): who else is here, filled by kit-1764: dashboard-shell@6's presence client (with @8's small
 // faces, @9's cursors and @10's quiet timer), which the dashboard and the hub share. It is index.html's devteam-shell-js
 // from "the presence client" to the block's end, moved as is: its only changes are `export ` before each top-level
-// declaration (`: Loose` on a const), PRESENCE_TABS as @7 wrote it (the app has no SUBPAGES until kit-1565 ports @11),
+// declaration (`: Loose` on a const), PRESENCE_TABS as @7 wrote it,
 // its window `message` listener given as presence.hubWord too (bootTerminal() runs the messages kept from before it through it),
 // and the four shell names it reads (escHtml, parseHead, headFor, shellPages) as bindings wirePresence sets once
 // (each app's view does: threads-panel/wire.ts, hub-threads/presence.ts), because test/apps-page-seam.test.mjs loads this file alone: it imports nothing, and at

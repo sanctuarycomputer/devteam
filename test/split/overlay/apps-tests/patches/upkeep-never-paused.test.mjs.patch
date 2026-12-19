@@ -1,0 +1,15 @@
+diff --git a/test/upkeep-never-paused.test.mjs b/test/upkeep-never-paused.test.mjs
+index 51b0c8bfb1767248f274c88ce20f96d44555fbec..9384cccb5b64d6c8b0b90931af484bbf131e2b52 100644
+--- a/test/upkeep-never-paused.test.mjs
++++ b/test/upkeep-never-paused.test.mjs
+@@ -152,8 +152,8 @@ test('the dashboard offers no Drain or Park for Upkeep, and refuses one with the
+   assert.equal(r.status, 200, await r.text());
+   const show = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'goal', 'show', 'upkeep', '--json'], { cwd: root, env, encoding: 'utf8' });
+   assert.equal(JSON.parse(show.stdout).hold_view.mode, 'run');
+-  // and its peek draws no hold control: index.html and the apps port alike
+-  for (const f of ['docs/devteam/dashboard/index.html', 'apps/dashboard/src/views/peek-kinds/goal-peek.ts']) {
++  // and its peek draws no hold control: the apps port's (the tree has no index.html; kit-1771)
++  for (const f of ['apps/dashboard/src/views/peek-kinds/goal-peek.ts']) {
+     const src = cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '..', f), 'utf8');
+     const body = src.slice(src.indexOf('function openUpkeep('), src.indexOf('\n}\n', src.indexOf('function openUpkeep(')));
+     assert.ok(body.length > 100, `${f}: openUpkeep found`);

@@ -34,7 +34,14 @@ const pWork = path.join(tmp, 'p-work');
 const pSplit = path.join(tmp, 'p-split');
 fs.mkdirSync(pSplit);
 for (const m of fs.readdirSync(path.join(root, 'test', 'split')).filter((f) => /^manifest.*\.json$/.test(f))) fs.copyFileSync(path.join(root, 'test', 'split', m), path.join(pSplit, m));
-const P = run(process.execPath, [tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' }, timeout: 240000 });
+// P's run is a plain process, as test-stress runs the tool, and its stdout the JSON alone (kit-1880). In the tree,
+// pages() imports the tree's test/lib/chrome.mjs (the apps-tests copy), whose top-level afterEach starts node's test
+// runner, which writes to stdout as the run ends: its summary, or, with NODE_TEST_CONTEXT (node --test gives each
+// file one), its stream to a parent that isn't there. Without that variable and with the flags, it goes to stderr.
+// At the source nothing loads node:test, and neither changes anything.
+const pEnv = { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' };
+delete pEnv.NODE_TEST_CONTEXT;
+const P = run(process.execPath, ['--test-reporter=tap', '--test-reporter-destination=stderr', tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: pEnv, timeout: 240000 });
 const pr = (() => { try { return JSON.parse(P.stdout); } catch { return null; } })();
 // In a built tree (the kit in modules: package.json's devteam.layout is 2), P's run takes the tree as its
 // source, and a tree is not a split source (its gateway.mjs is already split), so P2 and C28 skip there,
@@ -47,16 +54,18 @@ const inTree = (dir) => {
 const TREE = inTree(root);
 
 test('P1: --at HEAD writes parity.json and parity.md with every field the summary names', () => {
-  assert.ok(pr, `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`);
+  // the first line names what stdout ended with: a report keeps only a failure's first line
+  assert.ok(pr, `no JSON (exit ${P.status}${P.signal ? `, ${P.signal}` : ''}${P.error ? `, ${P.error.code ?? P.error.message}` : ''}); stdout ends ${JSON.stringify((P.stdout ?? '').slice(-120))}\nstderr: ${(P.stderr ?? '').slice(-2000)}`);
   assert.equal(pr.parity, 1);
   assert.match(pr.sha, /^[0-9a-f]{40}$/);
-  if (!pr.split.ok) { assert.equal(pr.clean, false); assert.ok(pr.split.error); return; }
+  // the split works at the source and in the tree (kit-1775): a tree not built is a failure, never an early pass
+  assert.ok(pr.split.ok, `the tree was built: ${pr.split.error}`);
   assert.equal(typeof pr.verify.clean, 'boolean');
   assert.ok(Array.isArray(pr.stale));
   assert.ok(Array.isArray(pr.failing));
   assert.ok(Array.isArray(pr.unported_vm));
   assert.equal(typeof pr.startup.ratio, 'number');
-  assert.equal(pr.pages, fs.existsSync(path.join(root, 'apps')) ? pr.pages : 'no apps yet');
+  assert.ok(fs.existsSync(path.join(root, 'apps')) ? Array.isArray(pr.pages) : pr.pages === 'no apps yet', `pages: ${JSON.stringify(pr.pages)?.slice(0, 200)}`);
   assert.ok(Array.isArray(pr.page_commits.unacknowledged) || pr.page_commits.why);
   const md = fs.readFileSync(path.join(pWork, 'parity.md'), 'utf8');
   for (const line of ['- Source: ', '- Verify: ', '- Stale items: ', '- Failing tests: ', '- Unported node:vm tests: ', '- Start-up (whoami, 3 runs each): ', '- Unacknowledged page commits: ']) assert.ok(md.includes(line), `parity.md lacks "${line}"`);

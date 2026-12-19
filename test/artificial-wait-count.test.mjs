@@ -13,6 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PORTS, kit, testDir } from './lib/kit.mjs';
 import { H, orderProject } from './lib/graph-order.mjs';
+import { kitFileOf } from './lib/kit-line.mjs';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'awc-home-'));
 process.env.HOME = HOME; // the fixture's runs take it from here
@@ -283,12 +284,16 @@ test('C15: waits reads git once a question, as ready does: fewer git runs, the s
   assert.deepEqual(tree(), before, 'no file of the project changed');
   for (const r of now.said) { assert.equal(r.status, 0, r.err); assert.doesNotMatch(r.err, /log write/); }
   // the same kit with waits out of GIT_READ_ONLY, asking git afresh each time
-  const src = fs.readFileSync(DT, 'utf8');
+  // in the script of the kit that declares GIT_READ_ONLY (kit-line@1: devteam.mjs at the source, a module in the package)
+  const kf = kitFileOf(path.join(F.old, 'docs/devteam'), 'const GIT_READ_ONLY = new Set([');
+  const src = fs.readFileSync(kf, 'utf8');
+  const out = src.replace(/^((?:export )?const GIT_READ_ONLY = new Set\(\[.*?), 'waits'/m, '$1');
+  assert.notEqual(out, src, 'waits is in GIT_READ_ONLY');
   let live;
   try {
-    fs.writeFileSync(DT, src.replace(/^(const GIT_READ_ONLY = new Set\(\[.*?), 'waits'/m, '$1'));
+    fs.writeFileSync(kf, out);
     live = readAll();
-  } finally { fs.writeFileSync(DT, src); }
+  } finally { fs.writeFileSync(kf, src); }
   assert.deepEqual(now.said.map((r) => r.out), live.said.map((r) => r.out), 'the same words either way');
   assert.ok(now.git < live.git, `fewer git runs: ${now.git}, not under ${live.git}`);
 });

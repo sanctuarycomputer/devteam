@@ -1,7 +1,7 @@
 {
   "file": "test/split-parity.test.mjs",
   "ticket": "kit-1874-parity-keeps-file-times",
-  "sha256": "d1ab15d3ca36e216e1de66d522f7be55e10c2b67e0304fcbcf453d5921a5c181",
-  "source_sha256": "6faf5a68a690a12e6f7103980c3e841c8e5eb032e87923bed05e1291595fbb9e",
+  "sha256": "e037ca58f302cb536f8d08f0098c4c90c7d02262176832d8139ee4a2d3c7dcfb",
+  "source_sha256": "116aefd1e9637f49c0d69451e35d753bb2246e57380c7169cac03e5750cf5f02",
   "note": "kit-1874-parity-keeps-file-times: C49 to C52 added at the file's end (each file's seconds, the files slower in the tree, start-up with a compile cache), and P1's and P2's new lines; the apps-tests patch applies as it was. Before: kit-1784-parity-tells-the-pr, which wrote the entry without a note"
 }

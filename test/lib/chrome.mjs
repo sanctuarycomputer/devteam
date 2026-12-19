@@ -399,7 +399,10 @@ export async function openChrome() {
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, modifiers, button: 'left', buttons: 0, clickCount: 1 });
     };
     // the page's own timers and frames, kept before any of its scripts runs, for click's wait: a page that replaces
-    // or spies on setTimeout or requestAnimationFrame (apps-design-system's poll watch) sees none of the wait's (kit-1666 final-1 F1)
+    // or spies on setTimeout or requestAnimationFrame (apps-design-system's poll watch) sees none of the wait's (kit-1666 final-1 F1).
+    // Chrome runs a script on new documents only for a client with the Page domain on, so it is on first: without it the
+    // clock is kept on the first about:blank alone, and after a navigation the wait uses the page's timers (kit-1900)
+    await send('Page.enable');
     await send('Page.addScriptToEvaluateOnNewDocument', { source: CLOCK, runImmediately: true });
     // newPage's own setup is nothing the test did: what the page last heard starts after it (chrome-no-answer)
     heard.length = 0;
@@ -416,7 +419,7 @@ export async function openChrome() {
 // begun reads at its start place until it starts: kit-1666's probe; a spinner's never counts), and the middle is on screen (a press off it reaches nothing).
 // A tab behind another draws no frames, so there a frame is a 16 ms timer; and a frame that never comes (the tab
 // sent behind mid-wait) gives way after a second, so the wait ends by REST_MS. The timers and frames are the page's
-// own as they were before its scripts ran (CLOCK, kept by newPage), never what the page has put in their place.
+// own as they were before its scripts ran (CLOCK, kept by newPage on every document its tab opens), never what the page has put in their place.
 export const REST_MS = 5000;
 export const CLOCK = `Object.getOwnPropertyDescriptor(window, '__devteamClock') || Object.defineProperty(window, '__devteamClock', { value: Object.freeze({ setTimeout: window.setTimeout, requestAnimationFrame: window.requestAnimationFrame }) });`;
 export const stillAt = (selector) => `(async () => {

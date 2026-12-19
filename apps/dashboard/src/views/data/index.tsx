@@ -6,6 +6,7 @@
 // (redrawNow and letGo are consts): call these from a function another view runs later, never at its top level.
 import * as Boot from './boot';
 import * as Press from './press';
+import * as Failures from './failures';
 import * as Render from './render';
 import * as Router from './router';
 import * as Hold from '../../lib/data-hold';
@@ -62,6 +63,10 @@ export function press(...a: Parameters<typeof Press.press>): ReturnType<typeof P
 
 export function putBackCard(...a: Parameters<typeof Press.putBackCard>): ReturnType<typeof Press.putBackCard> {
   return Press.putBackCard(...a);
+}
+
+export function reportFailure(...a: Parameters<typeof Failures.reportFailure>): ReturnType<typeof Failures.reportFailure> {
+  return Failures.reportFailure(...a);
 }
 
 export function redrawNow(...a: Parameters<typeof Press.redrawNow>): ReturnType<typeof Press.redrawNow> {
