@@ -478,6 +478,46 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await settled();
   });
 
+  // kit-1681: a draw held over a press runs after the click, so it must not wipe what the click wrote into a card.
+  // Forced, not by load: Q3's peek answer is held, lands with Answer pressed down, and LAST_HTML is forgotten under
+  // the press so the held redraw rebuilds the drawer whatever the answer says. Every draw afterPress takes in the
+  // press is counted, queued and run: each runs once, in order, none lost. The second run also rebuilds the drawer
+  // after the click and before the held draws run (as the release's data draw can): what the click wrote is kept
+  // as it was written, not read back from the page when the draws run.
+  for (const between of [false, true]) await held(`press held: a peek's answer lands mid-press on Answer; the held redraw runs once, after the click, and its field check is still shown${between ? ' (the drawer rebuilt again before the held draws)' : ''}`, async () => {
+    await reset();
+    await p.ev(`location.hash = ${J(`#q/${Q3}`)}; true`);
+    await soon(peekOn(Q3), "Q3's peek");
+    await p.ev(`(() => { for (const r of document.querySelectorAll(${J(inPeek(Q3, 'input[data-pick]'))})) r.checked = false; const t = document.querySelector(${J(inPeek(Q3, 'textarea[data-q]'))}); t.value = ''; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    const n = await p.ev('window.__rf.posts.length');
+    const span = `document.getElementById(${J(`e-p-${Q3}`)})`;
+    await holdAnswers('/api/peek');
+    await p.ev(`void fetchPeek('q', ${J(Q3)}); true`);
+    await waiting('/api/peek');
+    const up = await downOn(inPeek(Q3, '[data-answer]'));
+    try {
+      await p.ev(`(() => { ${span}.__before = true; LAST_HTML = null; const q = window.__apq = [], r = window.__apr = []; window.__ap0 = afterPress; afterPress = (d) => { const i = q.length; q.push(i); return window.__ap0(() => { r.push(i); return d(); }); }; return true; })()`);
+      // on window, so after the page's own click handler (on document) has written the check
+      if (between) await p.ev(`(() => { window.__between = null; addEventListener('click', () => { window.__between = ${span}?.textContent ?? '(no span)'; LAST_HTML = null; redraw(); }, { once: true }); return true; })()`);
+      await letLand('/api/peek');
+      await soon('PEEK_FLIGHT.size === 0', 'the answer in');
+      await kept("the peek's answer");
+    } finally { await up(); }
+    try {
+      await soon('window.__clicked', 'the click of the press');
+      await soon('window.__apq.length > 0 && window.__apr.length >= window.__apq.length', 'the held draws run');
+      await p.ev(FRAMES);
+      const ran = await p.ev('({ q: window.__apq, r: window.__apr })');
+      assert.deepEqual(ran.r, ran.q, 'each held draw ran once, in order');
+      if (between) assert.equal(await p.ev('window.__between'), 'Pick a choice or write an answer.', 'setup: the click wrote the check, then the drawer was rebuilt before the held draws');
+      assert.equal(await p.ev(`${span}?.__before === undefined`), true, 'setup: the held redraw rebuilt the card after the click');
+      assert.equal(await p.ev(`${span}?.textContent ?? '(no span)'`), 'Pick a choice or write an answer.', 'the field check is still shown after the held redraw');
+      assert.equal(await p.ev('window.__rf.posts.length'), n, 'nothing posted');
+    } finally { await p.ev('afterPress = window.__ap0; true'); }
+    await p.ev(`location.hash = '#goals'; true`);
+    await soon(`!document.body.classList.contains('peek-open')`, 'the peek closed');
+  });
+
   await held("press held: a record's answer redraws an owner-action card's rows only after the press", async () => {
     await onSettings();
     await p.ev("window.__oa = 0; window.__oaPaint = oaPaint; oaPaint = () => { window.__oa++; }; OA_PEEKS.add('k-none'); OA_PEEKS.clear = () => {}; true");
