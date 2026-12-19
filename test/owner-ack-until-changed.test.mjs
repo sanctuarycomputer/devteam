@@ -19,17 +19,17 @@ const pick = (choice, over = {}) => ({ id: 'q-1', status: 'answered', answered_b
 const ack = (ago) => ({ kind: 'finding-ack', source: 'question', subject: `${ACKS.kind} ${ACKS.subject}`, refs: ['q-1'], created_at: at(ago), created_by: 'owner' });
 
 // The ruling's definitions alone, as ack-budget's loadRuling loads them, with the lengths where the kit has them
-function load(view) {
+function load(view, observations = []) {
   const asked = { type: 'question', id: view.id, acks: view.acks, created_at: new Date(Date.parse(view.answered_at) - H).toISOString() };
   const ctx = vm.createContext({
     DAY: 864e5, isObj: (x) => !!x && typeof x === 'object' && !Array.isArray(x), writerClass: (by) => by,
     logGet: (id) => (id === view.id ? asked : null), questionView: (q) => (q.id === view.id ? view : q.view),
-    logObjects: (type) => (type === 'question' ? [asked] : []),
+    logObjects: (type) => (type === 'question' ? [asked] : observations),
     plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`,
   });
   const has = (n) => SRC.includes(`\nconst ${n} = `);
   const lengths = `${has('ACK_LENGTHS') ? constText('ACK_LENGTHS', '];\n') : ''}${has('ownerAckDays') ? constText('ownerAckDays', '\n};\n') : ''}`;
-  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('MEASURED_DURATION', ';\n')}${constText('COUNTDOWN', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ownerSaysYes', '\n};\n')}${constText('acksList', ';\n')}${lengths}${fnText('ownerRuling')}\n${fnText('ackChoices')}\n;({ ackFacts, rulingHolds, ownerSaysYes, ownerRuling, ackChoices })`, ctx);
+  return vm.runInContext(`${constText('OWNER_ACK_DAYS', ';\n')}${constText('OWNER_ACK_DAYS_MAX', ';\n')}${constText('sameAnswer', '};\n')}${constText('MEASURED_DURATION', ';\n')}${constText('COUNTDOWN', ';\n')}${constText('ackFacts', ';\n')}${constText('SEV_RANK', ';\n')}${constText('rulingHolds', '\n};\n')}${constText('ownerSaysYes', '\n};\n')}${constText('acksList', ';\n')}${constText('ackCanChange', ';\n')}${lengths}${fnText('ownerRuling')}\n${fnText('ackChoices')}\n;({ ackFacts, rulingHolds, ownerSaysYes, ownerRuling, ackChoices })`, ctx);
 }
 // The ruling for a pick, the owner's ack written `ago` before now, read at now
 const ruling = (view, ago) => load({ ...view, answered_at: at(ago) }).ownerRuling(ack(ago), now);
@@ -44,6 +44,19 @@ test('C1: Yes until it changes holds at day 91 with the same facts, and a change
   assert.equal(rulingHolds(r, finding()), true, 'the same facts: still set aside');
   assert.equal(rulingHolds(r, finding('copies the key into 4 worktrees')), false, 'a changed fact: raised again');
   assert.equal(rulingHolds(r, finding(ACKS.detail, 'high')), false, 'a higher severity: raised again');
+});
+
+test('C1: an ending the tick recorded ends that set-aside alone, and a wait is never set aside with no end', () => {
+  const v = pick('Yes until it changes');
+  const mine = { ...ack(DAY), id: 'o-1' };
+  const ended = (over = {}) => ({ kind: 'set-aside-ended', detector: 'metrics', created_by: 'supervisor', refs: ['o-1', 'q-1'], ...over });
+  const r = (obs, view = v) => load({ ...view, answered_at: at(DAY) }, obs).ownerRuling(mine, now);
+  assert.ok(r([]), 'positive control: it holds');
+  assert.equal(r([ended()]), null, 'the tick ended it');
+  assert.ok(r([ended({ refs: ['o-2', 'q-1'] })]), 'another set-aside ended: this one holds');
+  assert.ok(r([ended({ created_by: 'worker' })]), 'a worker\'s line ends nothing');
+  assert.ok(r([ended()], pick('Yes for 90 days')), 'a dated pick ends on its day, as today');
+  assert.equal(r([], pick('Yes until it changes', { acks: { ...ACKS, kind: 'production-key-in-worktrees', detail: 'silent for 20 min (phase build)' } })), null, 'no end on a wait, though the question offered it');
 });
 
 test('C2: a pick that names days ends then, as a plain Yes ends at the days asked', () => {
@@ -78,6 +91,43 @@ const runtime = asked('tracked-runtime-file', '.aider.a', '3 agent-harness runti
 const cert = asked('cert-expiring', 'example.test', 'expires in 2 days', 'high');
 const staleWorker = asked('stale-worker', 'kit-1', 'silent for 20 min (phase build)');
 const recurringStale = asked('recurring-stale', 'nightly', 'no run in 2 day(s) of grace');
+// waits worded as the date they began: the same words however long they last (each as its template writes it)
+const SINCE = '2026-12-01T10:00:00.000Z';
+const sinceDate = [
+  asked('sensor-down', 'sensor:site', `https://a.example down since ${SINCE}: 503`),
+  asked('sensor-stale', 'sensor:errors', `not polled since ${SINCE}, while the supervisor runs`),
+  asked('incident-unowned', 'p-1', `severity 3, open since ${SINCE}, no incident-fix decision`),
+  asked('fix-unverified', 'p-1', `kit-1 merged ${SINCE}: no deploy observed since`),
+  asked('artificial-wait', 'kit-1', `waits on kit-2 (touches, since ${SINCE})`, 'low'),
+  asked('artificial-waits', 'graph', `2 artificial waits past the grace on 1 ticket; the oldest: kit-1 on kit-2 (touches) since ${SINCE}`),
+  asked('sensor-discovery-due', 'sensors', 'production was last looked over on 2026-12-01', 'low'),
+];
+// waits worded with neither a clock nor a date: a session, question, goal, account or repo left waiting
+const standingWaits = [
+  asked('account-needs-login', 'a-1', 'cswap can no longer refresh this account'),
+  asked('accounts-exhausted', 'cswap', 'every cswap account is at a usage limit', 'high'),
+  asked('agent-exited', 'kit-1', 'no agent is running in devteam:kit-1 (it is at a bash prompt)', 'high'),
+  asked('blocked-by-goal-hold', 'kit-1', 'waits on kit-2 (its goal is parked)'),
+  asked('blocked-prompt', 'kit-1', 'waiting on a prompt in its pane: "Do you want to proceed?"', 'high'),
+  asked('blocked-without-question', 'kit-1', 'blocked with no open owner question naming it', 'high'),
+  asked('detail-follow-up', 'q-1', 'detail question q-1: blue stands; the owner\'s answer now is "green"; no work that carries it has merged'),
+  asked('goal-drained', 'g-1', '"Faster ticks" has finished its in-flight work'),
+  asked('held-done-elsewhere', 'kit-1', 'held as done elsewhere ("done in #12"), and 1 open ticket waits on it for good: kit-2'),
+  asked('link-unreachable', 'docs', 'HTTP 503', 'high'),
+  asked('other-account', 'kit-1', 'stopped at Claude Code\'s "This session belongs to another account" dialog: "Continue?"', 'high'),
+  asked('owner-question-waiting', 'q-1', 'May I publish the release?'),
+  asked('owner-setting-unlanded', 'tick_minutes', 'the owner asked for tick_minutes 10 (a-1); main has 15'),
+  asked('park-unsent', 'kit-1', 'its goal is parked (it was told to park), and it hasn\'t been told', 'high'),
+  asked('parked-under-run', 'kit-1', 'parked, and its goal is running again'),
+  asked('planner-gone', 'plan-x', 'plan/x isn\'t on main and its window is gone (no window)'),
+  asked('priority-inversion', 'g-1', 'p1 "Faster ticks": 1 ticket waits on lower-priority work nobody has started: kit-2'),
+  asked('repo-unreachable', 'kit', 'could not read from remote repository', 'high'),
+  asked('responder-down', 'responder', 'the responder isn\'t running: no window; the owner\'s turns go to the supervisor meanwhile'),
+  asked('responder-stuck', 'responder', 'the responder\'s pane is waiting on a prompt: "Continue?"; the owner\'s turns go to the supervisor meanwhile', 'high'),
+  asked('sensor-credential-ready', 'sensor:errors', 'the errors token was posted (q-1)'),
+  asked('settled-not-withdrawn', 'q-1', 'the owner answered "Yes", which settles q-2; it is still in the Inbox'),
+  asked('supervisor-at-limit', 'supervisor', 'the supervisor stopped at a usage limit: "limit reached"', 'high'),
+];
 
 test('C9: Yes until it changes is offered only where what the reminder says can change', () => {
   const { ackChoices: inVm } = load(pick('Yes'));
@@ -89,6 +139,9 @@ test('C9: Yes until it changes is offered only where what the reminder says can 
   assert.ok(labels([cert]).includes('Yes until it changes'), 'cert-expiring asked high: its clock is a fact, offered');
   assert.ok(!labels([staleWorker]).includes('Yes until it changes'), 'stale-worker: no Yes until it changes');
   assert.ok(!labels([recurringStale]).includes('Yes until it changes'), 'recurring-stale: no Yes until it changes');
+  for (const a of sinceDate) assert.deepEqual(labels([a]), ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'No'], `${a.kind}, a wait worded as its start date: the dated lengths, no Yes until it changes`);
+  for (const a of standingWaits) assert.deepEqual(labels([a]), ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'No'], `${a.kind}, a wait with no clock or date in its words: the dated lengths, no Yes until it changes`);
+  assert.ok(!labels([prodKey, sinceDate[0]]).includes('Yes until it changes'), 'one finding with a start date: none for the question');
   assert.ok(!labels([prodKey, staleWorker]).includes('Yes until it changes'), 'one finding with a clock: none for the question');
   assert.deepEqual(labels([{ ...prodKey, days: 14 }]), ['Yes', 'Yes for 30 days', 'Yes for 90 days', 'Yes until it changes', 'No'], 'asked for 14 days: Yes is the 2 weeks, offered once');
   const one = ackChoices([prodKey]);
@@ -96,7 +149,7 @@ test('C9: Yes until it changes is offered only where what the reminder says can 
     'Set the reminder aside for 30 days, or until what it says changes.',
     'Set it aside for 2 weeks, or until what it says changes.',
     'Set it aside for 90 days, or until what it says changes.',
-    'Set it aside with no end date: it comes back only when what it says changes or it grows more severe.',
+    'Set it aside with no end date: it comes back only when what it says changes or it grows more severe. If it goes away and returns later, you hear of it again, unless it is back within two checks (usually about half an hour).',
     'Keep it up: the fleet acts on it.',
   ]);
   const both = ackChoices([prodKey, runtime]);
@@ -104,7 +157,7 @@ test('C9: Yes until it changes is offered only where what the reminder says can 
   assert.deepEqual(both.slice(1).map((c) => c.detail), [
     'Set them all aside for 2 weeks, each until what it says changes.',
     'Set them all aside for 90 days, each until what it says changes.',
-    'Set them all aside with no end date, each until what it says changes or grows more severe.',
+    'Set them all aside with no end date, each until what it says changes or grows more severe. If one goes away and returns later, you hear of it again, unless it is back within two checks (usually about half an hour).',
     'Keep them all up: the fleet acts on each.',
   ]);
   for (const c of both.slice(1, -1)) for (const a of [prodKey, runtime]) assert.ok(!c.detail.includes(a.subject), `${c.label}: the list stays on Yes alone`);
@@ -166,5 +219,18 @@ test('C4, C6: the question offers the lengths, and words name the lengths', asyn
     g(['add', '-f', '.aider.a'], old);
     const q3 = sup(['ask', '--acks', 'tracked-runtime-file .aider.a', '--question', 'Leave that harness file tracked in git?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'no one asked before']).split('\n').pop().trim();
     assert.equal(view(q3).new_because ?? null, null, 'never answered about: nothing to ask again');
+    assert.doesNotMatch(view(q3).context, /earlier answer/, 'nothing was set aside, so the card says nothing of it');
+    // set aside when it was worse (the question's own line, edited by hand before the answer): the card shows both severities
+    const dir = path.join(old, 'docs/devteam/run/log');
+    let edited = 0;
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
+      const lines = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').map((l) => (l.includes(`"id":"${q3}"`) && l.includes('"acks":') ? (edited++, l.replace('"severity":"medium"', '"severity":  "high"')) : l));
+      fs.writeFileSync(path.join(dir, f), lines.join('\n'));
+    }
+    assert.equal(edited, 1);
+    ok(old, ['answer', q3, '--choice', 'Yes until it changes']);
+    const q4 = ask('tracked-runtime-file', '.aider.a');
+    assert.match(view(q4).context, /"tracked-runtime-file: \.aider\.a" \(high when you set it aside, medium now\)/);
+    assert.match(view(q4).context, /Your earlier answer set this aside; this question ends that/);
   });
 });

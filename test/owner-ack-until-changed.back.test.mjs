@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { DAY, H, sleep, SUP } from './lib/kit-1202-ack-budget.mjs';
 import { elapse } from './lib/kit-1202-shared.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
@@ -35,6 +36,7 @@ test('C8, C1e: asking again undoes the owner\'s set-aside while asked; Yes until
     const mine = (x) => x.kind === R && x.subject === S;
     return { open: m.findings.find(mine), acked: m.acknowledged.find(mine) };
   };
+  const sup2 = (args, env) => ok(old, args, { ...SUP, ...env });
   let n = 0;
   const ask = (...extra) => ['ask', '--acks', `${R} ${S}`, '--question', `Leave them tracked, round ${++n}?`, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', ...extra];
   const asked = (...extra) => sup(ask(...extra)).split('\n').pop().trim();
@@ -63,6 +65,7 @@ test('C8, C1e: asking again undoes the owner\'s set-aside while asked; Yes until
   assert.equal(view(q2).acks.severity, 'medium', 'expected \'medium\': the severity the owner ruled on');
   assert.match(view(q2).context, /\(medium, shown high now only because it has been set aside often\)/);
   assert.equal(view(q2).new_because, 'the owner asked', 'the owner reads why they are asked again');
+  assert.match(view(q2).context, /Your earlier answer set this aside; this question ends that, and no answer leaves it ended\. No, or no answer, keeps it up\.$/, 'the card says what asking again does');
   assert.ok(state().open, 'up while asked');
   sleep(1500);
   sup(['answer', q2, '--defaulted']);
@@ -81,4 +84,51 @@ test('C8, C1e: asking again undoes the owner\'s set-aside while asked; Yes until
   g(['add', '-f', '.aider.d'], old);
   const changed = state();
   assert.ok(changed.open && !changed.acked, 'C1e: back once what it says changed');
+
+  // (e) the tick records that end, so the words as they were when asked don't hide it again
+  const logDir = path.join(old, 'docs/devteam/run/log');
+  const endings = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"kind":"set-aside-ended"')).map((l) => JSON.parse(l));
+  const tick = (env = {}) => sup2(['observe-metrics'], env);
+  const track = (...files) => { for (const x of files) fs.writeFileSync(path.join(old, x), 'x\n'); g(['add', '-f', ...files], old); };
+  const untrack = (...files) => g(['rm', '-q', '--cached', ...files], old);
+  tick();
+  assert.deepEqual(endings().map((x) => x.refs[1]), [q3], 'one line, for the answer it ended');
+  untrack('.aider.d');
+  assert.ok(state().open, 'the same words again: raised, not hidden');
+
+  // (f) set aside once more: gone counts only when two ticks in a row lack it
+  const q4 = asked('--new-because', 'round f');
+  ok(old, ['answer', q4, '--choice', 'Yes until it changes']);
+  assert.ok(state().acked, 'set aside a third time');
+  tick();
+  assert.equal(endings().length, 1, 'a tick that finds it holding ends nothing');
+  const all = ['.aider.a', '.aider.b', '.aider.c'];
+  const none = (why) => assert.equal(endings().length, 1, why);
+  // one miss, then back: nothing ends, and the next miss is a first one again
+  untrack(...all);
+  tick();
+  none('one miss ends nothing');
+  track(...all);
+  assert.ok(state().acked, 'back after one miss: still set aside');
+  tick();
+  untrack(...all);
+  tick();
+  none('a miss after it was back is a first miss');
+  // a checkout git can't read: that run is no second miss, and takes the first one off neither
+  const bin = path.join(old, '..', 'broken-git');
+  fs.mkdirSync(bin, { recursive: true });
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ "$1" = ls-files ] && exit 128\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  tick({ PATH: `${bin}:${process.env.PATH}` });
+  none('an unreadable checkout counts for nothing');
+
+  // (g) the second miss ends it, once, and the same words are raised when they come back
+  tick();
+  assert.equal(endings().length, 2, 'the first miss was kept through the unreadable run: this is the second');
+  tick();
+  assert.deepEqual(endings().map((x) => x.refs[1]), [q3, q4], 'two misses: one line, not one a tick');
+  assert.match(endings()[1].detail, /it is no longer a finding$/);
+  track(...all);
+  const again = state();
+  assert.ok(again.open && !again.acked, 'the same words after it went away: raised again');
 });
