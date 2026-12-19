@@ -265,6 +265,36 @@ test('T7: an object planted in the checkout at a sha on the way to origin\'s set
   refused('tree', co, mismatch('tree', tree));
 });
 
+test('T8: a settings.md git fails to read on the way refuses; it is never taken as one that isn\'t there, and the working tree\'s is never used', () => {
+  onOrigin(withAgent(settingsText, ''), (sha) => {
+    const co = shallow();
+    const sf = path.join(co, settingsPath);
+    fs.writeFileSync(sf, withAgent(fs.readFileSync(sf, 'utf8'), 'echo from-the-working-tree'));
+    // nothing planted: the filter in the checkout's config keeps origin from sending its new settings.md
+    g(['config', 'remote.origin.partialCloneFilter', 'blob:none'], co);
+    const r = launch(co);
+    assert.notEqual(r.status, 0, `T8: refused, not started on the working tree's settings: ${r.out}`);
+    assert.match(r.err, new RegExp(`could not read main from origin \\(git could not read ${g(['rev-parse', `${sha}:${settingsPath}`], org).slice(0, 8)}: `), `T8: ${r.out} ${r.err}`);
+    assert.deepEqual(r.left, [], 'T8: the throwaway repository is gone');
+  });
+});
+
+test('T9: the kit\'s own guards hold over the checkout\'s config in the throwaway\'s fetch', () => {
+  const co = shallow();
+  const guards = { 'core.hooksPath': '/dev/null', 'core.fsmonitor': 'false', 'core.useReplaceRefs': 'false', 'fetch.unpackLimit': '1', 'transfer.unpackLimit': '1' };
+  const own = { 'core.hooksPath': path.join(base, 'own-hooks'), 'core.fsmonitor': path.join(base, 'own-fsmonitor'), 'core.useReplaceRefs': 'true', 'fetch.unpackLimit': '5000', 'transfer.unpackLimit': '5000', 'devteam.test': 'included' };
+  for (const [k, v] of Object.entries(own)) g(['config', k, v], co);
+  // before the fetch runs, git is asked what each key is under the options that fetch was given
+  const seen = path.join(base, 'fetch-config');
+  const dir = path.join(base, 'shim-config');
+  write(path.join(dir, 'git'), `#!/bin/bash\nopts=()\nfor a in "$@"; do\n  if [ "$a" = fetch ]; then for k in ${Object.keys(own).join(' ')}; do echo "$k=$("${REAL_GIT}" "\${opts[@]}" config --get "$k")"; done >> "${seen}"; break; fi\n  opts+=("$a")\ndone\nexec "${REAL_GIT}" "$@"\n`);
+  fs.chmodSync(path.join(dir, 'git'), 0o755);
+  const r = launch(co, undefined, { path: [dir] });
+  assert.match(r.out, PASSED, `T9: past the settings read: ${r.out} ${r.err}`);
+  // devteam.test is the checkout's alone, so its config was read; each guard is the kit's value all the same
+  assert.deepEqual(Object.fromEntries(fs.readFileSync(seen, 'utf8').trim().split('\n').map((l) => l.split('='))), { ...guards, 'devteam.test': 'included' }, 'T9: the fetch\'s effective config');
+});
+
 test('W1: a full clone\'s start fetches into the checkout as today, and sets origin/main', () => {
   // cloned before origin's main moves on, so origin's commit isn't in it yet
   const co = clone();
