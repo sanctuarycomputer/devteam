@@ -14,12 +14,15 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, testDir } from './lib/kit.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
 
 const KIT = path.join(kit, 'scripts', 'devteam.mjs');
 const src = fs.readFileSync(KIT, 'utf8');
 const df = fs.readFileSync(path.join(testDir, '..', 'cloud', 'Dockerfile'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b}`); return src.slice(i, j); };
 const fns = vm.runInContext(`${cut('/* box-boots start */', '/* box-boots end */')}\n;({ bootNotice, tmpWords, renderEventLine, spanWords })`, vm.createContext({}));
+// the kit's command as this checkout's image runs it: the kit's script, and in the package the link to its entry
+const IMAGE_KIT = `/usr/local/bin/node /opt/devteam/${path.basename(kitEntry(kit)) === 'cli.mjs' ? 'cli.mjs' : 'kit/scripts/devteam.mjs'}`;
 const script = (name) => {
   const m = new RegExp(`COPY --chmod=755 <<'EOF' /usr/local/bin/${name}\\n([\\s\\S]*?)\\nEOF\\n`).exec(df);
   assert.ok(m, `the image has ${name}`);
@@ -114,7 +117,7 @@ test('box-events: no key says so in one line; with one, the key goes only in the
   assert.equal(none.status, 0, none.stderr);
   assert.equal(none.stdout.split('\n').filter(Boolean).length, 1);
   assert.match(none.stdout, /^box-events: no Render API key\. The owner adds one: .* first line of \S+\/\.box\/render-api-key, then chmod 600 it\.$/m);
-  assert.match(script('box-events'), /devteam\.mjs machine events "\$@"/);
+  assert.match(script('box-events').replaceAll(IMAGE_KIT, 'KIT'), /^exec KIT machine events "\$@"$/m);
 
   let seen = null;
   const events = [
@@ -168,7 +171,7 @@ test('the boot writes a ledger line, keeps the last readings, words the notice a
   fs.writeFileSync(path.join(B.bin, 'box-healthwatch'), '#!/bin/sh\necho "$BOX_BOOT_AT" > "$HOME/sampler"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(B.home, '.box/boot-ledger'), ledger([['2000-01-01T00:00:00Z']]));
   fs.writeFileSync(path.join(B.home, '.box/last-readings'), 'at=2000-01-01T00:10:00Z boot=2000-01-01T00:00:00Z tmp_mb=7 mem_mb=1024 oom_kill=0\n');
-  const sh = block.replaceAll('/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs', `${JSON.stringify(process.execPath)} ${JSON.stringify(KIT)}`);
+  const sh = block.replaceAll(IMAGE_KIT, () => `${JSON.stringify(process.execPath)} ${JSON.stringify(KIT)}`);
   const r = spawnSync('sh', ['-c', `note() { echo "$*" >> "$HOME/notes"; }\n${sh}\nwait\necho "$boot_notice" > "$HOME/said"`], { cwd: B.home, encoding: 'utf8', env: { ...B.env, RENDER_INSTANCE_ID: 'srv-x-abc', RENDER_SERVICE_ID: 'srv-x', RENDER_GIT_COMMIT: 'cafe' } });
   assert.equal(r.status, 0, r.stderr);
   const lines = B.read('.box/boot-ledger').trim().split('\n');
