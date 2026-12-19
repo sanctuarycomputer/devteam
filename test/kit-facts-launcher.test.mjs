@@ -182,6 +182,11 @@ test('B12: the copy of the kit beside the launcher, which still runs in places, 
     asks('beside-edited', NOT(EDITED));
     chore(P, 'beside-lib', (w) => write(at(w, 'lib/more.mjs'), '// not the release\'s\n'));
     asks('beside-lib', NOT('lib/more\\.mjs'));
+    // cli.mjs loads more than lib/: canvas.mjs is one, and a file no release has may be another
+    chore(P, 'beside-canvas', (w) => fs.appendFileSync(at(w, 'canvas.mjs'), '// not the release\'s\n'));
+    asks('beside-canvas', NOT('canvas\\.mjs'));
+    chore(P, 'beside-unknown', (w) => write(at(w, 'README.md'), 'in no release\n'));
+    asks('beside-unknown', NOT('README\\.md'));
     // a sync that copies its release asks nothing, nor does one that only moves the pin and leaves the old copy
     const to = (w, v) => { pin(w, v); editSettings(w, (j) => { j.upstream_base = `v${v}`; }); };
     chore(P, 'devteam-sync-v1.1.0', (w) => { R.copy('v1.1.0', w); to(w, '1.1.0'); });
@@ -195,12 +200,10 @@ test('B12: the copy of the kit beside the launcher, which still runs in places, 
     P.push();
     chore(P, 'cut-some', (w) => fs.rmSync(at(w, 'cli.mjs')));
     asks('cut-some', "docs/devteam/scripts/cli\\.mjs is gone at the head, and the rest of the kit's copy there isn't its pinned release v1\\.0\\.0's");
-    chore(P, 'cut-all', (w) => { fs.rmSync(at(w, 'cli.mjs')); fs.rmSync(at(w, 'lib'), { recursive: true }); });
+    chore(P, 'cut-all', (w) => { for (const f of fs.readdirSync(at(w))) if (f !== 'devteam.mjs') fs.rmSync(at(w, f), { recursive: true }); });
     assert.match(free('cut-all'), /would merge/);
     chore(P, 'cut-to-release', (w) => { R.copy('v1.1.0', w); to(w, '1.1.0'); });
     assert.match(free('cut-to-release'), /can't verify the layout-2 pin/);
-    chore(P, 'readme', (w) => write(at(w, 'README.md'), 'a note\n'));
-    assert.match(free('readme'), /would merge/);
     assert.deepEqual(open, [], 'each edited or cut copy asks the owner and says why, and the rest ask nothing');
   } finally { P.done(); }
 });

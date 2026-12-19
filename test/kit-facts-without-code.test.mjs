@@ -266,12 +266,16 @@ test('B9: a git read that fails asks the owner: it is never nothing there, or no
   try {
     releases(P);
     chore(P, 'fix-whole', (w) => ownKit(P, w, { mark: false }));
-    for (const [call, pattern] of [
+    // the release's own copy, beside its launcher: with no read failing, nothing here is the owner's
+    chore(P, 'copy-exact', (w) => copyCode(P, w));
+    for (const [call, pattern, slug = 'fix-whole'] of [
       ['diff', '"diff --ignore-submodules=none --name-only "*"-- :(top)docs/devteam/scripts"'],
       ['ls-tree', '"ls-tree --full-tree "*"-- docs/devteam/scripts/devteam.mjs"'],
       ['ls-tree', '"ls-tree --full-tree --name-only "*"-- docs/devteam/package.json"'],
       ['ls-tree', '"ls-tree --full-tree --name-only "*"/settings.md"'],
       ['grep', '"grep -h -E "*'],
-    ]) failing(P, pattern, () => asked(P, 'fix-whole', `git [a-z, -]*${call}[a-z, -]* failed while reading the owner's settings`));
+      ['ls-tree', '"ls-tree -z --full-tree --name-only "*"-- docs/devteam/scripts/"', 'copy-exact'],
+      ['ls-tree', '"ls-tree -r -z --full-tree "*"-- docs/devteam/scripts/"', 'copy-exact'],
+    ]) failing(P, pattern, () => asked(P, slug, `git [a-z, -]*${call}[a-z, -]* failed while reading the owner's settings`));
   } finally { P.done(); }
 });
