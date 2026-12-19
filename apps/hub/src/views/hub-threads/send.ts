@@ -5,6 +5,7 @@ import { T_ENCODED_MAX, T_TITLE_MAX, T_TURN_MAX, tBytes, tLanded, tlDraftKey, tL
 import { hubAddr, selectOverview, tlHash } from '../hub-shell';
 import { flash, unflash } from '@shared/flash/flash';
 import { $ } from '../hub-shell/panes';
+import { presence } from '@shared/presence';
 import { tlDock, tlDraw } from './card';
 import { lsDel, tlBytes, tlDraftSet, tlTarget } from './layer';
 import { cbGrow, filesWords, putAttach, resolveAttach, sendable, takeAttach } from './compound-box';
@@ -62,12 +63,88 @@ export async function tlOpen(id: Loose, go = true) {
 export async function tlPost(action: Loose, body: Loose): Promise<Loose> {
   try {
     const r = await fetch(`/operator/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    if (r.status === 401) { location.reload(); return { error: 'signed out' }; }
+    if (r.status === 401) { location.reload(); return { error: 'signed out', status: 401 }; }
     let j = null;
     try { j = await r.json(); } catch {}
-    if (!r.ok || !j) return { error: typeof j?.error === 'string' && j.error ? j.error : `the hub answered ${r.status}` };
+    if (!r.ok || !j) return { error: typeof j?.error === 'string' && j.error ? j.error : `the hub answered ${r.status}`, status: r.status };
+    tlFlushFailures();
     return { out: String(j.out ?? '') };
   } catch (e: Loose) { return { error: `could not send: ${e.message || e}` }; }
+}
+// A failure this page saw, kept by the hub for the box's operator (POST operator/action-failure, the
+// hub's ~/.devteam/hub-<port>-action-failures.jsonl; devteam.mjs failures --hub reads it): one report
+// per failure, fire-and-forget. It never says anything in words that came from a server or from what was
+// typed: where the hub answered, its status alone (the hub's own line has the reason), else one of the
+// hub's own short list (FAILURE_PAGE_SAID there). client: the page's id for this Send; cause: that of the
+// earlier failure this one follows from (a second Send after the first one's thread-new was refused).
+// The composer's own checks (too long, files still uploading) are the owner's to fix, and report nothing.
+const FAIL_SAID: Loose = { net: 'no answer from the server', start: 'not sent: the thread it was for was never started', upload: 'the upload was cut off' };
+const tlClientId = () => `c-${[...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
+export function tlReport({ action, said = 'net', cause, id, client, files, status }: Loose = {}) {
+  try {
+    const safe = (v: Loose) => typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,119}$/.test(v);
+    const b: Loose = { action: /^[a-z][a-z0-9-]{0,39}$/.test(action || '') ? action : 'unknown' };
+    if (Number.isInteger(status) && status >= 100 && status <= 599) b.status = status; else b.message = FAIL_SAID[said] || FAIL_SAID.net;
+    if (safe(cause)) b.cause = cause;
+    if (safe(client)) b.client = client;
+    if (safe(id)) { b.id = id; if (/^o?t-/.test(id)) b.thread = id; }
+    if (Number.isInteger(files) && files >= 0 && files <= 100) b.files = files;
+    b.at = new Date().toISOString();
+    tlPostFailure(b);
+  } catch {}
+}
+// A report the hub couldn't take (down, or signed out) waits in this tab's sessionStorage, the newest 20,
+// and goes once a request works again (a press, another report, or the page's regular read). A bad one
+// (400, 429) is not kept. The queue is this person's (tlFailWho): found under another, it is dropped,
+// never sent as theirs; while the page doesn't know yet who it is (before presence's welcome), it is left alone.
+const FAIL_Q = 'devteam:hub-action-failures';
+const tlFailWho = () => { let person = ''; try { person = String(presence.you()?.id ?? ''); } catch {} return { key: JSON.stringify([location.host, 'hub', person]), known: !!person }; };
+// Reports made before the page knows who it is wait here, in memory, until it does (the newest 20)
+const FAIL_HELD: Loose[] = [];
+function tlFailTake(): Loose[] | null {
+  try {
+    const w = tlFailWho();
+    if (!w.known) return null;
+    const q = JSON.parse(sessionStorage.getItem(FAIL_Q) || 'null');
+    sessionStorage.removeItem(FAIL_Q);
+    return [...(q && q.who === w.key && Array.isArray(q.items) ? q.items : []), ...FAIL_HELD.splice(0)];
+  } catch { return []; }
+}
+function tlFailQueue(...more: Loose[]) {
+  const had = tlFailTake();
+  if (!had) return void FAIL_HELD.splice(0, Infinity, ...[...FAIL_HELD, ...more].slice(-20));
+  try { sessionStorage.setItem(FAIL_Q, JSON.stringify({ who: tlFailWho().key, items: [...had, ...more].sort((x, y) => String(x.at).localeCompare(String(y.at))).slice(-20) })); } catch {}
+}
+// true once the hub has it, or will never take it (400, 413, 429); false while it can't: down (a network failure or a
+// 5xx), or refused for now (401: signed out; 403: the box not letting this page in, three times at most)
+async function tlPostFailureOnce(b: Loose) {
+  // tries: how often a 403 refused it; the third time it is dropped, since a box that won't let this page in
+  // now may never (sent without it)
+  const { tries = 0, ...body } = b;
+  try {
+    const r = await fetch('/operator/action-failure', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true });
+    if (r.status === 403) { b.tries = tries + 1; return b.tries >= 3; }
+    return r.ok || !(r.status >= 500 || r.status === 401);
+  } catch { return false; }
+}
+async function tlPostFailure(b: Loose) {
+  // signed out: this page is about to load again, so the report waits for the sign-in
+  if (b.status === 401) return void tlFailQueue(b);
+  if (await tlPostFailureOnce(b)) tlFlushFailures(); else tlFailQueue(b);
+}
+// One at a time, so a server that still refuses them is asked once, and the rest wait as they are.
+let tlFlushing = false;
+export async function tlFlushFailures() {
+  if (tlFlushing) return;
+  tlFlushing = true;
+  try {
+    for (;;) {
+      const [b, ...rest] = tlFailTake() ?? [];
+      if (!b) return;
+      if (rest.length) tlFailQueue(...rest);
+      if (!await tlPostFailureOnce(b)) return void tlFailQueue(b);
+    }
+  } finally { tlFlushing = false; }
 }
 // One request at a time per thread, in the order pressed: a second Send on a thread still being
 // started waits for the first, and by then knows the thread's name.
@@ -98,7 +175,7 @@ export function tlSend() {
   // a draft a refusal put back carries that refusal's key: its own send took a pending id this one doesn't share
   const was = t ? null : draft?.refused ?? null;
   const named = t && !String(t.id).startsWith('pending-');
-  const p: Loose = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(text, new Date().toISOString()), had: t ? tHad(t, text) : 0, fresh: t ? null : { title: draft?.title || tLine(text, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
+  const p: Loose = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(text, new Date().toISOString()), had: t ? tHad(t, text) : 0, fresh: t ? null : { title: draft?.title || tLine(text, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false, client: tlClientId() };
   if (t && !named) p.firstOf = TL.pend.find((x: Loose) => x.fresh && tPendId(x) === t.id);
   const closed = t?.status === 'closed';
   // the turn is in the card at once; a new thread opens with it, under an id of the page's own
@@ -125,10 +202,13 @@ export function tlSend() {
       if (id) p.real = id;
       const with_ = files.length ? { files } : {};
       // a reopen keeps no files: the thread is reopened, then the words and files are said into it
-      if (id && closed && files.length) { r = await tlPost('thread-reopen', { id }); if (!r.error) r = await tlPost('thread-say', { id, text, files }); }
-      else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_ } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_ });
+      if (id && closed && files.length) { r = await tlPost('thread-reopen', { id }); if (!r.error) { r = await tlPost('thread-say', { id, text, files, client: p.client }); r.said = true; } }
+      else r = await tlPost(id ? (closed ? 'thread-reopen' : 'thread-say') : 'thread-new', id ? { id, text, ...with_, client: p.client } : { title: p.fresh.title, subject: tWire(p.fresh.subject), text, ...with_, client: p.client });
     }
     if (r.error) {
+      // reported for the operator; a follow-on refusal with the id of the first Send, its root cause
+      const follows = !id && !!p.firstOf;
+      tlReport({ action: id ? (closed && !r.said ? 'thread-reopen' : 'thread-say') : p.firstOf ? 'thread-say' : 'thread-new', said: follows ? 'start' : 'net', status: r.status, client: p.client, cause: follows ? p.firstOf.client : undefined, id: id ?? p.thread, files: files.length });
       TL.pend = TL.pend.filter((x: Loose) => x !== p);
       // a first send's card was its own: what was added there goes back to the draft it came from
       if (!t) resolveAttach(p.thread, key);
@@ -187,6 +267,7 @@ export function tlAct(action: Loose, id: Loose) {
   tlQueue(id, async () => {
     const r = await tlPost(action, { id });
     if (r.error) {
+      tlReport({ action, status: r.status, id });
       TL.pend = TL.pend.filter((x: Loose) => x !== p); if (status === 'closed') TL.open = wasOpen; tlRelay(); tlDraw();
       flash({ key: `op-thread:${id}`, tone: 'error', text: `Not saved: ${r.error}`, action: { label: 'Open', run: () => { if (hs.selected !== hs.OVERVIEW) selectOverview(); return tlOpen(id); } } });
       return;
@@ -203,6 +284,7 @@ export async function tlStartOperator(b: Loose) {
   const r = await tlPost('start', {});
   TL.opNote = '';
   if (r.error) {
+    tlReport({ action: 'start', status: r.status });
     b.disabled = false;
     flash({ key: 'op-thread:start', tone: 'error', text: `Not started: ${r.error}`, action: { label: 'Open', run: () => {
       if (hs.selected !== hs.OVERVIEW) selectOverview();

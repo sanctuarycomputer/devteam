@@ -1,5 +1,7 @@
 // kit-998: a thread's, a planner's and a question's peek (index.html's peek-kinds lines 6674-6756).
+import { PEEK_FAIL, fetchPeek, peekKey } from '../../lib/peeks-cache';
 import { DAY } from '../../lib/shell-page';
+import { flash, unflash } from '../../shared/flash/flash';
 import { badgeHtml } from '../../shared/ui/badge';
 import { cardHtml } from '../../shared/ui/card';
 import { attachmentsState } from '../attachments/state';
@@ -34,9 +36,23 @@ export async function openThread(mid: Loose) {
   while ((root as Loose)?.re && byId.has((root as Loose).re)) root = byId.get((root as Loose).re);
   const inThread = (m: Loose) => { let x = m; while (x) { if (x.id === (root as Loose)?.id) return true; x = x.re ? byId.get(x.re) : null; } return false; };
   const thread = root ? msgs.filter(inThread).sort((a: Loose, b: Loose) => a.at.localeCompare(b.at)) : [];
+  // its ticket's peek failed (kit-739): the thread's place is left empty and an error flash under the peek's head
+  // says why, with Retry reading it again; flashed again only when the error changes, cleared once it loads
+  const said = ((openThread as Loose).said ??= new Map()), key = `thread-load:${mid}`;
+  if (tp?.error) {
+    if (said.get(key) !== tp.error) {
+      said.set(key, tp.error);
+      flash({ key, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not load the thread:', detail: String(tp.error), action: { label: 'Retry', run: async () => {
+        const pk = peekKey('ticket', ticket, {});
+        PEEK_FAIL.delete(pk);
+        await fetchPeek('ticket', ticket, {});
+        if (peeksState.PEEKS.has(pk) && !(peeksState.PEEKS.get(pk) as Loose).error) { said.delete(key); unflash(key); }
+      } } });
+    }
+  } else if (tp) { said.delete(key); unflash(key); }
   showDrawer(`<h2 id="drawer-title">${ticket ? `Thread on ${tlink(ticket)}` : 'Message'}</h2>
     ${attrs({ id: mid, peek: p, type: 'message', computed: [['From', esc(who(by)), 'Who sent it.']] })}
-    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? `<p class="err">Could not load the thread: ${esc(tp.error)}</p>` : thread.length ? psect('The thread', thread.map((m: Loose) => cardHtml({ small: true, className: m.id === mid ? 'qcard' : undefined, html: `<div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div>` })).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
+    ${!ticket ? '<p class="muted">Its thread is on the ticket\'s timeline.</p>' : tp === undefined ? '<p class="muted">Loading the thread…</p>' : tp.error ? '' : thread.length ? psect('The thread', thread.map((m: Loose) => cardHtml({ small: true, className: m.id === mid ? 'qcard' : undefined, html: `<div class="meta">${esc(who(m.by))} → ${esc(who(m.to))} · ${esc(words(m.kind || 'message'))} · ${esc(when(m.at))}</div><div>${linkify(m.text)}</div>` })).join('')) : `<p class="muted">Not on ${esc(ticket)}'s timeline.</p>`}
     ${ticket ? peekArtSection(peekArtifacts(shell.DATA, `ticket:${ticket}`, PEEK_ART_CTX())) : ''}
     ${historySection(p, mid)}`);
 }

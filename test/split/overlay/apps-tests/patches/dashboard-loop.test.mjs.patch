@@ -1,8 +1,8 @@
 diff --git a/test/dashboard-loop.test.mjs b/test/dashboard-loop.test.mjs
-index 33d1f654c..8ca9472e3 100644
+index d2b1612..91c563b 100644
 --- a/test/dashboard-loop.test.mjs
 +++ b/test/dashboard-loop.test.mjs
-@@ -51,18 +51,43 @@ const cellsOf = (tab, col) => `${rowsOf(tab)}.map((tr) => tr.children[${col}]?.t
+@@ -58,18 +58,43 @@ const cellsOf = (tab, col) => `${rowsOf(tab)}.map((tr) => tr.children[${col}]?.t
  // The Loop's parts of index.html (its touches, the parts it adds, and the Loop's own styles), read with the kit's
  // own parts reader, as dashboard-copy.test.mjs reads them.
  const LOOP_PARTS = ['html-loop', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-decide', 'ooda-act', 'renderDecisions', 'decideRows', 'DEC_KIND', 'howItChanges', 'openLesson', 'openAct', 'openDecision', 'loop-tables', 'css-loop-tables'];
@@ -53,7 +53,7 @@ index 33d1f654c..8ca9472e3 100644
    // tooltips are not copy on the page
    return { text: out.join('\n').replace(/\btitle="[^"]*"/g, 'title=""').replace(/\.title = (['`])(?:(?!\1).)*\1/g, ".title = ''"), missing };
  }
-@@ -86,7 +111,7 @@ test('the Loop\'s explanatory copy is gone (kit-95\'s list, on the Loop\'s parts
+@@ -93,7 +118,7 @@ test('the Loop\'s explanatory copy is gone (kit-95\'s list, on the Loop\'s parts
    ];
    assert.deepEqual(bad, []);
    // every part read: a renamed part can't narrow what is checked
@@ -62,3 +62,27 @@ index 33d1f654c..8ca9472e3 100644
  });
  
  test('Self Improvement: sortable record tables, Orient as knowledge, lessons you can follow, Correct as a thread', { skip: SKIP, timeout: 600000 }, async (t) => {
+@@ -474,14 +499,16 @@ test('Self Improvement: every table draws record text as text, never as markup',
+ });
+ 
+ // kit-340: the code kit-96 left unused is gone from index.html (kit-96 final-1 F3), and the rule still in use stays:
+-// .feed .card lays out the sensor and incident peeks' fingerprint rows. Skipped where there is no index.html (the apps
+-// split's tree deletes the old pages; the app's own copy is the port's to remove).
+-const INDEX_PAGE = path.join(kit, 'dashboard', 'index.html');
+-test('kit-340: the Loop\'s leftover code is gone from index.html, and the live .feed .card stays', { skip: fs.existsSync(INDEX_PAGE) ? false : 'no index.html here (the apps split\'s tree deletes the old pages)' }, () => {
+-  const text = read('dashboard/index.html');
++// .feed .card lays out the sensor and incident peeks' fingerprint rows.
++// kit-1772: in the tree the page is the dashboard app: its sources, and its stylesheets where index.html had one <style>
++test('kit-340: the Loop\'s leftover code is gone from index.html, and the live .feed .card stays', () => {
++  const root = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
++  const files = fs.readdirSync(root, { recursive: true }).map(String).sort();
++  const textOf = (re) => files.filter((f) => re.test(f)).map((f) => cliRead(fs.readFileSync, fs, path.join(root, f), 'utf8')).join('\n');
++  const text = textOf(/\.tsx?$/);
+   const named = ['decisionUnder', 'DECIDE_SHOWN', 'NO_ACT_CLASSES'].filter((n) => new RegExp(`\\b${n}\\b`).test(text));
+-  assert.deepEqual(named, [], 'no line of index.html names decisionUnder, DECIDE_SHOWN or NO_ACT_CLASSES');
+-  const style = [...text.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
++  assert.deepEqual(named, [], 'no line of the app names decisionUnder, DECIDE_SHOWN or NO_ACT_CLASSES');
++  const style = textOf(/\.css$/);
+   const rules = [/\.feed \.card\.corrected\b/, /(?:^|[\s,}])\.tabs[\s.{:[]/m, /\.loop-intro\b/].filter((r) => r.test(style)).map(String);
+   assert.deepEqual(rules, [], 'no rule of the old Loop feed and tabs is left in the page\'s <style>');
+   assert.match(style, /\.feed \.card \{ display: grid;/, '.feed .card stays: it lays out the fingerprint rows');

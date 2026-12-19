@@ -83,3 +83,6 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'TAB', { get: (
 if (typeof window !== 'undefined') Object.defineProperty(window, 'HERE', { get: () => dataState.HERE, set: (v: any) => { dataState.HERE = v; }, configurable: false });
 // index.html's top-level `let INBOX_D`, read by test/hub-phone-fresh.test.mjs (kit-1768 carry-over)
 if (typeof window !== 'undefined') Object.defineProperty(window, 'INBOX_D', { get: () => shell.INBOX_D, set: (v: any) => { shell.INBOX_D = v; }, configurable: false });
+// kit-1772: index.html's top-level `let HUB_BASE = null, HUB_ORIGIN = null` (:18999), read by test/dashboard-hub-route.test.mjs; lib/hub-route.ts keeps them
+if (typeof window !== 'undefined') Object.defineProperty(window, 'HUB_BASE', { get: () => hubRoute.HUB_BASE, set: (v: any) => { hubRoute.HUB_BASE = v; }, configurable: false });
+if (typeof window !== 'undefined') Object.defineProperty(window, 'HUB_ORIGIN', { get: () => hubRoute.HUB_ORIGIN, set: (v: any) => { hubRoute.HUB_ORIGIN = v; }, configurable: false });

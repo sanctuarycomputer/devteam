@@ -28,5 +28,17 @@
   .next-move.flag { background: color-mix(in srgb, var(--red) 8%, transparent); box-shadow: inset 2px 0 0 var(--red); }
   .next-move.flag .age { color: var(--red-fg); font-weight: 500; }
   .next-move.quiet { opacity: .75; }
+  /* a valid wait in the line (flag waiting): calm, never the red of stalled */
   .next-move.waiting { box-shadow: inset 2px 0 0 var(--muted); }
+  /* the Board's Chore work column (chore-work): an eighth column after the ticket columns; a chore card is a ticket
+     card with its PR beside the branch and the move's next line under its title (its words wrap, as a card's do) */
+  #board #board-cols:has(> .col.chores) { grid-template-columns: repeat(8, minmax(180px, 1fr)); }
+  /* on a phone the Board stacks, its columns one under another as the mock's do, so Chore work is reached by scrolling
+     down, never sideways */
+  @media (max-width: 560px) { #board #board-cols:has(> .col.chores) { grid-template-columns: minmax(0, 1fr); } }
+  .chcard > .tc-head > .chpr { flex: none; color: var(--muted); font-size: 11.5px; }
+  .chcard .next-move { margin-top: 6px; padding: 6px 8px; }
+  .chore-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 12px 0 0; }
+  .chore-facts dt { color: var(--muted); }
+  .chore-facts dd { margin: 0; overflow-wrap: anywhere; }
 /* next-move-css end */
