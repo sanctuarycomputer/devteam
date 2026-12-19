@@ -61,7 +61,6 @@ export function lineView(l: Loose, self: Loose) {
 export function historySection(peek: Loose, self: Loose) {
   const card = (html: Loose) => psect('History', html);
   if (peek === undefined) return card(loadingHtml({ html: 'Loading…' }));
-  if (peek?.transient) return card(empty('Could not load it just now.'));
   if (!peek || peek.error) return card(empty('None'));
   if (peeksState.DRAWER.kind === 'file') {
     const cs = peek.history || [];

@@ -10,12 +10,14 @@ import { expose } from '../../shared/compat';
 import { qcardOf } from './answers';
 import { bootAttachments } from './boot';
 import { bootCompoundBox, cbGrow } from './compound-box';
+import { showUpload } from './image';
 import { ATTACH, drawPills } from './pills';
 import { attachmentsState } from './state';
 
 expose('drawPills', drawPills);
 expose('qcardOf', qcardOf);
 expose('cbGrow', cbGrow);
+expose('showUpload', showUpload); // kit-1616: a carry-over, test/flash-overlays.test.mjs calls it in the page (APPS.md)
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ATTACH', { get: () => ATTACH, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // kit-1772: index.html's top-level `const ANSWERED` (:12230), read by test/dashboard.presses.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ANSWERED', { get: () => attachmentsState.ANSWERED, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
