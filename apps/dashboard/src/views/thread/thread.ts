@@ -39,10 +39,6 @@ import { tlSessionDraw } from '../thread-parts/session-line';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
-// tlAct's toast is window.toast, looked up at each call as index.html's one script calls its global (kit-1103's rule), so a
-// test's wrap of window.toast sees the call
-const toast = (...a: Loose[]) => (window as Loose).toast(...a);
-
 export function tlQuestion(q: Loose, reasonText: Loose) {
   if (attachmentsState.ANSWERED.has(q.id)) return `<div class="card small tl-q done"><div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(attachmentsState.ANSWERED.get(q.id))}</b></div></div>`;
   const open = ((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id);
@@ -588,7 +584,8 @@ export function tlAct(action: Loose, body: Loose) {
       p.confirmed = true;
       tlRefresh();
       // the one toast a thread card's act gives (the design's Which goes where): Undo is the Reopen button's own act
-      if (status === 'resolved') toast('Thread resolved', { undo: { run: () => { const n = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id); return tlAct('thread-reopen', { id: body.id, ...(n ? tShown(n) : {}) }); } } });
+      // the shared toast, looked up on window at each call, so a test's wrap of it sees the call (kit-1103's rule)
+      if (status === 'resolved') (window as Loose).toast('Thread resolved', { undo: { run: () => { const n = threadsPanelState.TL.threads.find((x: Loose) => x.id === body.id); return tlAct('thread-reopen', { id: body.id, ...(n ? tShown(n) : {}) }); } } });
     },
     // refused (the note changed): read again, so the card shows the note as it is now; the words stay
     // (tlRefresh, the page's global, as index.html calls it: expose() registers it and A12 wraps it to count this read; kit-1103)

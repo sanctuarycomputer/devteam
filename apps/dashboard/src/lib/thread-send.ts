@@ -13,9 +13,6 @@
 type Loose = any;
 
 // the bindings wireThreadSend sets: each starts as nothing, so a call before the wiring fails as a stub's does
-// flash@1's unflash, looked up on window at each call as index.html's one script calls its global (kit-1103's rule;
-// a lib module imports no view code, kit-1005): a refused new thread's flash goes once its words go through (kit-732)
-const unflash = (...a: Loose[]) => (window as Loose).unflash(...a);
 let filesWords: Loose = undefined, lsDel: Loose = undefined, moveAttach: Loose = undefined, press: Loose = undefined, putAttach: Loose = undefined, sendable: Loose = undefined, tBytes: Loose = undefined, tHad: Loose = undefined, tLine: Loose = undefined, tPendId: Loose = undefined, tPendingTurn: Loose = undefined, takeAttach: Loose = undefined, threadState: Loose = {}, threadsCoreState: Loose = {}, threadsPanelState: Loose = {}, tlBytes: Loose = undefined, tlDraftKey: Loose = undefined, tlDraftSet: Loose = undefined, tlDraw: Loose = undefined, tlEl: Loose = undefined, tlRefresh: Loose = undefined, tlRelay: Loose = undefined, tsFrame: Loose = undefined, viewerState: Loose = {}, qvRef: Loose = undefined;
 let tShown: Loose = undefined, tClientId: Loose = undefined, tTooLong: Loose = undefined, tlChip: Loose = undefined, tAnswering: Loose = undefined, tlChipHeld: Loose = undefined, tlChipMove: Loose = undefined, tlChipBack: Loose = undefined, tlChipSent: Loose = undefined, headU: Loose = undefined, uDrop: Loose = undefined;
 const WIRED = new Set(['filesWords', 'lsDel', 'moveAttach', 'press', 'putAttach', 'sendable', 'tBytes', 'tHad', 'tLine', 'tPendId', 'tPendingTurn', 'takeAttach', 'threadState', 'threadsCoreState', 'threadsPanelState', 'tlBytes', 'tlDraftKey', 'tlDraftSet', 'tlDraw', 'tlEl', 'tlRefresh', 'tlRelay', 'tsFrame', 'viewerState', 'qvRef', 'tShown', 'tClientId', 'tTooLong', 'tlChip', 'tAnswering', 'tlChipHeld', 'tlChipMove', 'tlChipBack', 'tlChipSent', 'headU', 'uDrop']);
@@ -206,6 +203,8 @@ export function tlSend() {
       p.confirmed = true;
       taken = null;
       // a new thread's earlier refused try was keyed by its own pending id: its words went through now
+      // (the shared unflash, the page's global: a lib module imports no code, kit-1005)
+      const { unflash } = globalThis as Loose;
       if (!t) unflash('press:tl:pending-*');
       // (no answer: a failure after a read showed the Send saved, press's landed)
       if (!p.real) p.real = String(out?.out || '').split('\n')[0].trim();

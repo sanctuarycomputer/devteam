@@ -33,10 +33,6 @@ export function overlaid(raw: Loose) {
 
 export const redrawNow = () => { if (dataState.RAW) drawOrHold(dataState.HELD ?? dataState.RAW, true); };
 
-// press's toast is window.toast, looked up at each call as index.html's one script calls its global toast, so a
-// test's wrap of window.toast sees the call (kit-1103's rule; test/flash-not-saved.test.mjs replaces toast)
-const toast = (...a: Loose[]) => (window as Loose).toast(...a);
-
 // A refusal with an errId is one error flash (flash@1), "Not saved: <reason>", keyed by what was pressed
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
 // a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
@@ -106,7 +102,9 @@ export function press(key: Loose, { build, apply, overlay, undo, restore, errId,
     flushFailures();
     try { onOk?.(out); } catch (e) { console.error(e); }
     unflash(flashKey);
-    if (saved !== false) toast(saved || 'Saved');
+    // the shared toast, looked up on window at each call as index.html's one script calls its global, so a test's wrap of
+    // it sees the call (kit-1103's rule; test/flash-not-saved.test.mjs replaces toast)
+    if (saved !== false) (window as Loose).toast(saved || 'Saved');
     load({ force: true });
     return true;
   }).finally(() => { SAVING--; if (dataState.PRESSES.get(key) === run) dataState.PRESSES.delete(key); });

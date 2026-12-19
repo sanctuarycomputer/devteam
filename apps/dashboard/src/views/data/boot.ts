@@ -46,8 +46,6 @@ import { onPop } from '../shell/pop';
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
 type Loose = any;
-// the page's global toast, looked up on window at call time as press.ts does, so a test's wrap of window.toast sees it
-const toast = (...a: Loose[]) => (window as Loose).toast(...a);
 
 
 export let STALE = false;
@@ -418,7 +416,7 @@ export function bootData() {
     if (cp) {
       // the surface is read before the await: the button may be gone by the time the clipboard answers
       const at = cp.closest('#drawer') ? 'peek' : cp.closest('#threads') ? 'threads' : 'page';
-      try { await navigator.clipboard.writeText(cp.dataset.copy); unflash('copy'); toast('Copied', { mono: cp.dataset.copy }); } catch { flash({ key: 'copy', tone: 'info', text: 'Select and copy', detail: cp.dataset.copy, at }); }
+      try { await navigator.clipboard.writeText(cp.dataset.copy); unflash('copy'); (window as Loose).toast('Copied', { mono: cp.dataset.copy }); } catch { flash({ key: 'copy', tone: 'info', text: 'Select and copy', detail: cp.dataset.copy, at }); }
       return;
     }
     // Forget: record an unpublish through the kit's own action, for a publish line the owner won't
