@@ -1284,8 +1284,9 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // bytes. A base with any other regular file runs that, so it is read at its own commit, unless the file is
   // marked as a launcher: another release's runs the pin too, so the base doesn't read. A head is what the PR
   // writes, so nothing in it can say otherwise: any other devteam.mjs (the launcher's marker line or not), a
-  // second one whose name differs only in case, or leaving the base's layout-2 pin doesn't read, and nor does a
-  // tag that can't be fetched. The owner is asked.
+  // second one whose name differs only in case, a changed copy of the kit beside it that isn't the release's
+  // (kitAt), or leaving the base's layout-2 pin doesn't read, and nor does a tag that can't be fetched. The owner
+  // is asked.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
   let added = () => false;
@@ -1335,6 +1336,18 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       const fold = (f) => f.toUpperCase().toLowerCase(); // a long s folds to s only through upper case
       const twin = (look(['ls-tree', '-z', '--full-tree', '--name-only', ref, '--', `${scripts}/`]) ?? '').split('\0').find((f) => f !== `${scripts}/devteam.mjs` && fold(f) === fold(`${scripts}/devteam.mjs`));
       if (twin && side === 'head') { unlike.set(side, `${twin} at the head differs from the launcher's name only in case`); return null; }
+      // The launcher still runs the copy of the kit beside it in places (bash-ok, DEVTEAM_OWN_KIT, package
+      // install): cli.mjs and what that loads. One the PR adds or changes is the release's own file, or the
+      // owner is asked; one it leaves as main has it runs as before, so a sync may move the pin alone. A PR
+      // that takes some away removes them all, or leaves the release's copy: any other mix asks too.
+      const copy = (at) => new Map((look(['ls-tree', '-r', '-z', '--full-tree', at, '--', `${scripts}/`]) ?? '').split('\0').map((l) => [l.slice(l.indexOf('\t') + 1), l.split('\t')[0].replace(/^100755/, '100644')]).filter(([f]) => /^(cli\.mjs|lib)(\/|$)/.test(fold(f.slice(scripts.length + 1)))));
+      if (side === 'head') {
+        const was = copy(base), real = copy(tmp);
+        const own = [...copy(ref)].find(([f, e]) => e !== was.get(f) && e !== real.get(f))?.[0];
+        if (own) { unlike.set(side, `${own} at the head isn't its pinned release v${pin}'s`); return null; }
+        const now = copy(ref), cut = [...was.keys()].find((f) => !now.has(f));
+        if (cut && now.size && !(now.size === real.size && [...now].every(([f, e]) => e === real.get(f)))) { unlike.set(side, `${cut} is gone at the head, and the rest of the kit's copy there isn't its pinned release v${pin}'s`); return null; }
+      }
       return look(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]);
     } finally { git(['update-ref', '-d', tmp]); }
   };

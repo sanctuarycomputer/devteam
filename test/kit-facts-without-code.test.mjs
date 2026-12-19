@@ -201,7 +201,7 @@ function releases(P) {
   P.g(['add', '-A'], P.old);
   onMain(P, (j) => { j.upstream_repo = up; j.upstream_base = 'v1.0.0'; j.upstream_sync = 'adopt'; delete j.alpha; });
   noCode(P);
-  return { up, g, sync: (v, edit = () => {}) => chore(P, `devteam-sync-v${v}`, (w) => { pin(w, v); editSettings(w, (j) => { j.upstream_base = `v${v}`; edit(j); }); }) };
+  return { up, g, copy: (tag, w) => { g('checkout', '-q', tag); fs.rmSync(path.join(w, SCRIPTS), { recursive: true, force: true }); fs.cpSync(path.join(up, SCRIPTS), path.join(w, SCRIPTS), { recursive: true }); }, sync: (v, edit = () => {}) => chore(P, `devteam-sync-v${v}`, (w) => { pin(w, v); editSettings(w, (j) => { j.upstream_base = `v${v}`; edit(j); }); }) };
 }
 // the kit's code copied into a checkout beside the launcher (at the source, the single file stands as cli.mjs)
 const copyCode = (P, dir) => {
@@ -292,10 +292,9 @@ test('B5: with a layout-2 pin the release it names is what runs, whatever code i
   const P = project('facts-beside');
   try {
     const R = releases(P);
-    // only the branch holds a copy, of v1.0.0's code; its launcher is the later one its release has
+    // only the branch holds a copy, its release's own, whose launcher is a later one
     chore(P, 'devteam-sync-v1.2.1', (w) => {
-      copyCode(P, w);
-      write(path.join(w, SCRIPTS, 'devteam.mjs'), LAUNCHER2);
+      R.copy('v1.2.1', w);
       pin(w, '1.2.1');
       editSettings(w, (j) => { j.upstream_base = 'v1.2.1'; });
     });
@@ -534,5 +533,58 @@ test('B11: a main that pins layout 2 before it has the launcher is read at its o
     chore(P, 'from-unread', launch);
     asked(P, 'from-unread', 'SETTINGS_DEFAULTS in docs/devteam/scripts/ does not read at the base as literal data');
     assert.ok(R.up);
+  } finally { P.done(); }
+});
+
+test('B12: the copy of the kit beside the launcher, which still runs in places, is the pinned release\'s where a PR adds or changes it', () => {
+  const P = project('facts-copy');
+  try {
+    const R = releases(P);
+    const at = (w, ...p) => path.join(w, SCRIPTS, ...p);
+    const edit = (w) => editKit(path.join(w, 'docs/devteam'), '\n  alpha: true,\n', '\n  alpha: false,\n');
+    const NOT = (f) => `docs/devteam/scripts/${f} at the head isn't its pinned release v1\\.0\\.0's`;
+    const EDITED = '(cli|lib/[a-z-]+)\\.mjs'; // where the kit declares alpha: the single file, or its module
+    // each is tried before any fails, so a red run names them all
+    const open = [];
+    const asks = (slug, what) => { try { asked(P, slug, what); } catch (e) { if (e.code !== 'ERR_ASSERTION') throw e; open.push(slug); } };
+    const free = (slug) => { const out = merge(P, slug, '--approved', P.q); if (/owner settings|governance-edit/.test(out)) open.push(`${slug} asks`); return out; };
+    // main holds only the launcher
+    chore(P, 'copy-edited', (w) => { copyCode(P, w); edit(w); });
+    asks('copy-edited', NOT(EDITED));
+    chore(P, 'cli-alone', (w) => write(at(w, 'cli.mjs'), "import '../../../kit2.mjs';\n"));
+    asks('cli-alone', NOT('cli\\.mjs'));
+    chore(P, 'cli-case', (w) => write(at(w, 'CLI.MJS'), "import '../../../kit2.mjs';\n"));
+    asks('cli-case', NOT('CLI\\.MJS'));
+    chore(P, 'copy-exact', (w) => copyCode(P, w));
+    assert.match(free('copy-exact'), /would merge/);
+    // main holds the release's copy
+    copyCode(P, P.old);
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'the kit, copied'], P.old);
+    P.push();
+    chore(P, 'beside-edited', edit);
+    asks('beside-edited', NOT(EDITED));
+    chore(P, 'beside-lib', (w) => write(at(w, 'lib/more.mjs'), '// not the release\'s\n'));
+    asks('beside-lib', NOT('lib/more\\.mjs'));
+    // a sync that copies its release asks nothing, nor does one that only moves the pin and leaves the old copy
+    const to = (w, v) => { pin(w, v); editSettings(w, (j) => { j.upstream_base = `v${v}`; }); };
+    chore(P, 'devteam-sync-v1.1.0', (w) => { R.copy('v1.1.0', w); to(w, '1.1.0'); });
+    assert.match(free('devteam-sync-v1.1.0'), /can't verify the layout-2 pin/);
+    chore(P, 'pin-only', (w) => to(w, '1.1.0'));
+    assert.match(free('pin-only'), /can't verify the layout-2 pin/);
+    // some of the copy taken away leaves a mix; all of it, or a file the new release doesn't have, doesn't
+    write(at(P.old, 'lib/gone.mjs'), '// in no release\n');
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'a module of an older copy'], P.old);
+    P.push();
+    chore(P, 'cut-some', (w) => fs.rmSync(at(w, 'cli.mjs')));
+    asks('cut-some', "docs/devteam/scripts/cli\\.mjs is gone at the head, and the rest of the kit's copy there isn't its pinned release v1\\.0\\.0's");
+    chore(P, 'cut-all', (w) => { fs.rmSync(at(w, 'cli.mjs')); fs.rmSync(at(w, 'lib'), { recursive: true }); });
+    assert.match(free('cut-all'), /would merge/);
+    chore(P, 'cut-to-release', (w) => { R.copy('v1.1.0', w); to(w, '1.1.0'); });
+    assert.match(free('cut-to-release'), /can't verify the layout-2 pin/);
+    chore(P, 'readme', (w) => write(at(w, 'README.md'), 'a note\n'));
+    assert.match(free('readme'), /would merge/);
+    assert.deepEqual(open, [], 'each edited or cut copy asks the owner and says why, and the rest ask nothing');
   } finally { P.done(); }
 });
