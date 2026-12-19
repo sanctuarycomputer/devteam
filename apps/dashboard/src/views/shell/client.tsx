@@ -46,10 +46,10 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'PAGE_NOW', { g
 if (typeof window !== 'undefined') Object.defineProperty(window, 'VIEW_WRITES', { get: () => VIEW_WRITES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // index.html's top-level `const threadsTabs` (:1784), read by test/dashboard-threads-sidebar.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'threadsTabs', { get: () => threadsTabs, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
-// index.html's top-level `const SHELL_ROUTES` (:1929), read by test/dashboard-shell.test.mjs; a const's assignment throws
 // kit-1675: carry-overs test/flash-dashboard-load.test.mjs's R1-R8 read in the page: index.html's top-level `const drafts`
 // (:3812) and `const VIEWER` (:3827), whose assignments throw, and `let PAGE_VERSION` (:3851), a getter and setter over shell's
 if (typeof window !== 'undefined') Object.defineProperty(window, 'drafts', { get: () => shell.drafts, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'VIEWER', { get: () => viewer(), set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'PAGE_VERSION', { get: () => shell.PAGE_VERSION, set: (v: any) => { shell.PAGE_VERSION = v; }, configurable: false });
+// index.html's top-level `const SHELL_ROUTES` (:1929), read by test/dashboard-shell.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'SHELL_ROUTES', { get: () => SHELL_ROUTES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
