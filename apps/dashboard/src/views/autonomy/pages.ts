@@ -10,13 +10,13 @@ import { effNone } from './efficiency';
 type Loose = any;
 
 
-// kit-93: the Autonomy pages' nav counts. Trust and Awareness carry this week's score; Sensors the
+// kit-93: the Autonomy pages' nav counts. Trust and Orientation carry this week's score; Sensors the
 // sensors down, else the findings, hot when one is down or a finding is high.
 export function navCounts(d: Loose) {
   const set = (id: Loose, txt: Loose, hot: Loose = false) => { const el = $(id); if (!el) return; el.textContent = txt; el.classList.toggle('hot', !!hot); };
   const pct = (s: Loose) => (Number.isFinite(s?.this_week) ? `${s.this_week}%` : '');
   set('n-trust', pct(d.autonomy?.decisions?.score));
-  set('n-awareness', pct(d.awareness?.score));
+  set('n-awareness', pct(d.orientation?.score));
   const down = (d.sensors || []).filter((m: Loose) => m.state === 'down');
   const fs = d.metrics?.findings || [];
   set('n-sensors', down.length ? `${down.length} down` : (fs.length || ''), down.length > 0 || fs.some((f: Loose) => f.severity === 'high'));

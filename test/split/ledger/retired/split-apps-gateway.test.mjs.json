@@ -1,0 +1,154 @@
+{
+  "file": "test/split-apps-gateway.test.mjs",
+  "source_sha256": "4177df0c93f463d8c961c383468792841201e28c875f72d47a608869fb78372d",
+  "authors": [
+    "kit-1776-split-tests-apps-and-image-on-the-package"
+  ],
+  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "A1: HEAD's split applies exactly apps-gateway's three overrides; nothing of apps-gateway, the gateway area or this ticket's patches is stale, and no conflict",
+      "tree": "skipped",
+      "why": "It judges only the split's report: that the split applied exactly the apps-gateway area's three overrides, with nothing of that area, the gateway area or kit-1021's test patches stale, and no conflict. A split tree, like the package, is not split again (split.mjs hands a layout-2 commit back unchanged), so there is no report to read.",
+      "split_tool": {
+        "ships_nothing": "It opens no shipped file, only the split's JSON report. What the three overrides do ships in cloud/gateway/ and is judged in the tree by this file's H1-H5 and S1-S5 against main's answers.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry",
+      "tree": "skipped",
+      "why": "It judges kit-1021's fourteen test patches in the apps-tests overlay area: that the split applied each, that each changes only the lines its spec names, and that each patched test has its ledger entry. In a split tree nothing is split or patched, so there are no applied patches to read, and a ledger entry's two hashes would be of one file.",
+      "split_tool": {
+        "ships_nothing": "Test files and overlay patches don't ship (package.json files: docs/devteam/ only). The fourteen patched tests themselves run in the tree and judge the gateway there.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > canvas-gateway.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for canvas-gateway.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for canvas-gateway.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/canvas-gateway.test.mjs.patch and test/split/ledger/tests/canvas-gateway.test.mjs.json; neither ships. test/canvas-gateway.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > presence-gateway.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for presence-gateway.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for presence-gateway.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/presence-gateway.test.mjs.patch and test/split/ledger/tests/presence-gateway.test.mjs.json; neither ships. test/presence-gateway.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.admins.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.admins.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.admins.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.admins.test.mjs.patch and test/split/ledger/tests/org-access.admins.test.mjs.json; neither ships. test/org-access.admins.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.admins.chrome.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.admins.chrome.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.admins.chrome.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.admins.chrome.test.mjs.patch and test/split/ledger/tests/org-access.admins.chrome.test.mjs.json; neither ships. test/org-access.admins.chrome.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.invites.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.invites.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.invites.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.invites.test.mjs.patch and test/split/ledger/tests/org-access.invites.test.mjs.json; neither ships. test/org-access.invites.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.methods.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.methods.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.methods.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.methods.test.mjs.patch and test/split/ledger/tests/org-access.methods.test.mjs.json; neither ships. test/org-access.methods.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.people-page.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.people-page.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.people-page.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.people-page.test.mjs.patch and test/split/ledger/tests/org-access.people-page.test.mjs.json; neither ships. test/org-access.people-page.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.people-state.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.people-state.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.people-state.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.people-state.test.mjs.patch and test/split/ledger/tests/org-access.people-state.test.mjs.json; neither ships. test/org-access.people-state.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > org-access.view.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for org-access.view.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for org-access.view.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/org-access.view.test.mjs.patch and test/split/ledger/tests/org-access.view.test.mjs.json; neither ships. test/org-access.view.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > hub-tab-bar.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for hub-tab-bar.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for hub-tab-bar.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/hub-tab-bar.test.mjs.patch and test/split/ledger/tests/hub-tab-bar.test.mjs.json; neither ships. test/hub-tab-bar.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > hub-permalinks.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for hub-permalinks.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for hub-permalinks.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/hub-permalinks.test.mjs.patch and test/split/ledger/tests/hub-permalinks.test.mjs.json; neither ships. test/hub-permalinks.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > hub-project-hosts.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for hub-project-hosts.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for hub-project-hosts.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/hub-project-hosts.test.mjs.patch and test/split/ledger/tests/hub-project-hosts.test.mjs.json; neither ships. test/hub-project-hosts.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > pull-refresh.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for pull-refresh.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for pull-refresh.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/pull-refresh.test.mjs.patch and test/split/ledger/tests/pull-refresh.test.mjs.json; neither ships. test/pull-refresh.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "K1: this ticket's fourteen test patches apply, change only the lines the spec names, and each test has its ledger entry > gateway.test.mjs",
+      "tree": "absent",
+      "why": "A subtest K1 makes in its own body (await t.test) for gateway.test.mjs's patch: with K1 skipped in the split tree it is never made, so the tree has no result for it. It checks the patch for gateway.test.mjs and its ledger entry, as K1 does.",
+      "split_tool": {
+        "ships_nothing": "It reads test/split/overlay/apps-tests/patches/gateway.test.mjs.patch and test/split/ledger/tests/gateway.test.mjs.json; neither ships. test/gateway.test.mjs itself runs in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

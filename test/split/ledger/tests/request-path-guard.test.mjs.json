@@ -1,0 +1,7 @@
+{
+  "file": "test/request-path-guard.test.mjs",
+  "ticket": "kit-1782-tests-read-the-app-not-the-old-page",
+  "sha256": "6607b7020ac81d773573ece05506205c3e76a9d86267b1a658aa0a51108c8a13",
+  "source_sha256": "2a08c45d9b8ac0278abb09bb39036beb9ac8e8796078b5f95beb63c11926934c",
+  "note": "R2 drops the helpers from the dashboard build's review/, loads serveAppFiles, and expects the tree hub's own 404"
+}
