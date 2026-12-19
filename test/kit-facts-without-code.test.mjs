@@ -439,8 +439,28 @@ test('B10: the pin decides what a side runs, never a line or a layout the PR wri
     asks('decoy', FAKE());
     chore(P, 'decoy-renamed', (w) => { decoy(w); fs.renameSync(at(w, 'cli.mjs'), at(w, 'decoy.mjs')); });
     asks('decoy-renamed', FAKE());
-    chore(P, 'twin', (w) => { ownKit(P, w, { mark: false }); fs.renameSync(at(w), path.join(w, 'docs/devteam/kit2')); fs.mkdirSync(at(w)); write(at(w, 'devteam.mjs'), LAUNCHER); write(at(w, 'DEVTEAM.mjs'), "import '../kit2/devteam.mjs';\n"); });
-    asks('twin', "DEVTEAM\\.mjs at the head differs from the launcher's name only in case");
+    // the launcher as it is, and beside it a loader of an edited kit whose name differs from it only in case
+    const twin = (name) => (w) => {
+      ownKit(P, w, { mark: false });
+      fs.renameSync(at(w), path.join(w, 'docs/devteam/kit2'));
+      fs.mkdirSync(at(w));
+      write(at(w, 'devteam.mjs'), LAUNCHER);
+      write(at(w, name), "import '../kit2/devteam.mjs';\n");
+    };
+    const TWIN = "at the head differs from the launcher's name only in case";
+    chore(P, 'twin', twin('DEVTEAM.mjs'));
+    asks('twin', `DEVTEAM\\.mjs ${TWIN}`);
+    chore(P, 'twin-extension', twin('devteam.MJS'));
+    asks('twin-extension', `devteam\\.MJS ${TWIN}`);
+    // a long s is an s in another case too
+    chore(P, 'twin-long-s', twin('devteam.mj\u017f'));
+    asks('twin-long-s', TWIN);
+    chore(P, 'twin-behind', twin('devteam.MJS'));
+    write(path.join(P.old, 'later.txt'), 'main moved on\n');
+    P.g(['add', 'later.txt'], P.old);
+    P.g(['commit', '-qm', 'later'], P.old);
+    P.push();
+    asks('twin-behind', `devteam\\.MJS ${TWIN}`);
     chore(P, 'altered', (w) => { copyCode(P, w); write(at(w, 'devteam.mjs'), ALTERED); to(w, '1.2.0'); });
     asks('altered', FAKE('1.2.0'));
     chore(P, 'layout-1', (w) => { decoy(w); pin(w, '1.0.0', 1); });

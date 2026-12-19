@@ -1294,7 +1294,8 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
   const mjs = `:(top)${scripts}/*.mjs`;
-  const touched = scripts && !!look(['diff', '--name-only', base, head, '--', mjs]);
+  // any file in the folder, not mjs: git matches a name's case, and a disk may not (devteam.MJS)
+  const touched = scripts && !!look(['diff', '--name-only', base, head, '--', `:(top)${scripts}`]);
   const hasKit = (ref) => !!look(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
   // the version a side pins in layout 2 ('?' when it isn't X.Y.Z), else null
   const pinOf = (ref) => {
@@ -1331,7 +1332,8 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
         return null;
       }
       // on a disk that ignores case, the other one may be the file that runs
-      const twin = (look(['ls-tree', '--full-tree', '--name-only', ref, '--', `${scripts}/`]) ?? '').split('\n').find((f) => f !== `${scripts}/devteam.mjs` && f.toLowerCase() === `${scripts}/devteam.mjs`);
+      const fold = (f) => f.toUpperCase().toLowerCase(); // a long s folds to s only through upper case
+      const twin = (look(['ls-tree', '-z', '--full-tree', '--name-only', ref, '--', `${scripts}/`]) ?? '').split('\0').find((f) => f !== `${scripts}/devteam.mjs` && fold(f) === fold(`${scripts}/devteam.mjs`));
       if (twin && side === 'head') { unlike.set(side, `${twin} at the head differs from the launcher's name only in case`); return null; }
       return look(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]);
     } finally { git(['update-ref', '-d', tmp]); }
@@ -1510,7 +1512,7 @@ function ownerSettingsLanding(main, sha, method) {
   const g = recurringRegistry.git;
   const rel = `${projectRel}/settings.md`;
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
-  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : []), ...(kitRel === 'docs/devteam' ? [`:(top)${kitRel}/package.json`] : [])];
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}`] : []), ...(kitRel === 'docs/devteam' ? [`:(top)${kitRel}/package.json`] : [])];
   const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
   const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
   const anc = g(['merge-base', '--is-ancestor', main, sha]);
