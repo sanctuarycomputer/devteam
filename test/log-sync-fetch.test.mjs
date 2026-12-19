@@ -4,6 +4,11 @@
 // refused as a non-fast-forward. A git on PATH stands in for the calls it is armed for: it fails
 // them with words of its own, or empties a sibling worktree's commondir just before the first one
 // (another git worktree add, between making that file and filling it) and fills it 0.4 s after.
+//
+// And log-sync after log-sync --dry-run (kit-1892): a dry run writes nothing into the chore-log
+// worktree, so the real run after it reads only what is committed there and pushes every new file
+// and line; what an older kit's dry run, or a run stopped before its commit, left there is put back
+// first, so it never hides a line or stops the checkout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -149,6 +154,109 @@ test('log-sync keeps origin/chore-log past a failed fetch', async (t) => {
       assert.ok(!isAncestor(stale, onOrigin()), 'L5: started from main, not the stale copy');
       assert.ok(isAncestor(g(['rev-parse', 'origin/main'], old), onOrigin()), 'L5: on main');
       assert.ok(landed(title), 'L5: the new line landed');
+    });
+  } finally { F.done(); }
+});
+
+test('log-sync after a --dry-run', async (t) => {
+  const F = fleetFixture('log-sync-dry');
+  const { old, ok, g } = F;
+  try {
+    const wt = path.join(old, '.worktrees', 'chore-log');
+    const live = path.join(old, 'docs/devteam/run/log');
+    const dest = path.join(wt, 'docs/devteam/project/log');
+    const onOrigin = () => { try { return g([`--git-dir=${F.org}`, 'rev-parse', '--verify', '--quiet', 'refs/heads/chore-log'], old); } catch { return null; } };
+    const landed = (text) => { try { return g([`--git-dir=${F.org}`, 'grep', '-l', '-F', text, 'refs/heads/chore-log'], old) !== ''; } catch { return false; } };
+    const dirt = () => g(['status', '--porcelain', '--untracked-files=all'], wt);
+    const sync = (...a) => F.run(old, ['log-sync', ...a], SUP);
+    let n = 0;
+    const supLine = () => { const title = `line ${++n}`; ok(old, ['problem', 'add', '--title', title, '--severity', '1'], SUP); return `"title":"${title}"`; };
+    const newFile = (ticket) => { const detail = `a line from ${ticket}`; ok(old, ['observe', '--subject', 'x', '--kind', 'note', '--detail', detail], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ticket }); return `"detail":"${detail}"`; };
+
+    supLine();
+    const first = sync();
+    assert.equal(first.status, 0, first.err);
+    assert.ok(onOrigin(), 'chore-log is on origin');
+
+    const fresh = newFile('t-new');
+    await t.test('D1: a dry run with a file new to chore-log counts it, pushes nothing and writes nothing', () => {
+      const was = onOrigin();
+      const r = sync('--dry-run');
+      assert.equal(r.status, 0, `D1: ${r.err}`);
+      assert.equal(r.out, '1 file(s) would be synced', 'D1: counts the new file');
+      assert.equal(onOrigin(), was, 'D1: nothing pushed');
+      assert.equal(dirt(), '', 'D1: the chore-log worktree is as it was committed');
+    });
+
+    await t.test('D2: the real run after it pushes the new file', () => {
+      const r = sync();
+      assert.equal(r.status, 0, `D2: ${r.err}`);
+      assert.ok(landed(fresh), `D2: the new file landed on chore-log (said: ${r.out})`);
+    });
+
+    await t.test('D3: a new line in a file chore-log has: dry run, then the real run pushes it', () => {
+      const line = supLine();
+      const dry = sync('--dry-run');
+      assert.equal(dry.status, 0, `D3 dry: ${dry.err}`);
+      const r = sync();
+      assert.equal(r.status, 0, `D3: ${r.err}`);
+      assert.ok(landed(line), `D3: the new line landed on chore-log (said: ${r.out})`);
+    });
+
+    // what an older kit's dry run, or a run stopped before its commit, left in the worktree: each
+    // leftover alone, the only change, so nothing else this sync adds carries it in
+    const leave = (f, stage) => { fs.copyFileSync(path.join(live, f), path.join(dest, f)); if (stage) g(['add', path.join(dest, f)], wt); assert.notEqual(dirt(), '', 'the leftover is there'); };
+    await t.test('D4: a tracked file left changed: put back, the real run pushes its new line', () => {
+      const line = supLine();
+      leave(fs.readdirSync(live).find((f) => f.startsWith('supervisor-')));
+      const r = sync();
+      assert.equal(r.status, 0, `D4: ${r.err}`);
+      assert.ok(landed(line), `D4: the new line landed (said: ${r.out})`);
+    });
+
+    await t.test('D5: a new file left untracked: put back, the real run pushes it', () => {
+      const line = newFile('t-left');
+      leave('t-left.jsonl');
+      // and an untracked file outside project/log, which the put-back never touches
+      const keep = path.join(wt, 'keep.txt');
+      fs.writeFileSync(keep, 'kept\n');
+      const r = sync();
+      assert.equal(r.status, 0, `D5: ${r.err}`);
+      assert.ok(landed(line), `D5: the new file landed (said: ${r.out})`);
+      assert.ok(fs.existsSync(keep), 'D5: a file outside project/log is kept');
+      fs.rmSync(keep);
+    });
+
+    await t.test('D6: a new file left staged: put back, the real run pushes it', () => {
+      const line = newFile('t-staged');
+      leave('t-staged.jsonl', true);
+      const r = sync();
+      assert.equal(r.status, 0, `D6: ${r.err}`);
+      assert.ok(landed(line), `D6: the new file landed (said: ${r.out})`);
+    });
+
+    await t.test('D7: a replace ref on the worktree\'s commit: the put-back reads the real commit, and the real run pushes the new line', () => {
+      const line = supLine();
+      const sup = fs.readdirSync(live).find((f) => f.startsWith('supervisor-'));
+      // a twin of the worktree's commit whose copy of the file already holds run/log's text: a put-back
+      // that follows the replace ref (kit-778) writes that copy, and the loop reads the line as synced
+      // planted on a commit of the worktree's own (a child of chore-log's tip, as a run stopped after
+      // its commit leaves it), which the run then moves off: only the put-back reads it
+      const tip = g(['rev-parse', 'HEAD'], wt);
+      const head = g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', `${tip}^{tree}`, '-p', tip, '-m', 'unpushed'], wt);
+      g(['reset', '-q', '--soft', head], wt);
+      const idx = path.join(F.base, 'twin.index');
+      const env = { ...process.env, GIT_INDEX_FILE: idx };
+      const gi = (args) => execFileSync('git', args, { cwd: wt, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      gi(['read-tree', head]);
+      gi(['update-index', '--add', '--cacheinfo', `100644,${g(['hash-object', '-w', path.join(live, sup)], wt)},docs/devteam/project/log/${sup}`]);
+      const twin = g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', gi(['write-tree']), '-p', tip, '-m', 'twin'], wt);
+      g(['replace', head, twin], wt);
+      try {
+        const r = sync();
+        assert.equal(r.status, 0, `D7: ${r.err}`);
+        assert.ok(landed(line), `D7: the new line landed (said: ${r.out})`);
+      } finally { g(['replace', '-d', head], wt); fs.rmSync(idx, { force: true }); }
     });
   } finally { F.done(); }
 });
