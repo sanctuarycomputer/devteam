@@ -151,8 +151,9 @@ test('C4, C6: the question offers the lengths, and words name the lengths', asyn
     for (const l of ['Yes (30 days)', 'Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes']) assert.ok(said.includes(l), `the reply names ${l}: ${said}`);
     assert.ok(!acked(), 'words alone');
     // asked again for the words, the owner's next answer is one pick
-    const q2 = sup(['ask', '--acks', `${K} ${S}`, '--question', 'Set the reminder aside, as you said?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'the owner said: check back again in 2 weeks instead of 30 days']).split('\n').pop().trim();
+    const q2 = sup(['ask', '--acks', `${K} ${S}`, '--question', 'Leave the production key reminder for two weeks?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'the owner said: check back again in 2 weeks instead of 30 days']).split('\n').pop().trim();
     assert.deepEqual(view(q2).labels, ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes', 'No']);
+    assert.equal(view(q2).new_because, 'the owner said: check back again in 2 weeks instead of 30 days', 'the owner reads why they are asked again');
     // a pick from chat is refused and leaves the question open
     const r = run(old, ['answer', q2, 'Yes until it changes', '--from-chat', '--said', 'yes, forever'], SUP);
     assert.notEqual(r.status, 0);
