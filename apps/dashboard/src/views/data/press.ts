@@ -132,8 +132,8 @@ export function putBackBoxes(id: Loose, f: Loose) {
   }
 }
 
-// An answer, at once: the card says so, the server is told, and its yes is the toast (saved: "Answered: <text>" unless
-// the caller gives its words; index.html's since kit-734). The answer names the question as
+// An answer, at once: the Inbox's card leaves (a thread's or a peek's copy says so, markAnswered), the server is told,
+// and its yes is the toast (saved: "Answered: <text>" unless the caller gives its words; index.html's since kit-734). The answer names the question as
 // this page showed it; one changed since is refused, and the card comes back (REFUSED keeps it), the
 // refusal being press's flash. stays: false (a review's) doesn't keep the card: its refusal is the flash too.
 // files: the box's files that go with it (kit-171), out of the box while it is on its way, back with the words

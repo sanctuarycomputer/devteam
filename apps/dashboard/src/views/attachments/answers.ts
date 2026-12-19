@@ -13,6 +13,9 @@ export const seenHash = (id: Loose) => ((shell.DATA as Loose)?.questions || []).
 export const qcardOf = (el: Loose) => { const card = el.closest('[data-qcard]'); const pre = /^[tp]-/.exec(card?.id ?? '')?.[0] ?? ''; return { card, pre, errId: `${pre}${card?.dataset.qcard ?? ''}` }; };
 export function markAnswered(id: Loose, text: Loose) {
   attachmentsState.ANSWERED.set(id, text);
-  // both copies: the Inbox's and a thread card's
-  for (const card of document.querySelectorAll(`[data-qcard="${CSS.escape(id)}"]`)) { card.classList.add('done'); card.innerHTML = `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(text)}</b></div>`; }
+  // the Inbox's copy (q-<id>) leaves at once, the toast being the word; a thread's (t-) and a peek's (p-) copy stay, saying so
+  for (const card of document.querySelectorAll(`[data-qcard="${CSS.escape(id)}"]`)) {
+    if (!/^[tp]-/.test(card.id)) { card.remove(); continue; }
+    card.classList.add('done'); card.innerHTML = `<div class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Answered: <b>${esc(text)}</b></div>`;
+  }
 }
