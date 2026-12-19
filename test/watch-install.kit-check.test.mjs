@@ -20,12 +20,14 @@ const { sleep, within, instance, kitAs, hello, dashboard, alive } = await setup(
 test('W3 with main pinning layout 1 or nothing, a kit file change restarts as today, whatever the install did (node --check)', { timeout: 240000 }, async () => {
   const t = await instance('w3');
   const d = await dashboard(t, { DEVTEAM_KIT_WATCH_MS: '1000' });
-  // node --check still guards it
+  // node --check still guards it (in the package, where t.kf is a module, the watcher imports each module: "the kit
+  // does not load: scripts/lib/…")
+  const broken = t.kf.endsWith('/scripts/devteam.mjs') ? /does not parse/ : /the kit does not load/;
   const second = d.starts().at(-1).pid;
-  fs.writeFileSync(t.dt, `${t.orig}\n}}}\n`);
-  await within(() => /does not parse/.test(d.log()), 'W3 the broken kit named');
+  fs.writeFileSync(t.kf, `${t.orig}\n}}}\n`);
+  await within(() => broken.test(d.log()), 'W3 the broken kit named');
   await sleep(2000);
-  assert.equal(d.count(/does not parse/), 1, 'W3 said once');
+  assert.equal(d.count(broken), 1, 'W3 said once');
   assert.ok(alive(second), 'W3 a kit that does not parse is not started');
   kitAs(t, 'C');
   await within(() => d.starts().some((s) => s.line.includes('started (kit C)')), 'W3 nothing pinned: the fixed kit restarted it');
