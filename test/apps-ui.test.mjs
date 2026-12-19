@@ -851,7 +851,7 @@ const RULE_KEY = `const ruleKey = (r, pins = []) => {
 // value); pagePlain and sourcesPlain: the keys without them.
 const RULES = `((files, minified) => {
   ${RULE_KEY}
-  const says = (prop, value) => { const s = new CSSStyleSheet(); s.replaceSync('x { ' + prop + ': ' + value + ' }'); const d = s.cssRules[0].style; return [d.getPropertyValue(prop), [...d]]; };
+  const says = (prop, value) => { const s = new CSSStyleSheet(); s.replaceSync('x { ' + prop + ': ' + value + ' }'); const d = s.cssRules[0].style, v = d.getPropertyValue(prop); if (!v) throw new Error('MINIFIED: this Chrome prints nothing for ' + prop + ': ' + value); return [v, [...d]]; };
   const builtPins = minified.map(([sel, prop, , built], i) => [sel, prop, says(prop, built), '<minified ' + i + '>']);
   const sourcePins = minified.map(([sel, prop, source], i) => [sel, prop, says(prop, source), '<minified ' + i + '>']);
   const texts = (rules, pins) => [...rules].map((r) => ruleKey(r, pins));
@@ -1024,7 +1024,8 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
   await p.ev('window.__u9before = true');
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
   await until(() => p.ev('!window.__u9before && document.readyState === \'complete\' && document.styleSheets.length > 0'), 'the page at / loaded with its stylesheets');
-  const { page, sources, pagePlain, sourcesPlain } = await p.ev(`${RULES}(${JSON.stringify(files)}, ${JSON.stringify(MINIFIED)})`);
+  const { page, sources, pagePlain, sourcesPlain } = await p.ev(`${RULES}(${JSON.stringify(files)}, ${JSON.stringify(MINIFIED)})`)
+    .catch((e) => { throw new Error(e.message.match(/Error: (MINIFIED: .*)/)?.[1] ?? e.message); }); // says' own words first: ev puts the whole script before them
   // shell.css's rules in the page, in order (a rule the build dropped or merged is passed over): its last one's index
   let shellEnd = -1;
   for (const r of sources['views/shell/shell.css']) { const i = page.indexOf(r, shellEnd + 1); if (i >= 0) shellEnd = i; }

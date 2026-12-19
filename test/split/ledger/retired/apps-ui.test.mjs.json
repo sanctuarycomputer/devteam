@@ -1,6 +1,6 @@
 {
   "file": "test/apps-ui.test.mjs",
-  "source_sha256": "bc79b4bdbae5aae914974ed0eae8eca71637982927d92b7148d70d4fab2d2668",
+  "source_sha256": "4707cc933954610ad91a56c6fe6dbe196a709b3f30a7753f89a3ee8764a70d8f",
   "authors": [
     "kit-1778-retire-old-page-and-split-only-tests",
     "kit-1771-apps-port-canvas-library-and-small",
