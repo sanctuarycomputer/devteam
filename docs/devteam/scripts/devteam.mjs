@@ -34386,6 +34386,8 @@ const rulingHolds = (r, x) => {
 // The owner's answer to an --acks question, as a Yes: their own pick, or the leading label of an
 // answer from their own terminal. Never chat or a thread (answer refuses those on an --acks question):
 // there the supervisor types the answer, and the owner's Yes is the owner's alone, as recurring-edit's is.
+// label: a length the question offered (ACK_LENGTHS) is read the same way, by ownerAckDays; asking again
+// about a finding the owner set aside (--new-because) undoes it while asked.
 const ownerSaysYes = (v, label = 'Yes') => {
   if (v?.status !== 'answered' || v.rewritten || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return false;
   const picked = v.in_words === false ? v.choice : v.in_words === null ? String(v.answer ?? '').split(' — ')[0] : null;
@@ -70922,7 +70924,7 @@ const HELP_OBSERVE = `Observe and orient
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
-  ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
+  ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes the choices: Yes (those days, default 30), other lengths up to 90 days, Yes until it changes where the reminder can change, and No; only the owner's own pick (on the card, or their own terminal; never chat or a thread) sets it aside, for that long, ending early if its severity rises, its detail changes beyond its clock, or it is asked about again (ask --acks --new-because on a finding the owner set aside undoes it while asked)
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
   self show   main's project/self.md, what the project is, printed as it is, either version; "not drafted yet" when main has none
