@@ -6263,8 +6263,8 @@ const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('h
 // revert counts only when it kept that first parent (git revert -m 1: "reversing changes made to <first
 // parent>"). A revert made by hand in other words isn't seen. Main's reverts are listed with git's other
 // facts, one entry per repo holding the main they were read at: a newer main reads only the commits
-// since, so each commit is read once; each revert keeps the full sha it names and, for a merge, its
-// first parent. Null when git can't read them.
+// since, so each commit is read once; each revert keeps the full sha it names, the parent it kept (when
+// it says so) and, for a merge, that merge's first parent. Null when git can't read them.
 function revertedBy(commit, main, cwd = HOME_CWD) {
   const A = fullShaOf(commit, cwd);
   const B = fullShaOf(main, cwd);
