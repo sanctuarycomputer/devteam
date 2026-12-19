@@ -62249,14 +62249,17 @@ async function pollSensor(m, opts = {}) {
   // one poll of a sensor at a time (wait's and a manual one): the other skips it this round
   fs.mkdirSync(sensorDir(m.name), { recursive: true });
   const lock = path.join(sensorDir(m.name), 'poll.lock');
-  try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch {
+  try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); } catch (e) {
+    // a lock this poll made or truncated and could not write is removed before the error goes on, so its empty file never reads as another poll's (kit-1867)
+    if (e?.code !== 'EEXIST') { fs.rmSync(lock, { force: true }); throw e; }
     let age = Infinity;
     try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
     // a lock whose poll is gone (wait kills one at its budget) is stale at once; a live one after the whole poll's budget, at least 2 min: a URL check holds its lock until its poll's slowest check ends (kit-1655)
     let alive = false;
-    try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
+    // an empty lock is a poll's that has made it (wx) and not yet written its pid: read as live, so a poll starting in that gap skips the sensor, and stale at the same age, so one killed in the gap holds no outage for ever (kit-1867)
+    try { const text = fs.readFileSync(lock, 'utf8'); const pid = Number(text); alive = !text.trim() || (pid > 0 && (process.kill(pid, 0), true)); } catch (e) { alive = e?.code === 'EPERM'; }
     if (alive && age < Math.max(120000, sensorPollBudgetMs([m, ...sensorList()]))) return { skipped: 'another poll of it is running' };
-    fs.writeFileSync(lock, `${process.pid}\n`);
+    try { fs.writeFileSync(lock, `${process.pid}\n`); } catch (e) { fs.rmSync(lock, { force: true }); throw e; }
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
 }

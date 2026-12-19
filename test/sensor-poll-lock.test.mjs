@@ -5,12 +5,17 @@
 // manual poll meanwhile skips the quick sensor and one outage writes one down line and one alert; a lock
 // whose poll is gone is still stale at once, and a live one past that budget is stale too. No real-clock
 // window is asserted: the lock is aged by its mtime, and the hanging check is let go by the test.
+// An empty lock is one whose poll has made it and not yet written its pid (kit-1867): it is read as a
+// live poll's, so a second poll starting in that gap skips the sensor, and it goes stale at the same age.
+// A poll that makes or takes the lock and cannot write its pid removes it before its error goes on, so
+// its own empty lock never makes the next poll skip (a preload makes that write fail, as a full disk).
 import { describe, test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { scratch, server, fixture } from './lib/sensor-trust-fixture.mjs';
 
 scratch('dt-sensor-poll-lock-');
@@ -91,8 +96,9 @@ describe('sensor-poll-lock', () => {
     assert.deepEqual({ alerts: r.alerts.length, downs: F.kinds('quick', 'down').length }, { alerts: 1, downs: 1 }, `a live lock past the budget is taken (${JSON.stringify(r)})`);
   });
 
-  // a live lock (this test's own pid) under the age, polled by hand: the text output names the skip
-  const skipped = async (name, quickOnly, slowTimeout, ageS) => {
+  // a lock (by default a live one, this test's own pid) at an age, polled by hand: the text output names the
+  // skip and any alert
+  const skipped = async (name, quickOnly, slowTimeout, ageS, text = `${process.pid}\n`) => {
     const Q = await server(name);
     const H = await holder();
     Q.set('fail');
@@ -100,11 +106,11 @@ describe('sensor-poll-lock', () => {
     const F = fixture(name, { sensors: quickOnly ? { quick: all.quick } : { ...all, slowpoke: { ...all.slowpoke, timeout_s: slowTimeout } } });
     const lock = path.join(F.dir('quick'), 'poll.lock');
     fs.mkdirSync(F.dir('quick'), { recursive: true });
-    fs.writeFileSync(lock, `${process.pid}\n`);
+    fs.writeFileSync(lock, text);
     age(lock, ageS);
     const r = await F.dt(['sensor', 'poll', '--name', 'quick']);
     assert.equal(r.status, 0, `sensor poll: ${r.stderr}`);
-    return { skipped: /^quick: skipped \(another poll of it is running\)$/m.test(r.stdout), downs: F.kinds('quick', 'down').length, out: r.stdout.trim() };
+    return { skipped: /^quick: skipped \(another poll of it is running\)$/m.test(r.stdout), downs: F.kinds('quick', 'down').length, alerts: (r.stdout.match(/^ALERT quick is down/gm) ?? []).length, out: r.stdout.trim() };
   };
 
   test('a live lock is held at least 2 minutes, though the whole poll\'s budget is shorter', async () => {
@@ -117,5 +123,61 @@ describe('sensor-poll-lock', () => {
     // slowpoke at timeout_s 120: 2 x 120 + 2 + 60 = 302 s
     const r = await skipped('wider', false, 120, 250);
     assert.deepEqual({ skipped: r.skipped, downs: r.downs }, { skipped: true, downs: 0 }, `a 250 s live lock is skipped under a 302 s budget (${r.out})`);
+  });
+
+  test('a poll that finds the lock made and its pid not yet written skips the sensor', async () => {
+    // the first poll's wx has made the lock and not yet written its pid: the lock is empty and just made
+    const r = await skipped('empty', false, 60, 0, '');
+    assert.deepEqual({ skipped: r.skipped, downs: r.downs, alerts: r.alerts }, { skipped: true, downs: 0, alerts: 0 }, `an empty, just-made lock is held (${r.out})`);
+  });
+
+  test('an empty lock left by a poll killed before it wrote its pid goes stale', async () => {
+    // past the 182 s budget, as a live lock would be
+    const r = await skipped('emptyold', false, 60, 200, '');
+    assert.deepEqual({ skipped: r.skipped, downs: r.downs, alerts: r.alerts }, { skipped: false, downs: 1, alerts: 1 }, `an empty lock past the budget is taken (${r.out})`);
+  });
+
+  // a preload for the CLI: every write of poll.lock opens it as asked (wx makes it or fails EEXIST, w truncates
+  // it) and then fails with ENOSPC, as on a full disk. writeFileSync itself is replaced: node 22 and 24 write a
+  // string without fs.openSync and fs.writeSync
+  const NOSPACE = `import fs from 'node:fs';
+const whole = fs.writeFileSync;
+fs.writeFileSync = function (p, data, o) {
+  if (!String(p).endsWith('poll.lock')) return whole.apply(this, arguments);
+  fs.closeSync(fs.openSync(p, (o && o.flag) || 'w'));
+  const e = new Error('ENOSPC: no space left on device, write'); e.code = 'ENOSPC'; throw e;
+};
+`;
+  // a poll of quick whose pid write fails, then a plain one: the first errors, and the second is not skipped
+  const failedWrite = async (name, lockText) => {
+    const Q = await server(name);
+    const H = await holder();
+    Q.set('fail');
+    const F = fixture(name, { sensors: sensors(Q.url, H.url) });
+    const lock = path.join(F.dir('quick'), 'poll.lock');
+    if (lockText != null) { fs.mkdirSync(F.dir('quick'), { recursive: true }); fs.writeFileSync(lock, lockText); }
+    const pre = path.join(F.root, '..', 'nospace.mjs');
+    fs.writeFileSync(pre, NOSPACE);
+    const first = await F.dt(['sensor', 'poll', '--name', 'quick'], { NODE_OPTIONS: `--import ${pathToFileURL(pre).href}` });
+    const second = await F.dt(['sensor', 'poll', '--name', 'quick']);
+    assert.equal(second.status, 0, `the second poll: ${second.stderr}`);
+    return {
+      first: { failed: first.status !== 0 && /ENOSPC/.test(first.stderr), skipped: /skipped/.test(first.stdout) },
+      second: { skipped: /^quick: skipped/m.test(second.stdout), downs: F.kinds('quick', 'down').length, alerts: (second.stdout.match(/^ALERT quick is down/gm) ?? []).length },
+      out: `first: ${first.status} ${first.stdout.trim()} ${first.stderr.trim().split('\n')[0]}; second: ${second.stdout.trim()}`,
+    };
+  };
+  const wanted = { first: { failed: true, skipped: false }, second: { skipped: false, downs: 1, alerts: 1 } };
+
+  test('a poll that makes the lock and cannot write its pid removes it, so the next poll is not skipped', async () => {
+    const r = await failedWrite('nospace', null);
+    assert.deepEqual({ first: r.first, second: r.second }, wanted, r.out);
+  });
+
+  test('a poll that takes a dead poll\'s lock and cannot write its pid removes it, so the next poll is not skipped', async () => {
+    // an exited pid's lock: the first poll truncates it to write its own, and that write fails
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+    const r = await failedWrite('nospacetake', `${dead}\n`);
+    assert.deepEqual({ first: r.first, second: r.second }, wanted, r.out);
   });
 });
