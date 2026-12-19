@@ -18,12 +18,12 @@ const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocke
 // Overview's ten tiles, in the mock's STATS order; bugs merged only with a production sensor
 const NUMBERS = ['done', 'forecast finish', 'workers active', 'blocked', 'median cycle', 'cost per ticket', 'spend', 'open questions', 'answer rate (14d)', 'bugs merged'];
 const BUGS_TIP = 'A production error traced to a merged change, or one you reported. Shown once the project has a production sensor.';
-const AUTONOMY_TIP = 'The mean of the Trust, Efficiency and Awareness Scores, weighted equally; – until all three exist';
+const AUTONOMY_TIP = 'The mean of the Trust, Efficiency and Orientation Scores, weighted equally; – until all three exist';
 // the four score fields as a test reads them, on its own (not the page's table): [label, path, place of its %]
-const SCORES = [['autonomy score', ['autonomy_score'], ['this_week']], ['trust score', ['autonomy', 'decisions'], ['score', 'this_week']], ['efficiency score', ['efficiency'], ['score', 'this_week']], ['awareness score', ['awareness'], ['score', 'this_week']]];
+const SCORES = [['autonomy score', ['autonomy_score'], ['this_week']], ['trust score', ['autonomy', 'decisions'], ['score', 'this_week']], ['efficiency score', ['efficiency'], ['score', 'this_week']], ['orientation score', ['orientation'], ['score', 'this_week']]];
 const dig = (o, ks) => ks.reduce((a, k) => (a && typeof a === 'object' ? a[k] : undefined), o);
 // a patch of /api/data that sets the four fields, as merged by the init script: { autonomy_score, autonomy: { decisions }, efficiency, awareness }
-const scorePatch = (recs) => ({ autonomy_score: recs[0], autonomy: { decisions: recs[1] }, efficiency: recs[2], awareness: recs[3] });
+const scorePatch = (recs) => ({ autonomy_score: recs[0], autonomy: { decisions: recs[1] }, efficiency: recs[2], orientation: recs[3] });
 
 test('overview: header, sections, numbers, autonomy, goals, needs you, commit history', { ...CHROME, timeout: 300000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-overview-'));
@@ -150,7 +150,7 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
   assert.deepEqual([...new Set(runs[1])], [9, 10, 11].map(X), 'the second at weeks 9–11');
   // one scored week: the %, no line
   const one = Array.from({ length: 12 }, (_, i) => (i === 11 ? 55 : null));
-  await p.ev(`window.__patchData.awareness = ${JSON.stringify(rec(3, one))}`);
+  await p.ev(`window.__patchData.orientation = ${JSON.stringify(rec(3, one))}`);
   await soon(`(() => { const s = ${secOf('Autonomy')}.querySelectorAll('.stats > .stat')[3]; return s.querySelector('b').textContent === '55%' && !s.querySelector('svg.sparkline'); })()`, 'one scored week: no line');
   // only autonomy.decisions: Trust shows its %, the others –
   await p.ev(`Object.assign(window.__patchData, ${JSON.stringify(scorePatch([null, rec(1, scores[1]), null, null]))})`);
