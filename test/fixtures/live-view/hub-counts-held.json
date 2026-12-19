@@ -1,0 +1,16 @@
+{
+  "devteam": "hub-counts",
+  "inbox": 3,
+  "threads": {
+    "you": 0,
+    "waiting": 0,
+    "ready": 0,
+    "with": 1
+  },
+  "questions": 3,
+  "prompts": 0,
+  "pos": 48211307,
+  "main": null,
+  "as_of": "2026-12-17T14:32:05.120Z",
+  "held": true
+}
