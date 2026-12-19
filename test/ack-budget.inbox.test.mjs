@@ -293,7 +293,7 @@ test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the findin
     const until = Date.parse(a.ack.until);
     assert.ok(until >= t0 + 7 * DAY - 5000 && until <= Date.now() + 7 * DAY, `seven days on: ${a.ack.until}`);
     // past finding_ack_hours (24h) it still holds: the hub, hello and box-status read the same metrics
-    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside once more?', '--recommendation', 'Yes'], SUP), /no current finding/, 'not asked again while it holds');
+    assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside once more?', '--recommendation', 'Yes'], SUP), /set aside by the owner's answer to .*--new-because/, 'not asked again while it holds, but with a stated reason');
   });
   await t.test('it comes back once what it says changes', () => {
     // agent-harness files tracked in git: the subject is the first three, the detail lists five

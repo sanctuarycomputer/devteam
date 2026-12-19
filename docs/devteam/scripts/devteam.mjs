@@ -34413,9 +34413,10 @@ function ownerRuling(o, now = Date.now()) {
   // Yes until it changes: no end date; it ends only as rulingHolds says, or by a later question
   const until = days === Infinity ? null : Date.parse(o.created_at) + days * DAY;
   if ((until !== null && !(now < until)) || Date.parse(o.created_at) < Date.parse(v.answered_at)) return null;
-  // only the owner's latest word counts: a later --acks question on the same finding, open or answered
-  // (a No to a worse reading included), undoes this one; a later Yes writes its own ack
-  if (logObjects('question').some((x) => x.id !== q.id && acksList(x.acks).some((y) => y.kind === a.kind && y.subject === a.subject) && String(x.created_at) > String(q.created_at) && ['open', 'answered'].includes(questionView(x).status))) return null;
+  // only the owner's latest word counts: a later --acks question on the same finding, open, answered or
+  // left to its default No (a No to a worse reading included), undoes this one; a later Yes writes its own
+  // ack; a withdrawn one says nothing new, so this one stands again
+  if (logObjects('question').some((x) => x.id !== q.id && acksList(x.acks).some((y) => y.kind === a.kind && y.subject === a.subject) && String(x.created_at) > String(q.created_at) && ['open', 'answered', 'defaulted'].includes(questionView(x).status))) return null;
   return { until: until === null ? null : new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
 }
 // Each time flag k is given, its values (parseArgs keeps only the last): ['--acks', 'a', 'b', '--acks', 'c']
@@ -34454,14 +34455,20 @@ function askAcks() {
   if (findings.some((f) => !f.kind || !f.subject)) die('--acks "<finding-kind> <subject>": the finding as metrics prints it (one --acks per finding)');
   const twice = findings.find((f, i) => findings.findIndex((g) => g.kind === f.kind && g.subject === f.subject) !== i);
   if (twice) die(`--acks: ${twice.kind} ${twice.subject} is named twice; name each finding once`);
-  const live = collectMetrics(0).findings;
+  // raised now, or set aside by the owner's answer (the way back: asking again undoes it while asked);
+  // the supervisor's own ack is not the owner's, and is not asked about
+  const m = collectMetrics(0);
+  const live = [...m.findings, ...m.acknowledged.filter((x) => x.ack?.question)];
   const open = questions().filter((x) => x.status === 'open');
   return findings.map(({ kind, subject }) => {
     const x = live.find((y) => y.kind === kind && String(y.subject) === subject);
     if (!x) die(`--acks: no current finding ${kind} "${subject}" (devteam.mjs metrics lists them; one already set aside is under acknowledged in metrics --json)`);
     const asking = open.find((q) => acksList(q.acks).some((a) => a.kind === kind && a.subject === subject));
     if (asking) die(`--acks: ${asking.id} already asks the owner about ${kind} ${subject}; wait for its answer, or withdraw it first`);
-    const base = x.base ?? x;
+    if (x.ack?.question && !flagStr('new-because')?.trim()) die(`--acks: ${kind} ${subject} is set aside by the owner's answer to ${x.ack.question}; asking again undoes that while it is asked: give --new-because "<what changed, or that the owner asked>"`);
+    // set aside by the owner: the severity they ruled on (an acknowledged entry is a spread, without base)
+    const ruled = x.ack?.question ? acksList(logGet(x.ack.question)?.acks).find((a) => a.kind === kind && a.subject === subject) : null;
+    const base = ruled ?? x.base ?? x;
     return { kind, subject, detail: String(x.detail ?? ''), severity: base.severity, ...(typeof base.sev === 'number' ? { sev: base.sev } : {}), days, ...(x.ack_spent && base.severity !== x.severity ? { spent: true } : {}) };
   });
 }
