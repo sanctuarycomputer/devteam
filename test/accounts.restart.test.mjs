@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, FULL, MENU, ROOM } from './lib/accounts-fixture.mjs';
 import { hasTmux, json, kit, until } from './lib/kit.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
 
 test('restarting: a session at the limit menu is relaunched on the active account, no key reaching the menu, once there is room', { skip: !hasTmux }, async () => {
   const F = fixture('resume');
@@ -152,22 +153,21 @@ test("machine pane-state: Claude Code's usage-limit line starting with ∷, or a
 // The four readers whose lines no pane has shown under ∷ yet, and the two stop readers: each is built
 // on the one class of marks, which takes ∷ and every older mark (kit-1836).
 test('pane readers: one class of status marks, taking ∷ and the older marks, heads every glyph-anchored reader', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-  const decl = src.match(/^const PANE_MARK = ('[^'\n]*');$/m);
+  const body = (name) => kitDecl(kit, name).text;
+  const decl = body('PANE_MARK').match(/^const PANE_MARK = ('[^'\n]*');$/);
   assert.ok(decl, 'PANE_MARK declared as one string');
   const mark = new RegExp(`^${JSON.parse(decl[1].replace(/^'|'$/g, '"'))}$`);
   for (const g of ['∷', '⎿', '■', '✖', '!']) assert.ok(mark.test(g), `the class takes ${g}`);
   for (const g of ['⏺', '●', '│', 'a', ' ']) assert.ok(!mark.test(g), `the class leaves ${JSON.stringify(g)} to each reader`);
-  const body = (start) => { const i = src.indexOf(start); assert.ok(i >= 0, start); return src.slice(i, src.indexOf('\n}', i)); };
   const readers = {
-    LIMIT_HIT: src.match(/^const LIMIT_HIT = .*$/m)?.[0],
-    LIMIT_BANNER: src.match(/^const LIMIT_BANNER = .*$/m)?.[0],
-    PANE_LIMIT_LINE: src.match(/^const PANE_LIMIT_LINE = .*$/m)?.[0],
-    'otherAccountDialog notice': body('function otherAccountDialog(').match(/const notice = .*$/m)?.[0],
-    'otherAccountDialog own': body('function otherAccountDialog(').match(/const own = .*$/m)?.[0],
-    'otherAccountDialog cut': body('function otherAccountDialog(').match(/return own \? .*$/m)?.[0],
-    'loginChangedStop stopHead': body('function loginChangedStop(').match(/const stopHead = .*$/m)?.[0],
-    'launchAccount.loginStopped stopHead': body('const launchAccount = {').match(/loginStopped:[\s\S]*?const stopHead = .*$/m)?.[0],
+    LIMIT_HIT: body('LIMIT_HIT'),
+    LIMIT_BANNER: body('LIMIT_BANNER'),
+    PANE_LIMIT_LINE: body('PANE_LIMIT_LINE'),
+    'otherAccountDialog notice': body('otherAccountDialog').match(/const notice = .*$/m)?.[0],
+    'otherAccountDialog own': body('otherAccountDialog').match(/const own = .*$/m)?.[0],
+    'otherAccountDialog cut': body('otherAccountDialog').match(/return own \? .*$/m)?.[0],
+    'loginChangedStop stopHead': body('loginChangedStop').match(/const stopHead = .*$/m)?.[0],
+    'launchAccount.loginStopped stopHead': body('launchAccount').match(/loginStopped:[\s\S]*?const stopHead = .*$/m)?.[0],
   };
   for (const [name, line] of Object.entries(readers)) {
     assert.ok(line, `${name} found`);

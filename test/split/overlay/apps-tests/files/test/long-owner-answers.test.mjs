@@ -13,7 +13,9 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
-import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { freePort, kit, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
 // The owner's words, n characters: sentences with quotation marks, line breaks, an apostrophe, a backslash and
@@ -302,14 +304,12 @@ test('--notes with --words-stdin, and --words-stdin=<value>, are refused and sav
 
 // runOwnerAction's spawn guard on its own: a child that can't start (here a real E2BIG, one argument over Linux's
 // 128 KiB, and a real ERR_INVALID_ARG_VALUE, a NUL in an argument) resolves as that action's failure, never a throw
-// out of the dashboard's request. The function is taken from the kit's source and run with the real spawn.
+// out of the dashboard's request. The function is taken from the kit's source and run with the real spawn; it names the kit's
+// command by its own file at the source, and by ENTRY in the package.
 test("runOwnerAction: a child that can't start is the action's failure, nothing thrown", async () => {
-  const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
-  const a = SRC.indexOf('function runOwnerAction(');
-  const b = SRC.indexOf('\n}\n', a);
-  assert.ok(a > 0 && b > a, 'runOwnerAction in the kit');
-  const fn = SRC.slice(a, b + 2).replaceAll('import.meta.url', 'selfUrl');
-  const run = vm.runInNewContext(`${fn}\nrunOwnerAction`, { spawn, trackChild: (c) => c, fileURLToPath, selfUrl: 'file:///nowhere/devteam.mjs', process, mainRoot: process.cwd(), Promise, setTimeout, clearTimeout, JSON });
+  const fn = kitDecl(kit, 'runOwnerAction').text.replaceAll('import.meta.url', 'selfUrl');
+  const entry = path.basename(kitEntry(kit)) === 'cli.mjs' ? { ENTRY: '/nowhere/cli.mjs' } : {};
+  const run = vm.runInNewContext(`${fn}\nrunOwnerAction`, { spawn, trackChild: (c) => c, fileURLToPath, selfUrl: 'file:///nowhere/devteam.mjs', ...entry, process, mainRoot: process.cwd(), Promise, setTimeout, clearTimeout, JSON });
   for (const [what, args, code] of [['an argument over 128 KiB', ['answer', 'q-1', '--', 'x'.repeat(200000)], 'E2BIG'], ['a NUL in an argument', ['answer', 'q-1', '--', 'a\0b'], 'ERR_INVALID_ARG_VALUE']]) {
     const r = await run(args, { env: {} });
     assert.deepEqual([r.ok, r.code], [false, 1], `${what}: the action failed`);
