@@ -1271,12 +1271,12 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   let a = set(base), b = set(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
-  // scripts at that commit. Where a commit changes a kit script (a kit sync), an owner key
+  // scripts at that commit. Where a commit changes a file there (a kit sync), an owner key
   // settings.md leaves unset changes when its default does, and is the owner's to answer as an edit
   // is; so is a key the head's kit makes the owner's. SETTINGS_DEFAULTS and OWNER_SETTINGS are read
   // from whichever script under <kit>/scripts/ declares them (`const`, or `export const` in a module),
   // as data, never run (read, below); a kit where either doesn't read so needs the owner's
-  // governance-edit answer. A commit that changes no kit script compares as it always has, and so
+  // governance-edit answer. A commit that changes no file there compares as it always has, and so
   // does one where either side has no kit scripts at all.
   // A side that pins layout 2 runs the release it pins, whatever code is copied beside its launcher: its
   // kit is that release's tag, fetched from the base's upstream_repo (kit-1751), and there the pin's
@@ -1295,7 +1295,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
   const mjs = `:(top)${scripts}/*.mjs`;
   // any file in the folder, not mjs: git matches a name's case, and a disk may not (devteam.MJS)
-  const touched = scripts && !!look(['diff', '--name-only', base, head, '--', `:(top)${scripts}`]);
+  const touched = scripts && !!look(['diff', '--ignore-submodules=none', '--name-only', base, head, '--', `:(top)${scripts}`]);
   const hasKit = (ref) => !!look(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
   // the version a side pins in layout 2 ('?' when it isn't X.Y.Z), else null
   const pinOf = (ref) => {
@@ -1503,9 +1503,9 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
 // reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
 // - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
 //   refused; with none, the head holding main lands its own tree, and a branch behind main whose
-//   commits never touch settings.md, a kit script or the pin lands main's; any other is refused;
+//   commits never touch settings.md, the kit's scripts folder or the pin lands main's; any other is refused;
 // - the head holds main: its own tree lands;
-// - behind at one merge base, the branch not touching settings.md, a kit script or the pin since: main's land;
+// - behind at one merge base, the branch not touching settings.md, the kit's scripts folder or the pin since: main's land;
 // - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
 //   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
 function ownerSettingsLanding(main, sha, method) {
@@ -1527,7 +1527,7 @@ function ownerSettingsLanding(main, sha, method) {
     const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
     if (!l.ok) return cant('log', l);
     if (!names(l)) return { ref: main };
-    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts or pin, so the owner settings it lands can't be told; rebase it onto main" };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts folder or pin, so the owner settings it lands can't be told; rebase it onto main" };
   }
   if (anc.status === 0) return { ref: sha };
   const mb = g(['merge-base', '--all', main, sha]);

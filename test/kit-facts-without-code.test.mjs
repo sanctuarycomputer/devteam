@@ -461,6 +461,18 @@ test('B10: the pin decides what a side runs, never a line or a layout the PR wri
     P.g(['commit', '-qm', 'later'], P.old);
     P.push();
     asks('twin-behind', `devteam\\.MJS ${TWIN}`);
+    // a submodule in that place, where main's .gitmodules says git diff leaves its changes out
+    write(path.join(P.old, '.gitmodules'), '[submodule "kit2"]\n\tpath = docs/devteam/scripts/devteam.MJS\n\turl = ./kit2\n\tignore = all\n');
+    P.g(['add', '.gitmodules'], P.old);
+    P.g(['commit', '-qm', 'a submodule to come'], P.old);
+    P.push();
+    chore(P, 'twin-submodule', (w) => {
+      fs.mkdirSync(at(w, 'devteam.MJS'));
+      P.g(['init', '-q'], at(w, 'devteam.MJS'));
+      P.g(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'kit2'], at(w, 'devteam.MJS'));
+    });
+    assert.match(P.g(['ls-tree', 'origin/chore-twin-submodule', `${SCRIPTS}/`], P.old), /^160000 commit .*devteam\.MJS$/m, 'the PR adds a submodule');
+    asks('twin-submodule', `devteam\\.MJS ${TWIN}`);
     chore(P, 'altered', (w) => { copyCode(P, w); write(at(w, 'devteam.mjs'), ALTERED); to(w, '1.2.0'); });
     asks('altered', FAKE('1.2.0'));
     chore(P, 'layout-1', (w) => { decoy(w); pin(w, '1.0.0', 1); });
