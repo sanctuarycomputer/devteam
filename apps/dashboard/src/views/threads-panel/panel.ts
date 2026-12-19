@@ -445,9 +445,21 @@ export async function tlRefresh() {
   tlDraw();
   thAdopt();
 }
+// A new thread's first Send still on its way (its command not answered: the thread's session starting, its setup
+// running) while the server's threads already show the thread, its owner's turn naming this Send's id: the page takes
+// the server's id now, as the answer would (p.adopt), so it is one row, never a pending one beside it.
+function tlAdoptStarted() {
+  for (const p of threadsPanelState.TL.pend as Loose[]) {
+    // a new thread's Send (p.adopt), not yet named
+    if (!p.adopt || p.real) continue;
+    const t = (threadsPanelState.TL.raw as Loose[]).find((x: Loose) => x.turns.some((u: Loose) => u.by === 'owner' && u.client === p.client));
+    if (t) p.adopt(t.id);
+  }
+}
 // The threads drawn: the server's, with the owner's pending presses laid over them; a press the
 // server's threads show is dropped.
 export function tlRelay() {
+  tlAdoptStarted();
   threadsPanelState.TL.pend = threadsPanelState.TL.pend.filter((p: Loose) => !(p.confirmed && tLanded(threadsPanelState.TL.raw, p)));
   threadsPanelState.TL.threads = tOverlay(threadsPanelState.TL.raw, threadsPanelState.TL.pend);
 }
