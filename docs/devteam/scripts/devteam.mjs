@@ -62974,8 +62974,91 @@ function readCredential(source) {
     v = out.replace(/\r?\n$/, '');
   }
   else if (k.type === 'rails-credentials') {
-    const yml = run(path.join(mainRoot, 'bin', 'rails'), ['credentials:show', ...(k.env === 'default' ? [] : ['--environment', k.env])]);
-    v = run('ruby', ['-ryaml', '-rdate', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.dig(*ARGV); abort "no such key" if v.nil?; print v.to_s', ...k.keys], yml);
+    // Each poll is a process of its own, and booting Rails for credentials:show takes seconds: a value
+    // read is kept for the next process in ~/.devteam/credential-cache (folder 700, entry 600),
+    // encrypted (AES-256-GCM) under a key derived from every Rails key here (RAILS_MASTER_KEY and the
+    // key files) and from RAILS_ENV, RACK_ENV and the bytes of every credentials file here. It is kept
+    // only when a store Rails 7.0 or 8.1 reads for this source opens under its key and holds the value
+    // as a YAML value, so whoever opens the entry could open that store; and only when no file changed
+    // while Rails read. A changed file, key or env derives another key, the entry fails its tag, and
+    // Rails is read again. With no Rails key here, or a credentials path set in config/ (a file this
+    // can't see), nothing is kept; an entry over a day old (or dated ahead) is read again.
+    const keep = (() => {
+      try {
+        const env = ownerProcessEnv();
+        const at = (n) => path.join(mainRoot, 'config', n);
+        const isFile = (n) => { try { return fs.statSync(at(n)).isFile(); } catch { return false; } };
+        const railsEnv = k.env === 'default' ? env.RAILS_ENV || env.RACK_ENV || 'development' : k.env;
+        if (!/^[A-Za-z0-9_-]+$/.test(railsEnv)) return null;
+        const conf = ['application.rb', ...(fs.existsSync(at('environments')) ? fs.readdirSync(at('environments')).map((n) => `environments/${n}`) : [])];
+        if (conf.some((n) => /credentials\.(content|key)_path/.test(readText(at(n)) ?? ''))) return null;
+        // the store and key file credentials:show reads: Rails 8.1 takes the env's own if there, else
+        // the shared one; Rails 7.0 the env's own for --environment, else the shared one
+        const own = (ext, shared) => (isFile(`credentials/${railsEnv}.${ext}`) ? `credentials/${railsEnv}.${ext}` : shared);
+        const pairs = [[own('yml.enc', 'credentials.yml.enc'), own('key', 'master.key')], k.env === 'default' ? ['credentials.yml.enc', 'master.key'] : [`credentials/${k.env}.yml.enc`, `credentials/${k.env}.key`]];
+        const files = ['credentials.yml.enc', 'master.key', ...(fs.existsSync(at('credentials')) ? fs.readdirSync(at('credentials')).sort().map((x) => `credentials/${x}`) : [])];
+        const keyOf = (f) => (env.RAILS_MASTER_KEY || readText(at(f)) || '').trim();
+        const secret = [env.RAILS_MASTER_KEY ?? '', ...files.filter((n) => n.endsWith('.key')).map((n) => readText(at(n)) ?? '')].map((s) => s.trim()).join('\0');
+        if (!pairs.some(([, f]) => /^[0-9a-f]{32}$/i.test(keyOf(f)))) return null;
+        const fingerprint = () => {
+          const h = crypto.createHash('sha256').update(`${env.RAILS_ENV ?? ''}\0${env.RACK_ENV ?? ''}\0`);
+          for (const n of files) {
+            const b = isFile(n) ? fs.readFileSync(at(n)) : null;
+            h.update(`${n}\0${b ? b.length : -1}\0`);
+            if (b) h.update(b);
+          }
+          return h.digest();
+        };
+        const fp = fingerprint();
+        // a store as ActiveSupport::EncryptedFile writes it (data--iv--tag, base64, aes-128-gcm) opens
+        // under its key and holds the value as a whole YAML value, plain or quoted
+        const holds = (v) => pairs.some(([store, f]) => {
+          try {
+            const [data, iv, tag] = (readText(at(store)) ?? '').trim().split('--').map((x) => Buffer.from(x, 'base64'));
+            if (iv?.length !== 12 || tag?.length !== 16 || !/^[0-9a-f]{32}$/i.test(keyOf(f))) return false;
+            const d = crypto.createDecipheriv('aes-128-gcm', Buffer.from(keyOf(f), 'hex'), iv);
+            d.setAuthTag(tag);
+            const text = Buffer.concat([d.update(data), d.final()]).toString('latin1');
+            const w = Buffer.from(v).toString('latin1');
+            return text.split('\n').some((l) => { const i = l.indexOf(': '); if (i < 0) return false; const s = l.slice(i + 2).replace(/\s+$/, ''); return s === w || s === `"${w}"` || s === `'${w}'`; });
+          } catch { return false; }
+        });
+        return {
+          file: path.join(process.env.HOME ?? os.homedir(), '.devteam', 'credential-cache', `${crypto.createHash('sha256').update(`${mainRoot}\0${source}`).digest('hex').slice(0, 32)}.json`),
+          key: Buffer.from(crypto.hkdfSync('sha256', secret, fp, `devteam credential cache\0${source}`, 32)),
+          holds,
+          same: () => fingerprint().equals(fp),
+        };
+      } catch { return null; }
+    })();
+    if (keep) try {
+      const e = JSON.parse(fs.readFileSync(keep.file, 'utf8'));
+      const age = Date.now() - Date.parse(e.at);
+      if (!(age >= 0 && age < 86400000)) throw new Error('old');
+      const d = crypto.createDecipheriv('aes-256-gcm', keep.key, Buffer.from(e.iv, 'base64'));
+      d.setAAD(Buffer.from(e.at));
+      d.setAuthTag(Buffer.from(e.tag, 'base64'));
+      v = Buffer.concat([d.update(Buffer.from(e.data, 'base64')), d.final()]).toString('utf8');
+    } catch { v = undefined; }
+    if (!v) {
+      const yml = run(path.join(mainRoot, 'bin', 'rails'), ['credentials:show', ...(k.env === 'default' ? [] : ['--environment', k.env])]);
+      v = run('ruby', ['-ryaml', '-rdate', '-e', 'd = YAML.safe_load($stdin.read, permitted_classes: [Date, Time, Symbol], aliases: true) || {}; v = d.dig(*ARGV); abort "no such key" if v.nil?; print v.to_s', ...k.keys], yml);
+      // a value not kept costs the next poll a boot, never this one its value
+      if (v && keep) try {
+        if (!keep.holds(v)) throw new Error('not in a store its key opens');
+        if (!keep.same()) throw new Error('changed while Rails read');
+        const now = new Date().toISOString();
+        const iv = crypto.randomBytes(12);
+        const c = crypto.createCipheriv('aes-256-gcm', keep.key, iv);
+        c.setAAD(Buffer.from(now));
+        const data = Buffer.concat([c.update(v, 'utf8'), c.final()]);
+        fs.mkdirSync(path.dirname(keep.file), { recursive: true, mode: 0o700 });
+        fs.chmodSync(path.dirname(keep.file), 0o700);
+        const tmp = `${keep.file}.${process.pid}`;
+        fs.writeFileSync(tmp, JSON.stringify({ at: now, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') }), { mode: 0o600 });
+        fs.renameSync(tmp, keep.file);
+      } catch {}
+    }
   } else throw new Error('a credential is read from rails-credentials:, sops: or file:');
   if (!v) throw new Error('it is empty');
   CREDENTIALS.set(source, v);
