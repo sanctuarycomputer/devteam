@@ -121,6 +121,10 @@ const linkInPeek = async (p, soon, href) => {
 // Run before the page's own: the record's answer is held once it has come (tHeld), until the pointer moves onto
 // #t-in or 3 s pass, then drawn within that move, the moment between a click's aim and its press that CI lost
 const HELD = "(() => { const f = window.fetch; let go; const gate = new Promise((r) => { go = r; }); addEventListener('mousemove', (e) => { if (e.target.id === 't-in') go(); }, true); window.fetch = (u, o) => { if (!String(u).startsWith('/api/peek')) return f(u, o); const res = f(u, o).then(async (r) => { const j = await r.json(); window.tHeld = true; setTimeout(go, 3000); return { ok: r.ok, status: r.status, json: () => Promise.resolve(j) }; }); return gate.then(() => res); }; })()";
+// Run before the page's own: the page's reads of the threads are held once they have come, until the pointer moves onto
+// #t-link or a second after the panel's × is pressed. The first one runs the Threads route again, which stores the panel
+// as it then is, closed: landing between a key the test seeds and the link it follows, it wipes that key (run 50452223340)
+const LATE_THREADS = "(() => { const f = window.fetch; let go; const gate = new Promise((r) => { go = r; }); addEventListener('mousemove', (e) => { if (e.target.id === 't-link') go(); }, true); addEventListener('click', (e) => { if (e.target.closest?.('#th-close')) setTimeout(go, 1000); }, true); window.fetch = (u, o) => { if (!String(u).startsWith('/api/threads')) return f(u, o); const res = f(u, o).then(async (r) => { const j = await r.json(); return { ok: r.ok, status: r.status, json: () => Promise.resolve(j) }; }); return gate.then(() => res); }; })();";
 
 test('a peek on Progress: its address keeps the page, a fresh page opens it, and closing it leaves the page', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
   const { p, ids, soon, load } = await linkFixture(t, 'progress');
@@ -183,10 +187,12 @@ test('remembered filters and the Threads panel fill in only what a head leaves u
     await soon(`${SHOWN} === 'board' && ${goalOn('board')}`, 'Board with the remembered goal');
   });
   await t.test('an in-page link to #loop/orient restores the panel', async () => {
-    await load('#goals', { before });
+    await load('#goals', { before: `${before} ${LATE_THREADS}` });
     await soon(THREADS_OPEN, 'the panel restored on Goals');
     await p.ev("document.getElementById('th-close').click()");
-    await soon(`!${THREADS_OPEN}`, 'the panel closed');
+    // closed, and the closing stored: the page stores it only once it has read the threads, and a store seeded before
+    // then is wiped by that read (kit-1945)
+    await soon(`!${THREADS_OPEN} && localStorage.getItem('devteam.threads.open') === null`, 'the panel closed, and stored as closed');
     await p.ev("localStorage.setItem('devteam.threads.open', JSON.stringify({ th: 'open' }))");
     await linkOn(p, 'goals', '#loop/orient');
     await soon(`${SHOWN} === 'loop' && ${THREADS_OPEN} && ${at('#loop/orient?th=open')}`, 'the panel on the Loop');
@@ -238,23 +244,25 @@ test('every old peek head opens its peek and is rewritten to its canonical head'
   // item). A question, open or answered, is a peek like any other (kit-766's answer peek). The fixture's data must
   // hold each, so a kind the fixture stops having fails here rather than going untested
   const peeks = JSON.parse(await p.ev('JSON.stringify(SHELL_ROUTES.peeks)'));
-  const REC = [['ticket', ids.ticket, 'board'], ['goal', ids.goal, 'goals'], ['feature', ids.feature, 'board'], ['story', ids.story, 'board'], ['release', ids.release, 'board'],
-    ['wave', '1', 'board'], ['q', ids.q, 'overview'], ['q', ids.qOpen, 'overview'], ['thread', ids.thread, 'board'], ['file', ids.file, 'library'], ['file', 'docs/notes/a&b%.md', 'library'],
+  // (a fourth item stands for an id the kit makes in the subtests' names, so each has one name on every run: kit-1945)
+  const REC = [['ticket', ids.ticket, 'board'], ['goal', ids.goal, 'goals', '<goal>'], ['feature', ids.feature, 'board'], ['story', ids.story, 'board'], ['release', ids.release, 'board'],
+    ['wave', '1', 'board'], ['q', ids.q, 'overview', '<answered>'], ['q', ids.qOpen, 'overview', '<open>'], ['thread', ids.thread, 'board', '<message>'], ['file', ids.file, 'library'], ['file', 'docs/notes/a&b%.md', 'library'],
     ['lib', `artifact:${ids.artifact}`, 'library'], ['builtin', 'retro', 'goals'], ['class', 'new-feature', 'trust']];
   for (const [k] of REC) assert.ok(peeks.includes(k), `${k} is a peek`);
   assert.deepEqual(peeks.filter((k) => !REC.some(([r]) => r === k)).sort(), ['act', 'artifact', 'decision', 'learning', 'lesson', 'milestone', 'observation', 'planner', 'preview', 'problem', 'recurring', 'retro', 'sensor', 'signal', 'chore'].sort(), 'the kinds left out are the viewers and those this fixture has no record of');
   // once one kind fails, the rest are skipped: a router that broke every kind fails in seconds, inside CI's limit
   let broken = null;
   const each = (name, fn) => t.test(name, async (st) => { if (broken) return st.skip(`after ${broken}`); try { await fn(); } catch (e) { broken = name; throw e; } });
-  for (const [k, id, home] of REC) {
+  for (const [k, id, home, label] of REC) {
     const old = k === 'file' ? `file?path=${enc(id)}` : `${k}/${enc(id)}`;
-    await each(`#${old}, cold: #${home}?p=…, in place`, async () => {
+    const named = label ? `${k}/${label}` : old;
+    await each(`#${named}, cold: #${home}?p=…, in place`, async () => {
       const len = await load(`#${old}`);
       const want = `#${home}?p=${enc(old)}`;
       await soon(`${at(want)} && ${PEEK(k)} && (${JSON.stringify(k)} !== 'file' || DRAWER.id === ${JSON.stringify(id)}) && ${SHOWN} === ${JSON.stringify(home)} && ${stamped}`, `${want}, the ${k} peek over ${home}`, 10000);
       assert.equal(await p.ev('history.length'), len, 'replaced in place: no entry added');
     });
-    await each(`<a href="#${old}"> on Board: #board?…&p=…, one new entry`, async () => {
+    await each(`<a href="#${named}"> on Board: #board?…&p=…, one new entry`, async () => {
       await load('#board?att=1');
       await soon(`${SHOWN} === 'board' && ${stamped}`, 'Board');
       const page = await p.ev('location.hash');

@@ -93,7 +93,8 @@ function notRead(c) {
   const base = path.basename(c.file);
   const args = c.args;
   if (c.file === process.execPath || base === 'node') {
-    if (args[0] && path.basename(args[0]) === 'devteam.mjs') return DEVTEAM_READS.some((r) => r.test(args.slice(1).join(' '))) ? null : `devteam ${args.slice(1).join(' ')}`;
+    // the kit's command: devteam.mjs, or in the package its entry, cli.mjs
+    if (args[0] && ['devteam.mjs', 'cli.mjs'].includes(path.basename(args[0]))) return DEVTEAM_READS.some((r) => r.test(args.slice(1).join(' '))) ? null : `devteam ${args.slice(1).join(' ')}`;
     return `node ${args.join(' ').slice(0, 120)}`;
   }
   if (base === 'git') {

@@ -1,0 +1,20 @@
+{
+  "file": "test/apps-page-seam.test.mjs",
+  "source_sha256": "2bb9e62e45b72bcb9f9e144e64238616d7eaee4bc7a5796aa8e3e6e26746a197",
+  "authors": [
+    "kit-1949-package-answer-git-calls-and-design-shell",
+    "kit-1759-page-seam-shared-words"
+  ],
+  "reviewer": "kit-1949's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "limits: the page's qNum and qTooLong say the same",
+      "tree": "skipped",
+      "why": "It compares the app's qNum and qTooLong (apps/dashboard/src/lib/question-detail.ts) with the old page's, which it takes out of docs/devteam/dashboard/index.html. The package has no index.html, so there is no second half to compare. The app half, the words the owner reads at a limit, is held in the tree by the test before it, against the same words written out: the singular (601 of 600), the plural with its thousands separated (50,001 of 600) and both limits.",
+      "covered_by": {
+        "file": "test/apps-page-seam.test.mjs",
+        "name": "limits: the answer's and the rule's, and what a 601-character rule is told"
+      }
+    }
+  ]
+}

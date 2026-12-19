@@ -1,5 +1,6 @@
 // kit-998: a file's peek and its Mermaid diagrams (index.html's peek-kinds lines 6757-6884).
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { flash, unflash } from '../../shared/flash/flash';
 import { loadingHtml } from '../../shared/ui/loading';
 import { autonomyState } from '../autonomy/state';
 import { goHead } from '../data';
@@ -103,6 +104,8 @@ export function openFile(params: Loose) {
     : path === `docs/devteam/project/${k}.md`));
   const txt = FILES.get(url);
   if (txt === undefined) { refetchFile(url); return showDrawer(`${head}${loadingHtml({ html: 'Loading…' })}${tail}`); }
+  // a read that failed (kit-739): flashed again only when its error changes (said), cleared once it reads
+  const said = ((openFile as Loose).said ??= new Map()), fkey = `file-load:${url}`;
   if (typeof txt !== 'string') {
     // The server answers `not found:` both for a file main lacks and for one over its read cap (kit-909). For the
     // project's Self or Exterior, main's listing of the file's folder (git show of a tree lists its names) tells
@@ -118,8 +121,20 @@ export function openFile(params: Loose) {
       if (typeof ls === 'string' && ls.split('\n').includes(`${wk}.md`)) line = `The ${name} is too big to show here: main's ${wk}.md is larger than the dashboard reads.`;
       else if (typeof ls !== 'string' && !/^not found: /.test(String(ls.error))) line = null;
     }
-    return showDrawer(`${head}${line ? `<div class="viewer"><div class="md"><p>${esc(line)}</p></div></div>` : `<p class="err">${esc(txt.error)}</p>`}${tail}`);
+    // a file main lacks is no such file, not a read that failed: its line stays in the peek, and no flash
+    const missing = !line && /^not found: /.test(String(txt.error));
+    if (line || missing) { said.delete(fkey); unflash(fkey); }
+    else if (said.get(fkey) !== txt.error) {
+      said.set(fkey, txt.error);
+      flash({ key: fkey, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not read the file:', detail: String(txt.error ?? ''), action: { label: 'Retry', run: async () => {
+        FILES.delete(url);
+        await refetchFile(url);
+        if (typeof FILES.get(url) === 'string') { said.delete(fkey); unflash(fkey); }
+      } } });
+    }
+    return showDrawer(`${head}${line ? `<div class="viewer"><div class="md"><p>${esc(line)}</p></div></div>` : missing ? `<p class="err nf">${esc(txt.error)}</p>` : ''}${tail}`);
   }
+  said.delete(fkey); unflash(fkey);
   const where = `<code>${esc(path)}</code>${ref ? ` at <code>${esc(ref)}</code>` : ''}`;
   // Markdown renders (sanitized: agents write these files) with a toggle back to the raw text.
   const isMd = ['md', 'markdown'].includes(ext) && (window as Loose).marked && (window as Loose).DOMPurify;
@@ -189,6 +204,10 @@ export async function drawMermaid(text: Loose) {
   return DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: ['style'] });
 }
 export async function renderMermaid(root: Loose) {
+  // a diagram that doesn't render keeps its source as a code block, and an error flash under the peek's head says
+  // why (kit-739): the first one's error, and how many; flashed again only when that changes (said), and gone
+  // once the file's diagrams all render. The key is the peek's as it opened, before the waits below.
+  const key = `diagram:${peeksState.DRAWER.kind}/${peeksState.DRAWER.id}`, failed: string[] = [], said = ((renderMermaid as Loose).said ??= new Map());
   const blocks = root ? [...root.querySelectorAll('pre > code.language-mermaid')] : [];
   if (!blocks.length) return;
   try { await loadMermaid(); } catch { return; }
@@ -200,7 +219,12 @@ export async function renderMermaid(root: Loose) {
       fig.innerHTML = await drawMermaid(code.textContent);
       pre.replaceWith(fig);
     } catch (e) {
-      pre.insertAdjacentHTML('beforebegin', `<p class="err">This diagram didn't render: ${esc(String((e as Loose)?.message ?? e).split('\n')[0])}</p>`);
+      failed.push(String((e as Loose)?.message ?? e).split('\n')[0]);
     }
   }
+  if (!failed.length) { said.delete(key); unflash(key); return; }
+  const text = failed.length === 1 ? "This diagram didn't render:" : `${failed.length} diagrams didn't render; the first:`;
+  if (said.get(key) === `${text}\n${failed[0]}`) return;
+  said.set(key, `${text}\n${failed[0]}`);
+  flash({ key, tone: 'error', clears: 'fix', at: 'peek', text, detail: failed[0] });
 }

@@ -1,6 +1,6 @@
 {
   "file": "test/long-owner-answers.test.mjs",
-  "ticket": "kit-1763-apps-port-answer-details-and-counts",
-  "sha256": "ecf936ee7829d1fa8f1f6ee15e2a724d3957e157682c156428b03015dac7a01a",
-  "source_sha256": "15fad66a3b707485e712d8df6c81de29ac4eed2def890fa16e5df7cbdf272e14"
+  "ticket": "kit-1948-tests-find-kit-code-in-the-package",
+  "sha256": "0c40b3f1fac764c65a48ba3b1d4ff1e3c8008f4c03b87ba84a8df890c0224f88",
+  "source_sha256": "2fb32010f0295ec438bf9a9c5c26a6d48d967fc188509fc035401553dd467ec3"
 }

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { bareProject, REAL_GIT, write } from './lib/kit.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
 
 const LOG = 'docs/devteam/project/log';
 const LIVE = 'docs/devteam/run/log';
@@ -95,7 +96,8 @@ function fixture(t) {
   // git first on PATH, for the fold's one ask of main's blob ids (cat-file --batch-check): it fails, its answer
   // comes a line short, or it first cuts the checkout copy that is main's back to its first two lines (a writer's
   // change after the fold hashed the copies, before it reads them); any other call is git's. Each call's
-  // arguments are a line of calls()
+  // arguments are a line of calls(). In count mode asked() gives what each cat-file --batch was asked for, one
+  // list per call
   const shim = (mode) => {
     const dir = path.join(base, `git-${mode}`);
     write(path.join(dir, 'cut.cjs'), `const fs = require('fs');
@@ -104,11 +106,13 @@ fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\\n').slice(0, 2).map((l) 
 fs.writeFileSync(${JSON.stringify(path.join(dir, 'cut'))}, '');
 `);
     const ask = { fail: 'exit 1', short: `"${REAL_GIT}" "$@" | sed '$d'; touch "${path.join(dir, 'cut')}"; exit 0`, cut: `"${process.execPath}" "${path.join(dir, 'cut.cjs')}"`, count: ':' }[mode];
+    const keep = mode === 'count' ? `cat > "${dir}/asked-$$"; exec "${REAL_GIT}" "$@" < "${dir}/asked-$$"` : ':';
     const log = path.join(dir, 'calls');
     write(log, '');
-    write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nif [ "$1" = cat-file ]; then\n  case "$2" in --batch-check*) ${ask} ;; esac\nfi\nexec "${REAL_GIT}" "$@"\n`);
+    write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nif [ "$1" = cat-file ]; then\n  case "$2" in --batch-check*) ${ask} ;; --batch) ${keep} ;; esac\nfi\nexec "${REAL_GIT}" "$@"\n`);
     fs.chmodSync(path.join(dir, 'git'), 0o755);
-    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')), calls: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) };
+    const asked = () => fs.readdirSync(dir).filter((f) => f.startsWith('asked-')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean));
+    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')), calls: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean), asked };
   };
   return { g, fold, before, shim, root };
 }
@@ -170,6 +174,11 @@ test('a read-only command (its git reads batched and kept by id) reads and holds
   assert.equal(trace[0].held, 0, 'no log file\'s blob held after the fold, by path or by id');
 });
 
+// What the package's launcher asks git before the kit runs, to find the version main pins: main's settings,
+// package files and commit, and nothing else. It asks in one call, or in two where the first can't settle it.
+// The single script asks none of it, so there every call counts.
+const PIN = /^(?:refs\/remotes\/origin\/HEAD|origin\/main|main)(?::docs\/devteam\/(?:project\/settings\.md|package\.json|package-lock\.json)|\^\{commit\})$/;
+
 test('a file main lacks is read from the checkout with no git call', (t) => {
   const F = fixture(t);
   const git = F.shim('count');
@@ -177,7 +186,13 @@ test('a file main lacks is read from the checkout with no git call', (t) => {
   assert.equal(trace.length, 1, 'one fold');
   assert.ok(objects.some((o) => o.id === oid(W.new, 30)), 'the file main lacks is folded');
   // the whole command's reads of blobs, not only the fold's prefetch: one more here is a read of a file main lacks
-  assert.equal(git.calls().filter((c) => c === 'cat-file --batch').length, 1, 'the differing blobs in one call, and no other');
+  const asked = git.asked();
+  assert.equal(asked.length, git.calls().filter((c) => c === 'cat-file --batch').length, 'what each call asked is kept');
+  const packaged = path.basename(kitEntry(path.join(F.root, 'docs/devteam'))) === 'cli.mjs';
+  const pins = asked.filter((names) => packaged && names.length && names.every((n) => PIN.test(n)));
+  assert.ok(pins.length <= 2, `the launcher reads main's pin in two calls at most: ${JSON.stringify(pins)}`);
+  const reads = asked.filter((names) => !pins.includes(names));
+  assert.equal(reads.length, 1, `the differing blobs in one call, and no other: ${JSON.stringify(reads)}`);
 });
 
 test('when git answers fewer ids than it was asked, a fold reads every blob, and folds the same', (t) => {

@@ -573,6 +573,8 @@ test("limits: the answer's and the rule's, and what a 601-character rule is told
   assert.equal(D.Q_RULE_MAX, 600);
   const said = `${D.qTooLong('A standing rule', 601, D.Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${D.qNum(D.Q_WORDS_MAX)}.`;
   assert.equal(said, 'A standing rule is 601 characters, and the most it holds is 600: shorten it by 1 character. Your text is still in the box; nothing was sent. Or untick the rule: the answer itself holds up to 50,000.');
+  // well over: the plural, and the cut with its thousands separated
+  assert.equal(D.qTooLong('That answer', 50001, D.Q_RULE_MAX), 'That answer is 50,001 characters, and the most it holds is 600: shorten it by 49,401 characters. Your text is still in the box; nothing was sent.');
 });
 // the same words as the page's own qNum and qTooLong, taken from index.html by name (the cutover tree has no page)
 nodeTest("limits: the page's qNum and qTooLong say the same", { skip: NO_TYPES || (fs.existsSync(path.join(ROOT, 'docs/devteam/dashboard/index.html')) ? false : 'no index.html here (the cutover tree deletes the old pages): checked in the checkout') }, async () => {
