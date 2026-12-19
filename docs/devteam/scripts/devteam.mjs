@@ -44287,7 +44287,7 @@ function pruneDutyStart() {
 function compileCacheTrim(max = 128 * 1024 * 1024) {
   const r = { freed: 0, failed: [] };
   const uid = process.getuid?.(), home = process.env.HOME;
-  if (uid === undefined || !home) return r;
+  if (uid === undefined || !home || !path.isAbsolute(home)) return r;
   // fn's answer; what is already gone is no failure, anything else is said
   const tried = (fn, none) => { try { return fn(); } catch (e) { if (e.code !== 'ENOENT') r.failed.push(firstLine(e.message)); return none; } };
   const held = (d) => { const st = fs.lstatSync(d); return st.isDirectory() && st.uid === uid && (st.mode & 0o777) === 0o700 ? st : null; };
