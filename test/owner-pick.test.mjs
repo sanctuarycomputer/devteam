@@ -6,20 +6,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { firstId, RATE, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { json, kit, pastDeadline, threadsFixture } from './lib/kit.mjs';
+import { innerDecl, kitDecl, kitFns } from './lib/kit-code.mjs';
+import { kitFileOf } from './lib/kit-line.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-// a top-level declaration of the script, from its first line to its closing line at column 0
-const decl = (src, head, close) => {
-  const i = src.indexOf(`\n${head}`);
-  assert.ok(i >= 0 && src.indexOf(`\n${head}`, i + 1) < 0, `one "${head}" in the script`);
-  const j = src.indexOf(`\n${close}\n`, i + 1);
-  assert.ok(j > i, `"${head}" ends with "${close}"`);
-  return src.slice(i + 1, j + 1 + close.length);
-};
-const loadPick = () => vm.runInContext(`${decl(SRC, 'const OWNER_ACTION_CHOICES = ', ']);')}\n${decl(SRC, 'function ownerPick(', '}')}\n;({ OWNER_ACTION_CHOICES, ownerPick })`, vm.createContext({}));
+const loadPick = () => kitFns(kit, ['OWNER_ACTION_CHOICES', 'ownerPick']);
 // one label of each entry, in the entry's order: what a literal that writes the labels must be
 const perEntry = (C, labels) => {
   assert.equal(labels.length, C.length, `one label per entry: ${JSON.stringify(labels)}`);
@@ -31,22 +23,35 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   const { OWNER_ACTION_CHOICES: C } = loadPick();
   assert.deepEqual(JSON.parse(JSON.stringify(C)), [{ labels: ['Done'], outcome: 'pass' }, { labels: ['Can’t right now', "Can't right now"], outcome: 'defer' }]);
   const labelsIn = (text) => [...text.matchAll(/label: (['"])(.*?)\1/g)].map((m) => m[2]);
-  // the dashboard's card (index.html doneCant)
-  const html = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
-  const dc = html.split('\n').filter((l) => /^\s*const doneCant = \[/.test(l));
-  assert.equal(dc.length, 1, 'one doneCant in index.html');
-  perEntry(C, labelsIn(dc[0]));
-  // the secrets card's Can't right now, posted as the choice (kit-1694)
-  const cant = [...html.matchAll(/answer: note, choice: (['"])(.*?)\1, seen \}/g)];
-  assert.equal(cant.length, 1, "one Can't right now choice posted by the secrets card");
-  assert.ok(C.find((c) => c.outcome === 'defer').labels.includes(cant[0][2]), `"${cant[0][2]}" is a label of the defer entry`);
+  // the dashboard's card (doneCant), and the labels its secrets card posts as the choice (kit-1694): in the app's source,
+  // and in index.html, which the package doesn't have
+  const page = path.join(kit, 'dashboard', 'index.html'), app = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
+  const POSTED = ['Can’t right now'];
+  const button = (text, where) => assert.deepEqual([...text.matchAll(/ data-cant="[^"]*">(.*?)</g)].map((m) => m[1]), POSTED, `the secrets card's button in ${where}`);
+  for (const l of POSTED) assert.ok(C.find((c) => c.outcome === 'defer').labels.includes(l), `"${l}" is a label of the defer entry`);
+  assert.ok(fs.existsSync(app), 'the app\'s source is at apps/dashboard/src');
+  const appText = fs.readdirSync(app, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(app, f), 'utf8')).join('\n');
+  perEntry(C, labelsIn(innerDecl(appText, 'doneCant', 'the app')));
+  // none until kit-1889 ports the press to the app, or exactly the page's
+  button(appText, 'the app');
+  const press = appText.split('\n').filter((l) => l.includes('answerPress(id, card, errId, answer, '));
+  assert.equal(press.length, 1, 'the secrets card\'s press in the app');
+  const inApp = [...press[0].matchAll(/\bchoice: ?(['"])(.*?)\1/g)].map((m) => m[2]);
+  if (inApp.length) assert.deepEqual(inApp, POSTED, 'the app posts the page\'s labels');
+  if (fs.existsSync(page)) {
+    const html = fs.readFileSync(page, 'utf8');
+    perEntry(C, labelsIn(innerDecl(html, 'doneCant', 'index.html')));
+    button(html, 'index.html');
+    assert.deepEqual([...html.matchAll(/answer: note, choice: (['"])(.*?)\1, seen \}/g)].map((m) => m[2]), POSTED, "one Can't right now choice posted by the secrets card");
+  }
   // browserHandover's ask
-  const bh = decl(SRC, 'async function browserHandover(', '}');
+  const bh = kitDecl(kit, 'browserHandover').text;
   const ch = bh.split('\n').filter((l) => /choices: JSON\.stringify\(\[/.test(l));
   assert.equal(ch.length, 1, 'one choices literal in browserHandover');
   perEntry(C, labelsIn(ch[0].slice(ch[0].indexOf('choices: JSON.stringify(['))));
   // ask's refusal of an owner-action with a recommendation
-  const ref = [...SRC.matchAll(/an owner-action question takes no --recommendation: its card offers only (.+?) and (.+?), so /g)];
+  const asks = fs.readFileSync(kitFileOf(kit, 'an owner-action question takes no --recommendation: its card offers only '), 'utf8');
+  const ref = [...asks.matchAll(/an owner-action question takes no --recommendation: its card offers only (.+?) and (.+?), so /g)];
   assert.equal(ref.length, 1, 'one owner-action refusal in the ask path');
   perEntry(C, [ref[0][1], ref[0][2]]);
 });
