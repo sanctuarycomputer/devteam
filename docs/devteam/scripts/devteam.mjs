@@ -4216,6 +4216,7 @@ function threadParsed(names, skip) {
   const files = {};
   let changed = Object.keys(kept).some((f) => !names.has(f));
   let appended = 0;
+  let whole = true; // every file read had main's text, where main has it
   const read = [];
   for (const f of names) {
     const k = keys.get(f);
@@ -4240,12 +4241,16 @@ function threadParsed(names, skip) {
     const live = b === null ? null : b.toString('utf8');
     const text = mergeLogText(live, durableText(f));
     const r = parseLines(text, f, { validate: false, skip });
+    // main's text of a file it lists is remembered only once git gave it: without it, what was parsed is the
+    // checkout's and the live copy's alone, and a kept parse of it would hide main's lines until the file changed
+    const p = `${projectRel}/log/${f}`;
+    if (blobs.get(p)?.type === 'blob' && !atCommit.get(atKey(mainSha(), p))) whole = false;
     // the live file was the whole text (it holds the checkout's copy), whole lines: what is appended to it is all that's new
     const grows = live !== null && text === live && (live === '' || live.endsWith('\n'));
     files[f] = { ...keys.get(f), ...(grows ? { size: b.length, hash: sha256(b), nl: newlines(live) } : {}), lines: r.lines, errors: r.errors, unknown: r.unknown };
     changed = true;
   }
-  if ((changed || appended > LINES_REWRITE) && process.env.DEVTEAM_ROLE !== 'operator') {
+  if (whole && (changed || appended > LINES_REWRITE) && process.env.DEVTEAM_ROLE !== 'operator') {
     try { writeJsonAtomic(threadLinesFile(), { v: 1, kit: threadLinesKitKey(), files }); } catch { try { fs.rmSync(`${threadLinesFile()}.${process.pid}.tmp`, { force: true }); } catch {} }
   }
   return files;
