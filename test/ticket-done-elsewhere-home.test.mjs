@@ -424,8 +424,17 @@ test('reverts: a later merge\'s revert, a quoted revert and one re-landed in the
     say('chore-gone (#14)', bodies[0], `This reverts commit ${'d'.repeat(40)}.`);
     assert.equal(at(), merged, 'a re-land of a commit that is not here leaves it landed');
     // a squash that really reverts it: after a line for a branch commit, and before one for another commit on main
-    say('chore-really (#15)', `This reverts commit ${undo}.`, bodies[0], `This reverts commit ${first}.`);
+    const indented = bodies[0].replace(/^(?=.)/gm, '    ');
+    say('chore-really (#15)', `This reverts commit ${undo}.`, indented, `This reverts commit ${first}.`);
     assert.equal(at(), null, 'a squash that reverts it and re-lands nothing after reads open');
+    // a squash that brings it back, and also backs out a commit of its own branch
+    say('chore-again (#16)', `This reverts commit ${g(['rev-parse', 'HEAD'], old)}.`, `This reverts commit ${undo}.`);
+    assert.equal(at(), merged, 'a squash that re-lands it and backs out its own commit reads landed');
+    // git merge --squash's own message lists the branch's commits newest first
+    say('Squashed commit of the following:', `    This reverts commit ${undo}.`, indented);
+    assert.equal(at(), merged, 'a re-land in a newest-first squash message leaves it landed');
+    say('Squashed commit of the following:', indented, `    This reverts commit ${undo}.`);
+    assert.equal(at(), null, 'a newest-first squash message that reverts it last reads open');
   } finally {
     fs.rmSync(F.base, { recursive: true, force: true });
   }

@@ -6261,9 +6261,10 @@ const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('h
 // A revert is a commit whose message says "This reverts commit <sha>" (git revert's words) at the start
 // of a line, naming it, or naming a merge that brought it (the merge holds it, the merge's first parent
 // doesn't); a merge's revert counts only when it kept that first parent (git revert -m 1: "reversing
-// changes made to <first parent>"). A squash keeps its branch's messages: a line there doesn't count when
-// a later one names a commit not on main, as the branch may have reverted its own revert (doubt reads as
-// not reverted). A revert made by hand in other words isn't seen. Main's reverts are listed with git's other
+// changes made to <first parent>"). A squash keeps its branch's messages: a line there is doubtful (maybe)
+// when a later one names a commit not on main, as the branch may have reverted its own revert. Doubt reads
+// as landed: a doubtful line never undoes the commit asked about, but does undo a revert of it. A revert
+// made by hand in other words isn't seen. Main's reverts are listed with git's other
 // facts, one entry per repo holding the main they were read at: a newer main reads only the commits
 // since, so each commit is read once; each revert keeps the full sha it names, the parent it kept (when
 // it says so) and, for a merge, that merge's first parent. Null when git can't read them.
@@ -6283,7 +6284,10 @@ function revertedBy(commit, main, cwd = HOME_CWD) {
     for (const rec of r.stdout.toString('utf8').split('\x1e')) {
       const [sha, body = ''] = rec.replace(/^\n+/, '').split('\0');
       if (!FULL_SHA.test(sha ?? '')) continue;
-      for (const m of body.matchAll(/^[ \t]*This reverts commit ([0-9a-f]{7,40})\b(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,40})\b)?/gm)) found.push({ sha, of: m[1], kept: m[2] ?? null });
+      const lines = [...body.matchAll(/^[ \t]*This reverts commit ([0-9a-f]{7,40})\b(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,40})\b)?/gm)];
+      // oldest first, as GitHub's squash has them; git merge --squash's own message is newest first
+      if (/^Squashed commit of the following:/m.test(body)) lines.reverse();
+      for (const m of lines) found.push({ sha, of: m[1], kept: m[2] ?? null });
     }
     // the commits they name, in one read: the full sha, and a merge's first parent
     const named = found.length ? gitBatch([...new Set(found.map((f) => f.of))], cwd) : new Map();
@@ -6294,11 +6298,11 @@ function revertedBy(commit, main, cwd = HOME_CWD) {
       const parents = [...(head(o) ?? '').matchAll(/^parent ([0-9a-f]{40,64})$/gm)].map((p) => p[1]);
       return { sha, m: head(o) === null ? null : o.oid, kept, p1: parents.length > 1 ? parents[0] : null };
     });
-    // from the last line of each message back: once one names a commit not on main, those before it don't count
+    // from the last line of each message back: once one names a commit not on main, those before it are doubtful
     const fresh = [];
     let relanded = null;
     for (const v of listed.reverse()) {
-      if (v.sha !== relanded) fresh.unshift(v);
+      fresh.unshift(v.sha === relanded ? { ...v, maybe: true } : v);
       if (listed.filter((o) => o.sha === v.sha).length < 2) continue;
       const on = v.m ? ancestorOf(v.m, B, cwd) : false;
       if (on === null) return null;
@@ -6313,9 +6317,14 @@ function revertedBy(commit, main, cwd = HOME_CWD) {
     if (v.p1 && !(v.kept && v.p1.startsWith(v.kept))) return false;
     return v.m === x || ancestorOf(x, v.p1, cwd) === false;
   };
+  // whether a revert stands for sure (no revert of it may stand), or may stand (none of it stands for sure)
   const seen = new Map();
-  const stands = (x) => { if (!seen.has(x)) seen.set(x, !reverts.some((v) => v.sha !== x && undoes(v, x) && stands(v.sha))); return seen.get(x); };
-  return reverts.find((v) => undoes(v, A) && stands(v.sha))?.sha ?? null;
+  const stands = (x, sure) => {
+    const q = `${sure} ${x}`;
+    if (!seen.has(q)) seen.set(q, !reverts.some((v) => (sure || !v.maybe) && v.sha !== x && undoes(v, x) && stands(v.sha, !sure)));
+    return seen.get(q);
+  };
+  return reverts.find((v) => !v.maybe && undoes(v, A) && stands(v.sha, true))?.sha ?? null;
 }
 const doneElsewhereSha = (id) => memo(`done-elsewhere:${id}`, () => { const de = doneElsewhereOf(tickets().get(id)); return de && doneElsewhereOnMain(de, factsRepo(id)) ? de.commit : null; });
 // Whether a ticket's work is on main, and the commit: its own merge, else the commit it was closed
