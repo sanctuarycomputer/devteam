@@ -13,8 +13,9 @@
 import './wire';
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
+import { permalinkHead, permalinkPrefixes } from '../../lib/copy-link';
 import { tlSend } from '../../lib/thread-send';
-import { askDraw, askSet, tState, tlAct, tlCardBody, tlDraw, tlPins, tlSeenAt, tsFrame, tsPost, tsSubject } from './thread';
+import { askDraw, askSet, tState, tlAct, tlCard, tlCardBody, tlDraw, tlPins, tlSeenAt, tsFrame, tsPost, tsSubject } from './thread';
 import { tlProposal, tlTyping } from './bar';
 import { bootThread } from './boot';
 import { threadState } from './state';
@@ -29,6 +30,7 @@ import { bootSubjectCard } from '../thread-parts/subject-card';
 expose('askDraw', askDraw);
 expose('askSet', askSet);
 expose('tlAct', tlAct);
+expose('tlCard', tlCard); // kit-1773: test/dashboard-thread-links.test.mjs calls it in the page
 expose('tlCardBody', tlCardBody);
 expose('tlDraw', tlDraw);
 expose('tlPins', tlPins);
@@ -40,6 +42,9 @@ expose('tsPost', tsPost);
 expose('tsSubject', tsSubject);
 expose('tState', tState);
 expose('tlTyping', tlTyping);
+// kit-1773: test/dashboard-pasted-links.test.mjs calls the two in the page (lib/copy-link.ts; bootLinks() wires them)
+expose('permalinkHead', permalinkHead);
+expose('permalinkPrefixes', permalinkPrefixes);
 if (typeof window !== 'undefined') Object.defineProperty(window, 'TH', { get: () => threadState.TH, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ASK', { get: () => threadState.ASK, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 if (typeof window !== 'undefined') Object.defineProperty(window, 'ASK_ARM_MS', { get: () => threadState.ASK_ARM_MS, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });

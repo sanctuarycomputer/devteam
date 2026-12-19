@@ -6,13 +6,14 @@
 import { expose } from '../../shared/compat';
 import { burnup, PROGRESS_CHART } from './burnup';
 import { pillsOf, renderBoard, ticketPills } from './cards';
-import { drawFilterPage, filtersNow } from './filters';
+import { drawFilterPage, filtersNow, pageHeadNow } from './filters';
 import { forecast, renderProgress } from './progress';
 
 expose('burnup', burnup);
 expose('drawFilterPage', drawFilterPage); // kit-1764: test/presence-cursors.test.mjs (A44) calls it in the page
 expose('filtersNow', filtersNow); // kit-1772: test/dashboard-permalinks.test.mjs calls it in the page
 expose('forecast', forecast);
+expose('pageHeadNow', pageHeadNow); // kit-1773: test/lib/copy-link-fixture.mjs calls it in the page
 expose('pillsOf', pillsOf);
 expose('PROGRESS_CHART', PROGRESS_CHART);
 expose('renderBoard', renderBoard);
