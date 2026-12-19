@@ -348,7 +348,7 @@ const asked = (P, slug, what) => {
   assert.match(out, new RegExp(`${what}.* needs an answered`));
   assert.doesNotMatch(out, /would merge/);
 };
-const FAKE = (side, v = '1.0.0') => `devteam\\.mjs at the ${side} isn't the launcher of its pinned release v${v.replaceAll('.', '\\.')}`;
+const FAKE = (v = '1.0.0') => `devteam\\.mjs at the head isn't the launcher of its pinned release v${v.replaceAll('.', '\\.')}`;
 
 test('B7: a script marked as the launcher that isn\'t its pinned release\'s needs the owner\'s answer, the pin unmoved', () => {
   const P = project('facts-marked');
@@ -356,7 +356,7 @@ test('B7: a script marked as the launcher that isn\'t its pinned release\'s need
     releases(P);
     // main holds the launcher and a layout-2 pin; the whole kit takes the launcher's place
     chore(P, 'fix-whole', (w) => ownKit(P, w));
-    asked(P, 'fix-whole', FAKE('head'));
+    asked(P, 'fix-whole', FAKE());
     // or a script that loads the kit from another file
     const loads = (w, text = '') => {
       ownKit(P, w, { mark: false });
@@ -366,17 +366,17 @@ test('B7: a script marked as the launcher that isn\'t its pinned release\'s need
       write(path.join(d, 'devteam.mjs'), "#!/usr/bin/env node\n// devteam-launcher: kit-package@1\nimport './kit2.mjs';\n");
     };
     chore(P, 'fix-loads', (w) => loads(w));
-    asked(P, 'fix-loads', FAKE('head'));
+    asked(P, 'fix-loads', FAKE());
     // or it comes with a pin that moves to a release with no owner default changed
     chore(P, 'devteam-sync-v1.1.0', (w) => { loads(w); pin(w, '1.1.0'); editSettings(w, (j) => { j.upstream_base = 'v1.1.0'; }); });
-    asked(P, 'devteam-sync-v1.1.0', FAKE('head', '1.1.0'));
+    asked(P, 'devteam-sync-v1.1.0', FAKE('1.1.0'));
     // with such a script on main, a change to what it loads is asked about too
     loads(P.old);
     P.g(['add', '-A'], P.old);
     P.g(['commit', '-qm', 'a marked script on main'], P.old);
     P.push();
     chore(P, 'fix-beside', (w) => loads(w, '// changed\n'));
-    asked(P, 'fix-beside', FAKE('base'));
+    asked(P, 'fix-beside', FAKE());
   } finally { P.done(); }
 });
 
@@ -436,11 +436,13 @@ test('B10: the pin decides what a side runs, never a line or a layout the PR wri
     const asks = (slug, what) => { try { asked(P, slug, what); } catch (e) { if (e.code !== 'ERR_ASSERTION') throw e; open.push(slug); } };
     // main holds only the launcher
     chore(P, 'decoy', decoy);
-    asks('decoy', FAKE('head'));
+    asks('decoy', FAKE());
     chore(P, 'decoy-renamed', (w) => { decoy(w); fs.renameSync(at(w, 'cli.mjs'), at(w, 'decoy.mjs')); });
-    asks('decoy-renamed', FAKE('head'));
+    asks('decoy-renamed', FAKE());
+    chore(P, 'twin', (w) => { ownKit(P, w, { mark: false }); fs.renameSync(at(w), path.join(w, 'docs/devteam/kit2')); fs.mkdirSync(at(w)); write(at(w, 'devteam.mjs'), LAUNCHER); write(at(w, 'DEVTEAM.mjs'), "import '../kit2/devteam.mjs';\n"); });
+    asks('twin', "DEVTEAM\\.mjs at the head differs from the launcher's name only in case");
     chore(P, 'altered', (w) => { copyCode(P, w); write(at(w, 'devteam.mjs'), ALTERED); to(w, '1.2.0'); });
-    asks('altered', FAKE('head', '1.2.0'));
+    asks('altered', FAKE('1.2.0'));
     chore(P, 'layout-1', (w) => { decoy(w); pin(w, '1.0.0', 1); });
     asks('layout-1', 'docs/devteam/package\\.json at the head no longer pins a layout-2 release');
     chore(P, 'no-pin', (w) => { decoy(w); fs.rmSync(path.join(w, PIN)); });
@@ -451,9 +453,47 @@ test('B10: the pin decides what a side runs, never a line or a layout the PR wri
     P.g(['commit', '-qm', 'the kit, copied'], P.old);
     P.push();
     chore(P, 'altered-beside', (w) => { write(at(w, 'devteam.mjs'), ALTERED); to(w, '1.2.0'); });
-    asks('altered-beside', FAKE('head', '1.2.0'));
+    asks('altered-beside', FAKE('1.2.0'));
     chore(P, 'link-beside', (w) => { fs.renameSync(at(w, 'devteam.mjs'), at(w, 'launcher.mjs')); fs.symlinkSync('launcher.mjs', at(w, 'devteam.mjs')); to(w, '1.2.0'); });
-    asks('link-beside', FAKE('head', '1.2.0'));
+    asks('link-beside', FAKE('1.2.0'));
     assert.deepEqual(open, [], 'each asks the owner, and says why');
+  } finally { P.done(); }
+});
+
+test('B11: a main that pins layout 2 before it has the launcher is read at its own code', () => {
+  const P = project('facts-ahead');
+  try {
+    const R = releases(P);
+    copyCode(P, P.old);
+    write(path.join(P.old, SCRIPTS, 'devteam.mjs'), "#!/usr/bin/env node\nimport './cli.mjs';\n");
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'the kit, copied, with the next pin'], P.old);
+    P.push();
+    const launch = (w) => write(path.join(w, SCRIPTS, 'devteam.mjs'), LAUNCHER);
+    // the sync that brings the launcher asks nothing when no owner default moves, and asks when one does
+    chore(P, 'launcher', launch);
+    P.q = askWith(P, 'gate-change');
+    assert.match(merge(P, 'launcher', '--approved', P.q), /would merge/);
+    chore(P, 'launcher-moved', (w) => { launch(w); pin(w, '1.2.0'); editSettings(w, (j) => { j.upstream_base = 'v1.2.0'; }); });
+    assert.match(merge(P, 'launcher-moved'), MOVED);
+    // the release main pins already is the one that moves it
+    const land = (msg) => { P.g(['add', '-A'], P.old); P.g(['commit', '-qm', msg], P.old); P.push(); };
+    pin(P.old, '1.2.0');
+    land('main pins v1.2.0, and still runs the copied v1.0.0');
+    chore(P, 'launcher-only', launch);
+    assert.match(merge(P, 'launcher-only'), MOVED);
+    // a main whose script can't be read, or isn't a regular file, is not guessed at
+    const own = path.join(P.old, SCRIPTS);
+    fs.renameSync(path.join(own, 'devteam.mjs'), path.join(own, 'start.mjs'));
+    fs.symlinkSync('start.mjs', path.join(own, 'devteam.mjs'));
+    land('a link');
+    chore(P, 'from-link', (w) => { fs.rmSync(path.join(w, SCRIPTS, 'devteam.mjs')); launch(w); });
+    asked(P, 'from-link', FAKE('1.2.0').replace('at the head', 'at the base'));
+    fs.rmSync(own, { recursive: true });
+    write(path.join(own, 'devteam.mjs'), "#!/usr/bin/env node\nimport '../elsewhere.mjs';\n");
+    land('a script that declares nothing');
+    chore(P, 'from-unread', launch);
+    asked(P, 'from-unread', 'SETTINGS_DEFAULTS in docs/devteam/scripts/ does not read at the base as literal data');
+    assert.ok(R.up);
   } finally { P.done(); }
 });
