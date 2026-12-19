@@ -80,7 +80,7 @@ export function ovAgo(iso: Loose) {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 }
 export const BUGS_MERGED_TIP = 'A production error traced to a merged change, or one you reported. Shown once the project has a production sensor.';
-export const AUTONOMY_SCORE_TIP = 'The mean of the Trust, Efficiency and Awareness Scores, weighted equally; – until all three exist';
+export const AUTONOMY_SCORE_TIP = 'The mean of the Trust, Efficiency and Orientation Scores, weighted equally; – until all three exist';
 // Commit history: hello's commits a day, oldest first, as a column a week and a row a day. One day
 // formatter, made on first use; the mosaic is kept while the activity and the day are the same.
 let OV_DAY_FMT: Loose = null, OV_MOSAIC = { key: null as Loose, html: '' };

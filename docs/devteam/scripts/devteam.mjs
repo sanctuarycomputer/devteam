@@ -37066,7 +37066,10 @@ function dashboardDataRead() {
     open_messages: msgs.filter((m) => !['info', 'ruling', 'answer'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m)).map((m) => ({ id: m.id, kind: m.kind, actor: m.created_by, to: m.to, summary: m.text })),
     metrics,
     efficiency,
+    // kit-1682: the Orientation Score's record (awarenessData). awareness is the same record under its
+    // old name, kept one release so a page opened before the rename still reads it
     awareness,
+    orientation: awareness,
     progress: collectProgress(),
     planners: planners().map((p) => ({ ...p, held_by: H.get(`plan-${p.feature}`) ?? null })),
     // next-move@1: every move the table names (the comment above nextMoves())
