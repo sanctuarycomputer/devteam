@@ -10,6 +10,7 @@ import zlib from 'node:zlib';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import vm from 'node:vm';
 import { kit, bareProject } from './kit.mjs';
+import { oldLayout } from './old-layout.mjs';
 import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
 
 export function setup() {
@@ -44,6 +45,8 @@ export function setup() {
     fs.mkdirSync(u);
     g(['init', '-q', '-b', 'main'], u);
     fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
+    // in the split tree the kit copied is the launcher: v0.100.0 and v0.101.0 are layout 1, so their kit is an old-layout one (kit-1859)
+    oldLayout(u);
     g(['add', '-A'], u);
     g(['commit', '-qm', 'v0.100.0'], u);
     g(['tag', '-a', 'v0.100.0', '-m', '0.100.0'], u);
@@ -86,6 +89,8 @@ export function setup() {
     const base = scratch(name);
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
+    // main's own kit is the single file, as at the source, whatever mainPin names: in the split tree it is an old-layout one (kit-1859)
+    oldLayout(root);
     editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: mainBase, ...(upstream ? { upstream_repo: upstream } : {}), ...(source !== null ? { package_source: source } : {}) }));
     writePair(root, typeof mainPin === 'string' ? pairOf(mainPin) : mainPin);
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);

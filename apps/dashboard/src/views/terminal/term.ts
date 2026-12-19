@@ -5,9 +5,11 @@ import { termBytes, termHex, termSafe, termText } from '../../lib/terminal-scree
 import { termWords } from '../../lib/terminal-words';
 import { pageHello } from '../library';
 import { esc } from '../shell';
+import { expose } from '../../shared/compat';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
 import { thDraw } from '../threads-panel';
+import { threadsPanelState } from '../threads-panel/state';
 import { TERM_HIST, termHistDrop, termOlder, termSeam } from './history';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -20,7 +22,21 @@ type Loose = any;
 // port registers the global (expose); until then the call fails as a stub's does.
 const hostHere = (...a: Loose[]) => (window as Loose).hostHere(...a);
 
-export const TERM = { token: null, why: null, pending: !viewer(), asked: 0, page: termPageId(), hubHidden: false, hubOrigin: null, lib: null, shown: null, tabs: {} };
+export const TERM = { token: null, why: null, pending: !viewer(), asked: 0, page: termPageId(), hubHidden: false, hubOrigin: null, lib: null, shown: null, tabs: {}, sessionT: null as Loose, sessionSeq: {} as { [t: string]: Loose } };
+// IT-2 (kit-1769): the session tab's address, session:<t> to the server (index.html has it beside TERM_IDS, which
+// lib/terminal-defs.ts holds, a module that imports nothing: TERM is this file's)
+export const termWhich = (w: Loose) => (w === 'session' ? `session:${TERM.sessionT}` : w);
+// a page global: test/interactive-sessions.lane.test.mjs calls it in the page (expose() registers nothing on the server)
+expose('termWhich', termWhich);
+// IT-2: the session tab shows thread t's session; another thread's starts afresh (its screen, its posts' seq)
+// (each thread's keys keep their own seq for this page, so going back to one never sends a seq the server took)
+export function termSessionOf(t: Loose) {
+  if (TERM.sessionT === t) return;
+  const s = (TERM.tabs as Loose).session;
+  if (s) { TERM.sessionSeq[TERM.sessionT] = s.seq; clearTimeout(s.timer); s.term?.dispose?.(); s.box?.remove(); delete (TERM.tabs as Loose).session; }
+  TERM.sessionT = t;
+  termTab('session').seq = TERM.sessionSeq[t] ?? 0;
+}
 // One tab's state: the last screen and its etag, the poll's interval and timer, the posts (seq, the one in flight,
 // the queue), whether this page's own last taken post left the owner's line open (own: 'open' | 'done' | null), the
 // last error, whether its box is on screen (seen), and Shell's open (opened: posted once; live: was ever live).
@@ -74,7 +90,7 @@ export function termRender(w: Loose, el: Loose) {
     s.box = document.createElement('div');
     s.box.className = 'term-box';
     s.box.dataset.term = w;
-    s.box.innerHTML = `<div class="term-bar"><span class="where">${w === 'supervisor' ? "The supervisor's terminal" : "Shell at the project's root"}</span><span class="live off" data-term-live><i class="dot" aria-hidden="true"></i><span></span></span></div><div class="term-state" hidden></div><div class="term-wrap"><div class="term-screen"></div><pre class="term-plain" hidden></pre></div><div class="term-ask" hidden role="group" aria-label="Paste"></div><div class="term-hint small muted" aria-live="polite"></div>`;
+    s.box.innerHTML = `<div class="term-bar"><span class="where">${w === 'supervisor' ? "The supervisor's terminal" : w === 'session' ? "This thread's agent" : "Shell at the project's root"}</span><span class="live off" data-term-live><i class="dot" aria-hidden="true"></i><span></span></span></div><div class="term-state" hidden></div><div class="term-wrap"><div class="term-screen"></div><pre class="term-plain" hidden></pre></div><div class="term-ask" hidden role="group" aria-label="Paste"></div><div class="term-hint small muted" aria-live="polite"></div>`;
     s.box.addEventListener('click', (e: Loose) => termClick(w, e));
     new IntersectionObserver((es: Loose) => { for (const e of es) s.seen = e.isIntersecting; termSync(); }).observe(s.box);
   }
@@ -83,7 +99,7 @@ export function termRender(w: Loose, el: Loose) {
 }
 // Live: polled, typed into. Only the shown tab, only while the page is visible, its box on screen, and the hub hasn't
 // said its frame is hidden; never without a token or with the tabs refused.
-export const termLive = (w: Loose) => !viewer() && TERM.shown === w && document.visibilityState === 'visible' && termTab(w).seen && !TERM.hubHidden && !!TERM.token;
+export const termLive = (w: Loose) => !viewer() && TERM.shown === w && document.visibilityState === 'visible' && termTab(w).seen && !TERM.hubHidden && !!TERM.token && (w !== 'session' || !!TERM.sessionT);
 // Which tab is shown (thDraw's, null for none): the + hidden and Wide shown on a terminal tab, the shown tab's poll
 // started, every other one stopped.
 export function termSync(shown: Loose = TERM.shown) {
@@ -91,7 +107,8 @@ export function termSync(shown: Loose = TERM.shown) {
   TERM.shown = shown;
   const root = document.documentElement;
   root.classList.toggle('th-term', !!shown);
-  root.classList.toggle('th-wide', !!shown && termWide());
+  // a thread's session is 100 columns wide (terminal@1.1 §10): its view always takes the wide panel
+  root.classList.toggle('th-wide', !!shown && (termWide() || shown === 'session'));
   termWideButton();
   for (const w of TERM_IDS) {
     const s = termTab(w);
@@ -116,7 +133,7 @@ export async function termRead(w: Loose) {
   const opens = s.opens ?? 0;
   const t0 = performance.now();
   let r: Loose = null;
-  try { r = await fetch(`/api/term/${w}/screen`, { cache: 'no-store', headers: s.etag ? { 'if-none-match': `"${s.etag}"` } : {} }); } catch { r = null; }
+  try { r = await fetch(`/api/term/${termWhich(w)}/screen`, { cache: 'no-store', headers: s.etag ? { 'if-none-match': `"${s.etag}"` } : {} }); } catch { r = null; }
   const took = performance.now() - t0;
   let j: Loose = null;
   if (r && r.status !== 304) j = await r.json().catch(() => null);
@@ -207,6 +224,8 @@ export function termPaint(w: Loose) {
   const sc = s.screen;
   if (w === 'shell' && sc?.state === 'gone' && s.live) return void state('<h3>The shell ended.</h3><button type="button" data-term-newshell>Open a new shell</button>', 'ended');
   if (w === 'shell' && s.openErr) return void state(`<p>${esc(s.openErr)}</p><button type="button" data-term-newshell>Try again</button>`, 'not open');
+  // IT-2: a thread's session asleep, starting or closed has no pane, and takes no keys
+  if (w === 'session' && sc?.state === 'gone') return void state(`<h3>This thread's agent isn't running.</h3><p>${threadsPanelState.TL.sessions?.[TERM.sessionT] === 'asleep' ? "It is asleep: your next message in the thread wakes it." : "It starts with your next message in the thread."}</p>`, 'not running');
   if (w === 'supervisor' && sc?.state === 'gone') {
     const box = hostHere(location, (pageHello(location) as Loose)?.name)?.box;
     return void state(`<h3>The supervisor isn't running.</h3><p>To bring it back, run this in a terminal on this machine:</p><code>node docs/devteam/scripts/devteam.mjs recover</code>${box ? `<p><a class="linkish" data-term-terminal href="${esc(`${location.protocol}//${box}/#terminal`)}" target="_top">Open the Terminal page</a></p>` : ''}`, 'not running');
@@ -276,7 +295,7 @@ export function termKeys(w: Loose, bytes: Loose) {
 export function termPaste(w: Loose, text: Loose) {
   const s = termTab(w);
   if (!termKeysOn(w)) return;
-  if (termBytes(JSON.stringify({ which: w, pane: s.screen.pane, page: TERM.page, seq: s.seq + 1, paste: text, token: TERM.token })).length > TERM_BODY_MAX) { s.err = 'That paste is too large to send in one piece, so nothing was sent.'; return void termHint(w); }
+  if (termBytes(JSON.stringify({ which: termWhich(w), pane: s.screen.pane, page: TERM.page, seq: s.seq + 1, paste: text, token: TERM.token })).length > TERM_BODY_MAX) { s.err = 'That paste is too large to send in one piece, so nothing was sent.'; return void termHint(w); }
   const n = text.split(/\r\n|\r|\n/).length;
   if (n < 2) { s.queue.push({ paste: text }); return void termPump(w); }
   s.ask = { text, n };
@@ -292,9 +311,9 @@ export async function termPump(w: Loose) {
   if (s.inflight || !s.queue.length) return;
   const item = s.queue.shift();
   s.inflight = true;
-  const body = { which: w, pane: item.pane ?? s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
+  const body = { which: termWhich(w), pane: item.pane ?? s.screen?.pane, page: TERM.page, seq: ++s.seq, ...(item.data ? { data: termHex(item.data) } : { paste: item.paste }), token: TERM.token };
   let r: Loose = null, j: Loose = null;
-  try { r = await fetch(`/api/term/${w}/keys`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); } catch { r = null; }
+  try { r = await fetch(`/api/term/${termWhich(w)}/keys`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); } catch { r = null; }
   s.inflight = false;
   if (r?.ok && j?.v === 1) {
     if (j.taken) { const b = item.data; s.own = b && (b[b.length - 1] === 0x0d || b[b.length - 1] === 0x03) ? 'done' : 'open'; }

@@ -8,7 +8,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, fleetFixture, json } from './lib/kit.mjs';
-import { DT, SUP, partsProject } from './lib/kit-1205-validate-parts.mjs';
+import { SUP, partsProject } from './lib/kit-1205-validate-parts.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
+
+// The kit's split file these cases name parts of: the script that holds cmdReady, by its path in a project
+// (docs/devteam/scripts/devteam.mjs at the source, a module in the package); cmdWaves is a second part of the same file
+// on both layouts. GF holds the globs region (the same file at the source)
+const RF = `docs/devteam/${kitDecl(kit, 'cmdReady').file}`, GF = `docs/devteam/${kitDecl(kit, 'globsOverlap').file}`;
+assert.equal(kitDecl(kit, 'cmdWaves').file, kitDecl(kit, 'cmdReady').file, 'cmdReady and cmdWaves share a file');
+const KITF = [...new Set([RF, GF])];
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 const DTREL = 'docs/devteam/scripts/devteam.mjs';
 const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
@@ -350,28 +359,28 @@ test('split_files: a setting of its own, [] by default, on the Settings page', (
 });
 
 test('D4 and ready: different parts of one split file run together; the same part, a nested one, or the whole file do not', () => {
-  const F = partsProject('parts-d4', [DT]);
+  const F = partsProject('parts-d4', KITF);
   try {
-    F.ticket('app-01-ready', [`${DT}#cmdReady`]);
-    F.ticket('app-02-other', [`${DT}#cmdValidate`]);
+    F.ticket('app-01-ready', [`${RF}#cmdReady`]);
+    F.ticket('app-02-other', [`${RF}#cmdWaves`]);
     assert.deepEqual(F.d4('app-01-ready', 'app-02-other'), [], 'different parts: no D4');
-    F.touches('app-02-other', [`${DT}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdReady`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'the same part: D4');
-    F.touches('app-02-other', [DT]);
+    F.touches('app-02-other', [RF]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'a part and the whole file: D4');
-    F.touches('app-01-ready', [`${DT}#globs`]);
-    F.touches('app-02-other', [`${DT}#globsOverlap`]);
+    F.touches('app-01-ready', [`${GF}#globs`]);
+    F.touches('app-02-other', [`${GF}#globsOverlap`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'a region and a function inside it: D4');
-    F.touches('app-01-ready', [`${DT}#+cmdNew`]);
-    F.touches('app-02-other', [`${DT}#+cmdNew`]);
+    F.touches('app-01-ready', [`${RF}#+cmdNew`]);
+    F.touches('app-02-other', [`${RF}#+cmdNew`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'the same new part: D4');
-    F.touches('app-02-other', [`${DT}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdReady`]);
     assert.deepEqual(F.d4('app-01-ready', 'app-02-other'), [], 'a new part and an existing one: no D4');
-    // ready: with app-01 running on #cmdReady, a #cmdValidate ticket doesn't wait for it; a #cmdReady or whole-file one does
-    F.touches('app-01-ready', [`${DT}#cmdReady`]);
-    F.touches('app-02-other', [`${DT}#cmdValidate`]);
-    F.ticket('app-03-same', [`${DT}#cmdReady`], { depends_on: [] });
-    F.ticket('app-04-whole', [DT]);
+    // ready: with app-01 running on #cmdReady, a #cmdWaves ticket doesn't wait for it; a #cmdReady or whole-file one does
+    F.touches('app-01-ready', [`${RF}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdWaves`]);
+    F.ticket('app-03-same', [`${RF}#cmdReady`], { depends_on: [] });
+    F.ticket('app-04-whole', [RF]);
     F.ok(F.old, ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-01-ready' });
     const rows = Object.fromEntries(json(F.ok(F.old, ['ready', '--json'], SUP)).ready.map((r) => [r.id, r]));
     assert.ok(rows['app-02-other'], 'app-02-other is ready');
@@ -379,17 +388,17 @@ test('D4 and ready: different parts of one split file run together; the same par
     assert.deepEqual(rows['app-03-same']?.overlaps_active, ['app-01-ready'], 'the same part waits');
     assert.deepEqual(rows['app-04-whole']?.overlaps_active, ['app-01-ready'], 'the whole file waits');
     // a file main lacks: its parts can't be read, so they overlap (validate also refuses them)
-    F.split([DT, 'docs/devteam/scripts/nope.mjs', 'docs/devteam/scripts']);
+    F.split([...KITF, 'docs/devteam/scripts/nope.mjs', 'docs/devteam/scripts']);
     F.touches('app-01-ready', ['docs/devteam/scripts/nope.mjs#a']);
     F.touches('app-02-other', ['docs/devteam/scripts/nope.mjs#b']);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'a file missing at main: D4');
     // a part of a folder (listed itself) and a part of a file in it are different paths: D4
     F.touches('app-01-ready', ['docs/devteam/scripts#a']);
-    F.touches('app-02-other', [`${DT}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdReady`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'different paths that overlap: D4');
-    F.touches('app-01-ready', [`${DT}#cmdReady`]);
-    F.touches('app-02-other', [`${DT}#cmdValidate`]);
-    F.split([DT]);
+    F.touches('app-01-ready', [`${RF}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdWaves`]);
+    F.split(KITF);
     // split_files listing nothing changes nothing: any file splits by part
     F.split([]);
     assert.deepEqual(F.d4('app-01-ready', 'app-02-other'), [], 'an unlisted file splits too');
@@ -398,33 +407,33 @@ test('D4 and ready: different parts of one split file run together; the same par
 });
 
 test('validate: each named part exists at main, in any file; another ticket\'s part errors only warn under a gate', () => {
-  const KIT4 = [DT, 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/supervisor.md'];
+  const KIT4 = [...KITF, 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/supervisor.md'];
   const F = partsProject('parts-validate', [...KIT4, 'docs/devteam/scripts/nope.mjs']);
   try {
     const errs = (id) => F.validate().split('\n').filter((l) => l.startsWith(`error: ${id}: touches`));
     const bad = {
-      'app-11-missing': [`${DT}#noSuchPart`, /has no part noSuchPart at main/],
-      'app-12-plus': [`${DT}#+cmdReady`, /already has a part cmdReady at main; name it without \+/],
+      'app-11-missing': [`${RF}#noSuchPart`, /has no part noSuchPart at main/],
+      'app-12-plus': [`${RF}#+cmdReady`, /already has a part cmdReady at main; name it without \+/],
       'app-13-unlisted': ['docs/devteam/process/worker.md#no-such-heading', /worker\.md has no part no-such-heading at main/],
       'app-18-folder': ['docs/devteam/scripts#cmdReady', /is not a file on main; a ticket that creates a file names it whole/],
       'app-14-glob': ['docs/devteam/scripts/*.mjs#x', /a part names one file, not a glob/],
       'app-15-nofile': ['docs/devteam/scripts/nope.mjs#x', /is not a file on main; a ticket that creates a file names it whole/],
-      'app-16-name': [`${DT}#a b`, /a part's name is letters, digits/],
-      'app-17-plus2': [`${DT}#++x`, /a part's name is letters, digits/],
+      'app-16-name': [`${RF}#a b`, /a part's name is letters, digits/],
+      'app-17-plus2': [`${RF}#++x`, /a part's name is letters, digits/],
     };
     for (const [id, [entry]] of Object.entries(bad)) F.ticket(id, [entry]);
     for (const [id, [, re]] of Object.entries(bad)) { const e = errs(id); assert.equal(e.length, 1, `${id}: ${e.join(' | ')}`); assert.match(e[0], re); }
     for (const id of Object.keys(bad)) F.touches(id, [`app/${id}.txt`]);
     // one part of each of the four files the done-when names, and a region
-    F.ticket('app-21-four', [`${DT}#cmdReady`, 'docs/devteam/dashboard/index.html#devteam-shell-js', 'docs/devteam/dashboard/hub.html#tabBar', 'docs/devteam/process/supervisor.md#3-the-tick', `${DT}#globs`]);
+    F.ticket('app-21-four', [`${RF}#cmdReady`, 'docs/devteam/dashboard/index.html#devteam-shell-js', 'docs/devteam/dashboard/hub.html#tabBar', 'docs/devteam/process/supervisor.md#3-the-tick', `${GF}#globs`]);
     assert.deepEqual(errs('app-21-four'), []);
     // a part a dependency adds
-    F.ticket('app-31-adds', [`${DT}#+cmdPartsProbe`]);
-    F.ticket('app-32-uses', [`${DT}#cmdPartsProbe`], { depends_on: ['app-31-adds'] });
+    F.ticket('app-31-adds', [`${RF}#+cmdPartsProbe`]);
+    F.ticket('app-32-uses', [`${RF}#cmdPartsProbe`], { depends_on: ['app-31-adds'] });
     assert.deepEqual(errs('app-32-uses'), [], 'named once a dependency adds it');
     assert.deepEqual(errs('app-31-adds'), []);
     // scoped: under another ticket's gate a part error warns; under its own it fails
-    F.touches('app-32-uses', [`${DT}#noSuchPart`]);
+    F.touches('app-32-uses', [`${RF}#noSuchPart`]);
     const under = (scope) => F.validate({ DEVTEAM_GATE_TICKET: scope }).split('\n').filter((l) => l.includes('app-32-uses: touches'));
     assert.match(under('app-31-adds').join('\n'), /^warning: app-32-uses: touches .*not app-31-adds's to fix$/m);
     assert.match(under('app-32-uses').join('\n'), /^error: app-32-uses: touches/m);

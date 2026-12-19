@@ -5,6 +5,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, cg, changed, changedKit, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
 import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
+import { editKit, editKitAll, kitEntry } from './lib/kit-line.mjs';
+
+// an edit to the kit's code, by text, in the script that holds it: the one script at the source, a module in the
+// package (onBranch's repo given)
+const KD = (r) => path.join(r, 'docs/devteam');
+const kitAfter = (anchor, add) => (r) => { editKit(KD(r), anchor, `${anchor}${add}`); };
+// a line added to the kit's entry, which every command runs (devteam.mjs at the source, cli.mjs in the package)
+const entryAfter = (anchor, add) => (r) => { const e = kitEntry(KD(r)); fs.writeFileSync(e, after(anchor, add)(fs.readFileSync(e, 'utf8'))); };
+// a load-time value: its own part in the single file; in the package set in init(), which box-pins counts as the
+// rest, a minor still (kit-1746 A9)
+const packaged = kitEntry(path.join(REPO, 'docs/devteam')) !== path.join(REPO, 'docs/devteam/scripts/devteam.mjs');
+const atLoad = (name) => (packaged ? '(rest)' : name);
 
 // keys in order, and each value's type; a change's part is a string or null
 const shapeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? ['array'] : typeof v === 'object' ? Object.entries(v).map(([k, x]) => [k, shapeOf(x)]) : typeof v);
@@ -24,7 +36,7 @@ test('box-pins changed reads a change to each part the image relies on as a mino
     ['pane-file', "const supervisorPaneFile = (run) => path.join(run, 'supervisor-pane');", ' // kit-306 probe', 'supervisorPaneFile'],
     ['pane-mark', "const supervisorPaneMark = (run) => path.join(run, 'supervisor-pane-role');", ' // kit-306 probe', 'supervisorPaneMark'],
     ['pane-record', 'function recordSupervisorPane(run, pane) {\n', '  // kit-306 probe\n', 'recordSupervisorPane'],
-    ['up-file', "const SUPERVISOR_UP_FILE = runPath('supervisor-up.json');", ' // kit-306 probe', 'SUPERVISOR_UP_FILE'],
+    ['up-file', "SUPERVISOR_UP_FILE = runPath('supervisor-up.json');", ' // kit-306 probe', atLoad('SUPERVISOR_UP_FILE')],
     ['up-write', 'const writeSupervisorUp = (r) => { writeJson(SUPERVISOR_UP_FILE, { at: nowIso(), ...r }); registerOnMachine(); };', ' // kit-306 probe', 'writeSupervisorUp'],
     ['up-tick', 'function noteSupervisorFromTick() {\n', '  // kit-306 probe\n', 'noteSupervisorFromTick'],
     ['up-self', 'function noteSupervisorSelf() {\n', '  // kit-306 probe\n', 'noteSupervisorSelf'],
@@ -44,20 +56,20 @@ test('box-pins changed reads a change to each part the image relies on as a mino
     ['pane-upgraded', 'function markUpgradedPane() {\n', '  // kit-306 probe\n', 'markUpgradedPane'],
     ['pane-marked', 'function markedPane(run) {\n', '  // kit-306 probe\n', 'markedPane'],
     ['args', 'function parseArgs(args) {\n', '  // kit-306 probe\n', 'parseArgs'],
-    ['command', 'const command = argv.shift();', ' // kit-306 probe', 'command'],
-  ].map(([name, anchor, add, part]) => [name, after(anchor, add), part]);
+    ['command', 'command = argv.shift();', ' // kit-306 probe', atLoad('command')],
+  ].map(([name, anchor, add, part]) => [name, kitAfter(anchor, add), part]);
   // the check itself, not a comment: the image relies on it to leave the machine's hub to the image
   const hubCheck = 'if (imageHub() === HUB_PORT) {';
-  cases.push(['dashboard-hub', (t) => { assert.equal(t.split(hubCheck).length, 2, `anchor ${hubCheck} once`); return t.replace(hubCheck, () => 'if (imageHub() === HUB_PORT && HUB_PORT > 0) {'); }, 'dashboardHub']);
+  cases.push(['dashboard-hub', (r) => { editKit(KD(r), hubCheck, 'if (imageHub() === HUB_PORT && HUB_PORT > 0) {'); }, 'dashboardHub']);
   for (const [name, edit, part] of cases.slice(15)) {
-    onBranch(`kit306-${name}`, { [SCRIPT]: edit });
+    onBranch(`kit306-${name}`, edit);
     const r = changed(['--since', 'v9.1.0']);
     assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
     assert.equal(r.stdout, `image: ${SCRIPT}#${part}\nkind: minor (1 changes the image runs)\n`, name);
   }
   // a part narrowed out of the list in the same change as a change to it: the list's own change is the minor (kit-672 F4)
   const narrowed = "'cmdHub', 'cmdMachine'";
-  onBranch('kit306-narrowed', { [SCRIPT]: (t) => { assert.equal(t.split(narrowed).length, 2, `anchor ${narrowed} once`); return after('function cmdHub() {\n', '  // kit-306 probe\n')(t.replace(narrowed, () => "'cmdMachine'")); } });
+  onBranch('kit306-narrowed', (r) => { editKitAll(KD(r), [[narrowed, "'cmdMachine'"], ['function cmdHub() {\n', 'function cmdHub() {\n  // kit-306 probe\n']]); });
   const n = changed(['--since', 'v9.1.0']);
   assert.equal(n.status, 3, `narrowed: ${n.stderr}${n.stdout}`);
   assert.equal(n.stdout, `image: ${SCRIPT}#IMAGE_RUNS\nkind: minor (1 changes the image runs)\n`, 'narrowed');
@@ -97,7 +109,11 @@ test('box-pins changed --json has the shape of image-changes@1\'s fixtures, and 
   const since = (changedKit(), cg(['rev-parse', 'v9.1.0^{commit}']).trim());
   const cases = [
     ['json-patch', { 'docs/devteam/dashboard/index.html': append('<!-- x -->\n') }, 'patch.json', 0],
-    ['json-minor', { 'cloud/gateway.mjs': append('// x\n'), [SCRIPT]: (t) => after('const HUB_ACTIONS = {\n', '  // x\n')(after("import crypto from 'node:crypto';\n", "import util from 'node:util';\n")(after('function cmdHub() {\n', '  // x\n')(t))) }, 'minor.json', 3],
+    ['json-minor', (r) => {
+      fs.appendFileSync(path.join(r, 'cloud/gateway.mjs'), '// x\n');
+      entryAfter("import fs from 'node:fs';\n", "import util from 'node:util';\n")(r);
+      editKitAll(KD(r), [['const HUB_ACTIONS = {\n', 'const HUB_ACTIONS = {\n  // x\n'], ['function cmdHub() {\n', 'function cmdHub() {\n  // x\n']]);
+    }, 'minor.json', 3],
   ];
   for (const [name, edits, fx, code] of cases) {
     const head = onBranch(name, edits);

@@ -1,6 +1,6 @@
 {
   "file": "test/dashboard.kit-watch.test.mjs",
   "ticket": "kit-984-apps-serve",
-  "sha256": "d12bc7fb9038dc271560a0886afc1769b0865f2f73ffb3aa363878027f7bd12b",
-  "source_sha256": "8e71f80f82aadf41bd0cac9829df10290980625b55cd25192b0a6ee689918073"
+  "sha256": "5e0fa9a1a31aa7fe183bfb24a9dc61173254a87a7b645e3bdb7e9d9ecd9679e3",
+  "source_sha256": "d02b75084ad301b72ad97e3e1bed6be0aeef969e169094b42c29170452f20c35"
 }

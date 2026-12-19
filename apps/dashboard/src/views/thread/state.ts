@@ -15,7 +15,8 @@ export const threadState = {
   // index.html:11574 (kit-712)
   // the panel's th values (dashboard-shell@4): the Inbox filter's four, the terminal's two, and open, read as threads
   // (an old link or a remembered panel carries it, and the card openers still write it)
-  TH_LISTS: ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell'],
+  // kit-1769: and This thread's (#1216, IT-2)
+  TH_LISTS: ['open', 'resolved', 'inbox', 'questions', 'threads', 'supervisor', 'shell', 'session'],
   // index.html:11172
-  TH_TITLES: { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window" },
+  TH_TITLES: { supervisor: "The supervisor's own terminal", shell: "A shell at the project's root, in its own window", session: "The open thread's own agent, in its own terminal" },
 };

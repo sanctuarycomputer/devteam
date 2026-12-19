@@ -10,6 +10,10 @@ import vm from 'node:vm';
 import { execFileSync, spawn } from 'node:child_process';
 import { PORTS, kit, bareProject, freePort } from './kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME } from './fake-registry.mjs';
+import { kitEntry, kitFileOf } from './kit-line.mjs';
+
+// the dashboard's start line, which kitAs marks
+const START = 'started on http://';
 
 export function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-watch-install-'));
@@ -105,7 +109,9 @@ export function setup() {
     const env = reg.env({ ...process.env, DEVTEAM_HUB_PORT: String(PORTS + 41), DEVTEAM_PORT_BASE: String(PORTS + 42), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex'), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_TEST: '1', DEVTEAM_TEST_KIT_WATCH_CLOCK: clock });
     for (const k of Object.keys(env)) if (/^npm_config_/i.test(k) || /^GIT_/.test(k)) delete env[k];
     delete env.DEVTEAM_DASHBOARD_RESTART;
-    const dt = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
+    // the kit's own command (kit-line@1's kitEntry): devteam.mjs at the source; in the package cli.mjs, as the
+    // launcher would run main's pinned install (a fixture's) once main pins layout 2, not this instance's code
+    const dt = kitEntry(path.join(root, 'docs', 'devteam'));
     const pinTo = (version) => {
       const pair = pairOf(version);
       for (const f of Object.keys(pair)) fs.writeFileSync(path.join(root, 'docs', 'devteam', f), pair[f]);
@@ -115,7 +121,10 @@ export function setup() {
     };
     if (pin) pinTo(pin);
     const kitTree = path.join(root, 'docs', 'devteam', '.kit');
-    return { base, root, dt, orig: fs.readFileSync(dt, 'utf8'), reg, env, pinTo, kitTree, clock, setClock: (ms) => fs.writeFileSync(clock, `${ms}\n`) };
+    // dt is the command the dashboard runs (above); kf the script of the kit that holds its start line (kit-line@1:
+    // devteam.mjs at the source, a module in the package), orig its text, which a test changes in place
+    const kf = kitFileOf(path.join(root, 'docs', 'devteam'), START);
+    return { base, root, dt, kf, orig: fs.readFileSync(kf, 'utf8'), reg, env, pinTo, kitTree, clock, setClock: (ms) => fs.writeFileSync(clock, `${ms}\n`) };
   }
   // a verified install the test makes in .kit (its pair packagePinPair's, its record whole), and current
   // switched to a folder by renaming a new symlink over it, as the install step does
@@ -134,8 +143,8 @@ export function setup() {
     fs.renameSync(tmpLink, path.join(t.kitTree, 'current'));
   }
   const current = (t) => { try { return fs.readlinkSync(path.join(t.kitTree, 'current')); } catch { return null; } };
-  // the kit's script, changed: its start line marked with a letter
-  const kitAs = (t, mark) => { const s = t.orig.replace('started on http://', `started (kit ${mark}) on http://`); assert.notEqual(s, t.orig); fs.writeFileSync(t.dt, s); };
+  // the kit, changed: the script that holds its start line, that line marked with a letter
+  const kitAs = (t, mark) => { const s = t.orig.replace(START, `started (kit ${mark}) on http://`); assert.notEqual(s, t.orig); fs.writeFileSync(t.kf, s); };
 
   // A dashboard under a while loop, as the box runs it (kitHandOver: exit), in a process group of its
   // own that a watcher ends when this test process goes; resolved once /api/hello answers with a kit.

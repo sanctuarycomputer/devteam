@@ -5,9 +5,11 @@
 // (C5). Driven in real headless Chrome over a real dashboard on a bare project; upkeep.recurring is
 // test/fixtures/recurring/dashboard.json and /api/peek?kind=recurring answers from test/fixtures/recurring/peek.json
 // (kit-161's fixtures), as test/recurring-dashboard.test.mjs (kit-166) does.
-// Ported (kit-995, the tests overlay): the page is the dashboard app's build, so the done-when 7 case reads its sources,
-// renderJobs from apps/dashboard/src/views/settings/jobs.ts and render from apps/dashboard/src/views/data/render.ts,
-// where it read index.html's text. Nothing else changes.
+// Ported (kit-995, the tests overlay; kit-1771): the page is the dashboard app's build, so the done-when 7 case reads its
+// sources, renderJobs from apps/dashboard/src/views/settings/jobs.ts and render from apps/dashboard/src/views/data/render.ts,
+// where it read index.html's text; a row's peek is the app's own head (#<kind>/<id>: kit-268's
+// peek over its page, ?p=, is kit-1772-apps-port-tab-bars-peek-heads-chores's); and kit-1110's case for #836
+// is at its end. Nothing else changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -357,8 +359,9 @@ test('the page reads only upkeep.recurring and adds no field; text from the data
 
 test('the measure test lists the Jobs page; no label it draws says recurring (done-when 8)', { ...CHROME, timeout: 300000 }, async (t) => {
   // the measure test's JOBS_PAGES has #jobs on the jobs fixture (it runs every entry at 1440x900, 720x800, 390x844)
-  const src = fs.readFileSync(path.join(here, 'dashboard-measure.test.mjs'), 'utf8');
-  const a = src.indexOf('\nconst JOBS_PAGES = ');
+  // kit-1131: the page lists are in test/lib/measure.mjs, exported
+  const src = fs.readFileSync(path.join(here, 'lib', 'measure.mjs'), 'utf8');
+  const a = src.indexOf('\nexport const JOBS_PAGES = ');
   assert.ok(a >= 0, 'a top-level JOBS_PAGES');
   const body = src.slice(a, src.indexOf('\n].map(', a));
   assert.match(body, /\['#jobs', /, 'JOBS_PAGES has #jobs');
@@ -387,7 +390,7 @@ test('Built in\'s Next carries a due or overdue badge, on the Jobs page, Upkeep\
   const { p, soon, go } = await openOn(t, { rec: due });
   // each Built in row's Next cell: its badge's class and words, or null
   const badges = (sect) => `[...(${sect})?.querySelectorAll('table.db-t tbody tr[data-row]') ?? []].map((tr) => { const b = tr.cells[3].querySelector('.badge'); return [tr.cells[0].textContent.trim(), b ? [b.className, b.textContent.trim()] : null]; })`;
-  const WANT = [['Retro', ['badge high', 'overdue 2 days']], ['Research', ['badge medium', 'due']], ['Kit sync', null], ['Sensors', null]];
+  const WANT = [['Retro', ['badge high', 'overdue 2 days']], ['Research', ['badge medium', 'due']], ['Kit sync', null], ['Sensors', null], ['Prune', null]];
   await go('#jobs');
   await soon(jobsReady(withRows('builtin')), 'the Jobs page with Built in');
   assert.deepEqual(await p.ev(badges(PAGE.card('builtin'))), WANT, 'the Jobs page: overdue 2 days on Retro, due on Research, none on the rest');
