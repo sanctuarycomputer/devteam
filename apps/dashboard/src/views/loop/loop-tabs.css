@@ -1,4 +1,4 @@
-/* kit-1075: index.html's css-loop-tabs and css-loop-tables regions, moved as is from loop.css; regions.css loads them after css-inbox, as index.html has them. */
+/* kit-1075: index.html's css-loop-tabs (empty there too since kit-340) and css-loop-tables regions; regions.css loads them after css-inbox, as index.html has them. */
 /* css-loop-tabs start */
 
 /* css-loop-tabs end */

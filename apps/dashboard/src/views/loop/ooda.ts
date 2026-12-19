@@ -4,7 +4,6 @@
 import { renderGoals } from '../goals';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
-import { words } from '../words';
 import { loopDraw, mayCorrect } from './tables';
 type Loose = any;
 
