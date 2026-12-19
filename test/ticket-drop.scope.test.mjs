@@ -1,6 +1,6 @@
 // ticket drop (kit-1846) of scope the owner approved (a goal of its feature, or an owner's record it was
 // made from): refused unless --refs holds the owner's yes to the drop: an owner-decision about the ticket
-// in a class that cuts scope, recommending the drop, answered as recommended (final-1 F1).
+// in a class that cuts scope, recommending "Drop it", the owner's own answer agreeing (final-1 F1, final-2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,7 +47,16 @@ test('ticket drop: approved scope (a goal the owner approved, or made from an ow
   // - no class at all
   const none = ask(['--blocks', 's-01-a', '--question', 'Do we still want the first piece?', '--recommendation', 'Drop it']);
   owner(['answer', none, 'Drop it']);
-  for (const x of [other, keep, kept, clar, prio, none]) refused('s-01-a', G, [x]);
+  // - final-2 F1: a recommendation to keep it that has the word drop in it, answered so
+  const dont = ask(['--class', 'chore-drop', '--goal', G, '--blocks', 's-01-a', '--question', 'Should the first piece stay?', '--recommendation', "Don't drop it"]);
+  owner(['answer', dont, "Don't drop it"]);
+  const keepNot = ask(['--class', 'release-scope', '--goal', G, '--blocks', 's-01-a', '--question', 'Ship the first piece in this release?', '--recommendation', 'Keep it, do not drop', '--default', 'Keep it, do not drop', '--from', note]);
+  owner(['answer', keepNot, 'Keep it, do not drop']);
+  // - final-2 F2: the owner's words, read as "Drop it" by the supervisor: the reading is not the owner's own yes
+  const read = ask(['--class', 'chore-drop', '--goal', G, '--blocks', 's-01-a', '--question', 'Cut the first piece from the plan?', '--options', 'Drop it', 'Keep it', '--recommendation', 'Drop it']);
+  owner(['answer', read, 'yes, cut the first piece now', '--in-words']);
+  sup(['answer', read, '--read', 'Drop it', '--cite', 'cut the first piece', '--class', 'chore-drop']);
+  for (const x of [other, keep, kept, clar, prio, none, dont, keepNot, read]) refused('s-01-a', G, [x]);
   // C3b: the owner's answer to drop it does
   owner(['answer', q, 'Drop it']);
   const ok = r('s-01-a', [note, q]);
