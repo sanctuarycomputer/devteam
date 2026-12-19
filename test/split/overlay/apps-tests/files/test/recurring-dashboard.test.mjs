@@ -4,9 +4,9 @@
 // question. Driven in real headless Chrome over a real dashboard on a bare project; /api/data's
 // upkeep.recurring is test/fixtures/recurring/dashboard.json and /api/peek?kind=recurring answers from
 // test/fixtures/recurring/peek.json (kit-161's fixtures; kit-168 builds the real ones and matches them).
-// Ported (kit-998, the tests overlay): the page is the dashboard app's build, so INDEX is peek-kinds' sources, read
-// as the static case read index.html's text, with no lib import: it runs nothing in a vm (the design,
-// docs/devteam/project/designs/kit-package-apps.md: a test that reads the page as text reads the apps' sources).
+// Ported (kit-998, the tests overlay; kit-1771): the page is the dashboard app's build, so INDEX is peek-kinds'
+// sources, read as the static case read index.html's text, and a row's peek is the app's own head (#<kind>/<id>: kit-268's
+// peek over its page, ?p=, is kit-1772-apps-port-tab-bars-peek-heads-chores's).
 // Nothing else changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -198,7 +198,7 @@ test('Upkeep\'s peek: Jobs and Proposed jobs computed rows, then Jobs, Built in 
   assert.match(jr[0][3], /^error /, 'ci-main\'s last run: error and its time');
   assert.equal(jr[4][3], 'not run yet');
   assert.equal(jr[8][4], 'waits for Upkeep', 'a held chore waits for Upkeep');
-  // Built in, the kit's four
+  // Built in, the kit's five
   const BI = PEEK.sect('Built in');
   assert.deepEqual(await p.ev(heads(BI)), ['Job', 'Every', 'Last', 'Next']);
   assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors', 'Prune']);
@@ -432,12 +432,13 @@ test('text from the data that holds HTML is shown as text, never drawn (done-whe
 });
 
 test('the measure test lists Upkeep\'s peek with its jobs and a job\'s peek, in JOBS_PAGES spread into PAGES (done-when 9)', () => {
-  const src = fs.readFileSync(path.join(here, 'dashboard-measure.test.mjs'), 'utf8');
-  const a = src.indexOf('\nconst JOBS_PAGES = ');
+  // kit-1131: the measure test's page lists are in test/lib/measure.mjs, exported
+  const src = fs.readFileSync(path.join(here, 'lib', 'measure.mjs'), 'utf8');
+  const a = src.indexOf('\nexport const JOBS_PAGES = ');
   assert.ok(a >= 0, 'a top-level JOBS_PAGES');
   const body = src.slice(a, src.indexOf('\n];', a));
   for (const h of ["'#goal/upkeep'", "'#recurring/ci-main'", "'#recurring/deps-bump'", "'#builtin/retro'"]) assert.ok(body.includes(h), `JOBS_PAGES has ${h}`);
   assert.match(body, /fixtures\/recurring\/dashboard\.json|DASH_FX/, 'measured with the jobs fixture');
-  const pages = src.slice(src.indexOf('\nconst PAGES = ['), src.indexOf('\n];', src.indexOf('\nconst PAGES = [')));
+  const pages = src.slice(src.indexOf('\nexport const PAGES = ['), src.indexOf('\n];', src.indexOf('\nexport const PAGES = [')));
   assert.match(pages, /\.\.\.JOBS_PAGES\b/, 'spread into PAGES');
 });

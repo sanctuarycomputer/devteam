@@ -1295,7 +1295,7 @@ export function autonomyFixture({ now = Date.now() } = {}) {
   const retro = { due: true, reasons: ['a feature merged'], due_since: iso(2), last: { id: retros[0].id, at: retros[0].at, summary: retros[0].summary, file: retros[0].file }, all: retros };
 
   const patch = {
-    autonomy, awareness, metrics, gates_configured: ['devteam', 'scripts'], sensors, incidents, sensor_feed: [],
+    autonomy, awareness, orientation: awareness, metrics, gates_configured: ['devteam', 'scripts'], sensors, incidents, sensor_feed: [],
     ooda: { trust, answered, acts, observations, retro },
   };
 
