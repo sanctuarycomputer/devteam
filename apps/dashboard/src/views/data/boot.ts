@@ -38,6 +38,7 @@ import { SAVING, answerPress, overlaid, press, redrawNow } from './press';
 import { render, showFailure } from './render';
 import { ROUTE_COLD, leaveReview, loopTab, route, showTab, stampEntry } from './router';
 import { dataState } from './state';
+import { flushFailures } from './failures';
 import { viewerBoot } from './viewer';
 import { onPop } from '../shell/pop';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
@@ -179,6 +180,7 @@ export async function loadNow() {
     return showFailure(stop.signal.aborted ? `the server did not answer in ${READ_GIVE_UP_MS / 1000} s; trying again` : (e as Loose).message || String(e));
   } finally { clearTimeout((late as Loose)); }
   pageClock.READ_OK = true;
+  flushFailures();
   unflash('data-load');
   $('loading')!.hidden = true;
   document.querySelector('main')!.classList.remove('waiting');

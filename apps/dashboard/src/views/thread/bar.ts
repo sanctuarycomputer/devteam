@@ -1,13 +1,16 @@
 // kit-1113: a thread's bottom bar (kit-714, 7aa5681a): index.html's qt-bar region (the resolve side's one button, the
-// bytes left, the proposal the bar offers, the side's pills watched) and its qt-stream region (the typing dot), in
-// index.html's words. Their callers are thread's card code (tlTurns, tlCardBody, tlResolve), so thread owns them. The
-// two listeners index.html adds at load go in bootThreadBar(), which bootThread() runs last (APPS.md, apps-src@2: a
-// view's module starts no work at its top level). TL's barSide is a property kit-714 adds at run time, outside TL's
-// shape, so it is written through a Loose cast (APPS.md, Cross-view state).
+// bytes left, the proposal the bar offers, the side's pills watched) and its qt-stream region (the typing dot, and
+// kit-718's reply in parts), in index.html's words. Their callers are thread's card code (tlTurns, tlCardBody,
+// tlResolve), so thread owns them. The two listeners index.html adds at load go in bootThreadBar(), which bootThread()
+// runs last (APPS.md, apps-src@2: a view's module starts no work at its top level). TL's barSide is a property kit-714
+// adds at run time, outside TL's shape, so it is written through a Loose cast (APPS.md, Cross-view state).
 import { tlEl } from '../../lib/threads-panel-rules';
 import { ATTACH } from '../attachments/pills';
-import { tBytes, tCardState } from '../threads-core';
+import { esc } from '../shell';
+import { tlDot } from '../thread-parts/session-line';
+import { tBytes } from '../threads-core';
 import { threadsPanelState } from '../threads-panel/state';
+import { qblock, when } from '../words';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -59,10 +62,29 @@ export function bootThreadBar() {
 /* qt-stream start */
 // The typing dot (kit-714, D8): while /api/threads' working record says a session is responding to the thread's
 // newest owner turn (tCardState's words), the chat ends in three dots; the words stay the state line's, for a screen
-// reader. kit-718 fills it with the streamed words.
+// reader. kit-718 (QT-S7): a reply handed over in parts (kit-797's partial, parts, part_at) is drawn before the dot as
+// the replier's bubble, its words through qblock; at 60 s with no new part it reads "stopped writing" with no dot; a
+// reply whose holder died (kit-797's unfinished mark) says so in one muted line; the turn, once written, replaces it.
+// Only a record for the newest owner turn with nothing newer than the record after it counts (tCardState's terms).
+// The html carries no clock words (its age is a data-age span tlCardBody fills), so tlCardBody's redraw sig changes
+// only on a new part, on stopping, or on the mark.
+export const TL_STOPPED_MS = 60000;
+// (tlDot, whether a session is replying now, is thread-parts' session-line's: kit-1758's seam, filled by kit-1769)
 export function tlTyping(t: Loose) {
   if (!t || t.status === 'resolved') return '';
-  const said = tCardState(t, Date.now(), threadsPanelState.TL.typed?.[t.id], threadsPanelState.TL.pane) ?? '';
-  return / is responding…$/.test(said) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+  const dot = tlDot(t) ? '<div class="tl-turn supervisor tl-typing" aria-hidden="true"><span class="tl-dots"><i></i><i></i><i></i></span></div>' : '';
+  const working = (threadsPanelState.TL as Loose).working;
+  const w = working && typeof working === 'object' && Object.hasOwn(working, t.id) ? working[t.id] : null;
+  const turns = t.turns ?? [];
+  const o = turns.findLastIndex((x: Loose) => x.by === 'owner');
+  const wAt = Date.parse(w?.at ?? '');
+  const counts = !!w && o >= 0 && !!turns[o].id && w.turn === turns[o].id && turns.slice(o + 1).every((x: Loose) => x.by !== 'owner' && Date.parse(x.at) < wAt);
+  if (!counts) return dot;
+  if (w.stage === 'unfinished') return '<div class="tl-unfinished" data-tl-unfinished>A reply was started and not finished.</div>';
+  if (w.stage !== 'responding' || typeof w.partial !== 'string' || !w.partial || typeof w.part_at !== 'string') return dot;
+  const stopped = Date.now() - Date.parse(w.part_at) > TL_STOPPED_MS;
+  const name = w.by === 'responder' ? 'Responder' : 'Supervisor';
+  const meta = stopped ? `stopped writing <span data-age="${esc(w.part_at)}" title="${esc(when(w.part_at))}"></span>` : 'writing';
+  return `<div class="tl-turn supervisor" data-tl-partial><div class="tl-text ctx">${qblock(w.partial)}</div><div class="meta">${name} · ${meta}</div></div>${stopped ? '' : dot}`;
 }
 /* qt-stream end */
