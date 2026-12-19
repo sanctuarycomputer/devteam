@@ -1,0 +1,39 @@
+diff --git a/test/planner-asks-owner.fix-28.test.mjs b/test/planner-asks-owner.fix-28.test.mjs
+--- a/test/planner-asks-owner.fix-28.test.mjs
++++ b/test/planner-asks-owner.fix-28.test.mjs
+@@ -8,10 +8,26 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
++import module from 'node:module';
+ import vm from 'node:vm';
+ import { FEAT, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+ import { dashboardOnFreePort } from './lib/kit.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
++// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
++// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
++// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
++const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
++const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
++const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++const appState = (ctx) => Object.assign(ctx, {
++  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
++  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
++  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
++  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
++  threadState: { get TH() { return ctx.TH; } },
++  viewerState: { get TS() { return ctx.TS; } },
++});
+ 
+ const planRef = `planner:${FEAT}`;
+ const DAY = 86400000;
+@@ -175,7 +191,7 @@
+ });
+ 
+ test("planner-asks-1 round 28 (final AF N1): the feed row's last line says a turn in this question's thread was recorded for another question, in the page and the alpha app alike", async (t) => {
+-  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
++  const src = appText(...PENDING_FILES);
+   const ctx = vm.createContext({});
+   vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingWords', 'pendingPlace', 'pendingLast'].map((n) => dashLine(src, n)).join('')}\n;globalThis.api = { pendingLast };`, ctx);
+   const { api } = ctx;

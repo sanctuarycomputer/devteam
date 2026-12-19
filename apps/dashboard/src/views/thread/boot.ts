@@ -2,6 +2,7 @@
 // effect runs once (APPS.md, apps-src@2: a view's module starts no work at its top level).
 import { askArmed, askShown, tsHolds, tsMint } from '../../lib/thread-rules';
 import { tlSend } from '../../lib/thread-send';
+import { reportFailure } from '../data';
 import { $ } from '../shell/page';
 import { tArtPath, tLensMessage } from '../threads-core';
 import { thBack, thDraw, thGo, thOpenRow, tlClose, tlCursor, tlEl, tlFloating, tlHide, tlOpen, tlOwn, tlPinMode, tlRefresh, tlShowing } from '../threads-panel';
@@ -38,8 +39,10 @@ export function bootThread() {
       const r = await fetch('/api/pane-answer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(isEsc ? { digest, escape: true, token: q.token } : { digest, option: Number(b.dataset.askOption), token: q.token }) });
       const j = await r.json().catch(() => ({}));
       if (r.ok) { threadState.ASK.sent = digest; threadState.ASK.sentAt = Date.now(); win().toast("Sent to the supervisor's terminal", { mono: isEsc ? 'Esc' : String(j.out || '').replace(/^answered: /, '') }); }
-      else win().flash({ key: 'ask', tone: 'error', clears: 'sticky', text: String(j.error || `the dashboard answered ${r.status}`), at });
-    } catch { win().flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.', at }); }
+      else { win().flash({ key: 'ask', tone: 'error', clears: 'sticky', text: String(j.error || `the dashboard answered ${r.status}`), at }); reportFailure({ action: 'pane-answer', status: r.status }); }
+    } catch {
+      reportFailure({ action: 'pane-answer' });
+      win().flash({ key: 'ask', tone: 'error', clears: 'sticky', text: 'The dashboard did not answer; look at the terminal before trying again.', at }); }
     threadState.ASK.busy = false;
     askDraw();
     // the server reads the terminal again after an answer, taken or refused: its next word is the state
