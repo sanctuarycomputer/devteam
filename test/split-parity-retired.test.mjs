@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FILES_PART, compare, firstError, gitOf, isClean, parseTap, readRetired, report, sha256, snapshot, summary } from './split/parity.mjs';
+import { FILES_PART, compare, firstError, gitOf, isClean, parseTap, readRetired, report, sha256, snapshot, summary, unportedVm } from './split/parity.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-retired-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -352,4 +352,53 @@ test('RT11 report() lists differing\'s leftOut files with their why, never under
   assert.equal(r.counts.retired, 1);
   assert.equal(r.clean, false);
   assert.match(md, /^# parity@1 at [0-9a-f]{8}: clean except for 1 retired\n/);
+});
+
+// ---- kit-1950: a retired test's own read of an old page doesn't keep its file among the unported ----
+const PAGE_TEST = (name) => `test(${JSON.stringify(name)}, { skip: false }, () => {\n  // ) an odd one\n  const page = fs.readFileSync('docs/devteam/dashboard/index.html', 'utf8');\n  vm.runInNewContext(page);\n});\n`;
+const VM = "import vm from 'node:vm';\n";
+const R = (...names) => names.map((name) => ({ file: A, name }));
+
+test('RT13 unportedVm passes over only the calls of the retired tests', () => {
+  const list = (text, retired, ran = []) => {
+    const root = path.join(tmp, `vm-${++n}`);
+    for (const side of ['source', 'tree']) write(path.join(root, side, A), text);
+    return unportedVm({ source: path.join(root, 'source'), tree: path.join(root, 'tree'), ...(retired ? { retired, ran } : {}) });
+  };
+  const one = VM + PAGE_TEST("the page's") + "test('live', () => {});\n";
+  assert.deepEqual(list(one), [A], 'nothing retired: listed');
+  assert.deepEqual(list(one, R("the page's")), [], 'its only page-reading test retired: not listed');
+  assert.deepEqual(list(one, [{ file: C, name: "the page's" }]), [A], "another file's retired test: listed");
+  for (const [what, text, names, ran] of [
+    ['a live test reads it too', VM + PAGE_TEST('old') + PAGE_TEST('live'), ['old']],
+    ['a helper outside the retired test reads it', `${VM}const page = () => fs.readFileSync('docs/devteam/dashboard/index.html', 'utf8');\ntest('old', () => page());\ntest('live', () => page());\n`, ['old']],
+    ['a live test nested in another has the retired name', `${VM}test('old', () => {});\ntest('live', async (t) => {\n  test('old', () => fs.readFileSync('docs/devteam/dashboard/index.html', 'utf8'));\n});\n`, ['old', 'old']],
+    ['two tests of one name, one of them retired', VM + PAGE_TEST('old') + PAGE_TEST('old'), ['old']],
+    ['a name that only starts the same', VM + PAGE_TEST('old one'), ['old']],
+    ['a live subtest inside the retired test reads it', `${VM}test('old', async (t) => {\n  const { it } = start(t);\n  await it('live', () => fs.readFileSync('docs/devteam/dashboard/index.html', 'utf8'));\n});\n`, ['old'], R('old', 'old > live')],
+    ['a helper of another name, which may register more than one test', VM + PAGE_TEST('old').replace('test(', 'twoTest('), ['old']],
+    ['a call that never closes', `${VM}test('old', () => {\n  fs.readFileSync('docs/devteam/dashboard/index.html', 'utf8');\n`, ['old']],
+  ]) assert.deepEqual(list(text, R(...names), ran), [A], `${what}: listed`);
+  assert.deepEqual(list(VM + PAGE_TEST('old') + PAGE_TEST('old'), R('old', 'old')), [], 'both tests of one name retired: not listed');
+});
+
+test('RT14 report() lists a file until every page-reading test in it is retired by an entry that holds', async () => {
+  const repo = path.join(tmp, 'repo-vm'), work = path.join(tmp, 'work-vm');
+  write(path.join(repo, 'test/split/parity.mjs'), '');
+  snapshot(repo, 'baseline');
+  const sha = gitOf(repo)(['rev-parse', 'HEAD']).trim();
+  const FILES = { 'test/held.test.mjs': ['old'], 'test/stale.test.mjs': ['old'], 'test/some.test.mjs': ['old', 'live'], 'test/sub.test.mjs': ['old', 'old > live'] };
+  const side = (skip) => ({ files: [...Object.keys(FILES), C], tests: [...Object.entries(FILES).flatMap(([f, names]) => names.map((name) => T(f, name, skip && name === 'old' ? 'skip' : 'pass'))), T(C, 'c1', 'pass')], timed_out: [] });
+  for (const [f, names] of Object.entries(FILES)) {
+    const text = VM + names.filter((x) => !x.includes(' > ')).map(PAGE_TEST).join('');
+    for (const s of ['source', 'tree']) write(path.join(work, s, f), text);
+    write(path.join(work, 'source', entryPath(f)), JSON.stringify(entry({ file: f, source_sha256: sha256(f === 'test/stale.test.mjs' ? 'an older text' : text), tests: [{ name: 'old', tree: 'skipped', why: 'it compares with the old page', covered_by: { file: C, name: 'c1' } }] })));
+  }
+  for (const s of ['source', 'tree']) write(path.join(work, s, C), 'c\n');
+  write(path.join(work, 'build.json'), JSON.stringify({ sha, files: [...Object.keys(FILES), C], split: { ok: true, stale: [] }, verify: { clean: true, problems: [] }, startup: CLEAN.startup }));
+  write(path.join(work, 'parts', `${FILES_PART.key}.json`), JSON.stringify({ part: 'files', source: side(false), tree: side(true) }));
+  const r = await report({ sha, repo, work, mainRef: 'main' });
+  assert.deepEqual(r.retired.map((x) => x.file), ['test/held.test.mjs', 'test/some.test.mjs', 'test/sub.test.mjs'], 'the entries that hold');
+  assert.deepEqual(r.retired_stale.map((x) => x.file), ['test/stale.test.mjs'], 'the stale one');
+  assert.deepEqual(r.unported_vm, ['test/some.test.mjs', 'test/stale.test.mjs', 'test/sub.test.mjs'], 'a stale entry, or one covering only some page-reading tests or subtests, hides nothing');
 });
