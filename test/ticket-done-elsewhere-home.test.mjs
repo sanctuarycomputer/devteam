@@ -389,6 +389,48 @@ test('reverts: a --commit close whose commit a merge brought reads open again on
   }
 });
 
+test('reverts: a later merge\'s revert, a quoted revert and one re-landed in the same squash leave a close landed', () => {
+  const { F, gh, head, close } = setup('de-home-not-reverted');
+  const { old, g } = F;
+  const push = () => g(['push', '-q', 'origin', 'main'], old);
+  // a commit on home's main that changes nothing, with this message
+  const say = (...paras) => { g(['commit', '-q', '--allow-empty', ...paras.flatMap((p) => ['-m', p])], old); push(); };
+  const at = () => rowOf(F, gh.env, ID).merge_sha;
+  try {
+    const merged = githubMerge(F, 7, `ticket/${ID}`, head);
+    gh.pr(7, { head: `ticket/${ID}`, sha: head, merge: merged });
+    assert.equal(close('--records-pr', '7').status, 0);
+    const first = g(['rev-parse', `${merged}^1`], old);
+    // a later PR, merged and reverted: its merge holds the close's commit, and so did main before it
+    g(['checkout', '-qb', 'chore-z'], old);
+    write(path.join(old, 'src/z.js'), 'z\n'); g(['add', '-A'], old); g(['commit', '-qm', 'z'], old);
+    const z = g(['rev-parse', 'HEAD'], old);
+    g(['checkout', '-q', 'main'], old);
+    revertOn(F, old, githubMerge(F, 12, 'chore-z', z), 'main', '-m', '1');
+    assert.equal(at(), merged, 'a later merge reverted leaves it landed');
+    // git's words in a sentence and in a quoted line
+    say('docs: wording', `The old text said "This reverts commit ${merged}, reversing changes made to ${first}." which was wrong.`, `> This reverts commit ${merged}, reversing changes made to ${first}.`);
+    assert.equal(at(), merged, 'a message that only quotes a revert leaves it landed');
+    // a branch that reverts the merge and then reverts that, squashed: the body keeps both messages
+    g(['checkout', '-qb', 'chore-back'], old);
+    g(['revert', '--no-edit', '-m', '1', merged], old);
+    const undo = g(['rev-parse', 'HEAD'], old);
+    g(['revert', '--no-edit', undo], old);
+    const bodies = [undo, 'HEAD'].map((c) => g(['show', '-s', '--format=%B', c], old));
+    g(['checkout', '-q', 'main'], old);
+    say('chore-back (#13)', ...bodies);
+    assert.equal(at(), merged, 'a revert re-landed in the same squash leaves it landed');
+    // the same once the branch's commit isn't in the clone
+    say('chore-gone (#14)', bodies[0], `This reverts commit ${'d'.repeat(40)}.`);
+    assert.equal(at(), merged, 'a re-land of a commit that is not here leaves it landed');
+    // a squash that really reverts it: after a line for a branch commit, and before one for another commit on main
+    say('chore-really (#15)', `This reverts commit ${undo}.`, bodies[0], `This reverts commit ${first}.`);
+    assert.equal(at(), null, 'a squash that reverts it and re-lands nothing after reads open');
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
+
 test('rebase: a rebase-merged records PR has every commit read, not only the last, from where its branch last took main in', () => {
   const { F, gh } = setup('de-home-rebase');
   const { old, g } = F;
@@ -412,17 +454,29 @@ test('rebase: a rebase-merged records PR has every commit read, not only the las
     const ok = F.runIn(old, ['ticket', 'done-elsewhere', 'console-62-ok', '--records-pr', '62', '--reason', 'x'], SUP, gh.env);
     assert.equal(ok.status, 0, `a rebase merge inside the folder closes it: ${ok.err}`);
     assert.equal(rowOf(F, gh.env, 'console-62-ok').merge_sha, m62);
-    // a branch that took main in (main had changed README.md since it began), then merged by GitHub: closes
+    // a branch that took main in (main had changed README.md since it began), then squashed by GitHub: closes
     const took = 'console-63-took';
     F.ticket(took, { kind: 'spike', touches: [`docs/devteam/project/tickets/${took}/`] });
     const t1 = homeRecords(F, took, { 'spec.md': '# spec\n' });
     write(path.join(old, 'README.md'), 'main moved\n'); g(['add', '-A'], old); g(['commit', '-qm', 'main moved'], old); g(['push', '-q', 'origin', 'main'], old);
     g(['fetch', '-q', 'origin'], t1.rw); g(['merge', '-q', '--no-edit', 'origin/main'], t1.rw);
     const t2 = homeRecords(F, took, { 'reviews/final-1.md': `- Records: ${t1.sha}\n${review('reviewer-b', t1.sha)}` });
-    const m63 = githubMerge(F, 63, `ticket/${took}`, t2.sha);
+    g(['merge', '-q', '--squash', t2.sha], old);
+    g(['-c', 'committer.name=GitHub', '-c', 'committer.email=noreply@github.com', 'commit', '-qm', `${took} (#63)`], old); g(['push', '-q', 'origin', 'main'], old);
+    const m63 = g(['rev-parse', 'HEAD'], old);
     gh.pr(63, { head: `ticket/${took}`, sha: t2.sha, merge: m63 });
     const tk = F.runIn(old, ['ticket', 'done-elsewhere', took, '--records-pr', '63', '--reason', 'x'], SUP, gh.env);
     assert.equal(tk.status, 0, `a branch that took main in is read from there, and closes: ${tk.err}`);
+    // a branch that cherry-picked a commit main already has, merged by GitHub: the merge changes only the folder
+    const picked = 'console-65-picked';
+    F.ticket(picked, { kind: 'spike', touches: [`docs/devteam/project/tickets/${picked}/`] });
+    const p1 = homeRecords(F, picked, { 'spec.md': '# spec\n' });
+    write(path.join(old, 'README.md'), 'main moved again\n'); g(['add', '-A'], old); g(['commit', '-qm', 'main moved again'], old); g(['push', '-q', 'origin', 'main'], old);
+    g(['cherry-pick', g(['rev-parse', 'HEAD'], old)], p1.rw);
+    const p2 = homeRecords(F, picked, { 'reviews/final-1.md': `- Records: ${p1.sha}\n${review('reviewer-b', p1.sha)}` });
+    gh.pr(65, { head: `ticket/${picked}`, sha: p2.sha, merge: githubMerge(F, 65, `ticket/${picked}`, p2.sha) });
+    const pk = F.runIn(old, ['ticket', 'done-elsewhere', picked, '--records-pr', '65', '--reason', 'x'], SUP, gh.env);
+    assert.equal(pk.status, 0, `a merge that changes only the folder closes, whatever its branch picked from main: ${pk.err}`);
     // a stray commit outside the folder, reverted on the branch before the final: rebase-merged, closes
     const stray = 'console-64-stray';
     F.ticket(stray, { kind: 'spike', touches: [`docs/devteam/project/tickets/${stray}/`] });

@@ -6258,10 +6258,12 @@ const doneElsewhereOf = (t) => (t && typeof t.done_elsewhere === 'object' && t.d
 // since, opens the ticket again (a repo this machine can't read reads as not landed, as its merges do).
 const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('home') : R; const main = D?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, D.root) === true && !revertedBy(de.commit, main, D.root); };
 // The commit on main that reverts this one and stands (no revert of it stands in its turn), else null.
-// A revert is a commit whose message says "This reverts commit <sha>" (git revert's words) naming it, or
-// naming a merge that brought it (the merge holds it, the merge's first parent doesn't); a merge's
-// revert counts only when it kept that first parent (git revert -m 1: "reversing changes made to <first
-// parent>"). A revert made by hand in other words isn't seen. Main's reverts are listed with git's other
+// A revert is a commit whose message says "This reverts commit <sha>" (git revert's words) at the start
+// of a line, naming it, or naming a merge that brought it (the merge holds it, the merge's first parent
+// doesn't); a merge's revert counts only when it kept that first parent (git revert -m 1: "reversing
+// changes made to <first parent>"). A squash keeps its branch's messages: a line there doesn't count when
+// a later one names a commit not on main, as the branch may have reverted its own revert (doubt reads as
+// not reverted). A revert made by hand in other words isn't seen. Main's reverts are listed with git's other
 // facts, one entry per repo holding the main they were read at: a newer main reads only the commits
 // since, so each commit is read once; each revert keeps the full sha it names, the parent it kept (when
 // it says so) and, for a merge, that merge's first parent. Null when git can't read them.
@@ -6281,25 +6283,35 @@ function revertedBy(commit, main, cwd = HOME_CWD) {
     for (const rec of r.stdout.toString('utf8').split('\x1e')) {
       const [sha, body = ''] = rec.replace(/^\n+/, '').split('\0');
       if (!FULL_SHA.test(sha ?? '')) continue;
-      for (const m of body.matchAll(/This reverts commit ([0-9a-f]{7,40})\b(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,40})\b)?/g)) found.push({ sha, of: m[1], kept: m[2] ?? null });
+      for (const m of body.matchAll(/^[ \t]*This reverts commit ([0-9a-f]{7,40})\b(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,40})\b)?/gm)) found.push({ sha, of: m[1], kept: m[2] ?? null });
     }
     // the commits they name, in one read: the full sha, and a merge's first parent
     const named = found.length ? gitBatch([...new Set(found.map((f) => f.of))], cwd) : new Map();
     if (!named) return null;
     const head = (o) => (o?.type === 'commit' ? o.bytes.toString('utf8').split('\n\n')[0] : null);
-    const fresh = found.map(({ sha, of, kept }) => {
+    const listed = found.map(({ sha, of, kept }) => {
       const o = named.get(of);
       const parents = [...(head(o) ?? '').matchAll(/^parent ([0-9a-f]{40,64})$/gm)].map((p) => p[1]);
       return { sha, m: head(o) === null ? null : o.oid, kept, p1: parents.length > 1 ? parents[0] : null };
     });
+    // from the last line of each message back: once one names a commit not on main, those before it don't count
+    const fresh = [];
+    let relanded = null;
+    for (const v of listed.reverse()) {
+      if (v.sha !== relanded) fresh.unshift(v);
+      if (listed.filter((o) => o.sha === v.sha).length < 2) continue;
+      const on = v.m ? ancestorOf(v.m, B, cwd) : false;
+      if (on === null) return null;
+      if (!on) relanded = v.sha;
+    }
     reverts = [...fresh, ...(from ? from.reverts : [])];
     factSet(k, { main: B, reverts });
   }
   // whether a revert undoes x: it names x, or a merge that brought x, and kept a merge's first parent
   const undoes = (v, x) => {
-    if (!v.m || v.m === v.sha || (v.m !== x && ancestorOf(x, v.m, cwd) !== true)) return false;
+    if (!v.m || v.m === v.sha || (v.m !== x && (!v.p1 || ancestorOf(x, v.m, cwd) !== true))) return false;
     if (v.p1 && !(v.kept && v.p1.startsWith(v.kept))) return false;
-    return v.m === x || (!!v.p1 && ancestorOf(x, v.p1, cwd) === false);
+    return v.m === x || ancestorOf(x, v.p1, cwd) === false;
   };
   const seen = new Map();
   const stands = (x) => { if (!seen.has(x)) seen.set(x, !reverts.some((v) => v.sha !== x && undoes(v, x) && stands(v.sha))); return seen.get(x); };
@@ -9692,12 +9704,13 @@ function recordsPrLanding(t, R, arg, mainSha) {
   if (!commit || !hMainSha || ancestorOf(commit, hMainSha, H.root) !== true) return { no: `home's PR #${arg}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on home's ${into} here (fetch it, if the PR just merged)` };
   if (!githubLanded(H, commit, v.headRefOid)) return { no: `home's PR #${arg}'s merge commit ${commit.slice(0, 12)} is not GitHub's merge of its head ${String(v.headRefOid).slice(0, 12)}` };
   const parent = H.resolveCommit(`${commit}^1`);
-  // what the landing changed, and what the PR's head changed since it left main (or last took main in):
-  // a rebase lands each commit alone, and the last one shows only its own
+  // what the landing changed and, when it has one parent, what the PR's head changed since it left main (or
+  // last took main in): a rebase lands each commit alone, and the last one shows only its own. A merge
+  // shows all of the PR's
   const head = H.resolveCommit(v.headRefOid);
   if (!head) return { no: `home's PR #${arg}'s head ${String(v.headRefOid).slice(0, 12)} is not here, so its commits can't be read: fetch it (git fetch origin pull/${arg}/head)` };
   const base = parent ? H.git(['merge-base', parent, head]) : null;
-  const own = base ? H.git(['diff', '--name-only', base, head]) : null;
+  const own = H.resolveCommit(`${commit}^2`) ? '' : base ? H.git(['diff', '--name-only', base, head]) : null;
   const landed = parent ? H.git(['diff', '--name-only', parent, commit]) : null;
   const changed = landed !== null && own !== null ? [...new Set(`${landed}\n${own}`.split('\n').filter(Boolean))] : null;
   const outside = (changed ?? []).filter((f) => !inFolder(f, [projectRel]));
