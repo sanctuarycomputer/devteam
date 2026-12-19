@@ -245,8 +245,17 @@ test('git processes: a refresh and an answer start as many with 24 tickets as wi
     // peek works out every ticket's stage, so it reads each ticket branch's reviews too
     assert.ok(peek[1] - peek[0] <= 2 * 4, `peek ticket: ${peek.join(' then ')} git processes; at most two more per added ticket branch`);
     // an answer reads the whole log: one git call for every log file on main, however many there are
-    const answer = (x) => { const spy = gitShim(x.F); spy.reset(); x.F.ok(x.F.old, ['answer', x.q, 'Left'], spy.env); return spy.calls().split('\n').filter(Boolean).length; };
-    const a = [answer(small), answer(big)];
+    const answer = (x) => { const spy = gitShim(x.F); spy.reset(); x.F.ok(x.F.old, ['answer', x.q, 'Left'], spy.env); return spy.calls().split('\n').filter(Boolean); };
+    // in the package devteam.mjs is the launcher (a cli.mjs is beside it): before the kit starts it asks git for
+    // its checkout and reads main's pin. Those two, by name, are counted apart; any other is the answer's
+    const LAUNCHER = ['rev-parse --path-format=absolute --git-common-dir --show-toplevel', 'cat-file --batch'];
+    const own = (x) => {
+      const calls = answer(x);
+      if (!fs.existsSync(path.join(x.F.old, 'docs', 'devteam', 'scripts', 'cli.mjs'))) return calls.length;
+      assert.deepEqual(calls.slice(0, 2), LAUNCHER, "the launcher's own git processes");
+      return calls.length - 2;
+    };
+    const a = [own(small), own(big)];
     assert.equal(a[0], a[1], `answer: ${a.join(' then ')} git processes`);
     assert.ok(a[0] <= 12, `answer: ${a[0]} git processes`);
   } finally {
