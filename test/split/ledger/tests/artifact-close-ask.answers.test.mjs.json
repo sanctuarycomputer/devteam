@@ -1,0 +1,7 @@
+{
+  "file": "test/artifact-close-ask.answers.test.mjs",
+  "ticket": "kit-1782-tests-read-the-app-not-the-old-page",
+  "sha256": "61eb6e849b6db0c85df7a76f4e28815d1bfa982fad5f0e871151f6c481fee85e",
+  "source_sha256": "191d2728065e6625a5a4aeee92a9117f2928fa3380007dd595471debf0508c4f",
+  "note": "A3 counts the replaces that write the head closed on, not a function's name in an error stack"
+}
