@@ -18,6 +18,15 @@ export const OP_PART_WORDS: Record<string, string> = { state: 'its state', kit: 
 export const T_TURN_MAX = 2000, T_ENCODED_MAX = 3800, T_TITLE_MAX = 120, T_WAIT_MS = 10 * 60000;
 export const T_ENC = new TextEncoder();
 export const tBytes = (s: unknown): number => T_ENC.encode(String(s ?? '')).length;
+// A message past what one turn holds, in the owner's terms (index.html's tTooLong): how much to cut, and that the words
+// are still in the box.
+export function tTooLong(text: unknown): string {
+  const bytes = tBytes(text), enc = tBytes(JSON.stringify(text)) - 2;
+  const cut = Math.max(bytes - T_TURN_MAX, enc - T_ENCODED_MAX);
+  return `That message is too long to send: shorten it by about ${cut.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
+}
+// The room a message takes, of T_TURN_MAX: its bytes, or its record's scaled to the same limit, whichever is fuller.
+export const tRoom = (text: unknown): number => Math.max(tBytes(text), Math.ceil((tBytes(JSON.stringify(text)) - 2) * T_TURN_MAX / T_ENCODED_MAX));
 export const tCut = (s: unknown, n: number): string => { let o = '', b = 0; for (const c of String(s ?? '')) { const k = T_ENC.encode(c).length; if (b + k > n) break; o += c; b += k; } return o; };
 // the kit's UNSAFE_TEXT: what a terminal or a reader's eye acts on (a control, a bidi override)
 export const T_UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
