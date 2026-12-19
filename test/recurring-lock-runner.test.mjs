@@ -146,6 +146,7 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
   const lines = [
     [true, 'the node the kit runs on, its path split at a space', spaced, spaced.split(' ')],
     [true, 'the node the kit runs on, under a name of its own', odd, [odd]],
+    [true, 'the node the kit runs on, a space in its path and a name of its own, whole as Linux gives it', '/opt/my tools/node22', ['/opt/my tools/node22']],
     [true, 'node22, the node the kit runs on', '/usr/bin/node22', ['/usr/bin/node22']],
     [false, 'a timeout wrapper around a node whose path has a space', spaced, ['timeout', '60', ...spaced.split(' ')]],
     [false, "another program, named as the first word of node's path, running another script", spaced, [spaced.split(' ')[0], 'x.mjs']],
@@ -153,6 +154,7 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
     [false, 'node -- --no-deprecation (-- ends the options, so node runs a file of that name)', node, [node, '--', '--no-deprecation']],
     [false, 'nodemon', node, ['/usr/bin/nodemon']],
     [false, 'node-gyp', node, ['/usr/bin/node-gyp']],
+    [false, 'ts-node', node, ['/usr/bin/ts-node']],
   ];
   const kids = [];
   try {

@@ -59968,7 +59968,7 @@ const recurringLock = Object.freeze({
   // isn't node (an editor, a timeout wrapper) or an option comes that a run of this script can't be
   // known to carry. Node is the program this kit runs on, which is what starts a runner, whatever its
   // name, and any node or nodejs, or either with -<major> (Fedora's node is node-22). That first one is
-  // matched word by word, since off Linux processInfo splits a path at its spaces (fnm's on macOS);
+  // matched whole, or word by word, since off Linux processInfo splits a path at its spaces (fnm's on macOS);
   // words are never joined to look for another node, which would take timeout 60 /x/node for one.
   // Only these options are passed: --no-deprecation, --no-warnings, --enable-source-maps,
   // --max-old-space-size=n (or with underscores), a preload (-r, --require or --import with the next
@@ -59977,7 +59977,7 @@ const recurringLock = Object.freeze({
   // evaluates the next argument) or take the next argument as its value (-C <x> runs what follows <x>),
   // so it makes no runner: a real run started that way is missed, never another process taken for one
   scriptAt(a) {
-    const own = process.execPath.split(/\s+/);
+    const own = a[0] === process.execPath ? [a[0]] : process.execPath.split(/\s+/);
     const first = own.every((x, n) => a[n] === x) ? own.length : /^node(js)?(-\d+)?$/.test(path.basename(a[0] ?? '')) ? 1 : -1;
     if (first < 0) return -1;
     for (let n = first; n < a.length; n++) {
