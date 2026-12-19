@@ -304,8 +304,8 @@ test('--notes with --words-stdin, and --words-stdin=<value>, are refused and sav
 
 // runOwnerAction's spawn guard on its own: a child that can't start (here a real E2BIG, one argument over Linux's
 // 128 KiB, and a real ERR_INVALID_ARG_VALUE, a NUL in an argument) resolves as that action's failure, never a throw
-// out of the dashboard's request. The function is taken from the kit's source and run with the real spawn; it names the kit's
-// command by its own file at the source, and by ENTRY in the package.
+// out of the dashboard's request. The function is taken from the kit's source and run with the real spawn; it names
+// the kit's command by its own file at the source, and by ENTRY in the package.
 test("runOwnerAction: a child that can't start is the action's failure, nothing thrown", async () => {
   const fn = kitDecl(kit, 'runOwnerAction').text.replaceAll('import.meta.url', 'selfUrl');
   const entry = path.basename(kitEntry(kit)) === 'cli.mjs' ? { ENTRY: '/nowhere/cli.mjs' } : {};

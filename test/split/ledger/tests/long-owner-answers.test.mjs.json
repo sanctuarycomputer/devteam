@@ -1,6 +1,6 @@
 {
   "file": "test/long-owner-answers.test.mjs",
   "ticket": "kit-1948-tests-find-kit-code-in-the-package",
-  "sha256": "bac2a368a54a57e8cee973f1872da836b855e5bc6bee88495e1d3dfe8c80e150",
-  "source_sha256": "88e160362a87561e532a2cc97c3c370de61ead0e5f99ada903440589040b9cc4"
+  "sha256": "0c40b3f1fac764c65a48ba3b1d4ff1e3c8008f4c03b87ba84a8df890c0224f88",
+  "source_sha256": "2fb32010f0295ec438bf9a9c5c26a6d48d967fc188509fc035401553dd467ec3"
 }

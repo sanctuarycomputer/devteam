@@ -96,7 +96,8 @@ function fixture(t) {
   // git first on PATH, for the fold's one ask of main's blob ids (cat-file --batch-check): it fails, its answer
   // comes a line short, or it first cuts the checkout copy that is main's back to its first two lines (a writer's
   // change after the fold hashed the copies, before it reads them); any other call is git's. Each call's
-  // arguments are a line of calls(), and under count asked() is what each cat-file --batch was asked, a list a call
+  // arguments are a line of calls(). In count mode asked() gives what each cat-file --batch was asked for, one
+  // list per call
   const shim = (mode) => {
     const dir = path.join(base, `git-${mode}`);
     write(path.join(dir, 'cut.cjs'), `const fs = require('fs');
@@ -173,9 +174,9 @@ test('a read-only command (its git reads batched and kept by id) reads and holds
   assert.equal(trace[0].held, 0, 'no log file\'s blob held after the fold, by path or by id');
 });
 
-// What the package's launcher asks git before the kit runs, to find the version main pins: main's settings, package
-// files and commit, and nothing else,
-// in one call, or two where the first can't settle it. The single script asks none of it, so there every call counts.
+// What the package's launcher asks git before the kit runs, to find the version main pins: main's settings,
+// package files and commit, and nothing else. It asks in one call, or in two where the first can't settle it.
+// The single script asks none of it, so there every call counts.
 const PIN = /^(?:refs\/remotes\/origin\/HEAD|origin\/main|main)(?::docs\/devteam\/(?:project\/settings\.md|package\.json|package-lock\.json)|\^\{commit\})$/;
 
 test('a file main lacks is read from the checkout with no git call', (t) => {
