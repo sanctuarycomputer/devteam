@@ -1259,7 +1259,16 @@ function settingsAt(ref, { orNull = false } = {}) {
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an
 // owner answer, a registry-edit the supervisor's act (merge checks both).
 function ownerSettingsChanged(base, head, { sync = null } = {}) {
-  let a = settingsAt(base), b = settingsAt(head);
+  // Every git read here goes through look. A call that fails is never "nothing there" or "nothing
+  // changed": it is kept in failed, and the owner is asked (kit-1751). no is an exit status that
+  // means none, as git grep's 1 does.
+  const failed = new Set();
+  const look = (args, no = 0) => { const r = gitRun(args); if (r.status !== 0 && r.status !== no) failed.add(args[0]); return r.status === 0 ? r.out : null; };
+  // a file's text at a commit, or null when the commit doesn't hold it
+  const fileAt = (ref, f) => (look(['ls-tree', '--full-tree', '--name-only', ref, '--', f]) ? look(['show', `${ref}:${f}`]) : null);
+  const blocks = new Map([base, head].map((ref) => [ref, fileAt(ref, `${projectRel}/settings.md`)?.match(/```json devteam\s*\n([\s\S]*?)\n```/)?.[1] ?? '{}']));
+  const set = (ref) => { try { return { ...SETTINGS_DEFAULTS, ...JSON.parse(blocks.get(ref)) }; } catch { return null; } };
+  let a = set(base), b = set(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
   // scripts at that commit. Where a commit changes a kit script (a kit sync), an owner key
@@ -1269,10 +1278,11 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // as data, never run (read, below); a kit where either doesn't read so needs the owner's
   // governance-edit answer. A commit that changes no kit script compares as it always has, and so
   // does one where either side has no kit scripts at all.
-  // A side whose devteam.mjs is the launcher (or isn't there) runs the release it pins when the pin is
-  // layout 2, whatever code is copied beside it, or when no cli.mjs is: its kit is that release's tag,
-  // fetched from the base's upstream_repo (kit-1751), and there the pin's change is the kit's change. A
-  // tag that can't be read is a side that doesn't read: the owner's governance-edit.
+  // A side whose devteam.mjs is the launcher runs the release it pins when the pin is layout 2, whatever
+  // code is copied beside it, or when no cli.mjs is: its kit is that release's tag, fetched from the
+  // base's upstream_repo (kit-1751), and there the pin's change is the kit's change. The marker only says
+  // which file to check, since the PR writes it: the file must be the tag's own, byte for byte. One that
+  // isn't, or a tag that can't be read, is a side that doesn't read: the owner's governance-edit.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
   let added = () => false;
@@ -1281,21 +1291,22 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
   const mjs = `:(top)${scripts}/*.mjs`;
-  const touched = scripts && !!git(['diff', '--name-only', base, head, '--', mjs]);
-  const hasKit = (ref) => !!git(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
+  const touched = scripts && !!look(['diff', '--name-only', base, head, '--', mjs]);
+  const hasKit = (ref) => !!look(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
   // the version a side runs by its pin, else null
   const pinOf = (ref) => {
     if (kitRel !== 'docs/devteam') return null;
-    const own = git(['show', `${ref}:${scripts}/devteam.mjs`]);
-    if (own !== null && !own.split('\n')[1]?.startsWith('// devteam-launcher: ')) return null;
+    if (!fileAt(ref, `${scripts}/devteam.mjs`)?.split('\n')[1]?.startsWith('// devteam-launcher: ')) return null;
     try {
-      const j = JSON.parse(git(['show', `${ref}:${kitRel}/package.json`]));
-      if (j.devteam?.layout !== 2 && git(['cat-file', '-e', `${ref}:${scripts}/cli.mjs`]) !== null) return null;
+      const j = JSON.parse(fileAt(ref, `${kitRel}/package.json`));
+      if (j.devteam?.layout !== 2 && look(['ls-tree', '--full-tree', '--name-only', ref, '--', `${scripts}/cli.mjs`])) return null;
       return Object.values(j.dependencies).find((v) => /^\d+\.\d+\.\d+$/.test(v)) ?? null;
     } catch { return null; }
   };
   const pa = pinOf(base), pb = pinOf(head);
-  // the commit a side's kit is read at: its own, or its pinned release's (null: can't be read)
+  // the commit a side's kit is read at: its own, or its pinned release's (null: it can't be read, or the
+  // side's launcher isn't that release's, and the side is in fake)
+  const fake = new Set();
   const kitAt = (ref, pin) => {
     if (!pin) return ref;
     const up = a.upstream_repo;
@@ -1304,15 +1315,28 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
     const tmp = `refs/devteam-pin/settings-${process.pid}-v${pin}`;
     try {
       const f = recurringRegistry.git(['fetch', '--quiet', '--no-tags', url, `+refs/tags/v${pin}:${tmp}`], { env: { GIT_TERMINAL_PROMPT: '0' } });
-      return f.ok ? git(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]) : null;
+      if (!f.ok) return null;
+      const blob = (at) => look(['rev-parse', '--verify', '--quiet', `${at}:${scripts}/devteam.mjs`]);
+      const real = blob(tmp), own = blob(ref);
+      if (!real || !own) return null;
+      if (own !== real) { fake.add(ref); return null; }
+      return look(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]);
     } finally { git(['update-ref', '-d', tmp]); }
   };
-  if (pa && pa === pb ? false : (touched || pa !== pb) && (pa || hasKit(base)) && (pa || pb || hasKit(head))) {
-    const ka = kitAt(base, pa), kb = kitAt(head, pb);
+  const judged = (touched || pa !== pb) && (pa || hasKit(base)) && (pa || pb || hasKit(head));
+  const ka = judged ? kitAt(base, pa) : null, kb = judged ? kitAt(head, pb) : null;
+  // when both sides run the same release, no default moved
+  if (judged && !(ka && ka === kb)) {
     // a block that isn't an object (null, a list) sets nothing, as settingsAt reads it
-    const raw = (ref) => { const t = settingsBlockAt(ref); const j = t === null ? null : JSON.parse(t); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; };
+    const raw = (ref) => { const j = JSON.parse(blocks.get(ref)); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; };
     const ra = raw(base), rb = raw(head);
-    const want = (ref, name, side) => { const r = ref && read(ref, name); if (r?.v && typeof r.v === 'object' && !Array.isArray(r.v)) return r.v; const pin = side === 'base' ? pa : pb; unread.push({ key: `${name} in ${scripts}/ does not read at the ${side}${pin ? `'s pinned release v${pin}` : ''} as literal data, so the owner's defaults can't be compared`, cls: 'governance-edit' }); return null; };
+    const isFake = (side, pin) => {
+      if (!fake.has(side === 'base' ? base : head)) return false;
+      const key = `${scripts}/devteam.mjs at the ${side} is marked as the launcher but isn't the one in its pinned release v${pin}, so the owner's defaults can't be compared`;
+      if (!unread.some((u) => u.key === key)) unread.push({ key, cls: 'governance-edit' });
+      return true;
+    };
+    const want = (ref, name, side) => { const r = ref && read(ref, name); if (r?.v && typeof r.v === 'object' && !Array.isArray(r.v)) return r.v; const pin = side === 'base' ? pa : pb; if (!isFake(side, pin)) unread.push({ key: `${name} in ${scripts}/ does not read at the ${side}${pin ? `'s pinned release v${pin}` : ''} as literal data, so the owner's defaults can't be compared`, cls: 'governance-edit' }); return null; };
     const da = want(ka, 'SETTINGS_DEFAULTS', 'base'), db = want(kb, 'SETTINGS_DEFAULTS', 'head'), ob = want(kb, 'OWNER_SETTINGS', 'head');
     // unreadable: settings.md's own changes are still compared, over the running kit's defaults
     if (!unread.length) {
@@ -1357,8 +1381,8 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       // review is the wall for those, as for any kit code.
       const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const readOf = (k) => new RegExp(`\\.${esc(k)}(?![\\w$])|\\[\\s*['"\`]${esc(k)}['"\`]\\s*\\]|['"\`]${esc(k)}['"\`]`);
-      const codeLines = (ref) => (git(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
-        let src = git(['show', `${ref}:${f}`]) ?? '';
+      const codeLines = (ref) => (look(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
+        let src = look(['show', `${ref}:${f}`]) ?? '';
         for (const name of ['SETTINGS_DEFAULTS', 'OWNER_SETTINGS', 'SETTINGS_WORDS']) {
           const m = new RegExp(`^(export )?const ${name} = `, 'm').exec(src);
           const e = m ? src.slice(m.index).search(/^}\)?;/m) : -1;
@@ -1388,7 +1412,10 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // compared as written (key order included), not canonically
   const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k])) && !added(k);
   const named = new Set(gone.map((c) => c.k));
-  return [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  const changes = [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  // read last: the comparisons above read too
+  if (failed.size) changes.unshift({ key: `git ${[...failed].join(', ')} failed while reading the owner's settings, so what this changes can't be told; run it again`, cls: 'governance-edit' });
+  return changes;
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
   // true, false, null, arrays and objects (comments and trailing commas allowed), and a bare name of
@@ -1399,7 +1426,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // (`s.x ?? 'y'`) rather than in the const, or a write through another name for it.
   function read(ref, name, depth = 0) {
     const decl = `^(export )?const ${name} = `;
-    const files = (git(['grep', '-l', '--full-name', '-E', decl, ref, '--', mjs]) ?? '').split('\n').filter(Boolean);
+    const files = (look(['grep', '-l', '--full-name', '-E', decl, ref, '--', mjs], 1) ?? '').split('\n').filter(Boolean);
     if (files.length !== 1) return null;
     const N = `(^|[^A-Za-z0-9_$.])${name}`, member = '(\\.[A-Za-z_$][A-Za-z0-9_$]*|\\[[^]]*\\])';
     const writes = [
@@ -1407,9 +1434,9 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       `(\\+\\+|--|delete[[:space:]]+)${name}${member}`,
       `Object\\.(assign|defineProperty|defineProperties|setPrototypeOf)\\([[:space:]]*${name}([^A-Za-z0-9_$]|$)`,
     ].join('|');
-    const hits = (git(['grep', '-h', '-E', writes, ref, '--', mjs]) ?? '').split('\n').filter((l) => l && !/^\s*(\/\/|\/?\*)/.test(l));
+    const hits = (look(['grep', '-h', '-E', writes, ref, '--', mjs], 1) ?? '').split('\n').filter((l) => l && !/^\s*(\/\/|\/?\*)/.test(l));
     if (hits.length) return null;
-    const src = git(['show', files[0]]);
+    const src = look(['show', files[0]]);
     const at = [...(src ?? '').matchAll(new RegExp(decl, 'gm'))];
     if (at.length !== 1) return null;
     let i = at[0].index + at[0][0].length;
@@ -5832,13 +5859,13 @@ function upgradeAt(token) {
   const k = sha ? `u2\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}\0${first}` : null;
   let at = k ? factGet(k) : null;
   if (k && at === undefined) {
-    const r = gitStatus(['log', '--reverse', '--format=%ct', `-S${token}`, sha, '--', file]);
+    const r = gitStatus(['-c', 'log.showRoot=true', 'log', '--reverse', '--format=%ct', `-S${token}`, sha, '--', file]);
     const rows = r.status === 0 ? r.stdout.toString('utf8').split('\n').filter(Boolean) : null;
     at = rows?.length ? Number(rows[0]) * 1000 : null;
     let read = !!rows;
-    if (rows && at === null && first) {
+    if (rows && at === null && first && kitRel === 'docs/devteam') {
       // each landing on main that changed the pin, oldest first, with the version it pins
-      const p = gitStatus(['-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true', 'log', '--first-parent', '-m', '--reverse', '-p', '-U0', '--text', '--no-ext-diff', '--no-color', '--format=%x00%ct', sha, '--', ':(top)docs/devteam/package.json']);
+      const p = gitStatus(['-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true', 'log', '--first-parent', '-m', '--reverse', '-p', '-U0', '--text', '--no-textconv', '--no-ext-diff', '--no-color', '--format=%x00%ct', sha, '--', ':(top)docs/devteam/package.json']);
       read = p.status === 0;
       const since = first.split('.').map(Number);
       for (const c of read ? p.stdout.toString('utf8').split('\0') : []) {

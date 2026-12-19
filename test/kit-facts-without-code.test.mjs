@@ -11,13 +11,15 @@ import path from 'node:path';
 import { fleetFixture, kit, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
 import { ask as askWith, chore, editSettings, onMain } from './lib/kit-1205-owner-default-drift.mjs';
-import { editKit, kitCode, kitEntry } from './lib/kit-line.mjs';
+import { editKit, kitCode, kitEntry, singleScript } from './lib/kit-line.mjs';
 
 const NAME = '@sanctuarycomputer/devteam';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const SCRIPTS = 'docs/devteam/scripts';
 const PIN = 'docs/devteam/package.json';
 const LAUNCHER = '#!/usr/bin/env node\n// devteam-launcher: kit-package@1\nprocess.exit(97);\n';
+// a later release's launcher
+const LAUNCHER2 = LAUNCHER.replace('kit-package@1', 'kit-package@2');
 const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 
 // the pin pair of a version, as package pin writes it
@@ -28,9 +30,9 @@ const pin = (dir, version, layout = 2) => {
   write(path.join(dir, 'docs/devteam/package-lock.json'), text({ name: 'devteam-instance', lockfileVersion: 3, requires: true, packages: { '': { name: 'devteam-instance', dependencies }, [`node_modules/${NAME}`]: { version, resolved: `https://registry.npmjs.org/${NAME}/-/devteam-${version}.tgz`, integrity: `sha512-${'A'.repeat(86)}==` } } }));
 };
 
-// A project of one root commit on main that tracks the launcher and no other script; run() runs the kit under
-// test from outside its history. at(h, …) is git with its commit dated h hours ago.
-function project(name, { rootPin = null } = {}) {
+// A project of one root commit on main that tracks the launcher and no other script (code: the kit's, copied);
+// run() runs the kit under test from outside its history. at(h, …) is git with its commit dated h hours ago.
+function project(name, { rootPin = null, code = false } = {}) {
   const F = fleetFixture(name);
   const at = (h, ...args) => {
     const keep = { ...process.env };
@@ -43,6 +45,7 @@ function project(name, { rootPin = null } = {}) {
   fs.rmSync(path.join(F.old, SCRIPTS), { recursive: true });
   write(path.join(F.old, SCRIPTS, 'devteam.mjs'), LAUNCHER);
   if (rootPin) pin(F.old, rootPin);
+  if (code) copyCode({ inst }, F.old);
   at(9, 'checkout', '-q', '--orphan', 'fresh');
   at(9, 'add', '-A');
   at(9, 'commit', '-qm', 'the project, with none of the kit\'s code');
@@ -57,6 +60,13 @@ function project(name, { rootPin = null } = {}) {
   const push = () => F.g(['push', '-q', 'origin', 'main'], F.old);
   return { ...F, at, inst, push };
 }
+// runs fn with a git that fails the calls a shell pattern names
+const failing = (P, pattern, fn) => {
+  const shim = path.join(P.base, 'bin/git');
+  write(shim, `#!/bin/sh\ncase "$*" in ${pattern}) exit 128;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`);
+  fs.chmodSync(shim, 0o755);
+  try { return fn(); } finally { fs.rmSync(shim); }
+};
 // main's history names none of the kit's code
 const noCode = (P) => assert.deepEqual(P.g(['log', '--format=', '--name-only', 'main', '--', SCRIPTS], P.old).split('\n').filter(Boolean).filter((f, i, l) => l.indexOf(f) === i), [`${SCRIPTS}/devteam.mjs`]);
 
@@ -146,19 +156,25 @@ test('A5: a push to main is judged from the first release with that check, and a
     direct(7, 'pushed before');
     direct(6, 'pin 0.116.0', (d) => pin(d, '0.116.0'));
     const after = direct(5, 'pushed after');
-    // a git that fails only the read of the pins
-    const shim = path.join(P.base, 'bin/git');
-    write(shim, '#!/bin/sh\ncase "$*" in *log.showRoot=true*) exit 1;; esac\nPATH="${PATH#*:}" exec git "$@"\n');
-    fs.chmodSync(shim, 0o755);
-    assert.ok(!found(P).includes(after), 'the pins were not read');
-    fs.rmSync(shim);
+    failing(P, '*log.diffMerges=separate*', () => assert.ok(!found(P).includes(after), 'the pins were not read'));
     assert.deepEqual(found(P), [after]);
   } finally { P.done(); }
 });
 
+test('A6: the kit\'s code in main\'s first commit is found whatever log.showRoot says, before any pin is read', () => {
+  const P = project('facts-root', { code: true });
+  try {
+    P.g(['config', 'log.showRoot', 'false'], P.old);
+    const before = byHand(P, 'before', 8, 8);
+    const landing = byHand(P, 'sync', 6, 6, (d) => pin(d, '1.0.0', 1));
+    const after = byHand(P, 'after', 5, 5);
+    assert.deepEqual(found(P), [before, landing, after].sort());
+  } finally { P.done(); }
+});
+
 // An upstream of releases of this kit: v1.0.0 as the instance runs it, v1.1.0 moving a default that is the
-// supervisor's, v1.2.0 also the owner's alpha, v1.4.0 with alpha no longer the owner's. main pins v1.0.0 and
-// leaves alpha unset.
+// supervisor's, v1.2.0 also the owner's alpha, v1.4.0 with alpha no longer the owner's. v1.1.1 and v1.2.1 are
+// v1.1.0 and v1.2.0 with a later launcher. main pins v1.0.0 and leaves alpha unset.
 function releases(P) {
   const up = path.join(P.base, 'upstream');
   const g = (...args) => P.g(args, up);
@@ -167,7 +183,7 @@ function releases(P) {
   g('config', 'user.email', 't@t');
   g('config', 'user.name', 't');
   const K = path.join(up, 'docs/devteam');
-  fs.cpSync(path.join(P.inst, 'scripts'), path.join(K, 'scripts'), { recursive: true });
+  copyCode(P, up);
   const release = (tag) => { g('add', '-A'); g('commit', '-q', '--allow-empty', '-m', tag); g('tag', tag); };
   release('v1.0.0');
   editKit(K, '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n');
@@ -176,6 +192,11 @@ function releases(P) {
   release('v1.2.0');
   editKit(K, " alpha: 'governance-edit',", '');
   release('v1.4.0');
+  for (const [from, tag] of [['v1.1.0', 'v1.1.1'], ['v1.2.0', 'v1.2.1']]) {
+    g('checkout', '-q', from);
+    write(path.join(K, 'scripts/devteam.mjs'), LAUNCHER2);
+    release(tag);
+  }
   pin(P.old, '1.0.0');
   P.g(['add', '-A'], P.old);
   onMain(P, (j) => { j.upstream_repo = up; j.upstream_base = 'v1.0.0'; j.upstream_sync = 'adopt'; delete j.alpha; });
@@ -218,6 +239,9 @@ test('B2: a pinned release that can\'t be read is the owner\'s to answer, and is
     const R = releases(P);
     R.sync('1.3.0');
     assert.match(merge(P, 'devteam-sync-v1.3.0'), /changes owner settings: SETTINGS_DEFAULTS in docs\/devteam\/scripts\/ does not read at the head's pinned release v1\.3\.0 as literal data/);
+    // a copy of the code beside the launcher isn't read in its place
+    chore(P, 'copy-beside', (w) => { copyCode(P, w); pin(w, '1.3.0'); editSettings(w, (j) => { j.upstream_base = 'v1.3.0'; }); });
+    assert.match(merge(P, 'copy-beside'), /does not read at the head's pinned release v1\.3\.0/);
     // a repository only the PR names has that release
     const fork = path.join(P.base, 'fork');
     P.g(['clone', '-q', R.up, fork], P.base);
@@ -268,14 +292,23 @@ test('B5: with a layout-2 pin the release it names is what runs, whatever code i
   const P = project('facts-beside');
   try {
     const R = releases(P);
-    // only the branch holds a copy, of v1.0.0's code; its launcher is a later one
-    chore(P, 'devteam-sync-v1.2.0', (w) => {
+    // only the branch holds a copy, of v1.0.0's code; its launcher is the later one its release has
+    chore(P, 'devteam-sync-v1.2.1', (w) => {
       copyCode(P, w);
-      write(path.join(w, SCRIPTS, 'devteam.mjs'), LAUNCHER.replace('kit-package@1', 'kit-package@2'));
-      pin(w, '1.2.0');
-      editSettings(w, (j) => { j.upstream_base = 'v1.2.0'; });
+      write(path.join(w, SCRIPTS, 'devteam.mjs'), LAUNCHER2);
+      pin(w, '1.2.1');
+      editSettings(w, (j) => { j.upstream_base = 'v1.2.1'; });
     });
-    assert.match(merge(P, 'devteam-sync-v1.2.0'), MOVED);
+    assert.match(merge(P, 'devteam-sync-v1.2.1'), MOVED);
+    // a later launcher with no owner default moved asks nothing about settings
+    chore(P, 'devteam-sync-v1.1.1', (w) => {
+      write(path.join(w, SCRIPTS, 'devteam.mjs'), LAUNCHER2);
+      pin(w, '1.1.1');
+      editSettings(w, (j) => { j.upstream_base = 'v1.1.1'; });
+    });
+    const later = merge(P, 'devteam-sync-v1.1.1');
+    assert.match(later, /can't verify the layout-2 pin/);
+    assert.doesNotMatch(later, /owner settings|does not read|marked as the launcher/);
     // main holds the copy too, and the branch moves only the pin
     copyCode(P, P.old);
     P.g(['add', '-A'], P.old);
@@ -294,5 +327,90 @@ test('B6: a pinned release that drops an owner setting settings.md sets needs th
     onMain(P, (j) => { j.alpha = true; });
     R.sync('1.4.0');
     assert.match(merge(P, 'devteam-sync-v1.4.0'), /settings\.md sets alpha, which this kit no longer has as an owner setting/);
+  } finally { P.done(); }
+});
+
+// the kit under test with alpha's default moved, written into a checkout as devteam.mjs (the single file, or the
+// script that starts the package's) and marked as the launcher on its second line
+const ownKit = (P, dir, { mark = true, move = true } = {}) => {
+  const K = path.join(dir, 'docs/devteam'), f = path.join(K, 'scripts/devteam.mjs');
+  fs.rmSync(path.join(K, 'scripts'), { recursive: true });
+  fs.cpSync(path.join(P.inst, 'scripts'), path.join(K, 'scripts'), { recursive: true });
+  singleScript(K);
+  if (move) editKit(K, '\n  alpha: true,\n', '\n  alpha: false,\n');
+  if (mark) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('\n', '\n// devteam-launcher: kit-package@1\n'));
+};
+// merge refuses the chore, whose files a gate-change answer covers, until a governance-edit answer covers this
+const asked = (P, slug, what) => {
+  P.q ??= askWith(P, 'gate-change');
+  const out = merge(P, slug, '--approved', P.q);
+  assert.match(out, new RegExp(`${what}.* needs an answered`));
+  assert.doesNotMatch(out, /would merge/);
+};
+const FAKE = (side) => `devteam\\.mjs at the ${side} is marked as the launcher but isn't the one in its pinned release v1\\.0\\.0`;
+
+test('B7: a script marked as the launcher that isn\'t its pinned release\'s needs the owner\'s answer, the pin unmoved', () => {
+  const P = project('facts-marked');
+  try {
+    releases(P);
+    // main holds the launcher and a layout-2 pin; the whole kit takes the launcher's place
+    chore(P, 'fix-whole', (w) => ownKit(P, w));
+    asked(P, 'fix-whole', FAKE('head'));
+    // or a script that loads the kit from another file
+    const loads = (w, text = '') => {
+      ownKit(P, w, { mark: false });
+      const d = path.join(w, SCRIPTS);
+      fs.renameSync(path.join(d, 'devteam.mjs'), path.join(d, 'kit2.mjs'));
+      fs.appendFileSync(path.join(d, 'kit2.mjs'), text);
+      write(path.join(d, 'devteam.mjs'), "#!/usr/bin/env node\n// devteam-launcher: kit-package@1\nimport './kit2.mjs';\n");
+    };
+    chore(P, 'fix-loads', (w) => loads(w));
+    asked(P, 'fix-loads', FAKE('head'));
+    // or it comes with a pin that moves to a release with no owner default changed
+    chore(P, 'devteam-sync-v1.1.0', (w) => { loads(w); pin(w, '1.1.0'); editSettings(w, (j) => { j.upstream_base = 'v1.1.0'; }); });
+    asked(P, 'devteam-sync-v1.1.0', FAKE('head').replace('v1\\.0\\.0', 'v1\\.1\\.0'));
+    // with such a script on main, a change to what it loads is asked about too
+    loads(P.old);
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'a marked script on main'], P.old);
+    P.push();
+    chore(P, 'fix-beside', (w) => loads(w, '// changed\n'));
+    asked(P, 'fix-beside', FAKE('base'));
+  } finally { P.done(); }
+});
+
+test('B8: marking the copied kit as the launcher doesn\'t hide an owner default it moves', () => {
+  const P = project('facts-copied');
+  try {
+    releases(P);
+    // main holds the kit's code, copied, and a layout-1 pin
+    ownKit(P, P.old, { mark: false, move: false });
+    pin(P.old, '1.0.0', 1);
+    P.g(['add', '-A'], P.old);
+    P.g(['commit', '-qm', 'the kit, copied'], P.old);
+    P.push();
+    chore(P, 'fix-marked', (w) => ownKit(P, w));
+    // in the package a cli.mjs is beside it, whose code is read, so the default itself is named
+    asked(P, 'fix-marked', `(${FAKE('head')}|alpha's default changes from true to false)`);
+    // whether a side holds a kit at all is a read that can fail too
+    chore(P, 'fix-moved', (w) => ownKit(P, w, { mark: false }));
+    failing(P, '"ls-tree -r --full-tree --name-only "*"-- docs/devteam/scripts/"', () => asked(P, 'fix-moved', 'git ls-tree failed while reading the owner\'s settings'));
+  } finally { P.done(); }
+});
+
+test('B9: a git read that fails asks the owner: it is never nothing there, or nothing changed', () => {
+  const P = project('facts-failing');
+  try {
+    releases(P);
+    // the launcher's place taken by a kit bigger than git's output may be
+    chore(P, 'fix-big', (w) => { ownKit(P, w, { mark: false }); fs.appendFileSync(path.join(w, SCRIPTS, 'devteam.mjs'), `//${' '.repeat(65 * 1024 * 1024)}\n`); });
+    asked(P, 'fix-big', 'git show failed while reading the owner\'s settings');
+    chore(P, 'fix-whole', (w) => ownKit(P, w, { mark: false }));
+    for (const [call, pattern] of [
+      ['diff', '"diff --name-only "*"scripts/*.mjs"'],
+      ['ls-tree', '"ls-tree --full-tree --name-only "*"-- docs/devteam/scripts/devteam.mjs"'],
+      ['ls-tree', '"ls-tree --full-tree --name-only "*"/settings.md"'],
+      ['grep', '"grep -h -E "*'],
+    ]) failing(P, pattern, () => asked(P, 'fix-whole', `git [a-z, -]*${call}[a-z, -]* failed while reading the owner's settings`));
   } finally { P.done(); }
 });
