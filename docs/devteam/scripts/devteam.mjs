@@ -5453,6 +5453,14 @@ function cmdLogSync() {
   for (const f of stray) warn(`run/log/${f} not synced: outside/ holds only an outside writer's files`);
   const files = [...(fs.existsSync(live) ? fs.readdirSync(live).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)).sort() : []), ...outside];
   if (!files.length) return out('nothing in run/log to sync');
+  // kit-1892: project/log in the chore worktree is put back as committed before anything reads it.
+  // Only a run's own write leaves it changed (an older kit's dry run, a run stopped before its
+  // commit), and what it held is still in run/log; left there, an untracked file read as synced
+  // and a changed tracked one stopped the checkout below.
+  const logRel = path.join(projectRel, 'log');
+  // choreWorktree('log')'s own folder, .worktrees/chore-<slug>
+  const choreWt = path.join(mainRoot, '.worktrees', 'chore-log');
+  if (fs.existsSync(choreWt)) for (const a of [['reset', '--quiet', '--', logRel], ['checkout', '--quiet', '--', logRel], ['clean', '-fdq', '--', logRel]]) git(['-c', 'core.useReplaceRefs=false', ...a], choreWt);
   const wt = choreWorktree('log', { reset: true });
   // An existing chore-log is extended, never rebuilt, so every push fast-forwards: forges that
   // refuse non-fast-forward pushes or branch deletion (branch rulesets, protected branches) accept
@@ -5490,8 +5498,7 @@ function cmdLogSync() {
       warn(`${LOG_BRANCH} could not take in ${main}; rebuilt from ${main}, so this push needs the forge to allow replacing ${LOG_BRANCH}`);
     }
   }
-  const dest = path.join(wt, projectRel, 'log');
-  fs.mkdirSync(dest, { recursive: true });
+  const dest = path.join(wt, logRel);
   let changed = 0;
   const notable = [];
   for (const f of files) {
@@ -5516,9 +5523,11 @@ function cmdLogSync() {
       if (l.op === 'set' && ['ticket', 'feature', 'goal', 'question'].includes(l.type) && l.by !== 'owner') notable.push(`${l.by} set ${l.type} ${l.id}: ${Object.keys(l).filter((k) => !ENVELOPE.includes(k) && !k.startsWith('__')).join(', ')}`);
       if (l.op === 'new' && ['ticket', 'feature'].includes(l.type)) notable.push(`${l.by} added ${l.type} ${l.id}`);
     }
+    changed++;
+    // a dry run counts and writes nothing: the real run reads this worktree (kit-1892)
+    if (flags['dry-run']) continue;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, next);
-    changed++;
   }
   if (!changed) return out('project/log is up to date');
   if (flags['dry-run']) return out(`${changed} file(s) would be synced`);
