@@ -1,0 +1,7 @@
+{
+  "file": "test/presence-hub.test.mjs",
+  "ticket": "kit-1765-apps-port-live-changes-and-hub-presence",
+  "sha256": "ed08cbf97950f35f9420c7a14d94292a1f34c41bbc973fdd32bb80b1d654b736",
+  "source_sha256": "2cd0f866f5f528999e3c21b1b7a956e1309d7999a29dbab1553999b7bd3ac3cd",
+  "note": "kit-1765-apps-port-live-changes-and-hub-presence: its fixture serves the built hub (docs/devteam/apps/hub/: its index.html at /, its other files as the hub-overview copy's serveBuild does) in place of hub.html, which the tree doesn't have; every assertion as main has it."
+}

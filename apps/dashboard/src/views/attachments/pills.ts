@@ -8,6 +8,7 @@ import { ATT_CUT, ATT_TOO_MANY, FILES_MAX, fileIcon, fileSize } from '../../lib/
 import { expose } from '../../shared/compat';
 import { attachmentPillHtml } from '../../shared/ui/attachment-pill';
 import { dropBoxHtml } from '../../shared/ui/drop-box';
+import { reportFailure } from '../data';
 import { tLine } from '../threads-core';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` is a type only (SWC strips
 // it). Some are there because threads-core's tLine is a stub returning `never` until its port.
@@ -91,8 +92,13 @@ export async function upload(p: Loose, file: Loose) {
       try { j = await res.json(); } catch {}
       if (j && typeof j.path === 'string') set({ state: 'ok', path: j.path, bytes: typeof j.size === 'number' ? j.size : file.size });
       else set({ state: 'refused', why: `HTTP ${res.status}` });
-    } else set({ state: 'refused', why: await reasonOf(res) });
-  } catch { set({ state: 'refused', why: ATT_CUT }); }
+    } else {
+      const why = await reasonOf(res);
+      set({ state: 'refused', why });
+      // the server's refusal, for the operator (the server keeps its own line too); never the file's name
+      reportFailure({ action: 'upload', status: res.status, files: 1 });
+    }
+  } catch { set({ state: 'refused', why: ATT_CUT }); reportFailure({ action: 'upload', said: 'upload', files: 1 }); }
 }
 export function addFiles(key: Loose, files: Loose) {
   if (!ATTACH.has(key)) ATTACH.set(key, []);
@@ -108,6 +114,8 @@ export function addFiles(key: Loose, files: Loose) {
 }
 // on the page, as index.html's is: dashboard-paste wraps it and sees the drop and the paste (kit-1766)
 expose('addFiles', addFiles);
+// kit-1706: a carry-over: test/flash-review-threads.test.mjs calls it in the page (APPS.md, the kit-1706 line)
+expose('upload', upload);
 expose('attPlainHttp', attPlainHttp);
 // a secret's box (kit-711) takes a drag too: its drop is read into its field (secretRead), never uploaded
 export const dropOf = (e: Loose) => e.target?.closest?.('.dropbox[data-drop], .cbox[data-cb-secret]') ?? null;

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { threadsFixture } from './lib/kit.mjs';
-import { canDrive, REST_MS, stillAt } from './lib/chrome.mjs';
+import { canDrive, openChrome, REST_MS, stillAt } from './lib/chrome.mjs';
 import { open, ROW, IN_PANEL, FRAMES, idOf } from './lib/dashboard-threads-sidebar-fixture.mjs';
 
 const SLIDE_MS = 2000;
@@ -184,4 +184,27 @@ test('the click waits for its target to hold still', { skip: canDrive ? false : 
       assert.deepEqual(await p.ev('[window.__presses, window.__spied]'), [[true], []], "the press lands on the row, and the page saw none of the wait's timers or frames");
     } finally { await p.ev('[window.setTimeout, window.setInterval, window.requestAnimationFrame] = window.__own; void 0'); }
   });
+});
+
+// kit-1900: newPage keeps the clock on every document its tab opens, not only the first about:blank: Chrome runs
+// newPage's CLOCK script on a new document only with the Page domain on, which newPage now turns on itself. Here a tab
+// that never sends Page.enable goes to a page with no script of its own, so every timer or frame asked for there is the wait's.
+const CLOCK_PAGE = `data:text/html,${encodeURIComponent('<!doctype html><button id="b" style="position:fixed;top:40px;left:40px;width:120px;height:40px">b</button>')}`;
+const CLOCK_LOADED = "location.protocol === 'data:' && document.readyState === 'complete' && !!document.getElementById('b')";
+// setTimeout and setInterval spied on, requestAnimationFrame held (as C13), and each press counted
+const CLOCK_SPY = "(() => { const w = window.__spied = []; const own = [window.setTimeout, window.setInterval]; window.setTimeout = function (fn, ms, ...a) { w.push('setTimeout ' + ms); return own[0].call(this, fn, ms, ...a); }; window.setInterval = function (fn, ms, ...a) { w.push('setInterval ' + ms); return own[1].call(this, fn, ms, ...a); }; window.requestAnimationFrame = () => { w.push('requestAnimationFrame'); return 0; }; window.__presses = []; addEventListener('pointerdown', (e) => window.__presses.push(e.target.id || e.target.tagName), true); return true; })()";
+
+test('C14: after a navigation, on a page that never sends Page.enable itself, the clock is still kept and the click lands (kit-1900)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 60000 }, async () => {
+  const chrome = await openChrome();
+  try {
+    const p = await chrome.newPage();
+    await p.send('Page.navigate', { url: CLOCK_PAGE });
+    // the new document, read once it answers (a read mid-navigation can find its world gone)
+    let loaded = false;
+    for (let i = 0; i < 100 && !loaded; i++) { loaded = await p.ev(CLOCK_LOADED).catch(() => false); if (!loaded) await new Promise((r) => setTimeout(r, 100)); }
+    assert.ok(loaded, 'the page navigated to');
+    await p.ev(CLOCK_SPY);
+    await within(REST_MS + 15000, 'the click after a navigation', p.click('#b'));
+    assert.deepEqual(await p.ev('[!!window.__devteamClock, window.__presses, window.__spied]'), [true, ['b'], []], "the new document has the kept clock, the press lands, and the page saw none of the wait's timers or frames");
+  } finally { await chrome.close(); }
 });

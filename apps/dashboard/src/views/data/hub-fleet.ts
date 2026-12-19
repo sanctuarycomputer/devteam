@@ -3,6 +3,7 @@
 import { later } from '../../lib/data-later';
 import { loadFleet } from '../settings';
 import { viewer } from '../shell/state';
+import { reportFailure } from './failures';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -25,8 +26,8 @@ export function installHubFleet() {
         const j = await r.json().catch(() => ({}));
         // "nothing to resume" is the fleet already running: what was asked for holds
         if (r.ok || (m.mode === 'run' && /nothing to resume/.test(String(j.error ?? '')))) { reply({ ok: true }); if (typeof loadFleet === 'function') later(loadFleet); }
-        else reply({ ok: false, error: String(j.error ?? `the dashboard answered ${r.status}`).slice(0, 300) });
-      } catch (e) { reply({ ok: false, error: String((e as Loose)?.message ?? e).slice(0, 300) }); }
+        else { reply({ ok: false, error: String(j.error ?? `the dashboard answered ${r.status}`).slice(0, 300) }); reportFailure({ action: 'fleet', status: r.status }); }
+      } catch (e) { reportFailure({ action: 'fleet' }); reply({ ok: false, error: String((e as Loose)?.message ?? e).slice(0, 300) }); }
     });
   }
 }

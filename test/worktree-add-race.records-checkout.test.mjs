@@ -52,7 +52,7 @@ test('the records checkout\'s fetches outlive it', tmux, async (t) => {
       assert.deepEqual(R.codes(), [FETCH_HALF, FETCH_HALF], 'each fetch tried once');
       const s = R.stamps();
       const at = (re) => s.findIndex((c) => re.test(c.args));
-      const main = at(/^fetch --quiet origin main$/), branch = at(/^fetch --quiet origin \+refs\/heads\/ticket\/console-35-a:/);
+      const main = at(/(?:^| )fetch --quiet origin main$/), branch = at(/(?:^| )fetch --quiet origin \+refs\/heads\/ticket\/console-35-a:/);
       assert.ok(main >= 0 && branch > main && branch + 1 < s.length, s.map((c) => c.args).join('\n'));
       assert.ok(s[main + 1].ms - s[main].ms >= 4900, 'main\'s fetch waited out the 5 s');
       const after = s[branch + 1].ms - s[branch].ms;
