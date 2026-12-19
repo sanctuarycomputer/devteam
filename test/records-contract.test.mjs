@@ -462,6 +462,18 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   assert.equal(calls() - n, 1, 'C19: one gh read in a process where each is held');
 });
 
+// kit-1653: DEVTEAM_GH_TIMEOUT_MS is a test's knob, read only while DEVTEAM_TEST is set (non-empty); without it a
+// gh slower than the knob, and well inside the real 5 s, is waited for
+test('C17b seriesAllowed: without DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS is ignored and a gh slower than it is waited for; with it, the read times out', () => {
+  fresh();
+  fake.visibility('SLOW 1000 PRIVATE');
+  const revenue = PROBE_SENSOR({ name: 'shop', revenue: true });
+  assert.deepEqual(probe([['seriesAllowed', revenue]], { env: { DEVTEAM_GH_TIMEOUT_MS: '200', DEVTEAM_TEST: '' } }), [{ ok: true, via: 'private' }], 'C17b: without DEVTEAM_TEST, gh gets its 5 s');
+  const [short] = probe([['seriesAllowed', revenue]], { env: { DEVTEAM_GH_TIMEOUT_MS: '200', DEVTEAM_TEST: '1' } });
+  assert.equal(short.reason, 'repo-timeout', `C17b: with DEVTEAM_TEST: ${JSON.stringify(short)}`);
+  assert.match(short.why, /within 0\.2 s/, 'C17b: with DEVTEAM_TEST, DEVTEAM_GH_TIMEOUT_MS sets the timeout');
+});
+
 // The ruling on task-1 (m-20261212-140944291-supervisor): the schema's other refusals, and the
 // rule defaults kit-1333 reads, each pinned.
 test('C22 log-check refuses the contract\'s other bad lines; WATCH_RULE_SHAPE keeps its defaults and required fields', () => {
