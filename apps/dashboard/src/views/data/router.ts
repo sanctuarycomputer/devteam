@@ -93,11 +93,9 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
   filterHead(fresh);
   let raw = location.hash.slice(1);
   let p: Loose = parseHead(location.hash, SHELL_ROUTES);
-  const viewerP = (v: Loose) => /^(artifact|preview)\//.test(v ?? '');
-  // dashboard-shell@2 §6: an old viewer head (kit-273) becomes the stamp's page with it as p, in place: the page it was
-  // opened over (on a cold load its kind's home), the viewer it names replacing any p there. A peek's old head stays as
-  // it is until its p is ported (#979, kit-1772)
-  if (p.legacy && viewerP(raw) && !viewerHead.unnamed(raw)) {
+  // dashboard-shell@2 §6: an old peek or viewer head (kit-273) becomes the stamp's page with it as p, in place: the page
+  // it was opened over (on a cold load its kind's home), the peek or viewer it names replacing any p there
+  if (p.legacy && !viewerHead.unnamed(raw)) {
     const under: Loose = parseHead(dataState.HERE.page, SHELL_ROUTES);
     replaceEntry(history.state, '', headFor({ page: under.page, state: { ...under.state, p: p.state.p } }));
     raw = location.hash.slice(1);
@@ -109,13 +107,16 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
     replaceEntry(history.state, '', headFor(p));
     raw = location.hash.slice(1);
   }
-  const pv = p.link === undefined && !p.legacy && viewerP(p.state.p) ? p.state.p : undefined;
+  const pv: Loose = p.link === undefined && !p.legacy ? p.state.p : undefined;
   // the viewer a head names: its p (kit-273), or an old artifact head whose version p can't name (a remote draft),
   // without any query: no page is written on one, and a page read unchecked could leave the artifact's folder
-  const view = pv !== undefined ? pv : p.legacy && raw.startsWith('artifact/') ? raw.split('?')[0] : null;
-  // leaving a talk/ entry (a route to any other head) closes the card it opened
-  if (threadsPanelState.TL.route && raw !== `talk/${encodeURIComponent(threadsPanelState.TL.route)}` && raw !== `talk/${threadsPanelState.TL.route}`) tlLeave();
-  // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home
+  const view = pv !== undefined && /^(artifact|preview)\//.test(pv) ? pv : p.legacy && raw.startsWith('artifact/') ? raw.split('?')[0] : null;
+  // leaving a talk/ entry (a route to any other head) closes the card it opened. Its u (talk/<t-id>?u=, kit-270) is the
+  // turn, not the thread: read without it
+  const rawT = raw.startsWith('talk/') && raw.includes('?') ? raw.slice(0, raw.indexOf('?')) : raw;
+  if (threadsPanelState.TL.route && rawT !== `talk/${encodeURIComponent(threadsPanelState.TL.route)}` && rawT !== `talk/${threadsPanelState.TL.route}`) tlLeave();
+  // a link opens over the page in its stamp: the one it was clicked on, or on a cold load its kind's home;
+  // a p head's peek over the page its head names
   if (p.link !== undefined || (p as Loose).legacy) (showHead as Loose)(parseHead(dataState.HERE.page, SHELL_ROUTES));
   else if (pv !== undefined) (showHead as Loose)({ page: p.page, state: { ...p.state, p: undefined } });
   // before anything that hides the drawer, the scrim or a review: the viewer opens over them
@@ -127,6 +128,22 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
   dataState.ROUTED = true; RV_FROM = null;
   // back from a review: the Inbox cards redraw, so a card's progress pill is the one the review just reported
   if (closeReview() && shell.DATA) render(shell.DATA);
+  // the peek a p head names, dispatched as an old head was: its id decoded once from the p value (a file's query
+  // read as it stands, its path's own encoding kept)
+  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
+  if (pv !== undefined) {
+    const pk = pv.startsWith('file?') ? 'file' : pv.split('/')[0];
+    if (pk === 'file') { peeksState.DRAWER = { kind: 'file', id: null }; return void openFile(new URLSearchParams(pv.slice(5))); }
+    let ph = pv;
+    try { ph = decodeURIComponent(pv); } catch {}
+    if ((peeksState.TYPE_META as Loose)[pk]) peeksState.DRAWER = { kind: pk, id: null };
+    if (ph.startsWith('ticket/')) return void later(openTicket, ph.slice(7));
+    if (ph.startsWith('q/')) return void openQuestion(ph.slice(2));
+    if (ph.startsWith('goal/')) return void openGoal(ph.slice(5));
+    if (ph.startsWith('planner/')) return void openPlanner(ph.slice(8));
+    const [pkind, ...prest] = ph.split('/');
+    if ((PEEKS as Loose)[pkind] && prest.length) return void (PEEKS as Loose)[pkind](prest.join('/'));
+  }
   const h = decodeURIComponent(raw);
   const k = h.startsWith('file?') ? 'file' : h.split('/')[0];
   if ((peeksState.TYPE_META as Loose)[k] && h.includes('/') || k === 'file') peeksState.DRAWER = { kind: k, id: null };
@@ -138,8 +155,7 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
   // over nothing: a drawer it was followed from (or open under it) closes, as for any other link
   // (at once: the card replaces the peek, with no slide)
   // (its own head first: a card on a framed page opens the viewer before this route ends)
-  if (h.startsWith('talk/')) { hideDrawer(); peekHide({ now: true }); LAST_HEAD = location.hash; return void later(tlRoute, h.slice(5)); }
-  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
+  if (h.startsWith('talk/')) { hideDrawer(); peekHide({ now: true }); LAST_HEAD = location.hash; return void later(tlRoute, h.slice(5, h.includes('?') ? h.indexOf('?') : h.length)); }
   const [kind, ...rest] = h.split('/');
   if ((PEEKS as Loose)[kind] && rest.length) return void (PEEKS as Loose)[kind](rest.join('/'));
   if (h.startsWith('file?')) return void openFile(new URLSearchParams(location.hash.slice(6)));

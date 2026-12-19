@@ -1,10 +1,11 @@
 // kit-998: a file's peek and its Mermaid diagrams (index.html's peek-kinds lines 6757-6884).
+import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { loadingHtml } from '../../shared/ui/loading';
 import { autonomyState } from '../autonomy/state';
 import { goHead } from '../data';
 import { attrs, drawerFor, historySection, peekOf, redraw, showDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
-import { bindTabBar, esc, tabBar } from '../shell';
+import { bindTabBar, esc, headFor, parseHead, tabBar } from '../shell';
 import { tabPanel } from '../../shared/shell/shell';
 import { $ } from '../shell/page';
 import { replaceEntry } from '../shell/pop';
@@ -44,22 +45,27 @@ function fileView(params: Loose) {
   try { const m: Loose = localStorage.getItem('devteam.mdview'); if (FILE_VIEWS.includes(m)) return m; } catch {}
   return 'rendered';
 }
-// the file head on screen with its view set to v, written last (any other view dropped)
+// the head on screen with its file peek's view set to v, written last (any other view dropped): the same page, the
+// file's p (kit-268)
 function fileHead(v: Loose) {
-  const q = new URLSearchParams(location.hash.slice(6));
+  const h: Loose = parseHead(location.hash, SHELL_ROUTES), q = new URLSearchParams(h.state.p.slice(5));
   q.delete('view');
   q.append('view', v);
-  return `#file?${q}`;
+  return headFor({ page: h.page, state: { ...h.state, p: `file?${q}` } });
 }
 // A choice of view in a file peek (dashboard-shell@3 §7): the entry it leaves names the view it showed (so Back shows
-// it again whatever devteam.mdview says), the choice is remembered, then the file head with view=<choice> is a new
-// entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
-// A file opened over another head (a review page's link: the address stays the review's) switches in place, as
+// it again whatever devteam.mdview says), the choice is remembered, then the same page with the file's p at
+// view=<choice> is a new entry over the peek, drawn from the file cache by the route; the focus follows to the new tab.
+// A file opened over another head (a review page's link: the address names no file peek) switches in place, as
 // before. A choice the address already names (made again before its draw) makes no second entry.
 export function bootFilePeek() {
   bindTabBar($('drawer-body') as Loose, { onSelect: (id: Loose) => {
     if ((peeksState.DRAWER as Loose).kind !== 'file' || !FILE_VIEWS.includes(id) || id === FILE_SHOWN || FILE_SHOWN === null) return;
-    if (!location.hash.startsWith('#file?')) {
+    // the file peek the address names (kit-268): the head's p when it is a file's (a canonical p head, or a legacy
+    // #file? head not routed yet, whose parse carries the same p)
+    const p = (parseHead(location.hash, SHELL_ROUTES) as Loose).state?.p;
+    const at = typeof p === 'string' && p.startsWith('file?') ? new URLSearchParams(p.slice(5)) : null;
+    if (!at) {
       try { localStorage.setItem('devteam.mdview', id); } catch {}
       const q = new URLSearchParams((peeksState.DRAWER as Loose).arg || '');
       q.delete('view');
@@ -69,7 +75,6 @@ export function bootFilePeek() {
     }
     // the address already names this choice (its entry is made, its draw on the way), or names another file (a link
     // followed from the peek, not routed yet): nothing to choose on this bar
-    const at = new URLSearchParams(location.hash.slice(6));
     if (at.get('view') === id || at.get('path') !== (peeksState.DRAWER as Loose).id) return;
     replaceEntry(history.state, '', fileHead(FILE_SHOWN));
     try { localStorage.setItem('devteam.mdview', id); } catch {}

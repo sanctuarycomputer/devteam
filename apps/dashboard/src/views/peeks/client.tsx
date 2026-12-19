@@ -14,7 +14,7 @@ import { fetchPeek, PEEK_FAIL, PEEK_FLIGHT, peekKey } from '../../lib/peeks-cach
 import { closeDrawer, drawerFor, focusKey, OPENERS, peekFor, peekHide, peekIsOpen, redraw, refreshDrawer, showDrawer } from './drawer';
 import { historySection } from './history';
 import { designBlock, notFound } from './pieces';
-import { attrs, list, storedRows } from './props';
+import { attrs, list, SCHEMA_DOCS, storedRows } from './props';
 import { peeksState } from './state';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
@@ -49,6 +49,9 @@ if (typeof window !== 'undefined') {
   // (kit-1650: its press helper, and a press-held subtest); a const's assignment throws
   Object.defineProperty(window, 'PEEK_FAIL', { get: () => PEEK_FAIL, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
   Object.defineProperty(window, 'PEEK_FLIGHT', { get: () => PEEK_FLIGHT, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  // kit-1772: index.html's top-level `let SCHEMA_DOCS` (:7571), read by test/dashboard-permalinks.test.mjs; the page's
+  // tests only read it, and an import can't be assigned, so it has no setter
+  Object.defineProperty(window, 'SCHEMA_DOCS', { get: () => SCHEMA_DOCS, configurable: false });
   Object.defineProperty(window, 'TYPE_META', { get: () => peeksState.TYPE_META, set: (v: Loose) => { peeksState.TYPE_META = v; }, configurable: false });
 }
 

@@ -8,6 +8,7 @@ import { expose } from '../../shared/compat';
 import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, parseHead, props, shellPages, statusPill, tabBar, threadsTabs } from '../../shared/shell/shell';
 import { empty, esc, fmtDate } from '../../lib/shell-page';
 import { bootShell, viewOnly, viewToast } from './page';
+import { pageTabGo } from './page-tab';
 import { shell, viewer } from './state';
 import { VIEW_WRITES } from '../../lib/shell-view-only';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
@@ -20,6 +21,7 @@ expose('fleetSwitch', fleetSwitch);
 expose('fmtDate', fmtDate);
 expose('goalSteps', goalSteps);
 expose('heartbeat', heartbeat);
+expose('pageTabGo', pageTabGo); // kit-1772: test/dashboard-permalinks.test.mjs calls it in the page
 expose('parseHead', parseHead);
 expose('props', props);
 expose('shellPages', shellPages);

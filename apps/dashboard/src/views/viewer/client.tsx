@@ -8,7 +8,7 @@
 // before Data, so its effect runs before data's boot opens anything (spec S16).
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { artSrc, bootViewer, leaveArtifact, showArtifact } from './stage';
+import { artSrc, bootViewer, leaveArtifact, showArtifact, viewerHead } from './stage';
 import { viewerState } from './state';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
@@ -16,6 +16,7 @@ type Loose = any;
 expose('artSrc', artSrc);
 expose('leaveArtifact', leaveArtifact);
 expose('showArtifact', showArtifact);
+expose('viewerHead', viewerHead); // kit-1772: test/lib/permalinks-e2e-fixture.mjs calls it in the page
 
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'AV', { get: () => viewerState.AV, set: (v: Loose) => { viewerState.AV = v; }, configurable: false });
