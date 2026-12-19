@@ -1342,10 +1342,10 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       // that takes some away removes them all, or leaves the release's copy: any other mix asks too.
       const copy = (at) => new Map((look(['ls-tree', '-r', '-z', '--full-tree', at, '--', `${scripts}/`]) ?? '').split('\0').map((l) => [l.slice(l.indexOf('\t') + 1), l.split('\t')[0].replace(/^100755/, '100644')]).filter(([f]) => /^(cli\.mjs|lib)(\/|$)/.test(fold(f.slice(scripts.length + 1)))));
       if (side === 'head') {
-        const was = copy(base), real = copy(tmp);
-        const own = [...copy(ref)].find(([f, e]) => e !== was.get(f) && e !== real.get(f))?.[0];
+        const was = copy(base), real = copy(tmp), now = copy(ref);
+        const own = [...now].find(([f, e]) => e !== was.get(f) && e !== real.get(f))?.[0];
         if (own) { unlike.set(side, `${own} at the head isn't its pinned release v${pin}'s`); return null; }
-        const now = copy(ref), cut = [...was.keys()].find((f) => !now.has(f));
+        const cut = [...was.keys()].find((f) => !now.has(f));
         if (cut && now.size && !(now.size === real.size && [...now].every(([f, e]) => e === real.get(f)))) { unlike.set(side, `${cut} is gone at the head, and the rest of the kit's copy there isn't its pinned release v${pin}'s`); return null; }
       }
       return look(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]);
