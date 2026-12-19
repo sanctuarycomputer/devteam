@@ -1259,16 +1259,34 @@ function settingsAt(ref, { orNull = false } = {}) {
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an
 // owner answer, a registry-edit the supervisor's act (merge checks both).
 function ownerSettingsChanged(base, head, { sync = null } = {}) {
-  let a = settingsAt(base), b = settingsAt(head);
+  // Every git read here goes through look. A call that fails is never "nothing there" or "nothing
+  // changed": it is kept in failed, and the owner is asked (kit-1751). no is an exit status that
+  // means none, as git grep's 1 does.
+  const failed = new Set();
+  const look = (args, no = 0) => { const r = gitRun(args); if (r.status !== 0 && r.status !== no) failed.add(args[0]); return r.status === 0 ? r.out : null; };
+  // a file's text at a commit, or null when the commit doesn't hold it
+  const fileAt = (ref, f) => (look(['ls-tree', '--full-tree', '--name-only', ref, '--', f]) ? look(['show', `${ref}:${f}`]) : null);
+  const blocks = new Map([base, head].map((ref) => [ref, fileAt(ref, `${projectRel}/settings.md`)?.match(/```json devteam\s*\n([\s\S]*?)\n```/)?.[1] ?? '{}']));
+  const set = (ref) => { try { return { ...SETTINGS_DEFAULTS, ...JSON.parse(blocks.get(ref)) }; } catch { return null; } };
+  let a = set(base), b = set(head);
   if (!a || !b) return null;
   // Each side is what that side's kit runs (kit-978): settings.md over the defaults of the kit's
-  // scripts at that commit. Where a commit changes a kit script (a kit sync), an owner key
+  // scripts at that commit. Where a commit changes a file there (a kit sync), an owner key
   // settings.md leaves unset changes when its default does, and is the owner's to answer as an edit
   // is; so is a key the head's kit makes the owner's. SETTINGS_DEFAULTS and OWNER_SETTINGS are read
   // from whichever script under <kit>/scripts/ declares them (`const`, or `export const` in a module),
   // as data, never run (read, below); a kit where either doesn't read so needs the owner's
-  // governance-edit answer. A commit that changes no kit script compares as it always has, and so
+  // governance-edit answer. A commit that changes no file there compares as it always has, and so
   // does one where either side has no kit scripts at all.
+  // A side that pins layout 2 runs the release it pins, whatever code is copied beside its launcher: its
+  // kit is that release's tag, fetched from the base's upstream_repo (kit-1751), and there the pin's
+  // change is the kit's change. That holds only while its devteam.mjs is a regular file with the tag's own
+  // bytes. A base with any other regular file runs that, so it is read at its own commit, unless the file is
+  // marked as a launcher: another release's runs the pin too, so the base doesn't read. A head is what the PR
+  // writes, so nothing in it can say otherwise: any other devteam.mjs (the launcher's marker line or not), a
+  // second one whose name differs only in case, a changed copy of the kit beside it that isn't the release's
+  // (kitAt), or leaving the base's layout-2 pin doesn't read, and nor does a tag that can't be fetched. The owner
+  // is asked.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
   let added = () => false;
@@ -1277,14 +1295,72 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
   // every path here is from the repo's top, wherever merge runs from (:(top), --full-tree, --full-name)
   const mjs = `:(top)${scripts}/*.mjs`;
-  const touched = scripts && !!git(['diff', '--name-only', base, head, '--', mjs]);
-  const hasKit = (ref) => !!git(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
-  if (touched && hasKit(base) && hasKit(head)) {
+  // any file in the folder, not mjs: git matches a name's case, and a disk may not (devteam.MJS)
+  const touched = scripts && !!look(['diff', '--ignore-submodules=none', '--name-only', base, head, '--', `:(top)${scripts}`]);
+  const hasKit = (ref) => !!look(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
+  // the version a side pins in layout 2 ('?' when it isn't X.Y.Z), else null
+  const pinOf = (ref) => {
+    if (kitRel !== 'docs/devteam') return null;
+    try {
+      const j = JSON.parse(fileAt(ref, `${kitRel}/package.json`));
+      return j.devteam.layout === 2 ? Object.values(j.dependencies ?? {}).find((v) => /^\d+\.\d+\.\d+$/.test(v)) ?? '?' : null;
+    } catch { return null; }
+  };
+  const pa = pinOf(base), pb = pinOf(head);
+  // the commit a side's kit is read at: its own, or its pinned release's. null: it can't be read, and
+  // unlike says why when the tag isn't the reason
+  const unlike = new Map();
+  const kitAt = (side, ref, pin) => {
+    if (!pin) {
+      if (side === 'base' || !pa) return ref;
+      unlike.set(side, `${kitRel}/package.json at the head no longer pins a layout-2 release, as main's does`);
+      return null;
+    }
+    const up = a.upstream_repo;
+    const url = /^[\w.-]+\/[\w.-]+$/.test(up ?? '') ? `https://github.com/${up}.git` : up;
+    if (typeof url !== 'string' || !url) return null;
+    const tmp = `refs/devteam-pin/settings-${process.pid}-v${pin}`;
+    try {
+      const f = recurringRegistry.git(['fetch', '--quiet', '--no-tags', url, `+refs/tags/v${pin}:${tmp}`], { env: { GIT_TERMINAL_PROMPT: '0' } });
+      if (!f.ok) return null;
+      // the blob of devteam.mjs where it is a regular file
+      const file = (at) => /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(look(['ls-tree', '--full-tree', at, '--', `${scripts}/devteam.mjs`]) ?? '')?.[1] ?? null;
+      const real = file(tmp);
+      if (!real) return null;
+      if (file(ref) !== real) {
+        if (side === 'base' && file(ref) && !fileAt(ref, `${scripts}/devteam.mjs`)?.split('\n')[1]?.startsWith('// devteam-launcher: ')) return ref;
+        unlike.set(side, `${scripts}/devteam.mjs at the ${side} isn't the launcher of its pinned release v${pin}`);
+        return null;
+      }
+      // on a disk that ignores case, the other one may be the file that runs
+      const fold = (f) => f.toUpperCase().toLowerCase(); // a long s folds to s only through upper case
+      const twin = (look(['ls-tree', '-z', '--full-tree', '--name-only', ref, '--', `${scripts}/`]) ?? '').split('\0').find((f) => f !== `${scripts}/devteam.mjs` && fold(f) === fold(`${scripts}/devteam.mjs`));
+      if (twin && side === 'head') { unlike.set(side, `${twin} at the head differs from the launcher's name only in case`); return null; }
+      // The launcher still runs the copy of the kit beside it in places (bash-ok, DEVTEAM_OWN_KIT, package
+      // install): cli.mjs and what that loads. One the PR adds or changes is the release's own file, or the
+      // owner is asked; one it leaves as main has it runs as before, so a sync may move the pin alone. A PR
+      // that takes some away removes them all, or leaves the release's copy: any other mix asks too.
+      const copy = (at) => new Map((look(['ls-tree', '-r', '-z', '--full-tree', at, '--', `${scripts}/`]) ?? '').split('\0').map((l) => [l.slice(l.indexOf('\t') + 1), l.split('\t')[0].replace(/^100755/, '100644')]).filter(([f]) => /^(cli\.mjs|lib)(\/|$)/.test(fold(f.slice(scripts.length + 1)))));
+      if (side === 'head') {
+        const was = copy(base), real = copy(tmp), now = copy(ref);
+        const own = [...now].find(([f, e]) => e !== was.get(f) && e !== real.get(f))?.[0];
+        if (own) { unlike.set(side, `${own} at the head isn't its pinned release v${pin}'s`); return null; }
+        const cut = [...was.keys()].find((f) => !now.has(f));
+        if (cut && now.size && !(now.size === real.size && [...now].every(([f, e]) => e === real.get(f)))) { unlike.set(side, `${cut} is gone at the head, and the rest of the kit's copy there isn't its pinned release v${pin}'s`); return null; }
+      }
+      return look(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]);
+    } finally { git(['update-ref', '-d', tmp]); }
+  };
+  const judged = (touched || pa !== pb) && (pa || hasKit(base)) && (pa || pb || hasKit(head));
+  const ka = judged ? kitAt('base', base, pa) : null, kb = judged ? kitAt('head', head, pb) : null;
+  // when both sides run the same release, no default moved
+  if (judged && !(ka && ka === kb)) {
     // a block that isn't an object (null, a list) sets nothing, as settingsAt reads it
-    const raw = (ref) => { const t = settingsBlockAt(ref); const j = t === null ? null : JSON.parse(t); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; };
+    const raw = (ref) => { const j = JSON.parse(blocks.get(ref)); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; };
     const ra = raw(base), rb = raw(head);
-    const want = (ref, name, side) => { const r = read(ref, name); if (r?.v && typeof r.v === 'object' && !Array.isArray(r.v)) return r.v; unread.push({ key: `${name} in ${scripts}/ does not read at the ${side} as literal data, so the owner's defaults can't be compared`, cls: 'governance-edit' }); return null; };
-    const da = want(base, 'SETTINGS_DEFAULTS', 'base'), db = want(head, 'SETTINGS_DEFAULTS', 'head'), ob = want(head, 'OWNER_SETTINGS', 'head');
+    const unreadAt = (key) => { if (!unread.some((u) => u.key === key)) unread.push({ key, cls: 'governance-edit' }); };
+    const want = (ref, name, side) => { const r = ref && read(ref, name); if (r?.v && typeof r.v === 'object' && !Array.isArray(r.v)) return r.v; const pin = ref === base || ref === head ? null : side === 'base' ? pa : pb; unreadAt(`${unlike.get(side) ?? `${name} in ${scripts}/ does not read at the ${side}${pin ? `'s pinned release v${pin}` : ''} as literal data`}, so the owner's defaults can't be compared`); return null; };
+    const da = want(ka, 'SETTINGS_DEFAULTS', 'base'), db = want(kb, 'SETTINGS_DEFAULTS', 'head'), ob = want(kb, 'OWNER_SETTINGS', 'head');
     // unreadable: settings.md's own changes are still compared, over the running kit's defaults
     if (!unread.length) {
       owner = { ...ob, ...OWNER_SETTINGS };
@@ -1298,7 +1374,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       // read or stop being the owner's. Each one settings.md still sets in what lands is the owner's,
       // in the class the base gave it; one it set only on main shows as that key's own change. A base
       // whose OWNER_SETTINGS doesn't read as data can't tell, and below lets nothing pass as new.
-      const oa = read(base, 'OWNER_SETTINGS')?.v;
+      const oa = read(ka, 'OWNER_SETTINGS')?.v;
       const baseOwner = oa && typeof oa === 'object' && !Array.isArray(oa) ? oa : null;
       const setOwner = baseOwner ? Object.keys(baseOwner).filter((k) => Object.hasOwn(ra, k) || Object.hasOwn(rb, k)) : [];
       dropped = setOwner.filter((k) => ob[k] !== baseOwner[k]);
@@ -1316,7 +1392,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       // (above): the new key may be its new name. "Never names it": git grep finds no word k in any
       // base script, comments included (exit 1; any other exit, an unreadable ref or a failed git,
       // names it).
-      const fresh = (k) => gitRun(['grep', '-q', '-w', '-F', '-e', k, base, '--', mjs]).status === 1;
+      const fresh = (k) => gitRun(['grep', '-q', '-w', '-F', '-e', k, ka, '--', mjs]).status === 1;
       const cheap = (k) => !Object.hasOwn(ra, k) && canonical(db[k]) === 'null' && (!Object.hasOwn(rb, k) || rb[k] === null);
       // The reads of the owner keys settings.md sets, kept (a heuristic, the last test before the
       // release check): a release that keeps such a key declared but reads it in fewer places, or
@@ -1328,8 +1404,8 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       // review is the wall for those, as for any kit code.
       const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const readOf = (k) => new RegExp(`\\.${esc(k)}(?![\\w$])|\\[\\s*['"\`]${esc(k)}['"\`]\\s*\\]|['"\`]${esc(k)}['"\`]`);
-      const codeLines = (ref) => (git(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
-        let src = git(['show', `${ref}:${f}`]) ?? '';
+      const codeLines = (ref) => (look(['ls-tree', '-r', '--name-only', '--full-tree', ref, '--', `${scripts}/`]) ?? '').split('\n').filter((f) => f.endsWith('.mjs')).flatMap((f) => {
+        let src = look(['show', `${ref}:${f}`]) ?? '';
         for (const name of ['SETTINGS_DEFAULTS', 'OWNER_SETTINGS', 'SETTINGS_WORDS']) {
           const m = new RegExp(`^(export )?const ${name} = `, 'm').exec(src);
           const e = m ? src.slice(m.index).search(/^}\)?;/m) : -1;
@@ -1341,7 +1417,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       const readsKept = () => (kept ??= (() => {
         if (!setOwner.length) return true;
         const cands = Object.keys(ob).filter((n) => cheap(n) && fresh(n));
-        const A = codeLines(base), B = codeLines(head), all = new Set(B);
+        const A = codeLines(ka), B = codeLines(kb), all = new Set(B);
         return setOwner.every((k) => {
           const re = readOf(k), la = A.filter((l) => re.test(l)), lb = new Set(B.filter((l) => re.test(l)));
           if (B.filter((l) => re.test(l)).length < la.length) return false;
@@ -1359,7 +1435,10 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // compared as written (key order included), not canonically
   const differs = (k) => (k === 'gates' ? JSON.stringify(a[k]) !== JSON.stringify(b[k]) : canonical(a[k]) !== canonical(b[k])) && !added(k);
   const named = new Set(gone.map((c) => c.k));
-  return [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  const changes = [...unread, ...gone.map(({ key, cls }) => ({ key, cls })), ...Object.entries(owner).filter(([k]) => !named.has(k) && differs(k)).map(([key, cls]) => ({ key: drifted(key) ?? key, cls })), ...linkOwnerChanges(a.links, b.links)];
+  // read last: the comparisons above read too
+  if (failed.size) changes.unshift({ key: `git ${[...failed].join(', ')} failed while reading the owner's settings, so what this changes can't be told; run it again`, cls: 'governance-edit' });
+  return changes;
   // `const <name> = <value>` (or `export const`) at the start of a line, in exactly one .mjs
   // under <kit>/scripts/ at ref, once, read as data: strings ('…' or "…", simple escapes), numbers,
   // true, false, null, arrays and objects (comments and trailing commas allowed), and a bare name of
@@ -1370,7 +1449,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // (`s.x ?? 'y'`) rather than in the const, or a write through another name for it.
   function read(ref, name, depth = 0) {
     const decl = `^(export )?const ${name} = `;
-    const files = (git(['grep', '-l', '--full-name', '-E', decl, ref, '--', mjs]) ?? '').split('\n').filter(Boolean);
+    const files = (look(['grep', '-l', '--full-name', '-E', decl, ref, '--', mjs], 1) ?? '').split('\n').filter(Boolean);
     if (files.length !== 1) return null;
     const N = `(^|[^A-Za-z0-9_$.])${name}`, member = '(\\.[A-Za-z_$][A-Za-z0-9_$]*|\\[[^]]*\\])';
     const writes = [
@@ -1378,9 +1457,9 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       `(\\+\\+|--|delete[[:space:]]+)${name}${member}`,
       `Object\\.(assign|defineProperty|defineProperties|setPrototypeOf)\\([[:space:]]*${name}([^A-Za-z0-9_$]|$)`,
     ].join('|');
-    const hits = (git(['grep', '-h', '-E', writes, ref, '--', mjs]) ?? '').split('\n').filter((l) => l && !/^\s*(\/\/|\/?\*)/.test(l));
+    const hits = (look(['grep', '-h', '-E', writes, ref, '--', mjs], 1) ?? '').split('\n').filter((l) => l && !/^\s*(\/\/|\/?\*)/.test(l));
     if (hits.length) return null;
-    const src = git(['show', files[0]]);
+    const src = look(['show', files[0]]);
     const at = [...(src ?? '').matchAll(new RegExp(decl, 'gm'))];
     if (at.length !== 1) return null;
     let i = at[0].index + at[0][0].length;
@@ -1429,23 +1508,24 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   }
 }
 // What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
-// scripts go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// scripts, or the pin of the release it runs, go onto main when sha merges onto main under method, for
+// ownerSettingsChanged(main, ref).
 // Every owner key is then judged on what lands against main as it is now, never merge base to head:
 // a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
 // owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
 // reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
 // - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
 //   refused; with none, the head holding main lands its own tree, and a branch behind main whose
-//   commits never touch settings.md or a kit script lands main's; any other is refused;
+//   commits never touch settings.md, the kit's scripts folder or the pin lands main's; any other is refused;
 // - the head holds main: its own tree lands;
-// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - behind at one merge base, the branch not touching settings.md, the kit's scripts folder or the pin since: main's land;
 // - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
 //   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
 function ownerSettingsLanding(main, sha, method) {
   const g = recurringRegistry.git;
   const rel = `${projectRel}/settings.md`;
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
-  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : [])];
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}`] : []), ...(kitRel === 'docs/devteam' ? [`:(top)${kitRel}/package.json`] : [])];
   const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
   const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
   const anc = g(['merge-base', '--is-ancestor', main, sha]);
@@ -1460,7 +1540,7 @@ function ownerSettingsLanding(main, sha, method) {
     const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
     if (!l.ok) return cant('log', l);
     if (!names(l)) return { ref: main };
-    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts, so the owner settings it lands can't be told; rebase it onto main" };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts folder or pin, so the owner settings it lands can't be told; rebase it onto main" };
   }
   if (anc.status === 0) return { ref: sha };
   const mb = g(['merge-base', '--all', main, sha]);
@@ -5880,8 +5960,9 @@ function homeMergeShaFor(id) {
 }
 // When a finding first reached home's main: the commit time of the first commit on main whose kit
 // script added its token (a sync chore's commit, in a project). A finding about merges reads only
-// merges after it, so an upgrade raises nothing for history the kit couldn't have refused. Null
-// when the kit isn't tracked on main.
+// merges after it, so an upgrade raises nothing for history the kit couldn't have refused. Where main
+// has never held the kit's code (it lives in the gitignored .kit/), it is when main first pinned a
+// release that has the check (kit-1751). Null when main has neither.
 const upgradeAtCache = new Map();
 // IT-1's widening of merged-without-merge to a push to main: raised only for commits after this
 // token reached home's main, so an upgrade raises nothing for the history before it
@@ -5893,13 +5974,29 @@ function upgradeAt(token) {
   const file = `${kitRel ? `${kitRel}/` : ''}scripts/`;
   // fixed for main's commit, so kept across processes (a search of main's whole history)
   const sha = ref && !kitRel.startsWith('..') ? mainSha() : null;
-  const k = sha ? `u\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}` : null;
+  // the first release with each check. Every token upgradeAt is asked about has one: for a new check, the
+  // newest release's next patch version, which any release that carries the check is at or above (raised if
+  // a release ships before the check merges, or the date could be that release's)
+  const first = { 'merged-out-of-order': '0.20.1', 'merged-without-merge': '0.20.1', [PUSHED_TO_MAIN_TOKEN]: '0.116.0' }[token];
+  // u2: an answer kept by a kit that read no pins is asked again
+  const k = sha ? `u2\0${gitCommonDirOf()}\0${shallowOf()}\0${sha}\0${file}\0${token}\0${first}` : null;
   let at = k ? factGet(k) : null;
   if (k && at === undefined) {
-    const r = gitStatus(['log', '--reverse', '--format=%ct', `-S${token}`, sha, '--', file]);
+    const r = gitStatus(['-c', 'log.showRoot=true', 'log', '--reverse', '--format=%ct', `-S${token}`, sha, '--', file]);
     const rows = r.status === 0 ? r.stdout.toString('utf8').split('\n').filter(Boolean) : null;
     at = rows?.length ? Number(rows[0]) * 1000 : null;
-    if (rows) factSet(k, at);
+    let read = !!rows;
+    if (rows && at === null && first && kitRel === 'docs/devteam') {
+      // each landing on main that changed the pin, oldest first, with the version it pins
+      const p = gitStatus(['-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true', 'log', '--first-parent', '-m', '--reverse', '-p', '-U0', '--text', '--no-textconv', '--no-ext-diff', '--no-color', '--format=%x00%ct', sha, '--', ':(top)docs/devteam/package.json']);
+      read = p.status === 0;
+      const since = first.split('.').map(Number);
+      for (const c of read ? p.stdout.toString('utf8').split('\0') : []) {
+        const v = /^\+\s*"[^"]+": "(\d+)\.(\d+)\.(\d+)"/m.exec(c)?.slice(1).map(Number);
+        if (v && (v[0] - since[0] || v[1] - since[1] || v[2] - since[2]) >= 0) { at = Number.parseInt(c, 10) * 1000; break; }
+      }
+    }
+    if (read) factSet(k, at);
   }
   at ??= null;
   upgradeAtCache.set(token, at);
