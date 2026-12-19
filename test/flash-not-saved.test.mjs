@@ -496,14 +496,14 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await waiting('/api/peek');
     const up = await downOn(inPeek(Q3, '[data-answer]'));
     try {
-      await p.ev(`(() => { ${span}.__before = true; LAST_HTML = null; const q = window.__apq = [], r = window.__apr = []; window.__ap0 = afterPress; afterPress = (d) => { const i = q.length; q.push(i); return window.__ap0(() => { r.push(i); return d(); }); }; return true; })()`);
-      // on window, so after the page's own click handler (on document) has written the check
-      if (between) await p.ev(`(() => { window.__between = null; addEventListener('click', () => { window.__between = ${span}?.textContent ?? '(no span)'; LAST_HTML = null; redraw(); }, { once: true }); return true; })()`);
-      await letLand('/api/peek');
-      await soon('PEEK_FLIGHT.size === 0', 'the answer in');
-      await kept("the peek's answer");
-    } finally { await up(); }
-    try {
+      try {
+        await p.ev(`(() => { ${span}.__before = true; LAST_HTML = null; const q = window.__apq = [], r = window.__apr = []; const ap = window.__ap0 = afterPress; afterPress = (d) => { const i = q.length; q.push(i); return ap(() => { r.push(i); return d(); }); }; return true; })()`);
+        // on window, so after the page's own click handler (on document) has written the check
+        if (between) await p.ev(`(() => { window.__between = null; addEventListener('click', () => { window.__between = ${span}?.textContent ?? '(no span)'; LAST_HTML = null; redraw(); }, { once: true }); return true; })()`);
+        await letLand('/api/peek');
+        await soon('PEEK_FLIGHT.size === 0', 'the answer in');
+        await kept("the peek's answer");
+      } finally { await up(); }
       await soon('window.__clicked', 'the click of the press');
       await soon('window.__apq.length > 0 && window.__apr.length >= window.__apq.length', 'the held draws run');
       await p.ev(FRAMES);
@@ -513,7 +513,7 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
       assert.equal(await p.ev(`${span}?.__before === undefined`), true, 'setup: the held redraw rebuilt the card after the click');
       assert.equal(await p.ev(`${span}?.textContent ?? '(no span)'`), 'Pick a choice or write an answer.', 'the field check is still shown after the held redraw');
       assert.equal(await p.ev('window.__rf.posts.length'), n, 'nothing posted');
-    } finally { await p.ev('afterPress = window.__ap0; true'); }
+    } finally { await p.ev('if (window.__ap0) { afterPress = window.__ap0; window.__ap0 = null; } true'); }
     await p.ev(`location.hash = '#goals'; true`);
     await soon(`!document.body.classList.contains('peek-open')`, 'the peek closed');
   });
