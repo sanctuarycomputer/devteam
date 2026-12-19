@@ -1711,12 +1711,15 @@ function loadSettings({ origin = false, until = null } = {}) {
   // origin's commit for main, read as a launch reads it, once: what it can't do goes to fail(message)
   const readOrigin = (fail) => {
     if (!loadSettings.originRead) {
-      try { loadSettings.originRead = readOriginOnce((why) => { throw { refused: why }; }); } catch (e) { if (!e?.refused) throw e; loadSettings.originRead = { refused: e.refused }; }
+      try { loadSettings.originRead = readOriginOnce((why) => { throw { refused: why }; }); } catch (e) { if (!e?.refused) throw e; loadSettings.originRead = { refused: e.refused }; } finally { if (aside.dir) fs.rmSync(aside.dir, { recursive: true, force: true }); }
     }
     const r = loadSettings.originRead;
     // the operator starts with DEVTEAM_OPERATOR_COMMAND without reading settings at all (operatorStart)
     return r.refused ? fail(command === 'operator-thread' ? `${r.refused}. DEVTEAM_OPERATOR_COMMAND, set to the agent command, starts the operator without reading settings` : r.refused) : r;
   };
+  // the operator's start in a shallow checkout (kit-1853): origin's commit, read into a throwaway
+  // repository the read removes, so the checkout's refs, objects and shallow file stay as they were
+  const aside = { dir: null };
   const readOriginOnce = (fail) => {
     const no = (why) => fail(`could not read main from origin (${why}), so the owner's settings can't be confirmed and nothing was started; a local ref is any session's to move, so none is trusted to start one. Try again when origin answers`);
     // origin gets 30 s in all, and a relaunch's child no longer than its DEVTEAM_SETUP_DEADLINE (5 s
@@ -1735,6 +1738,16 @@ function loadSettings({ origin = false, until = null } = {}) {
     const local = (args) => responderGit(args, mainRoot, { GIT_NO_LAZY_FETCH: '1' });
     let branch;
     let sha;
+    // kit-1853: the operator's start (and the words that start it) in a shallow checkout that isn't a
+    // partial clone. Today's fetch there brings nearly all of main's history (kit-1802), and the operator
+    // needs only settings.md: origin's commit goes into a throwaway bare repository under the checkout's
+    // git dir (so the owner's includeIf "gitdir:" config applies to it), with the checkout's own config
+    // (its remote, any credentials set there), its objects as read-only alternates and a copy of its
+    // shallow file, so origin sends only what the checkout lacks. Nothing of the checkout is written.
+    let thin = null;
+    const thinHere = () => thin ??= command === 'operator-thread' && String(local(['rev-parse', '--is-shallow-repository']).stdout ?? '').trim() === 'true'
+      && !String(local(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$']).stdout ?? '').trim();
+    let missed = null; // the sha origin named that the throwaway's fetch didn't bring
     for (let tries = 1; ; tries += 1) {
       // the tracking refs before origin is read: which one is main's, origin says
       const was = new Map(String(local(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin/']).stdout ?? '').split('\n').map((l) => l.split(' ')));
@@ -1744,6 +1757,29 @@ function loadSettings({ origin = false, until = null } = {}) {
       branch = rows.find(([a, b]) => b === 'HEAD' && a.startsWith('ref: refs/heads/'))?.[0].slice('ref: refs/heads/'.length);
       sha = rows.find(([a, b]) => b === 'HEAD' && /^[0-9a-f]{40,64}$/.test(a))?.[0];
       if (!branch || !sha) no('it names no default branch');
+      if (thinHere()) {
+        // named again after a fetch that didn't bring it: origin's branch doesn't hold it
+        if (sha === missed) no(`${sha.slice(0, 8)} did not arrive`);
+        if (!aside.dir) {
+          try {
+            const fmt = String(local(['rev-parse', '--show-object-format']).stdout ?? '').trim() || 'sha1';
+            aside.dir = fs.mkdtempSync(path.join(commonDir, 'devteam-origin-'));
+            const made = local(['init', '-q', '--bare', `--object-format=${fmt}`, aside.dir]);
+            if (made.status !== 0) no(why(made));
+            fs.writeFileSync(path.join(aside.dir, 'objects', 'info', 'alternates'), `${path.join(commonDir, 'objects')}\n`);
+            fs.copyFileSync(path.join(commonDir, 'shallow'), path.join(aside.dir, 'shallow'));
+          } catch (e) { if (e?.refused) throw e; no(`could not make a place to read origin's commit in ${commonDir}: ${e.message}`); }
+        }
+        // the checkout's config first, the kit's own guards after it, so they hold (spec-1 F3)
+        const f = toOrigin(['--git-dir', aside.dir, '-c', `include.path=${path.join(commonDir, 'config')}`, ...RESPONDER_GIT, 'fetch', '--depth=1', '--no-recurse-submodules', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', `refs/heads/${branch}`]);
+        if (f.status !== 0) no(why(f));
+        if (responderGit(['--git-dir', aside.dir, 'cat-file', '-e', `${sha}^{commit}`], mainRoot, { GIT_NO_LAZY_FETCH: '1' }).status === 0) break;
+        // origin's main moved on since it named sha, or doesn't hold it: origin is read again, as a
+        // moved tracking ref is below (kit-856)
+        missed = sha;
+        if (tries === 3) no(`origin/${branch} here kept moving while it was read`);
+        continue;
+      }
       // Always put where origin has it, before anything reads it. Into no ref: a fetch writes through a
       // symbolic tracking ref. Then by sha, not following one, and only from what it was before origin
       // was read: a push that moved it meanwhile isn't set back, and origin is read again (kit-856).
@@ -1776,10 +1812,11 @@ function loadSettings({ origin = false, until = null } = {}) {
     const ref = `origin's ${branch} (${sha.slice(0, 8)})`;
     // before settings.md first lands on main (adoption), the working tree is all there is, as below;
     // only a settings.md git says isn't there, never one git failed to read
-    const listed = local(['ls-tree', '--name-only', sha, '--', `${projectRel}/settings.md`]);
+    const at = (args) => (aside.dir ? responderGit(['--git-dir', aside.dir, ...args], mainRoot, { GIT_NO_LAZY_FETCH: '1' }) : local(args));
+    const listed = at(['ls-tree', '--name-only', sha, '--', `${projectRel}/settings.md`]);
     if (listed.status !== 0) no(`git could not read ${sha.slice(0, 8)}: ${why(listed)}`);
     if (listed.stdout.trim()) {
-      const shown = local(['show', `${sha}:${projectRel}/settings.md`]);
+      const shown = at(['show', `${sha}:${projectRel}/settings.md`]);
       if (shown.status !== 0) no(`git could not read settings.md at ${sha.slice(0, 8)}: ${why(shown)}`);
       const block = String(shown.stdout ?? '').match(/```json devteam\s*\n([\s\S]*?)\n```/);
       let own = null;
