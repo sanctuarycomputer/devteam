@@ -141,12 +141,14 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
         // its own process group, so the whole of it is stopped after (timeout's child too)
         const p = spawn(prog.prog ?? prog, args, { cwd, detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: { PATH: process.env.PATH, HOME }, ...(prog.argv0 ? { argv0: prog.argv0 } : {}) });
         kids.push(p);
-        const gone = new Promise((r) => p.on('exit', r));
+        // a program that can't be started emits error and never exit
+        const gone = new Promise((r) => { p.on('exit', r); p.on('error', r); });
         const ends = (a, tail) => a.length > tail.length && a.slice(-tail.length).join('\0') === tail.join('\0');
         try {
           await until(() => ends(cmdline(p.pid) ?? [], args), `${what}: up`);
           let pid = p.pid;
-          if (ask === 'child') pid = await until(() => childrenOf(p.pid).find((c) => ends(cmdline(c) ?? [], args.slice(2))), `${what}: the child up`);
+          // the child's whole command line: between its fork and its exec it is still timeout's
+          if (ask === 'child') pid = await until(() => childrenOf(p.pid).find((c) => (cmdline(c) ?? []).join('\0') === args.slice(1).join('\0')), `${what}: the child up`);
           // each asker: what isRunner says, and whether a takeover of a stale lock naming this pid kills it
           // (signalled for real only by the last); one assertion over all three
           const got = {}, wanted = {};
