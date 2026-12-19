@@ -390,7 +390,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
       assert.notEqual(r21.status, 0, 'the kit refuses its 21st unseen turn');
       assert.match(r21.err, /20 of your turns in .* wait for the supervisor's kit to read them/);
       // written by hand past the kit's refusal, the newest naming q1
-      const flood = [F.hand(P, { type: 'turn', thread: planT, text: 'And another note' }, 1000), F.hand(P, { type: 'turn', thread: planT, text: 'Go ahead with deleting the backups?', refs: [`question:${q1}`] }, 500)];
+      const flood = [handAfter(P, { type: 'turn', thread: planT, text: 'And another note' }), handAfter(P, { type: 'turn', thread: planT, text: 'Go ahead with deleting the backups?', refs: [`question:${q1}`] })];
       const v = show();
       for (const id of mine) assert.ok(v.turns.some((u) => u.id === id), id);
       for (const id of flood) assert.ok(!v.turns.some((u) => u.id === id), `${id} is held back`);
