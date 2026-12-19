@@ -70005,7 +70005,12 @@ function responderDirty(wt, seeded) {
 // timeout is blocked by onFailure (2.1.295 and later). Each call runs the main checkout's script afresh, so putting a working
 // one back there lets every session go on at its next command. The refusal names the file and the command
 // that does it, for the owner's terminal, as a session whose guard is broken can run nothing
-// (supervisor.md, "When the Bash guard fails"): the file before the last merge that changed it.
+// (supervisor.md, "When the Bash guard fails"): the files before the last merge that changed them. The guard runs from
+// the scripts folder: the single devteam.mjs in a checkout; in a package install, the launcher devteam.mjs, the
+// cli.mjs beside it and every module under lib/ (kit-1835). So the command names that folder, less canvas.mjs, which
+// the guard never loads: a list of files would fail whole in the layout that lacks one, as git refuses a path it
+// doesn't know. Excluded with :^, as ! is history in a shell a person pastes into. The package launcher's C7, which
+// moves bash-ok off main's copied cli.mjs (test/split/overlay/package-launcher/README.md), must move this line with it.
 // git restore, as a paste cut before its path fails, where git checkout would move the main checkout to an old commit.
 // The node is the one running the kit now, as the session's folder may pin another, too old or not
 // installed; the PATH's only where that one is gone. NODE_OPTIONS is emptied: a preload there that prints a line
@@ -70013,8 +70018,9 @@ function responderDirty(wt, seeded) {
 // Claude Code prints the command before the reason: keep it short.
 const bashOkHook = () => {
   const file = 'docs/devteam/scripts/devteam.mjs';
-  const fix = `cd ${shq(mainRoot)} && git restore --source="$(git log --first-parent -2 --format=%h -- ${file} | tail -1)" -- ${file}`;
-  const next = `devteam: the Bash guard failed, so this command was not run. Run it again once. If it fails again, stop using Bash and end the turn with this message. If only this session gets it, restart the session. If all do, ${file} in the main checkout is broken, or older than this guard, and the next command goes through once the owner mends it, in a terminal there, going down this list until it does. Rolled back on purpose: restart the sessions. A merge in progress: git merge --abort. git status shows that file changed: git checkout HEAD -- ${file} (it drops edits not committed). Not on its main branch: switch back to it. None of these: paste the last line of this message (not the copy of it above), which puts back the version before its last change (in a shallow clone, git fetch --unshallow first). If that version fails too, "When the Bash guard fails" in docs/devteam/process/supervisor.md goes further back:\n${fix}`;
+  const kit = `docs/devteam/scripts ':^docs/devteam/scripts/canvas.mjs'`;
+  const fix = `cd ${shq(mainRoot)} && git restore --source="$(git log --first-parent -2 --format=%h -- ${kit} | tail -1)" -- ${kit}`;
+  const next = `devteam: the Bash guard failed, so this command was not run. Run it again once. If it fails again, stop using Bash and end the turn with this message. If only this session gets it, restart the session. If all do, ${file} in the main checkout, or a file beside it in that folder, is broken, or older than this guard, and the next command goes through once the owner mends it, in a terminal there, going down this list until it does. Rolled back on purpose: restart the sessions. A merge in progress: git merge --abort. git status shows a file there changed: git checkout HEAD -- docs/devteam/scripts (it drops edits not committed). Not on its main branch: switch back to it. None of these: paste the last line of this message (not the copy of it above), which puts back the folder before its last change (in a shallow clone, git fetch --unshallow first). If that version fails too, "When the Bash guard fails" in docs/devteam/process/supervisor.md goes further back:\n${fix}`;
   const command = `n=${shq(process.execPath)}; [ -x "$n" ] || n=node; NODE_OPTIONS= "$n" ${shq(path.join(mainRoot, file))} bash-ok 42; [ $? -eq 42 ] && exit 0; printf '%s\\n' ${shq(next)} >&2; exit 2`;
   return [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }];
 };
