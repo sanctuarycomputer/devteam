@@ -358,24 +358,24 @@ test('B7: a script marked as the launcher that isn\'t its pinned release\'s need
     chore(P, 'fix-whole', (w) => ownKit(P, w));
     asked(P, 'fix-whole', FAKE());
     // or a script that loads the kit from another file
-    const loads = (w, text = '') => {
+    const loads = (w, text = '', mark = '// devteam-launcher: kit-package@1\n') => {
       ownKit(P, w, { mark: false });
       const d = path.join(w, SCRIPTS);
       fs.renameSync(path.join(d, 'devteam.mjs'), path.join(d, 'kit2.mjs'));
       fs.appendFileSync(path.join(d, 'kit2.mjs'), text);
-      write(path.join(d, 'devteam.mjs'), "#!/usr/bin/env node\n// devteam-launcher: kit-package@1\nimport './kit2.mjs';\n");
+      write(path.join(d, 'devteam.mjs'), `#!/usr/bin/env node\n${mark}import './kit2.mjs';\n`);
     };
     chore(P, 'fix-loads', (w) => loads(w));
     asked(P, 'fix-loads', FAKE());
     // or it comes with a pin that moves to a release with no owner default changed
     chore(P, 'devteam-sync-v1.1.0', (w) => { loads(w); pin(w, '1.1.0'); editSettings(w, (j) => { j.upstream_base = 'v1.1.0'; }); });
     asked(P, 'devteam-sync-v1.1.0', FAKE('1.1.0'));
-    // with such a script on main, a change to what it loads is asked about too
-    loads(P.old);
+    // with such a script on main, unmarked, a change to what it loads is asked about too
+    loads(P.old, '', '');
     P.g(['add', '-A'], P.old);
-    P.g(['commit', '-qm', 'a marked script on main'], P.old);
+    P.g(['commit', '-qm', 'a script of its own on main'], P.old);
     P.push();
-    chore(P, 'fix-beside', (w) => loads(w, '// changed\n'));
+    chore(P, 'fix-beside', (w) => loads(w, '// changed\n', ''));
     asked(P, 'fix-beside', FAKE());
   } finally { P.done(); }
 });
@@ -482,15 +482,22 @@ test('B11: a main that pins layout 2 before it has the launcher is read at its o
     land('main pins v1.2.0, and still runs the copied v1.0.0');
     chore(P, 'launcher-only', launch);
     assert.match(merge(P, 'launcher-only'), MOVED);
+    // another release's launcher runs the pinned release, not the code beside it
+    write(path.join(P.old, SCRIPTS, 'devteam.mjs'), LAUNCHER);
+    pin(P.old, '1.2.1');
+    land('main pins v1.2.1, with an older launcher');
+    chore(P, 'from-older', (w) => { write(path.join(w, SCRIPTS, 'devteam.mjs'), LAUNCHER2); pin(w, '1.1.1'); editSettings(w, (j) => { j.upstream_base = 'v1.1.1'; }); });
+    asked(P, 'from-older', FAKE('1.2.1').replace('at the head', 'at the base'));
     // a main whose script can't be read, or isn't a regular file, is not guessed at
     const own = path.join(P.old, SCRIPTS);
     fs.renameSync(path.join(own, 'devteam.mjs'), path.join(own, 'start.mjs'));
     fs.symlinkSync('start.mjs', path.join(own, 'devteam.mjs'));
     land('a link');
-    chore(P, 'from-link', (w) => { fs.rmSync(path.join(w, SCRIPTS, 'devteam.mjs')); launch(w); });
-    asked(P, 'from-link', FAKE('1.2.0').replace('at the head', 'at the base'));
+    chore(P, 'from-link', (w) => { fs.rmSync(path.join(w, SCRIPTS, 'devteam.mjs')); launch(w); pin(w, '1.1.0'); editSettings(w, (j) => { j.upstream_base = 'v1.1.0'; }); });
+    asked(P, 'from-link', FAKE('1.2.1').replace('at the head', 'at the base'));
     fs.rmSync(own, { recursive: true });
     write(path.join(own, 'devteam.mjs'), "#!/usr/bin/env node\nimport '../elsewhere.mjs';\n");
+    pin(P.old, '1.2.0');
     land('a script that declares nothing');
     chore(P, 'from-unread', launch);
     asked(P, 'from-unread', 'SETTINGS_DEFAULTS in docs/devteam/scripts/ does not read at the base as literal data');

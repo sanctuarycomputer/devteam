@@ -1281,7 +1281,8 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // A side that pins layout 2 runs the release it pins, whatever code is copied beside its launcher: its
   // kit is that release's tag, fetched from the base's upstream_repo (kit-1751), and there the pin's
   // change is the kit's change. That holds only while its devteam.mjs is a regular file with the tag's own
-  // bytes. A base with any other regular file runs that, so it is read at its own commit. A head is what the PR
+  // bytes. A base with any other regular file runs that, so it is read at its own commit, unless the file is
+  // marked as a launcher: another release's runs the pin too, so the base doesn't read. A head is what the PR
   // writes, so nothing in it can say otherwise: any other devteam.mjs (the launcher's marker line or not), a
   // second one whose name differs only in case, or leaving the base's layout-2 pin doesn't read, and nor does a
   // tag that can't be fetched. The owner is asked.
@@ -1325,7 +1326,7 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
       const real = file(tmp);
       if (!real) return null;
       if (file(ref) !== real) {
-        if (side === 'base' && file(ref)) return ref;
+        if (side === 'base' && file(ref) && !fileAt(ref, `${scripts}/devteam.mjs`)?.split('\n')[1]?.startsWith('// devteam-launcher: ')) return ref;
         unlike.set(side, `${scripts}/devteam.mjs at the ${side} isn't the launcher of its pinned release v${pin}`);
         return null;
       }
