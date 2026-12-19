@@ -59964,14 +59964,32 @@ const recurringLock = Object.freeze({
   release(me) {
     if (recurringLock.mine(recurringLock.read(), me)) try { fs.unlinkSync(recurringLock.file()); } catch {}
   },
-  // this project's runner: its script, then recurring run --due. The script is this one, or devteam.mjs
-  // or cli.mjs of one of this repo's checkouts or of an install in main's .kit: from layout 2 the
-  // launcher runs the kit in its own process, so a runner's command line names either. Never a reused
-  // pid, a --draft, or another instance's runner
+  // where node's own options end in a command line: the script node runs, or -1 when the program
+  // isn't node (an editor, a timeout wrapper) or an option comes that a run of this script can't be
+  // known to carry. Only these are passed: --no-deprecation, --max-old-space-size=n, a preload (-r,
+  // --require or --import with the next argument, or --require= and --import=), and -- before the script.
+  // Any other option might run something else (-e, -p, -, --run=, --test, --watch, and --no-print, which
+  // evaluates the next argument) or take the next argument as its value (-C <x> runs what follows <x>),
+  // so it makes no runner: a real run started that way is missed, never another process taken for one
+  scriptAt(a) {
+    if (!['node', 'nodejs'].includes(path.basename(a[0] ?? ''))) return -1;
+    for (let n = 1; n < a.length; n++) {
+      if (a[n] === '--') return n + 1 < a.length ? n + 1 : -1;
+      if (!a[n].startsWith('-')) return n;
+      if (['-r', '--require', '--import'].includes(a[n])) n++;
+      else if (!/^--(no-deprecation|max-old-space-size=\d+|(require|import)=.+)$/.test(a[n])) return -1;
+    }
+    return -1;
+  },
+  // this project's runner: node running its script, then recurring run --due. The script is this one,
+  // or devteam.mjs or cli.mjs of one of this repo's checkouts or of an install in main's .kit: from
+  // layout 2 the launcher runs the kit in its own process, so a runner's command line names either.
+  // Never a reused pid, a --draft, another instance's runner, or a process that only has the script
+  // and the words among its arguments
   isRunner(pid) {
     const a = processInfo(pid)?.args ?? [];
-    const i = a.findIndex((x, n) => n > 0 && a[n + 1] === 'recurring' && a[n + 2] === 'run' && a[n + 3] === '--due');
-    if (i < 0 || a.slice(i + 1).includes('--draft')) return false;
+    const i = recurringLock.scriptAt(a);
+    if (i < 0 || a[i + 1] !== 'recurring' || a[i + 2] !== 'run' || a[i + 3] !== '--due' || a.slice(i + 1).includes('--draft')) return false;
     let cwd = mainRoot;
     try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
     const script = realPath(path.resolve(cwd, a[i]));
