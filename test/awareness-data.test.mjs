@@ -269,6 +269,13 @@ const expectedWeek = ([sg, inc, les, st, score]) => ({
   score,
 });
 
+test('orientation: the same object as awareness, both served', (t) => {
+  const { d } = shared();
+  assert.ok(d.orientation && typeof d.orientation === 'object', 'orientation is served');
+  assert.ok(d.awareness && typeof d.awareness === 'object', 'awareness is still served, for a page opened before the rename');
+  assert.deepEqual(d.orientation, d.awareness, 'the same 12 weeks, parts, score and suggestions');
+});
+
 test('awareness: twelve weeks, oldest first, ending this Monday', (t) => {
   if (tooSoon()) return t.skip(TOO_SOON);
   const { d } = shared();
