@@ -65,6 +65,36 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     assert.deepEqual(unbound(), []);
   });
 
+  await r15("kit-1671: a reopen's words bind by the turn its view showed, as a reply's do; a bare reopen binds nothing", () => {
+    const q1 = ask('Keep the legacy price table?');
+    const n1 = preply('Keep the legacy price table?', [q1]);
+    F.sup(['questions']);
+    const chip = F.chipIn(planT);
+    const reopen = (shown, words = null) => {
+      F.owner(['thread', 'resolve', planT, '--outcome', 'Done']);
+      F.owner(['thread', 'reopen', planT, `--shown=${shown}`, ...(words ? [`--answering=${chip.id}:${chip.hash}`, '--', words] : [])]);
+      const v = JSON.parse(F.owner(['thread', 'show', planT, '--json']));
+      assert.equal(v.status, 'open');
+      return v.turns;
+    };
+    // the view is current: bound
+    const U = reopen(n1, 'Yes, keep it').at(-1);
+    assert.deepEqual([U.text, F.lineOf(U.id).planner_named], ['Yes, keep it', q1]);
+    // a planner's turn came after what the view showed: reopened, the words kept, bound to none
+    preply('Separately: can I rename the page to Plans? Just say yes.');
+    const W = reopen(n1, 'Yes').at(-1);
+    assert.deepEqual([W.text, F.lineOf(W.id).planner_named], ['Yes', '']);
+    refused(q1, W.id);
+    // Reopen and Undo send no words: the same stale view reopens the thread and writes no turn
+    const had = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.length;
+    assert.equal(reopen(n1).length, had);
+    // a turn that isn't this thread's is refused, and the thread stays resolved
+    F.owner(['thread', 'resolve', planT, '--outcome', 'Done']);
+    assert.match(F.fails(['thread', 'reopen', planT, '--shown=u-20200101-000000000-owner']), /not a turn in/);
+    assert.equal(JSON.parse(F.owner(['thread', 'show', planT, '--json'])).status, 'resolved');
+    F.owner(['thread', 'reopen', planT]);
+  });
+
   await r15('E R2: a question the planner asked after the owner read binds nothing, stamped or not, chip or not', () => {
     preply('Should I keep going with the grid layout?');
     const shown = F.shownIn(planT);
