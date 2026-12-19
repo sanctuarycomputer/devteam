@@ -1458,23 +1458,24 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   }
 }
 // What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
-// scripts, or the pin of the release it runs, go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// scripts, or the pin of the release it runs, go onto main when sha merges onto main under method, for
+// ownerSettingsChanged(main, ref).
 // Every owner key is then judged on what lands against main as it is now, never merge base to head:
 // a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
 // owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
 // reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
 // - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
 //   refused; with none, the head holding main lands its own tree, and a branch behind main whose
-//   commits never touch settings.md or a kit script lands main's; any other is refused;
+//   commits never touch settings.md, a kit script or the pin lands main's; any other is refused;
 // - the head holds main: its own tree lands;
-// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - behind at one merge base, the branch not touching settings.md, a kit script or the pin since: main's land;
 // - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
 //   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
 function ownerSettingsLanding(main, sha, method) {
   const g = recurringRegistry.git;
   const rel = `${projectRel}/settings.md`;
   const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
-  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`, `:(top)${kitRel ? `${kitRel}/` : ''}package.json`] : [])];
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : []), ...(kitRel === 'docs/devteam' ? [`:(top)${kitRel}/package.json`] : [])];
   const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
   const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
   const anc = g(['merge-base', '--is-ancestor', main, sha]);
@@ -5837,7 +5838,7 @@ function upgradeAt(token) {
     let read = !!rows;
     if (rows && at === null && first) {
       // each landing on main that changed the pin, oldest first, with the version it pins
-      const p = gitStatus(['-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true', 'log', '--first-parent', '-m', '--reverse', '-p', '-U0', '--no-ext-diff', '--no-color', '--format=%x00%ct', sha, '--', ':(top)docs/devteam/package.json']);
+      const p = gitStatus(['-c', 'log.diffMerges=separate', '-c', 'log.showRoot=true', 'log', '--first-parent', '-m', '--reverse', '-p', '-U0', '--text', '--no-ext-diff', '--no-color', '--format=%x00%ct', sha, '--', ':(top)docs/devteam/package.json']);
       read = p.status === 0;
       const since = first.split('.').map(Number);
       for (const c of read ? p.stdout.toString('utf8').split('\0') : []) {

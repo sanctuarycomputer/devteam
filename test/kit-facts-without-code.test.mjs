@@ -85,8 +85,9 @@ test('A1: the landing that first pins a release with the check is its start date
     P.at(4, 'merge', '-q', '--no-ff', '-m', 'sync', 'sync');
     const landing = `merged-without-merge home:${P.at(4, 'rev-parse', 'HEAD').slice(0, 12)}`;
     const after = byHand(P, 'after', 3, 3);
-    // git's own setting for how a log shows a merge doesn't reach the read of the pins
+    // git's own settings for how a log shows a merge, or a file, don't reach the read of the pins
     P.g(['config', 'log.diffMerges', 'off'], P.old);
+    fs.appendFileSync(path.join(P.old, '.git/info/attributes'), 'package.json -diff\n');
     // a later release keeps the date
     const next = byHand(P, 'next', 2, 2, (d) => pin(d, '1.1.0'));
     noCode(P);
@@ -137,8 +138,27 @@ test('A4: every check upgradeAt is asked about names the first release that has 
   assert.deepEqual(asked.filter((t) => !has(t)), [], 'give each one its release in upgradeAt');
 });
 
+test('A5: a push to main is judged from the first release with that check, and a read of the pins that fails is not kept', () => {
+  const P = project('facts-push');
+  try {
+    const direct = (h, name, edit = () => {}) => { edit(P.old); P.at(h, 'add', '-A'); P.at(h, 'commit', '-q', '--allow-empty', '-m', name); return `merged-without-merge home:${P.at(h, 'rev-parse', 'HEAD').slice(0, 12)}`; };
+    direct(8, 'pin 0.115.0', (d) => pin(d, '0.115.0'));
+    direct(7, 'pushed before');
+    direct(6, 'pin 0.116.0', (d) => pin(d, '0.116.0'));
+    const after = direct(5, 'pushed after');
+    // a git that fails only the read of the pins
+    const shim = path.join(P.base, 'bin/git');
+    write(shim, '#!/bin/sh\ncase "$*" in *log.showRoot=true*) exit 1;; esac\nPATH="${PATH#*:}" exec git "$@"\n');
+    fs.chmodSync(shim, 0o755);
+    assert.ok(!found(P).includes(after), 'the pins were not read');
+    fs.rmSync(shim);
+    assert.deepEqual(found(P), [after]);
+  } finally { P.done(); }
+});
+
 // An upstream of releases of this kit: v1.0.0 as the instance runs it, v1.1.0 moving a default that is the
-// supervisor's, v1.2.0 also the owner's alpha. main pins v1.0.0 and leaves alpha unset.
+// supervisor's, v1.2.0 also the owner's alpha, v1.4.0 with alpha no longer the owner's. main pins v1.0.0 and
+// leaves alpha unset.
 function releases(P) {
   const up = path.join(P.base, 'upstream');
   const g = (...args) => P.g(args, up);
@@ -154,6 +174,8 @@ function releases(P) {
   release('v1.1.0');
   editKit(K, '\n  alpha: true,\n', '\n  alpha: false,\n');
   release('v1.2.0');
+  editKit(K, " alpha: 'governance-edit',", '');
+  release('v1.4.0');
   pin(P.old, '1.0.0');
   P.g(['add', '-A'], P.old);
   onMain(P, (j) => { j.upstream_repo = up; j.upstream_base = 'v1.0.0'; j.upstream_sync = 'adopt'; delete j.alpha; });
@@ -262,5 +284,15 @@ test('B5: with a layout-2 pin the release it names is what runs, whatever code i
     chore(P, 'pin-only', (w) => { pin(w, '1.2.0'); editSettings(w, (j) => { j.upstream_base = 'v1.2.0'; }); });
     assert.match(merge(P, 'pin-only'), MOVED);
     assert.ok(R.up);
+  } finally { P.done(); }
+});
+
+test('B6: a pinned release that drops an owner setting settings.md sets needs the owner\'s answer', () => {
+  const P = project('facts-dropped');
+  try {
+    const R = releases(P);
+    onMain(P, (j) => { j.alpha = true; });
+    R.sync('1.4.0');
+    assert.match(merge(P, 'devteam-sync-v1.4.0'), /settings\.md sets alpha, which this kit no longer has as an owner setting/);
   } finally { P.done(); }
 });
