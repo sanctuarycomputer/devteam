@@ -74,6 +74,26 @@ describe('the hub-fleet ask in Chrome: who is heard, what is posted, what is ans
   const booted = (ev, at, api) => until(() => ev(`(() => { try { const w = ${at}; return w.location.href !== 'about:blank' && w.document.readyState === 'complete' && w.performance.getEntriesByType('resource').some((e) => new URL(e.name).pathname.startsWith(${JSON.stringify(api)}) && e.responseEnd > 0); } catch { return false; } })()`).catch(() => false), `${at} booted (its first ${api} read)`);
   const answersTo = async (n) => (await replies()).filter((r) => r.nonce === n);
   const fromHub = (frame, m) => p.ev(`document.getElementById(${JSON.stringify(frame)}).contentWindow.postMessage(${JSON.stringify(m)}, ${JSON.stringify(D)})`);
+  // Whether Chrome lists the hub-fleet listener on the window of the hub page's dashboard frame (#dash):
+  // a 'message' listener whose source names 'hub-fleet', in index.html and in the app alike. Read through
+  // the hub's page: #dash, its document (one level, not the whole tree), that document's own window (the
+  // frame's, not the cross-origin proxy the hub page holds), then its listeners. A read that fails is
+  // "not yet", its error kept for the message if the wait runs out.
+  let fleetReadError = null;
+  const fleetListening = async () => {
+    try {
+      const { root } = await p.send('DOM.getDocument', { depth: 0 });
+      const { nodeId } = await p.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#dash' });
+      if (!nodeId) return false;
+      const { node } = await p.send('DOM.describeNode', { nodeId, depth: 0, pierce: true });
+      if (!node.contentDocument) return false;
+      const { object } = await p.send('DOM.resolveNode', { backendNodeId: node.contentDocument.backendNodeId, objectGroup: 'fleet' });
+      const { result } = await p.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function () { return this.defaultView; }', objectGroup: 'fleet' });
+      if (!result.objectId) return false;
+      const { listeners } = await p.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+      return listeners.some((l) => l.type === 'message' && /hub-fleet/.test(l.handler?.description ?? ''));
+    } catch (e) { fleetReadError = e; return false; } finally { await p.send('Runtime.releaseObjectGroup', { objectGroup: 'fleet' }).catch(() => {}); }
+  };
   const DASH = 'top.frames[0]';
   const KID = "document.getElementById('kid').contentWindow";
 
@@ -115,18 +135,21 @@ describe('the hub-fleet ask in Chrome: who is heard, what is posted, what is ans
     await until(() => p.evIn(O, `document.readyState === 'complete'`).catch(() => false), 'the sibling frame');
     await until(() => inD(`(() => { try { return (${DASH}).document.readyState === 'complete'; } catch { return false; } })()`).catch(() => false), 'the dashboard frame loaded');
     assert.deepEqual(await inD(wrap(DASH)), { path: '/', shell: true, underTop: true, framed: true }, "the hub's dashboard frame, wrapped");
-    // the listener proved installed: a valid ask answered, then every count back to zero, so the cases
+    // the listener proved installed, then a valid ask answered, then every count back to zero, so the cases
     // start from nothing. The app installs it in an effect after hydration, which can come after the frame's
-    // load, and an ask sent before then is never heard: ask again, each time with a new nonce, every 500 ms
-    // for up to 30 s, and give any late answers QUIET to land
-    const probes = [];
+    // load, and an ask sent before then is never heard: the one ask waits until Chrome lists the listener on
+    // the frame's window (for up to 30 s), then its answer is awaited for up to 30 s (a second answer, if any,
+    // given QUIET to land)
+    let listening = false;
+    for (const by = Date.now() + 30000; !listening && Date.now() < by;) { listening = await fleetListening(); if (!listening) await sleep(100); }
+    if (!listening) assert.fail(`the hub-fleet listener isn't installed in the hub's dashboard frame${fleetReadError ? ` (last read failed: ${fleetReadError.message})` : ''}`);
+    // the reads turned the hub page's DOM agent on: off again, so no DOM events follow for the cases
+    await p.send('DOM.disable');
+    const probe = nonce();
+    await fromHub('dash', ask('run', probe));
     let heard = false;
-    for (let i = 0; i < 60 && !heard; i++) {
-      probes.push(nonce());
-      await fromHub('dash', ask('run', probes.at(-1)));
-      for (let j = 0; j < 5 && !heard; j++) { await sleep(100); heard = (await replies()).some((r) => probes.includes(r.nonce)); }
-    }
-    if (!heard) assert.fail("the dashboard never answered a valid ask: the hub-fleet listener isn't installed");
+    for (const by = Date.now() + 30000; !heard && Date.now() < by;) { heard = (await answersTo(probe)).length > 0; if (!heard) await sleep(100); }
+    if (!heard) assert.fail('the dashboard never answered a valid ask, its hub-fleet listener installed');
     await sleep(QUIET);
     await inD(`(${DASH}).__fleetPosts.length = 0`);
     await p.ev('window.replies.length = 0');
