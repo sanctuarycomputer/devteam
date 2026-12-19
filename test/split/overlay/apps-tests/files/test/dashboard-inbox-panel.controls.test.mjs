@@ -2,7 +2,7 @@ import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
+import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, PEEK_ON, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
 
 // kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
 // with no lib-dist/, every test skips locally; under CI the file fails
@@ -137,10 +137,13 @@ test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SK
     // stays (spec §2.7)
     await show(`lesson:${fx.L1}`, `k-${fx.L1}`);
     await press(IN(`#k-${fx.L1} a[href^="#observation/"]`), "the lesson's evidence link");
-    await soon("location.hash.startsWith('#observation/') && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'", 'the peek open beside the panel');
-    const peekHash = await p.ev('location.hash');
+    await soon(`${PEEK_ON('overview', 'observation/')} && peekIsOpen() && getComputedStyle(document.getElementById('drawer')).transform === 'none'`, 'the peek open beside the panel');
+    const overHash = await p.ev('location.hash');
     await show(`q:${q2}`, `q-${q2}`);
     await focusIn(TA, "q2's note, the peek open");
+    // (kit-268: q2's view, its i, joins the page's head under the peek, by replaceState; p kept, last)
+    const peekHash = await p.ev('location.hash');
+    assert.equal(peekHash, await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(overHash)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, i: ${JSON.stringify(q2)} } }; })())`), "q2's view under the peek");
     await p.key('Escape');
     await p.ev(FRAMES);
     await p.ev('new Promise((r) => setTimeout(() => r(true), 300))');

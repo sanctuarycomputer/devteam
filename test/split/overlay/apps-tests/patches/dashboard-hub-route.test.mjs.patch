@@ -1,0 +1,19 @@
+diff --git a/test/dashboard-hub-route.test.mjs b/test/dashboard-hub-route.test.mjs
+index a8c5c28..78ffaad 100644
+--- a/test/dashboard-hub-route.test.mjs
++++ b/test/dashboard-hub-route.test.mjs
+@@ -220,11 +220,10 @@ test('hub-base: an http(s) base without credentials is kept, any other ignored',
+ 
+ // Done-when 5: hub-route goes only to the origin of the hub-base it accepted, never to any origin
+ test('hubRoutePost posts hub-route only to HUB_ORIGIN', () => {
+-  const page = cliRead(fs.readFileSync, fs, path.join(here, '../docs/devteam/dashboard/index.html'), 'utf8');
+-  const m = page.match(/\/\* hubRoutePost start \*\/([\s\S]*?)\/\* hubRoutePost end \*\//);
+-  assert.ok(m, 'the hubRoutePost region');
++  // kit-1772: in the tree index.html's hubRoutePost region is the app's src/lib/hub-route.ts, whole
++  const m = [null, cliRead(fs.readFileSync, fs, path.join(here, '../apps/dashboard/src/lib/hub-route.ts'), 'utf8')];
+   const posts = m[1].match(/\.postMessage\(([^;]*)\)\s*;/g) ?? [];
+   assert.ok(posts.length >= 1, 'it posts');
+-  for (const call of posts) assert.match(call, /,\s*HUB_ORIGIN\s*\)\s*;$/, `${call}: to HUB_ORIGIN`);
++  for (const call of posts) assert.match(call, /,\s*hubRoute\.HUB_ORIGIN\s*\)\s*;$/, `${call}: to HUB_ORIGIN`);
+   assert.doesNotMatch(m[1], /postMessage\([^;]*['"]\*['"]/, "never to '*'");
+ });

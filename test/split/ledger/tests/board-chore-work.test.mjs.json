@@ -1,0 +1,7 @@
+{
+  "file": "test/board-chore-work.test.mjs",
+  "ticket": "kit-1772-apps-port-tab-bars-peek-heads-chores",
+  "sha256": "de2a41d0f57927cdaeaebe450689c0f8d1139e90443f587d85ff5cd4fed25880",
+  "source_sha256": "c9d909c601263429c7c437bcd342ccbd9e2beebab77aed7c6c20c6fd40766ad7",
+  "note": "kit-1772-apps-port-tab-bars-peek-heads-chores: its parts are read from the app's sources, types and exports taken off, where it read index.html."
+}
