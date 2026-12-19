@@ -33,7 +33,7 @@ const REDIRECTS = {
   'loop/observe': 'loop',
   inbox: 'overview?th=inbox', questions: 'overview?th=inbox',
 };
-const PEEKS = ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'artifact', 'preview'];
+const PEEKS = ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'chore', 'artifact', 'preview'];
 // E4's kinds: the two viewers open as documents of their own (E6)
 const PEEK_KINDS = PEEKS.filter((k) => k !== 'artifact' && k !== 'preview');
 // index.html opens every one of them on an id that isn't there, as a not-found peek (the old page's own run,
@@ -213,12 +213,9 @@ const PANEL_SAYS = "({ hash: location.hash, open: document.body.classList.contai
 const ON_INBOX = `${PANEL_OPEN} && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && ${SEEN('#th-inbox')}`;
 const DRAWER_OPEN = (kind) => `typeof DRAWER === 'object' && DRAWER !== null && DRAWER.kind === ${JSON.stringify(kind)} && document.querySelector('#drawer')?.hidden === false`;
 
-// kit-1565: the app's table against index.html's, entry by entry and in order. The one exception is 'chore' (a peek kind
-// and its home), which kit-1772 ports: the page's table without it must be the app's exactly, so this fails when the
-// app gains 'chore', and kit-1772 takes KIT_1772 out. The tree has no index.html: there, this file's own copies stand
-// for it, and where index.html is, they are held to it too.
-const KIT_1772 = 'chore';
-test("the app's SHELL_ROUTES is index.html's, but for kit-1772's 'chore'", () => {
+// kit-1565: the app's table against index.html's, whole, entry by entry and in order. The tree has no index.html: there,
+// this file's own copies stand for it, and where index.html is, they are held to it too.
+test("the app's SHELL_ROUTES is index.html's", () => {
   const table = (file) => {
     const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
     const a = src.indexOf('/* shell-routes start */'), b = src.indexOf('/* shell-routes end */');
@@ -232,8 +229,7 @@ test("the app's SHELL_ROUTES is index.html's, but for kit-1772's 'chore'", () =>
   assert.deepEqual({ pages: app.pages, peeks: app.peeks, redirects: app.redirects }, { pages: PAGES, peeks: PEEKS, redirects: Object.entries(REDIRECTS) }, "the app's table is this file's copies");
   if (!fs.existsSync(path.join(KIT, 'dashboard', 'index.html'))) return;
   const page = table('docs/devteam/dashboard/index.html');
-  assert.ok(page.peeks.includes(KIT_1772), "index.html has 'chore': with it gone from there, the exception goes too");
-  assert.deepEqual(app, { ...page, peeks: page.peeks.filter((k) => k !== KIT_1772), links: page.links.filter(([k]) => k !== KIT_1772) }, "the app's table is index.html's without 'chore' (kit-1772: take the exception out)");
+  assert.deepEqual(app, page, "the app's table is index.html's");
 });
 
 test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 }, async (t) => {

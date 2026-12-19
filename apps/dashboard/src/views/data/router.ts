@@ -4,6 +4,7 @@ import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { loadGovernance, openClass, openSensor, renderGovernance, renderMonitoring } from '../autonomy';
 import { autonomyState } from '../autonomy/state';
 import { drawFilterPage, filterHead } from '../board';
+import { openChore } from '../board/chore-work';
 import { renderGoals } from '../goals';
 import { goalsState } from '../goals/state';
 import { openLib } from '../library';
@@ -130,7 +131,7 @@ export function routeHead({ fresh = false, carry = null }: Loose = {}) {
   if (closeReview() && shell.DATA) render(shell.DATA);
   // the peek a p head names, dispatched as an old head was: its id decoded once from the p value (a file's query
   // read as it stands, its path's own encoding kept)
-  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
+  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin, chore: openChore };
   if (pv !== undefined) {
     const pk = pv.startsWith('file?') ? 'file' : pv.split('/')[0];
     if (pk === 'file') { peeksState.DRAWER = { kind: 'file', id: null }; return void openFile(new URLSearchParams(pv.slice(5))); }
