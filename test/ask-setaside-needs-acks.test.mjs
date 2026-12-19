@@ -68,10 +68,10 @@ test('ask: a "Set aside" choice needs --acks; other choices, and --acks itself, 
     assert.equal(asked(), before + 3);
   });
 
-  await t.test('accepted with --acks: the kit writes Yes and No and records the finding it names', () => {
+  await t.test('accepted with --acks: the kit writes Yes, the lengths and No and records the finding it names', () => {
     const id = ok(old, ['ask', '--acks', `${K} ${S}`, '--question', 'Set the production key reminder aside?', '--recommendation', 'Yes', ...RATE], SUP).split('\n').pop().trim();
     const v = json(ok(old, ['questions', '--id', id, '--json']))[0];
-    assert.deepEqual(v.labels, ['Yes', 'No']);
+    assert.deepEqual(v.labels, ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes', 'No']);
     assert.equal(v.acks.kind, K);
     assert.equal(v.acks.subject, S);
   });

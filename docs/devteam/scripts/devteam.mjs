@@ -16972,7 +16972,7 @@ function askLine({ thread, about, reask } = {}) {
   if (flags.acks !== undefined) {
     if (kind !== 'owner-decision') die(`--acks asks the owner yes or no: --kind owner-decision, not --kind ${kind}`);
     const own = ['goal-met', 'registry-attest', 'recurring-edit', 'browser-handover', STUCK_CLASS].includes(cls) ? `--class ${cls}` : ['choices', 'options', 'secrets', 'link-change', 'change', 'approves', 'remediations'].find((k) => flags[k] !== undefined);
-    if (own) die(`--acks is a plain yes or no, and the kit writes its choices (Yes, No): not with ${own.startsWith('--') ? own : `--${own}`}`);
+    if (own) die(`--acks is a plain yes or no, and the kit writes its choices (Yes, the lengths, No): not with ${own.startsWith('--') ? own : `--${own}`}`);
     if (!/^(yes|no)$/i.test(String(flagStr('recommendation') ?? '').trim())) die('--acks needs --recommendation Yes or No: Yes to set the finding aside, No to keep it up and act on it');
     if (flagStr('default') !== undefined && /^yes\b/i.test(flagStr('default').trim())) die('--acks: no --default Yes: only the owner\'s own Yes sets a finding aside, never their silence');
   }
@@ -16981,7 +16981,7 @@ function askLine({ thread, about, reask } = {}) {
   if (flags.acks === undefined) {
     const picks = [...(flags.options === undefined ? [] : listFlag('options').map(String)), ...[].concat(flags.choices === undefined ? [] : jsonFlag('choices') ?? []).map((c) => String(c?.label ?? ''))];
     const setAside = picks.find(isSetAsideLabel);
-    if (setAside !== undefined) die(`a choice "${setAside.trim()}" sets nothing aside: the owner's answer to a question asked without --acks acks no finding, so the finding would stay up. To have the owner set a finding aside, ask it with ask --acks "<kind> <subject>" --question "…" --recommendation Yes|No (the kit writes Yes and No; their own Yes sets it aside); to ask something else, name the choice for what it does`);
+    if (setAside !== undefined) die(`a choice "${setAside.trim()}" sets nothing aside: the owner's answer to a question asked without --acks acks no finding, so the finding would stay up. To have the owner set a finding aside, ask it with ask --acks "<kind> <subject>" --question "…" --recommendation Yes|No (the kit writes Yes, the lengths they may pick instead, and No; their own pick sets it aside for that long); to ask something else, name the choice for what it does`);
   }
   // --options takes each choice as its own value (or one JSON array of strings). One value holding
   // several choices joined by | ("yes|no", "Merge it | Let it go") would show the owner a single choice
@@ -17558,12 +17558,17 @@ function askLine({ thread, about, reask } = {}) {
   // the findings a Yes sets aside, live now; the owner reads each, and for how long, in the kit's words
   const acksAsked = askAcks();
   const ackDays = acksAsked ? plural(acksAsked[0].days, 'day') : '';
-  const ackWhat = (a) => `"${a.kind}: ${a.subject}" (${a.severity}${a.spent ? ', shown high now only because it has been set aside often' : ''})`;
+  const ackWhat = (a) => `"${a.kind}: ${a.subject}" (${a.severity}${a.spent ? ', shown high now only because it has been set aside often' : a.now ? ` when you set it aside, ${a.now} now` : ''})`;
   if (acksAsked) {
     recommendation = /^yes$/i.test(recommendation.trim()) ? 'Yes' : 'No';
+    // the other lengths on offer, named before the last sentence (which says what No and silence do)
+    const lengths = ackChoices(acksAsked).slice(1, -1).map((c) => (c.label === 'Yes until it changes' ? `${c.label} (no end date)` : c.label));
+    const pickHow = `Or pick how long: ${lengths.length > 2 ? `${lengths.slice(0, -1).join(', ')}, or ${lengths.at(-1)}` : lengths.join(' or ')}.`;
+    const set = acksAsked.filter((a) => a.aside).length;
+    const again = set ? ` ${acksAsked.length === 1 ? 'Your earlier answer set this aside' : `Your earlier answers set ${set} of these aside`}; this question ends that, and no answer leaves it ended.` : '';
     context = [context, acksAsked.length === 1
-      ? `If you answer Yes, the reminder ${ackWhat(acksAsked[0])} is set aside for ${ackDays}, or until what it says changes or it grows more severe (it says now: ${acksAsked[0].detail}). No, or no answer, keeps it up.`
-      : `If you answer Yes, each of these ${acksAsked.length} reminders is set aside for ${ackDays}, or until what it says changes or it grows more severe:\n${acksAsked.map((a) => `- ${ackWhat(a)}, which says now: ${a.detail}`).join('\n')}\nNo, or no answer, keeps them all up.`].filter(Boolean).join('\n\n');
+      ? `If you answer Yes, the reminder ${ackWhat(acksAsked[0])} is set aside for ${ackDays}, or until what it says changes or it grows more severe (it says now: ${acksAsked[0].detail}). ${pickHow}${again} No, or no answer, keeps it up.`
+      : `If you answer Yes, each of these ${acksAsked.length} reminders is set aside for ${ackDays}, or until what it says changes or it grows more severe:\n${acksAsked.map((a) => `- ${ackWhat(a)}, which says now: ${a.detail}`).join('\n')}\n${pickHow}${again}\nNo, or no answer, keeps them all up.`].filter(Boolean).join('\n\n');
   }
   // what the owner may already have said about it: never in the way of asking
   // and a decision they already made is refused, unless something material changed (--new-because)
@@ -17581,7 +17586,10 @@ function askLine({ thread, about, reask } = {}) {
   }
   // a recurring-edit question is its exact change, not its words: one pending question per job
   // and "main already has exactly this" (above) say when it may be asked again
-  if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim(), follows, by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
+  // an --acks question is its findings, not its words: asked again, with a reason, about one the owner
+  // already answered, it keeps that reason however it is worded (the owner reads it first)
+  const acksAgain = !!acksAsked && !!newBecause && questions().some((x) => x.status === 'answered' && x.answered_by === 'owner' && acksList(x.acks).some((a) => acksAsked.some((b) => a.kind === b.kind && a.subject === b.subject)));
+  if (cls !== 'recurring-edit' && !acksAgain) try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim(), follows, by }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
@@ -17602,13 +17610,13 @@ function askLine({ thread, about, reask } = {}) {
   }
   const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, follows: follows ?? undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? (acksAsked.length === 1 ? [{ label: 'Yes', detail: `Set the reminder aside for ${ackDays}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : [{ label: 'Yes', detail: `Set all ${acksAsked.length} reminders aside for ${ackDays} (${acksAsked.map((a) => `${a.kind}: ${a.subject}`).join('; ')}), each until what it says changes.` }, { label: 'No', detail: 'Keep them all up: the fleet acts on each.' }]) : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? ackChoices(acksAsked) : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     // a planner's default waits at least the 15 minutes integrity holds its line to, however short the
     // setting, counted from the line's own time (appendLog, after any wait for the file's lock: review
     // 15 E), so a short window is never cut below that floor by the wait
     deadline: def ? deadlineAt ?? (writerClass(by) === 'planner' ? ((at) => new Date(Date.parse(at) + plannerDefaultWait()).toISOString()) : new Date(Date.now() + Math.max(loadSettings().question_default_after_hours * 3600000, by === 'supervisor' ? 0 : 15 * 60000)).toISOString()) : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
-    approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (acksAsked.length === 1 ? (({ spent, ...a }) => a)(acksAsked[0]) : acksAsked.map(({ spent, ...a }) => a)), detail: detail || undefined,
+    approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (acksAsked.length === 1 ? (({ spent, aside, now, ...a }) => a)(acksAsked[0]) : acksAsked.map(({ spent, aside, now, ...a }) => a)), detail: detail || undefined,
     about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from, signals,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
@@ -27122,7 +27130,7 @@ const DOMAIN_OF_KIND = {
   'pane:*': 'telemetry', 'resent-enter': 'telemetry', 'held-dropped': 'telemetry', 'login-continued': 'telemetry', 'other-account-restarted': 'telemetry',
   'limit-restarted': 'telemetry', 'idle-restarted': 'telemetry', 'session-relaunched': 'telemetry',
   // set-asides, resolutions, a check's routine runs and the sensors' daily readings
-  'finding-ack': 'telemetry', 'thread-resolved': 'telemetry', 'sensor-ignored': 'telemetry', 'sensor-unignored': 'telemetry', 'recurring-run': 'telemetry',
+  'finding-ack': 'telemetry', 'set-aside-ended': 'telemetry', 'thread-resolved': 'telemetry', 'sensor-ignored': 'telemetry', 'sensor-unignored': 'telemetry', 'recurring-run': 'telemetry',
   'sensor:reading': 'telemetry', 'sensor:discovery': 'telemetry',
   // what the sensors saw, and an incident's course
   'sensor:*': 'production', down: 'production', up: 'production', slow: 'production', exception: 'production', 'log-error': 'production', 'platform-error': 'production',
@@ -27476,6 +27484,31 @@ function observeFindings(m) {
       n++;
     } catch (e) { warn(`the ${f.kind} observation on ${String(f.subject).slice(0, 200)} was not written: ${e?.message ?? e}`); } finally { dieThrows = false; }
   }
+  // A set-aside with no end date (the owner's Yes until it changes) ends for good once its finding reads
+  // otherwise or is more severe, or is gone from two of these runs in a row: ownerRuling reads the line
+  // written here, one an ending. A git read that failed looks like a finding gone, so the first miss is
+  // only kept (run/cache/set-aside-misses.json), and a run whose checkout or main doesn't read, or with a link
+  // or repo out of reach, counts for nothing. One answered since the run read the log is still among
+  // m.findings as it was asked, so it stands.
+  const standing = logObjects('observation').filter((o) => o.kind === 'finding-ack' && o.source === 'question').map((o) => ({ o, r: ownerRuling(o) })).filter(({ r }) => r && r.until === null);
+  const file = path.join(runPath('cache'), 'set-aside-misses.json');
+  const before = jsonOr(file, {});
+  if (!standing.length && !Object.keys(before ?? {}).length) return n;
+  if ([...m.findings, ...m.acknowledged].some((x) => ['link-unreachable', 'repo-unreachable'].includes(x.kind)) || gitStatus(['ls-files', '-z'], mainRoot).status !== 0 || gitStatus(['rev-parse', '--verify', '--quiet', `${mainRef()}^{commit}`], mainRoot).status !== 0) return n;
+  const misses = {};
+  for (const { o, r } of standing) {
+    const named = (x) => `${x.kind} ${x.subject}` === o.subject;
+    // set aside now, by this answer or another ack, its words are what count: that entry's severity may be the budget's
+    const present = [...m.findings, ...m.acknowledged].filter(named);
+    if (present.some((x) => (x.ack ? ackFacts(x.detail, x.kind, r.severity) === r.facts : rulingHolds(r, x)))) continue;
+    if (!present.length && !before?.[o.id]) { misses[o.id] = nowIso(); continue; }
+    dieThrows = true;
+    try {
+      appendLog({ type: 'observation', source: 'metrics', kind: 'set-aside-ended', subject: o.subject, detector: 'metrics', severity: 0, valence: 0, detail: `the owner's Yes until it changes (${r.question}) ended: ${present.length ? 'what it says changed, or it grew more severe' : 'it is no longer a finding'}`, source_key: `set-aside-ended:${o.id}`, refs: [o.id, r.question] }, 'supervisor');
+      n++;
+    } catch (e) { warn(`the end of the set-aside of ${String(o.subject).slice(0, 200)} was not written: ${e?.message ?? e}`); if (before?.[o.id]) misses[o.id] = before[o.id]; } finally { dieThrows = false; }
+  }
+  try { writeJsonAtomic(file, misses); } catch (e) { warn(`couldn't keep which set-aside findings were missing: ${e?.message ?? e}`); }
   return n;
 }
 // Each resolved-hold (wait-class@1) released, as ticket release releases it: one set line clearing
@@ -34362,12 +34395,12 @@ function dropUnattended(kind, subject) {
 const findingObsRefs = (key) => logObjects('observation').filter((o) => o.source_key === key && o.detector === 'metrics' && o.created_by === 'supervisor').sort(byTime).slice(-SET_ASIDE_REFS).map((o) => o.id);
 
 // The owner's ruling from the Inbox (ask --acks): a question names one live finding or several, the kit writes
-// its Yes and No choices and tells the owner how long a Yes sets it aside. The owner's own Yes writes
-// an owner finding-ack (source question, citing the question) that lasts those days, not
+// its choices (ackChoices) and tells the owner how long each sets it aside. The owner's own pick writes
+// an owner finding-ack (source question, citing the question) that lasts as long as they picked, not
 // finding_ack_hours, so a finding the owner keeps setting aside isn't asked about again every day.
-// It counts only while the question's answer still stands as the owner's Yes (their Yes pick, or an
-// answer typed in their own terminal whose leading label is Yes; never chat or a thread, a default, words alone, a reading of them or an answer the question was rewritten after),
-// within its days, and while the finding reads as it did when asked (rulingHolds: its detail, but
+// It counts only while the question's answer still stands as the owner's Yes or length (their pick, or an
+// answer typed in their own terminal whose leading label is one; never chat or a thread, a default, words alone, a reading of them or an answer the question was rewritten after),
+// within its days (Yes until it changes has no end date), and while the finding reads as it did when asked (rulingHolds: its detail, but
 // for an age, and its severity no higher). The supervisor's own acks and the
 // budget are untouched: the owner's line counts in ackCount as every finding-ack does.
 // A choice label that offers to set something aside, as a whole: "Set aside", "Set it aside",
@@ -34379,6 +34412,8 @@ const OWNER_ACK_DAYS = 30;
 // took several, and one asked with a single --acks now), or several, stored as a list.
 const acksList = (a) => (isObj(a) ? [a] : Array.isArray(a) ? a.filter(isObj) : []);
 const OWNER_ACK_DAYS_MAX = 90;
+// The lengths an --acks question offers beside Yes (the days asked) and No (ackChoices): fixed words, so a pick is read by its label alone
+const ACK_LENGTHS = [{ label: 'Yes for 2 weeks', days: 14 }, { label: 'Yes for 30 days', days: 30 }, { label: 'Yes for 90 days', days: 90 }, { label: 'Yes until it changes', days: null }];
 // The facts: the detail as it reads, but for its clock: every number with a time unit ("5 min", "3 h",
 // "5.3h", "2 d", "4 days", "1 day(s)", "12 minutes") is an age or a wait that ticks, and is masked. On
 // the findings whose duration is a measurement (MEASURED_DURATION: a gate's or a test's median, a reply's
@@ -34407,10 +34442,32 @@ const rulingHolds = (r, x) => {
 // The owner's answer to an --acks question, as a Yes: their own pick, or the leading label of an
 // answer from their own terminal. Never chat or a thread (answer refuses those on an --acks question):
 // there the supervisor types the answer, and the owner's Yes is the owner's alone, as recurring-edit's is.
-const ownerSaysYes = (v) => {
+// label: a length the question offered (ACK_LENGTHS) is read the same way, by ownerAckDays; asking again
+// about a finding the owner's answer set aside (--new-because) ends that, unless the question is withdrawn.
+const ownerSaysYes = (v, label = 'Yes') => {
   if (v?.status !== 'answered' || v.rewritten || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return false;
-  const label = v.in_words === false ? v.choice : v.in_words === null ? String(v.answer ?? '').split(' — ')[0] : null;
-  return typeof label === 'string' && sameAnswer(label, 'Yes');
+  const picked = v.in_words === false ? v.choice : v.in_words === null ? String(v.answer ?? '').split(' — ')[0] : null;
+  return typeof picked === 'string' && sameAnswer(picked, label);
+};
+// Whether what a finding says can change, so a set-aside with no end can end: its kind states a measure
+// that moves or a settled fact, and its words carry no clock ("silent for #t", as ackFacts masks it) and
+// no date ("down since 2026-12-01T…"). Any other kind, one added later too, may word a wait on someone,
+// which reads the same for as long as it lasts: it takes the dated lengths.
+const ackCanChange = (a) => !/#t|\b\d{4}-\d{2}-\d{2}(?!\d)/.test(ackFacts(a.detail, a.kind, a.severity)) && [
+  'approval-unchecked', 'cert-expiring', 'chat-quote-not-found', 'chore-outgrown', 'cost-hotspot', 'cost-per-point-rising', 'costly-ticket', 'done-elsewhere-gone',
+  'escaped-defects', 'exterior-drift', 'exterior-stale', 'fast-tasks-unrouted', 'flaky-test', 'kit-memory', 'line-empty', 'link-behind-auth', 'load-failures',
+  'low-cache-hit', 'merged-out-of-order', 'merged-without-merge', 'mis-rated', 'package-pin-skipped', 'package-source-differs', 'parallelism-low', 'phase-hotspot',
+  'planner-rebind', 'planner-rebind-corrected', 'probe-costly', 'probe-drift', 'probe-merged', 'production-candidate', 'production-key-in-worktrees',
+  'production-mark-stale', 'rating-inflated', 'reply-slow', 'review-churn', 'self-drift', 'slow-gate', 'slow-test', 'thread-answer-unbound', 'thread-turn-unbound',
+  'tracked-runtime-file', 'unpriced-model', 'waiting-heavy',
+].includes(a.kind);
+// The days the owner's own pick on an --acks question sets finding a aside for: Yes, the days asked
+// (clamped 1 to OWNER_ACK_DAYS_MAX); a length the question offered (ACK_LENGTHS), its days, Infinity for
+// Yes until it changes; anything else (No, words, a default, a length it never offered), null.
+const ownerAckDays = (v, a) => {
+  if (ownerSaysYes(v)) return Number.isInteger(a?.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
+  const l = ACK_LENGTHS.find((l) => (v.labels ?? []).includes(l.label) && ownerSaysYes(v, l.label));
+  return l ? l.days ?? Infinity : null;
 };
 // An owner finding-ack from a question, while it holds: { until, facts, question }, else null.
 function ownerRuling(o, now = Date.now()) {
@@ -34420,14 +34477,20 @@ function ownerRuling(o, now = Date.now()) {
   const v = questionView(q);
   // the finding of this ack among those the question names
   const a = acksList(v.acks).find((x) => `${x.kind} ${x.subject}` === o.subject);
-  if (!a || !ownerSaysYes(v)) return null;
-  const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
-  const until = Date.parse(o.created_at) + days * DAY;
-  if (!(now < until) || Date.parse(o.created_at) < Date.parse(v.answered_at)) return null;
-  // only the owner's latest word counts: a later --acks question on the same finding, open or answered
-  // (a No to a worse reading included), undoes this one; a later Yes writes its own ack
-  if (logObjects('question').some((x) => x.id !== q.id && acksList(x.acks).some((y) => y.kind === a.kind && y.subject === a.subject) && String(x.created_at) > String(q.created_at) && ['open', 'answered'].includes(questionView(x).status))) return null;
-  return { until: new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
+  if (!a) return null;
+  const days = ownerAckDays(v, a);
+  if (days === null) return null;
+  // Yes until it changes: no end date; it ends as rulingHolds says, by a later question, or by the tick's
+  // set-aside-ended (observeFindings), so a finding that went away, or read otherwise, and comes back in
+  // the same words is raised; never on a wait, whatever the question offered
+  if (days === Infinity && (!ackCanChange(a) || logObjects('observation').some((x) => x.kind === 'set-aside-ended' && x.detector === 'metrics' && writerClass(x.created_by) === 'supervisor' && (x.refs ?? []).includes(o.id)))) return null;
+  const until = days === Infinity ? null : Date.parse(o.created_at) + days * DAY;
+  if ((until !== null && !(now < until)) || Date.parse(o.created_at) < Date.parse(v.answered_at)) return null;
+  // only the owner's latest word counts: a later --acks question on the same finding, open, answered or
+  // left to its default No (a No to a worse reading included), undoes this one; a later Yes writes its own
+  // ack; a withdrawn one says nothing new, so this one stands again
+  if (logObjects('question').some((x) => x.id !== q.id && acksList(x.acks).some((y) => y.kind === a.kind && y.subject === a.subject) && String(x.created_at) > String(q.created_at) && ['open', 'answered', 'defaulted'].includes(questionView(x).status))) return null;
+  return { until: until === null ? null : new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
 }
 // Each time flag k is given, its values (parseArgs keeps only the last): ['--acks', 'a', 'b', '--acks', 'c']
 // reads [['a', 'b'], ['c']]. A bare --k is one empty list.
@@ -34465,16 +34528,36 @@ function askAcks() {
   if (findings.some((f) => !f.kind || !f.subject)) die('--acks "<finding-kind> <subject>": the finding as metrics prints it (one --acks per finding)');
   const twice = findings.find((f, i) => findings.findIndex((g) => g.kind === f.kind && g.subject === f.subject) !== i);
   if (twice) die(`--acks: ${twice.kind} ${twice.subject} is named twice; name each finding once`);
-  const live = collectMetrics(0).findings;
+  // raised now, or set aside by the owner's answer (the way back: asking again ends it, unless withdrawn);
+  // the supervisor's own ack is not the owner's, and is not asked about
+  const m = collectMetrics(0);
+  const live = [...m.findings, ...m.acknowledged.filter((x) => x.ack?.question)];
   const open = questions().filter((x) => x.status === 'open');
   return findings.map(({ kind, subject }) => {
     const x = live.find((y) => y.kind === kind && String(y.subject) === subject);
     if (!x) die(`--acks: no current finding ${kind} "${subject}" (devteam.mjs metrics lists them; one already set aside is under acknowledged in metrics --json)`);
     const asking = open.find((q) => acksList(q.acks).some((a) => a.kind === kind && a.subject === subject));
     if (asking) die(`--acks: ${asking.id} already asks the owner about ${kind} ${subject}; wait for its answer, or withdraw it first`);
-    const base = x.base ?? x;
-    return { kind, subject, detail: String(x.detail ?? ''), severity: base.severity, ...(typeof base.sev === 'number' ? { sev: base.sev } : {}), days, ...(x.ack_spent && base.severity !== x.severity ? { spent: true } : {}) };
+    if (x.ack?.question && !flagStr('new-because')?.trim()) die(`--acks: ${kind} ${subject} is set aside by the owner's answer to ${x.ack.question}; asking again undoes that while it is asked: give --new-because "<what changed, or that the owner asked>"`);
+    // set aside by the owner: the severity they ruled on (an acknowledged entry is a spread, without base)
+    const ruled = x.ack?.question ? acksList(logGet(x.ack.question)?.acks).find((a) => a.kind === kind && a.subject === subject) : null;
+    const base = ruled ?? x.base ?? x;
+    return { kind, subject, detail: String(x.detail ?? ''), severity: base.severity, ...(typeof base.sev === 'number' ? { sev: base.sev } : {}), days, ...(x.ack_spent && base.severity !== x.severity ? { spent: true } : {}), ...(x.ack?.question ? { aside: true, ...(!x.ack_spent && base.severity !== x.severity ? { now: x.severity } : {}) } : {}) };
   });
+}
+// The choices of an --acks question (askAcks' findings): Yes for the days asked, each other length
+// (ACK_LENGTHS), Yes until it changes only where what each finding says can change (ackCanChange), and No.
+function ackChoices(acks) {
+  const days = acks[0].days ?? OWNER_ACK_DAYS;
+  const one = acks.length === 1;
+  const lengths = ACK_LENGTHS.filter((l) => (l.days === null ? acks.every(ackCanChange) : l.days !== days));
+  return [
+    one ? { label: 'Yes', detail: `Set the reminder aside for ${plural(days, 'day')}, or until what it says changes.` } : { label: 'Yes', detail: `Set all ${acks.length} reminders aside for ${plural(days, 'day')} (${acks.map((a) => `${a.kind}: ${a.subject}`).join('; ')}), each until what it says changes.` },
+    ...lengths.map((l) => ({ label: l.label, detail: l.days === null
+      ? (one ? 'Set it aside with no end date: it comes back only when what it says changes or it grows more severe. If it goes away and returns later, you hear of it again, unless it is back within two checks (usually about half an hour).' : 'Set them all aside with no end date, each until what it says changes or grows more severe. If one goes away and returns later, you hear of it again, unless it is back within two checks (usually about half an hour).')
+      : `${one ? 'Set it aside' : 'Set them all aside'} for ${l.label.slice('Yes for '.length)}, ${one ? 'or' : 'each'} until what it says changes.` })),
+    one ? { label: 'No', detail: 'Keep it up: the fleet acts on it.' } : { label: 'No', detail: 'Keep them all up: the fleet acts on each.' },
+  ];
 }
 // The owner's answer to an --acks question: their Yes sets each finding it names aside (ownerRuling),
 // one owner finding-ack apiece, if it is still live and reads as it did when asked; a No keeps them
@@ -34484,19 +34567,29 @@ function ackFromAnswer(id, by) {
   const v = questionView(logGet(id));
   const list = acksList(v.acks);
   if (!list.length) return null;
-  if (!ownerSaysYes(v)) return list.length === 1 ? `${list[0].kind} ${list[0].subject} stays up: only a Yes sets it aside` : `${list.map((a) => `${a.kind} ${a.subject}`).join(', ')} stay up: only a Yes sets them aside`;
+  if (ownerAckDays(v, list[0]) === null) {
+    const up = list.length === 1 ? `${list[0].kind} ${list[0].subject} stays up: only a Yes sets it aside` : `${list.map((a) => `${a.kind} ${a.subject}`).join(', ')} stay up: only a Yes sets them aside`;
+    if (ownerSaysYes(v, 'No')) return up;
+    // their words, a reading or a default: the lengths a new question offers, so the next answer is one pick
+    const days = list[0].days ?? OWNER_ACK_DAYS;
+    const picks = ackChoices(list).slice(0, -1).map((c) => (c.label === 'Yes' ? `Yes (${plural(days, 'day')})` : c.label));
+    return `${up}; to set ${list.length === 1 ? 'it' : 'them'} aside for a while, ask again (ask --acks … --new-because "<their words>"), and the owner picks one there: ${picks.join(', ')}`;
+  }
   const m = collectMetrics(0);
   return list.map((a) => {
     const what = `${a.kind} ${a.subject}`;
     const live = [...m.findings, ...m.acknowledged].find((x) => x.kind === a.kind && String(x.subject) === a.subject);
     if (!live) return `${what} is no longer a finding, so nothing was set aside`;
     if (!rulingHolds({ facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}) }, live)) return `${what} changed since it was asked (now ${live.base?.severity ?? live.severity}: ${live.detail}), so nothing was set aside: it is asked about again as it is now`;
+    // ownerRuling refuses it too: a question asked before its kind left ackCanChange's list still offers the pick
+    if (ownerAckDays(v, a) === Infinity && !ackCanChange(a)) return `${what} stays up: what it says never changes while it waits, so it isn't set aside with no end date; ask again (ask --acks) and the owner picks a length in days`;
     const key = `metrics:${a.kind}:${a.subject}`;
     const fields = { type: 'observation', source: 'question', kind: 'finding-ack', subject: what, detail: `the owner's Yes to ${id}`, source_ref: key };
     // the question first, always: ownerRuling reads it there
     const line = appendLog({ ...fields, refs: [id, ...fitRefs({ ...fields, question: id }, findingObsRefs(key))] }, by);
     dropUnattended(a.kind, a.subject);
-    const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
+    const days = ownerAckDays(v, a);
+    if (days === Infinity) return `${line.id}: ${what} set aside until what it says changes or it grows more severe (no end date)`;
     return `${line.id}: ${what} set aside for ${days} day(s), until ${new Date(Date.parse(line.at) + days * DAY).toISOString().slice(0, 10)}, or until what it says changes or it grows more severe`;
   }).join('; ');
 }
@@ -71057,7 +71150,7 @@ const HELP_OBSERVE = `Observe and orient
   signal explain <key|o-id> --reason "…" | --no-action "…" | --deferred ["…"]   supervisor: record a look at a signal. --reason answers its explanation, --no-action its answer too (why nothing is done); --deferred leaves the answer owed
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
   ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
-  ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
+  ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes the choices: Yes (those days, default 30), other lengths up to 90 days, Yes until it changes where the reminder can change, and No; only the owner's own pick (on the card, or their own terminal; never chat or a thread) sets it aside, for that long, ending early if its severity rises, its detail changes beyond its clock, it is gone for two ticks (Yes until it changes), or it is asked about again (ask --acks --new-because on a finding the owner's answer set aside ends that, unless the question is withdrawn)
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
   self show   main's project/self.md, what the project is, printed as it is, either version; "not drafted yet" when main has none

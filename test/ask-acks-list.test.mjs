@@ -101,11 +101,11 @@ test('ask --acks, twice: both findings on the question, the owner\'s Yes sets bo
     assert.ok(Array.isArray(v.acks) && v.acks.length === 2, `both stored: ${JSON.stringify(v.acks)}`);
     assert.deepEqual(v.acks.map((a) => `${a.kind} ${a.subject}`), [A, B]);
     assert.ok(v.acks.every((a) => a.days === 7 && typeof a.detail === 'string' && a.severity && !('spent' in a)));
-    assert.deepEqual(v.labels, ['Yes', 'No']);
+    assert.deepEqual(v.labels, ['Yes', 'Yes for 2 weeks', 'Yes for 30 days', 'Yes for 90 days', 'Yes until it changes', 'No']);
     assert.match(v.context, /If you answer Yes, each of these 2 reminders is set aside for 7 days/);
     assert.ok(v.context.includes(`- "${K}: ${S}" (high), which says now: `), v.context);
     assert.ok(v.context.includes(`- "${R}: ${RS}" (`), v.context);
-    assert.match(v.context, /No, or no answer, keeps them all up\./);
+    assert.match(v.context, /\nOr pick how long: Yes for 2 weeks, Yes for 30 days, Yes for 90 days, or Yes until it changes \(no end date\)\.\nNo, or no answer, keeps them all up\.$/);
     const yes = v.choices.find((c) => c.label === 'Yes');
     assert.ok(yes.detail.includes(`${K}: ${S}`) && yes.detail.includes(`${R}: ${RS}`), yes.detail);
     for (const one of [A, B]) assert.match(fails(['ask', '--acks', one, '--question', 'Set it aside again?', '--recommendation', 'Yes']), new RegExp(`${q} already asks the owner`), one);
@@ -148,7 +148,7 @@ test('ask --acks, twice: both findings on the question, the owner\'s Yes sets bo
     assert.ok(!Array.isArray(v.acks) && v.acks.kind === R);
     assert.match(v.context, new RegExp(`If you answer Yes, the reminder "${R}: ${RS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" \\(\\w+\\) is set aside for 30 days, or until what it says changes or it grows more severe \\(it says now: `));
     assert.match(v.context, /No, or no answer, keeps it up\.$/);
-    assert.deepEqual(v.choices.map((c) => c.detail), ['Set the reminder aside for 30 days, or until what it says changes.', 'Keep it up: the fleet acts on it.']);
+    assert.deepEqual(v.choices.map((c) => c.detail), ['Set the reminder aside for 30 days, or until what it says changes.', 'Set it aside for 2 weeks, or until what it says changes.', 'Set it aside for 90 days, or until what it says changes.', 'Set it aside with no end date: it comes back only when what it says changes or it grows more severe. If it goes away and returns later, you hear of it again, unless it is back within two checks (usually about half an hour).', 'Keep it up: the fleet acts on it.']);
     assert.match(ok(old, ['answer', q, '--choice', 'Yes']), /^\S+: tracked-runtime-file .* set aside for 30 day\(s\)/m);
     assert.ok(!up().b, 'set aside');
   });
