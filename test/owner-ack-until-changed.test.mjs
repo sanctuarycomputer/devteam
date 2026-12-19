@@ -150,6 +150,9 @@ test('C9: Yes until it changes is offered only where what the reminder says can 
   assert.ok(!labels([staleWorker]).includes('Yes until it changes'), 'stale-worker: no Yes until it changes');
   assert.ok(!labels([recurringStale]).includes('Yes until it changes'), 'recurring-stale: no Yes until it changes');
   for (const a of sinceDate) assert.deepEqual(labels([a]), ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'No'], `${a.kind}, a wait worded as its start date: the dated lengths, no Yes until it changes`);
+  // a kind that may offer it, worded as a wait: its words decide
+  assert.ok(!labels([{ ...prodKey, detail: `copied since ${SINCE}` }]).includes('Yes until it changes'), 'a named kind whose words give a start date: no Yes until it changes');
+  assert.ok(!labels([{ ...prodKey, detail: 'copied 20 min ago' }]).includes('Yes until it changes'), 'a named kind whose words give a clock: no Yes until it changes');
   for (const a of standingWaits) assert.deepEqual(labels([a]), ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'No'], `${a.kind}, a wait with no clock or date in its words: the dated lengths, no Yes until it changes`);
   assert.ok(!labels([prodKey, sinceDate[0]]).includes('Yes until it changes'), 'one finding with a start date: none for the question');
   assert.ok(!labels([prodKey, staleWorker]).includes('Yes until it changes'), 'one finding with a clock: none for the question');
