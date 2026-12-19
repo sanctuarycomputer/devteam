@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, hasTmux, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
-import { after, cg, changedKit, SCRIPT, smokeRun } from './lib/machine-fixture.mjs';
+import { cg, changedKit, smokeRun } from './lib/machine-fixture.mjs';
+import { editKitAll } from './lib/kit-line.mjs';
 
 const git = (args, cwd, input) => execFileSync('git', args, { cwd, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
 const hasRef = (cwd, ref) => { try { git(['rev-parse', '--verify', '--quiet', ref], cwd); return true; } catch { return false; } };
@@ -200,11 +201,13 @@ test('box-pins changed --smoke: the image checkout and the fixtures\' kits are t
   changedKit();
   const real = cg(['rev-parse', 'v9.1.0^{commit}']).trim();
   cg(['checkout', '-q', '-B', 'no-replace-src', 'v9.1.0']);
-  const p = path.join(cg(['rev-parse', '--show-toplevel']).trim(), SCRIPT);
-  let text = fs.readFileSync(p, 'utf8');
-  text = after('async function machineStatus() {\n', "  out('PLANTED-IMAGE');\n")(text);
-  text = after('function cmdHello() {\n', "  if (flags.json) return out(JSON.stringify({ kit: 'PLANTED-FIXTURE' }));\n")(text);
-  fs.writeFileSync(p, text);
+  // each in the script of the kit that declares it (kit-line@1: devteam.mjs at the source, modules in the package)
+  const src = cg(['rev-parse', '--show-toplevel']).trim();
+  const [statusFile] = editKitAll(path.join(src, 'docs/devteam'), [
+    ['async function machineStatus() {\n', "async function machineStatus() {\n  out('PLANTED-IMAGE');\n"],
+    ['function cmdHello() {\n', "function cmdHello() {\n  if (flags.json) return out(JSON.stringify({ kit: 'PLANTED-FIXTURE' }));\n"],
+  ]);
+  const planted = path.relative(src, statusFile).split(path.sep).join('/');
   cg(['commit', '-qam', 'planted']);
   const fake = cg(['commit-tree', cg(['rev-parse', 'HEAD^{tree}']).trim(), '-m', 'planted']).trim();
   cg(['checkout', '-q', '-B', 'no-replace', 'v9.1.0']);
@@ -213,8 +216,8 @@ test('box-pins changed --smoke: the image checkout and the fixtures\' kits are t
   cg(['config', 'core.useReplaceRefs', 'true']);
   try {
     const top = cg(['rev-parse', '--show-toplevel']).trim();
-    assert.match(git(['show', `${real}:${SCRIPT}`], top), /PLANTED-IMAGE/, 'the plant took');
-    assert.doesNotMatch(git(['-c', 'core.useReplaceRefs=false', 'show', `${real}:${SCRIPT}`], top), /PLANTED-IMAGE/);
+    assert.match(git(['show', `${real}:${planted}`], top), /PLANTED-IMAGE/, 'the plant took');
+    assert.doesNotMatch(git(['-c', 'core.useReplaceRefs=false', 'show', `${real}:${planted}`], top), /PLANTED-IMAGE/);
     const { r, trace } = smokeRun(['--since', 'v9.1.0', '--to', 'v9.1.0']);
     const status = trace.filter((x) => x.command === 'machine status');
     assert.equal(status.length, 2, `both fixtures read: ${r.stderr}${r.stdout}`);

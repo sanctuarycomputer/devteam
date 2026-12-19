@@ -11,9 +11,9 @@ export const SHELL_ROUTES_PAGES: string[] = ['overview', 'goals', 'progress', 'b
 export const SHELL_ROUTES: { pages: string[]; peeks: string[]; links: Record<string, string>; files: [RegExp, string][]; redirects: Record<string, string> } = {
   pages: SHELL_ROUTES_PAGES,
   // dashboard-shell@2: what p may open, each a peek kind (TYPE_META's) or one of the two viewers
-  peeks: ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'artifact', 'preview'],
+  peeks: ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'chore', 'artifact', 'preview'],
   links: {
-    ticket: 'board', feature: 'board', story: 'board', release: 'board', wave: 'board', milestone: 'board', planner: 'board', thread: 'board',
+    ticket: 'board', feature: 'board', story: 'board', release: 'board', wave: 'board', milestone: 'board', planner: 'board', thread: 'board', chore: 'board',
     goal: 'goals', q: 'overview', talk: 'overview',
     act: 'loop', decision: 'loop', lesson: 'loop', problem: 'loop', signal: 'loop', learning: 'loop', observation: 'loop',
     sensor: 'sensors', retro: 'retros', class: 'trust',

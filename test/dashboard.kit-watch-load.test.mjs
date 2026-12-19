@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, freePort, bareProject, until } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+import { kitEntry, kitFileOf } from './lib/kit-line.mjs';
 
 const KW_WATCH = `const g = Number(process.argv[1]); const end = () => { try { process.kill(-g, 'SIGKILL'); } catch {} process.exit(0); };
 process.stdin.on('end', end); process.stdin.on('close', end); process.stdin.on('error', end); process.stdin.resume();`;
@@ -40,13 +41,18 @@ function kwFixture(t, name) {
   fs.writeFileSync(sf, s.replace('"upstream_base": null', '"upstream_base": "v0.0.1"'));
   execFileSync('git', ['add', '-A'], { cwd: root });
   execFileSync('git', [...KW_GIT, 'commit', '-qm', 'v0.0.1'], { cwd: root });
-  const dt = path.join(root, 'docs/devteam/scripts/devteam.mjs');
-  const orig = fs.readFileSync(dt, 'utf8');
+  // dt is the command a dashboard runs; kf the script of the kit that holds its start line (kit-line@1: devteam.mjs
+  // at the source, a module in the package), the file kit B marks and the hook watches Node read
+  // the kit's entry, run as the kit runs itself (scripts/devteam.mjs at the source, scripts/cli.mjs in the package):
+  // the launcher in front of it reads main's pin through git first, seconds inside the load window kwlsec stages
+  const dt = kitEntry(path.join(root, 'docs/devteam'));
+  const kf = kitFileOf(path.join(root, 'docs/devteam'), 'started on http://');
+  const orig = fs.readFileSync(kf, 'utf8');
   const b = orig.replace('started on http://', 'started (kit B) on http://');
   assert.notEqual(b, orig, 'the start line is marked');
   const clone = path.join(base, 'b');
   execFileSync('git', ['clone', '-q', root, clone]);
-  fs.writeFileSync(path.join(clone, 'docs/devteam/scripts/devteam.mjs'), b);
+  fs.writeFileSync(path.join(clone, path.relative(root, kf)), b);
   const cf = path.join(clone, 'docs/devteam/project/settings.md');
   fs.writeFileSync(cf, fs.readFileSync(cf, 'utf8').replace('"upstream_base": "v0.0.1"', '"upstream_base": "v0.0.2"'));
   execFileSync('git', [...KW_GIT, 'commit', '-qam', 'v0.0.2'], { cwd: clone });
@@ -81,7 +87,7 @@ const w = t - Date.now();
 if (w > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, w);
 `);
   write(path.join(base, 'hook/preload.mjs'), `import { register } from 'node:module';\nregister('./loader.mjs', import.meta.url);\n`);
-  return { base, root, dt, clone, mark, preload: path.join(base, 'hook/preload.mjs'), env: kwEnv(base, { KWL_SCRIPT: dt, KWL_MARK: mark, KWL_ROOT: root }), later };
+  return { base, root, dt, kf, clone, mark, preload: path.join(base, 'hook/preload.mjs'), env: kwEnv(base, { KWL_SCRIPT: kf, KWL_MARK: mark, KWL_ROOT: root }), later };
 }
 function write(f, s) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); }
 // A dashboard under a while loop, as the box runs it, each start through the hook: a process group of
@@ -127,7 +133,7 @@ test('kit watch: a pull between the script\'s load and its files print restarts 
   assert.match(fs.readFileSync(F.mark, 'utf8'), /pulled while loading \d+ bytes/);
   const first = d.starts()[0];
   assert.equal(first.b, false, `the first process runs kit A: ${first.line}`);
-  assert.match(fs.readFileSync(F.dt, 'utf8'), /started \(kit B\) on http:\/\//, 'the files on disk are kit B');
+  assert.match(fs.readFileSync(F.kf, 'utf8'), /started \(kit B\) on http:\/\//, 'the files on disk are kit B');
   // what it serves turns to kit B: a process started on kit B's code answers at the address
   for (let i = 0; ; i++) {
     const b = d.starts().find((s) => s.b);
@@ -154,27 +160,34 @@ test('kit watch: a start with no pull in the load window restarts nothing', { sk
   assert.equal(fs.existsSync(F.mark), false, 'the hook pulled nothing');
   // A change the watch must see, a page: its restart's line names that page alone. A start taken for a
   // change in the load window would have restarted for scripts/devteam.mjs first, or named it here.
-  fs.appendFileSync(path.join(F.root, 'docs/devteam/dashboard/index.html'), '<!-- c3 -->\n');
+  // the dashboard's page where the kit watches it: dashboard/index.html at the source; apps/dashboard/index.html in
+  // the package, where a fixture has no copy of the apps, so it is made
+  const page = fs.existsSync(path.join(F.root, 'docs/devteam/dashboard/index.html')) ? 'dashboard/index.html' : 'apps/dashboard/index.html';
+  fs.mkdirSync(path.dirname(path.join(F.root, 'docs/devteam', page)), { recursive: true });
+  fs.appendFileSync(path.join(F.root, 'docs/devteam', page), '<!-- c3 -->\n');
   await until(() => /restarting: /.test(d.log()), 'the restart for the page');
   const lines = d.log().split('\n').filter((l) => /restarting: |older code than its files/.test(l));
-  assert.match(lines[0], /restarting: kit files changed \(dashboard\/index\.html\) from /, `the first restart is the page's alone: ${lines[0]}`);
+  assert.ok(lines[0]?.includes(`restarting: kit files changed (${page}) from `), `the first restart is the page's alone: ${lines[0]}`);
   assert.equal(d.starts()[0].pid, first.pid, 'the first start is the one that ran until the page changed');
 });
 
 test('kit watch: on a filesystem with whole-second ctimes, a pull in the window still restarts the dashboard', { skip: noHooks, timeout: 180000 }, async (t) => {
   const F = kwFixture(t, 'kwlsec');
   const bText = path.join(F.base, 'kit-b.mjs');
-  fs.writeFileSync(bText, execFileSync('git', ['show', 'HEAD:docs/devteam/scripts/devteam.mjs'], { cwd: F.clone, maxBuffer: 64 << 20 }));
+  fs.writeFileSync(bText, execFileSync('git', ['show', `HEAD:${path.relative(F.root, F.kf).split(path.sep).join('/')}`], { cwd: F.clone, maxBuffer: 64 << 20 }));
   const aim = path.join(F.base, 'aim');
   const port = await freePort();
   // ctimes cut to the second (DEVTEAM_TEST_CTIME_GRAIN_MS), the first start held until just after a 2 s
-  // boundary, and kit B written over the script once Node has read it
-  const d = await loopedDashboard(F, port, { KWL_WRITE: bText, KWL_AIM: aim, DEVTEAM_TEST: '1', DEVTEAM_TEST_CTIME_GRAIN_MS: '1000' });
+  // boundary, and kit B written over the script once Node has read it. In the package that script is a module
+  // Node reads a second or more after the start, so ctimes are cut to 2 s there (a FAT filesystem's): the write
+  // still cuts to the boundary, before the start, which only the kit's hold against the 2 s boundary catches
+  const grain = F.kf === F.dt ? 1000 : 2000;
+  const d = await loopedDashboard(F, port, { KWL_WRITE: bText, KWL_AIM: aim, DEVTEAM_TEST: '1', DEVTEAM_TEST_CTIME_GRAIN_MS: String(grain) });
   const wrote = Number(fs.readFileSync(F.mark, 'utf8').match(/wrote while loading at (\d+)/)?.[1]);
   const boundary = Number(fs.readFileSync(aim, 'utf8').split('\n')[0]) - 20;
   // staged: the write landed in the second the first process began in, so its ctime, cut to the second,
   // reads as before the process began
-  assert.ok(wrote >= boundary && wrote < boundary + 1000, `the write landed in the start's second: wrote at ${wrote}, the start at ${boundary + 20}`);
+  assert.ok(wrote >= boundary && wrote < boundary + grain, `the write landed in the start's second: wrote at ${wrote}, the start at ${boundary + 20}`);
   const first = d.starts()[0];
   assert.equal(first.b, false, `the first process runs kit A: ${first.line}`);
   for (let i = 0; ; i++) {

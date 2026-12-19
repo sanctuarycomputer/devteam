@@ -309,11 +309,29 @@ test('flash regions: index.html\'s banners, reload listener and click handler si
   assert.equal(L[R['html-flash'].from - 2], '<!-- html-pagebar end -->', 'the zone right after the page bar');
   // kit-731: the banners and the Reload listener are flashes now; the markers stay, so no other part moves
   assert.deepEqual(inside('html-banners'), ['  <!-- the page\'s load, draw, stale, updated and held messages are flashes in #flashes (kit-731) -->']);
-  assert.deepEqual(inside('reload-wiring'), ['// Reload is the page-updated flash\'s action (loadNow)']);
+  // kit-1537: after kit-731's line, the tab's own reload on an updated page, one block
+  const rw = inside('reload-wiring');
+  assert.equal(rw[0], '// Reload is the page-updated flash\'s action (loadNow). An updated page also reloads a tab with nothing');
+  assert.equal(rw[rw.length - 1], '})();');
   const c = inside('click-actions');
   assert.equal(c[0], "document.addEventListener('click', async (ev) => {");
   assert.match(c[1], /closest\('\[data-hold-id\]'\)/);
   assert.equal(c[c.length - 1], '});');
   const it = one('inboxTitle');
   assert.ok(it.to < R['reload-wiring'].from, `inboxTitle's part (${it.from}-${it.to}) ends before reload-wiring (${R['reload-wiring'].from})`);
+});
+
+// kit-1675: the apps' counterpart of the regions case's reload-wiring asserts (kit-1537), which run over index.html
+// only: views/data/boot.ts's reload-wiring region (inside bootData, so indented) holds the same wiring, its comment
+// first and its block last, as index.html's does. It reads the app's sources, so it needs no build.
+nodeTest('flash regions (apps): views/data/boot.ts\'s reload-wiring region holds kit-1537\'s wiring, its comment first and its block last', () => {
+  const L = fs.readFileSync(path.join(ROOT, 'apps', 'dashboard', 'src', 'views', 'data', 'boot.ts'), 'utf8').split('\n');
+  const a = L.indexOf('  /* reload-wiring start */'), b = L.indexOf('  /* reload-wiring end */');
+  assert.ok(a >= 0 && b > a, 'the region, its start before its end');
+  assert.equal(L.lastIndexOf('  /* reload-wiring start */'), a, 'one start marker');
+  assert.equal(L.lastIndexOf('  /* reload-wiring end */'), b, 'one end marker');
+  const rw = L.slice(a + 1, b).map((l) => l.trim());
+  assert.equal(rw[0], '// Reload is the page-updated flash\'s action (loadNow). An updated page also reloads a tab with nothing');
+  assert.equal(rw[rw.length - 1], '})();');
+  assert.ok(rw.includes('setInterval(check, RELOAD_CHECK_MS);'), 'the 1 s check');
 });

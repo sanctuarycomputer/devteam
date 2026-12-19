@@ -3672,7 +3672,7 @@ const PAGE_COUNT_ID = { goals: 'n-goals', progress: 'n-progress', board: 'n-acti
 for (const [id, title, group, icon] of [
   ['overview', 'Overview', 'project', 'layout-dashboard'], ['goals', 'Goals', 'project', 'target'],
   ['progress', 'Progress', 'project', 'chart-line'], ['board', 'Board', 'project', 'kanban'], ['library', 'Library', 'project', 'library'],
-  ['trust', 'Trust', 'autonomy', 'shield-check'], ['efficiency', 'Efficiency', 'autonomy', 'zap'], ['awareness', 'Awareness', 'autonomy', 'eye'], ['governance', 'Governance', 'autonomy', 'scale'], ['sensors', 'Sensors', 'autonomy', 'activity'], ['jobs', 'Jobs', 'autonomy', 'calendar-clock'],
+  ['trust', 'Trust', 'autonomy', 'shield-check'], ['efficiency', 'Efficiency', 'autonomy', 'zap'], ['awareness', 'Orientation', 'autonomy', 'eye'], ['governance', 'Governance', 'autonomy', 'scale'], ['sensors', 'Sensors', 'autonomy', 'activity'], ['jobs', 'Jobs', 'autonomy', 'calendar-clock'],
   ['retros', 'Retros', 'autonomy', 'history'], ['loop', 'Self Improvement', 'autonomy', 'repeat'], ['settings', 'Settings', 'settings', 'settings'],
 ]) registerPage({ id, title, group, icon, count: () => null, render: () => {} });
 for (const nav of document.querySelectorAll('.side nav.nav[data-group]')) {
@@ -4091,13 +4091,13 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* autonomy-pages start */
-// kit-93: the Autonomy pages' nav counts. Trust and Awareness carry this week's score; Sensors the
+// kit-93: the Autonomy pages' nav counts. Trust and Orientation carry this week's score; Sensors the
 // sensors down, else the findings, hot when one is down or a finding is high.
 function navCounts(d) {
   const set = (id, txt, hot = false) => { const el = $(id); if (!el) return; el.textContent = txt; el.classList.toggle('hot', !!hot); };
   const pct = (s) => (Number.isFinite(s?.this_week) ? `${s.this_week}%` : '');
   set('n-trust', pct(d.autonomy?.decisions?.score));
-  set('n-awareness', pct(d.awareness?.score));
+  set('n-awareness', pct(d.orientation?.score));
   const down = (d.sensors || []).filter((m) => m.state === 'down');
   const fs = d.metrics?.findings || [];
   set('n-sensors', down.length ? `${down.length} down` : (fs.length || ''), down.length > 0 || fs.some((f) => f.severity === 'high'));
@@ -4319,13 +4319,13 @@ function awarenessScore(a) {
 // Suggestions: Efficiency's list, each titled by its kind; a click or Enter starts or opens its thread (effSuggGo)
 const awSuggestions = (xs) => suggestionsList(xs.map((x) => ({ id: String(x.id), title: Object.hasOwn(AW_SUGG_WORDS, String(x.kind)) ? AW_SUGG_WORDS[x.kind] : 'Suggestion', what: x.what ?? '', evidence: x.evidence ?? '', effect: x.effect ?? '' })));
 function awarenessCard(a) {
-  return `<div class="card eff-card aw-card">${cardHead('eye', 'Awareness Score', { extra: '<span class="muted">this week</span>' })}${
+  return `<div class="card eff-card aw-card">${cardHead('eye', 'Orientation Score', { extra: '<span class="muted">this week</span>' })}${
     effSection('Score', a ? awarenessScore(a) : effNone())}${
     effSection('Suggestions', a ? awSuggestions(Array.isArray(a.suggestions) ? a.suggestions : []) : effNone())}</div>`;
 }
 // The page, written into #awareness only when its HTML changed, so a redraw keeps focus and a pin's element
 function renderAwareness(d) {
-  const html = awarenessCard(d.awareness || null);
+  const html = awarenessCard(d.orientation || null);
   const el = $('awareness');
   if (!el || el.__html === html) return;
   el.__html = html;
@@ -13156,7 +13156,7 @@ new MutationObserver(() => { if ($('artifact-view').hidden) avPopsClose(); }).ob
 // (kit-242) keeps it at this_week with no score object, while autonomy.decisions (kit-98), efficiency
 // (kit-173) and awareness (kit-242) keep it at score.this_week (autonomy.decisions' own this_week is a
 // week record). Uses nothing but its arguments.
-const SCORE_TILES = [['autonomy score', 'autonomy_score', 'this_week'], ['trust score', 'autonomy.decisions', 'score.this_week'], ['efficiency score', 'efficiency', 'score.this_week'], ['awareness score', 'awareness', 'score.this_week']];
+const SCORE_TILES = [['autonomy score', 'autonomy_score', 'this_week'], ['trust score', 'autonomy.decisions', 'score.this_week'], ['efficiency score', 'efficiency', 'score.this_week'], ['orientation score', 'orientation', 'score.this_week']];
 // A dotted path's value, through own properties only; undefined where any step is missing.
 function scoreAt(o, dotted) {
   let v = o;
@@ -13209,7 +13209,7 @@ function ovAgo(iso) {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 }
 const BUGS_MERGED_TIP = 'A production error traced to a merged change, or one you reported. Shown once the project has a production sensor.';
-const AUTONOMY_SCORE_TIP = 'The mean of the Trust, Efficiency and Awareness Scores, weighted equally; – until all three exist';
+const AUTONOMY_SCORE_TIP = 'The mean of the Trust, Efficiency and Orientation Scores, weighted equally; – until all three exist';
 // Commit history: hello's commits a day, oldest first, as a column a week and a row a day. One day
 // formatter, made on first use; the mosaic is kept while the activity and the day are the same.
 let OV_DAY_FMT = null, OV_MOSAIC = { key: null, html: '' };
@@ -13597,7 +13597,7 @@ const T_KIND = { goal: 'a goal', observation: 'an observation', question: 'a que
 // Threads panel's Inbox tab (#th-inbox #questions, kit-100 spec §2.6), not a page's section.
 const T_HOME = { goal: 'goals', question: 'inbox', ticket: 'board', planner: 'board', observation: 'loop', problem: 'loop', lesson: 'loop', decision: 'loop', act: 'loop', preview: 'library', artifact: 'library', suggestion: 'trust' };
 // The sections' names, as the sidebar shows them.
-const T_SECTIONS = { overview: 'Overview', goals: 'Goals', inbox: 'Inbox', progress: 'Progress', board: 'Board', library: 'Library', loop: 'Loop', trust: 'Trust', awareness: 'Awareness', governance: 'Governance', efficiency: 'Efficiency', retros: 'Retros', health: 'Sensors', monitoring: 'Sensors' };
+const T_SECTIONS = { overview: 'Overview', goals: 'Goals', inbox: 'Inbox', progress: 'Progress', board: 'Board', library: 'Library', loop: 'Loop', trust: 'Trust', awareness: 'Orientation', governance: 'Governance', efficiency: 'Efficiency', retros: 'Retros', health: 'Sensors', monitoring: 'Sensors' };
 // T_ENCODED_MAX: a turn as the log line holds it, JSON-escaped (a quotation mark is two bytes there,
 // a control character six), so a line of 4,096 bytes always has room for it.
 const T_TURN_MAX = 2000, T_ENCODED_MAX = 3800, T_SUBJECT_MAX = 2500, T_TITLE_MAX = 120, T_WAIT_MS = 10 * 60000;

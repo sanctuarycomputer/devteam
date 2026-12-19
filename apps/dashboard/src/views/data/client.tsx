@@ -15,12 +15,13 @@ import { tState } from '../thread';
 import { threadsPanelState } from '../threads-panel/state';
 import { afterPress, bootData, drawHeld, drawOrHold, inboxCount, inboxTitle, load, promptCount } from './boot';
 import { wireHubCounts } from './hub-counts';
-import { press, redrawNow } from './press';
+import { answerPress, press, redrawNow } from './press';
 import { failQueue, failWho, flushFailures, reportFailure } from './failures';
 import { render } from './render';
 import { hideDrawer, route, showTab } from './router';
 import { dataState } from './state';
 import { viewerBoot } from './viewer';
+import { avHandOver } from '../viewer/notes';
 
 expose('drawHeld', drawHeld);
 expose('hideDrawer', hideDrawer);
@@ -51,6 +52,10 @@ wireHubCounts({ hubRoute, shell, threadsPanelState, tState: (t: any) => tState(t
 // kit-1664: a carry-over, not a COMPAT global: test/flash-not-saved.test.mjs's press-held subtests call it in the page
 // (kit-1650; APPS.md, the kit-1664 line)
 expose('afterPress', afterPress);
+// kit-1782: carry-overs, not COMPAT globals: test/flash-not-saved.test.mjs calls both in the page (APPS.md, the kit-1782
+// line); avHandOver is the viewer's notes', registered here beside press, whose answer that test checks
+expose('answerPress', answerPress);
+expose('avHandOver', avHandOver);
 // kit-1664: index.html's top-level `const PRESS_HOLD` (lib/data-hold.ts), read by the same subtests; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'PRESS_HOLD', { get: () => PRESS_HOLD, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 
@@ -78,3 +83,6 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'TAB', { get: (
 if (typeof window !== 'undefined') Object.defineProperty(window, 'HERE', { get: () => dataState.HERE, set: (v: any) => { dataState.HERE = v; }, configurable: false });
 // index.html's top-level `let INBOX_D`, read by test/hub-phone-fresh.test.mjs (kit-1768 carry-over)
 if (typeof window !== 'undefined') Object.defineProperty(window, 'INBOX_D', { get: () => shell.INBOX_D, set: (v: any) => { shell.INBOX_D = v; }, configurable: false });
+// kit-1772: index.html's top-level `let HUB_BASE = null, HUB_ORIGIN = null` (:18999), read by test/dashboard-hub-route.test.mjs; lib/hub-route.ts keeps them
+if (typeof window !== 'undefined') Object.defineProperty(window, 'HUB_BASE', { get: () => hubRoute.HUB_BASE, set: (v: any) => { hubRoute.HUB_BASE = v; }, configurable: false });
+if (typeof window !== 'undefined') Object.defineProperty(window, 'HUB_ORIGIN', { get: () => hubRoute.HUB_ORIGIN, set: (v: any) => { hubRoute.HUB_ORIGIN = v; }, configurable: false });

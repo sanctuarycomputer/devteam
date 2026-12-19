@@ -1,7 +1,7 @@
 // kit-989: data's hold guard, read and Inbox counts (index.html:12258-12416), and bootData(): the statements
 // index.html ran at load, in its order (8115-12898), which DataClient's effect runs once.
 import { HINT_AFTER, PICK_HOLD, PRESS_HOLD, typingIn } from '../../lib/data-hold';
-import { flash, flashState, unflash } from '../../shared/flash/flash';
+import { flash, flashState, toastState, unflash } from '../../shared/flash/flash';
 import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
@@ -9,6 +9,7 @@ import { GOAL_REFUSAL, holdOverlay } from '../../lib/data-press';
 import { POLL_MS } from '../../shared/poll';
 import { filesWords, markAnswered, putAttach, qcardOf, seenHash, sendable, takeAttach } from '../attachments';
 import { attachmentsState } from '../attachments/state';
+import { ATTACH } from '../attachments/pills';
 import { activeGoalOrder, holdConfirming, moveGoal } from '../goals';
 import { goalsState } from '../goals/state';
 import { helloLoad } from '../overview';
@@ -17,7 +18,7 @@ import { peeksState } from '../peeks/state';
 import { renderReviewPreview, reviewAnswer, reviewDecline } from '../review';
 import { reviewState } from '../review/state';
 import { loadFleet } from '../settings';
-import { esc } from '../shell';
+import { bindTabBar, esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { hubRouteStart } from '../../lib/hub-route';
@@ -93,6 +94,8 @@ export function afterPress(draw: () => void) {
 }
 
 export async function sending(f: Loose) { SENDING++; try { return await f(); } finally { SENDING--; } }
+// kit-1675: index.html's top-level `let SENDING`, a carry-over test/flash-dashboard-load.test.mjs's R2 raises and lowers in the page
+if (typeof window !== 'undefined') Object.defineProperty(window, 'SENDING', { get: () => SENDING, set: (v: any) => { SENDING = v; }, configurable: false });
 
 export const drawHeld = () => { if (dataState.HELD && !holding()) drawOrHold(dataState.HELD); };
 
@@ -255,7 +258,7 @@ export function bootData() {
     if (viewerState.AV) leaveArtifact(); else if (reviewState.RV) leaveReview(); else if (peekIsOpen()) closeDrawer(); else thEscapePage();
   });
   document.addEventListener('click', (e: Loose) => { if (e.target.closest('[data-rv-close]')) leaveReview(); });
-  $('loop-tabs')?.addEventListener('click', (e: Loose) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
+  bindTabBar($('loop-tabs') as Loose, { onSelect: (id: Loose) => loopTab(id) });
   showTab(dataState.TAB);
   addEventListener('beforeunload', (e: Loose) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
   // queued: index.html adds these after the threads panel's Shift loop (index.html:10274 before :12463), and the
@@ -273,7 +276,61 @@ export function bootData() {
   // The data-held flash's Refresh (drawOrHold) doesn't take focus when pressed, so the field and its caret stay.
   $('flashes')!.addEventListener('mousedown', (e: Loose) => { if (e.target.closest?.('[data-key="data-held"] [data-fl="run"]')) e.preventDefault(); });
   /* reload-wiring start */
-  // Reload is the page-updated flash's action (loadNow)
+  // Reload is the page-updated flash's action (loadNow). An updated page also reloads a tab with nothing
+  // unsent by itself (kit-1537), keeping its address and hash. Something is unsent while a box holds words
+  // (a textarea, or drafts and SECRET_DRAFTS for one not drawn) or a file (ATTACH, a secret's chosen file,
+  // drawn or kept); while a typed field has focus in a tab the owner is looking at; while a save or a send
+  // is on its way (SAVING, SENDING, ASK.busy for a terminal question's answer); while a toast shows (its
+  // Undo would go with the page; one waiting means one shows); while a flash says work wasn't kept
+  // (RELOAD_HOLD: a refusal's "Not saved", a terminal answer's refusal, the review page's progress not on
+  // disk, the data not loading); and while the Library's viewer frames a page, since what is typed there
+  // can't be seen from here. A tab with any of them keeps the flash and reloads once they are gone. It
+  // checks on every flash and toast change and every RELOAD_CHECK_MS, and reloads only once the server
+  // answers for the page and the flash is still up. A viewer tab never reloads by itself, and a tab
+  // reloads by itself at most RELOAD_MAX times in RELOAD_SPAN_MS, so a server whose page keeps changing
+  // can't keep reloading it.
+  // kit-1675: index.html's region (0731575f8) in bootData, as the page ran it at load: VIEWER is viewer(), drafts
+  // shell.drafts, SECRET_DRAFTS and ASK their views' state, AV viewerState.AV; the rest is the page's. check's GET reads
+  // location.pathname raw, not appPath() (apps-src@1 Paths): it asks for this page itself, so its base path stays, as
+  // threads-panel/panel.ts:468's raw read does.
+  (() => {
+    if (viewer()) return;
+    const RELOAD_CHECK_MS = 1000, RELOAD_MAX = 3, RELOAD_SPAN_MS = 600000, KEY = 'devteam-auto-reloads';
+    const RELOAD_HOLD = [/^press:/, /^review-disk$/, /^ask$/, /^data-load$/];
+    const held = (v: Loose) => (typeof v === 'string' ? v.trim() !== '' : v != null);
+    const looked = () => document.visibilityState === 'visible' && document.hasFocus();
+    const updated = () => flashState().list().some((x) => x.key === 'page-updated');
+    const unsent = () => SAVING > 0 || SENDING > 0 || threadState.ASK.busy
+      || Object.values(shell.drafts).some(held) || [...wordsState.SECRET_DRAFTS.values()].some(held)
+      || [...ATTACH.values()].some((l: Loose) => l?.length > 0)
+      || [...document.querySelectorAll('input[type=file][data-secret]')].some((i: Loose) => i.files?.length > 0)
+      || [...document.querySelectorAll('textarea')].some((t) => held(t.value))
+      || (typingIn(document.activeElement) && looked())
+      || !!toastState().current()
+      || flashState().list().some((x) => RELOAD_HOLD.some((r) => r.test(x.key)))
+      || (!!viewerState.AV && !viewerState.AV.upload);
+    // this tab's own reloads in the last RELOAD_SPAN_MS (sessionStorage is per tab)
+    const recent = (): number[] => { try { const n = Date.now(), l = JSON.parse(sessionStorage.getItem(KEY) || '[]'); return Array.isArray(l) ? l.filter((x) => typeof x === 'number' && n - x < RELOAD_SPAN_MS) : []; } catch { return []; } };
+    let asking = false, stopped = false;
+    const check = async () => {
+      if (stopped || asking || !updated() || unsent() || recent().length >= RELOAD_MAX) return;
+      // the server answers for the page first: one restarting would leave the tab on the browser's error page
+      asking = true;
+      let up = false;
+      // only its status: the body is let go, so the page isn't downloaded twice
+      try { const r = await fetch(location.pathname, { cache: 'no-store' }); up = r.ok; r.body?.cancel().catch(() => {}); } catch {} finally { asking = false; }
+      // and nothing changed while it answered: the flash dismissed, words typed
+      if (!up || !updated() || unsent()) return;
+      const r = recent();
+      if (r.length >= RELOAD_MAX) return;
+      // a tab that can't keep its count doesn't reload by itself (it couldn't stop), and checks no more
+      try { sessionStorage.setItem(KEY, JSON.stringify([...r, Date.now()])); } catch { stopped = true; return; }
+      location.reload();
+    };
+    flashState().on(check);
+    toastState().on(check);
+    setInterval(check, RELOAD_CHECK_MS);
+  })();
   /* reload-wiring end */
   document.addEventListener('input', (e: Loose) => {
     const t = e.target;

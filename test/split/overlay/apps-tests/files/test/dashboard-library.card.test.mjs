@@ -145,7 +145,9 @@ test('the gap-audit rows off a box', { ...CHROME, timeout: 300000 }, async (t) =
   // the broken card
   assert.deepEqual(await badges(`artifact:${ids.broken}`), ['broken']);
   assert.equal(await p.ev(`${art(ids.broken)}.querySelector('.card-head .badge').matches('.badge.high')`), true);
-  assert.ok((await text(`artifact:${ids.broken}`)).includes('manifest.json: title is missing'), 'its error');
+  // its error is an error flash, not a red line on the card (kit-733)
+  assert.ok(!(await text(`artifact:${ids.broken}`)).includes('manifest.json: title is missing'), 'no red line on the card');
+  assert.match(await p.ev(`flashState().list().find((e) => e.key === ${JSON.stringify(`library:${ids.broken}`)})?.detail ?? ''`), /manifest\.json: title is missing/, 'its error, flashed');
   // each link: kind badge, id, location, for, notes
   for (const l of patch.library.links) {
     const id = `link:${l.id}`;
@@ -227,8 +229,13 @@ test('a refused Forget says why (box)', { ...CHROME, timeout: 300000 }, async (t
   const FG = `flashState().list().find((x) => x.key === 'press:pub:${ids.notLive}')?.text`;
   await soon(`${FG}?.includes('no')`, 'the refusal, as the Not saved flash');
   assert.equal(await p.ev(FG), 'Not saved: no');
-  // (kit-1483: the app has no kit-733 library:<slug> flash, so the refusal's bar is the page zone's own, not in a summary bar)
-  assert.equal(await p.ev(`document.querySelectorAll('#flashes .flash[data-key="press:pub:${ids.notLive}"]').length`), 1, 'its bar on the page');
+  // the fixture's broken artifact has its own library:<slug> flash (kit-733): the two fold into one summary bar, so open
+  // it and find the refusal's bar, with its words, in its list
+  await soon("!!document.querySelector('#flashes [data-fl=\"list\"]')", 'the summary bar');
+  await p.click('#flashes [data-fl="list"]');
+  const BAR = `document.querySelector('#flashes .fl-list [data-key="press:pub:${ids.notLive}"]')`;
+  await soon(`!!${BAR}`, 'its bar in the summary bar\'s list');
+  assert.ok((await p.ev(`${BAR}.textContent`)).includes('Not saved: no'), 'its words in its bar');
   assert.deepEqual(await p.ev(ERRORS), []);
 });
 

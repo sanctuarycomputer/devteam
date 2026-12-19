@@ -1,0 +1,19 @@
+{
+  "file": "test/browser-e2e.test.mjs",
+  "source_sha256": "9811f72afef1c7e47a6bbdc800f25217cc8a9fe1fe7d1db169df550d6b5dcc87",
+  "authors": [
+    "kit-1782-tests-read-the-app-not-the-old-page"
+  ],
+  "reviewer": "kit-1782's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "E21 a late release timer ends only its own press's hold: docs/devteam/dashboard/index.html",
+      "tree": "skipped",
+      "why": "It runs the release listener cut from the old page's file, docs/devteam/dashboard/index.html, which the package doesn't have. The app half, the same case on apps/dashboard/src/views/data/boot.ts, passes in the tree.",
+      "covered_by": {
+        "file": "test/browser-e2e.test.mjs",
+        "name": "E21 a late release timer ends only its own press's hold: apps/dashboard/src/views/data/boot.ts"
+      }
+    }
+  ]
+}

@@ -8,7 +8,8 @@ import { expose } from '../../shared/compat';
 import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, parseHead, props, shellPages, statusPill, tabBar, threadsTabs } from '../../shared/shell/shell';
 import { empty, esc, fmtDate } from '../../lib/shell-page';
 import { bootShell, viewOnly, viewToast } from './page';
-import { shell } from './state';
+import { pageTabGo } from './page-tab';
+import { shell, viewer } from './state';
 import { VIEW_WRITES } from '../../lib/shell-view-only';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 
@@ -20,6 +21,7 @@ expose('fleetSwitch', fleetSwitch);
 expose('fmtDate', fmtDate);
 expose('goalSteps', goalSteps);
 expose('heartbeat', heartbeat);
+expose('pageTabGo', pageTabGo); // kit-1772: test/dashboard-permalinks.test.mjs calls it in the page
 expose('parseHead', parseHead);
 expose('props', props);
 expose('shellPages', shellPages);
@@ -46,5 +48,10 @@ if (typeof window !== 'undefined') Object.defineProperty(window, 'PAGE_NOW', { g
 if (typeof window !== 'undefined') Object.defineProperty(window, 'VIEW_WRITES', { get: () => VIEW_WRITES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // index.html's top-level `const threadsTabs` (:1784), read by test/dashboard-threads-sidebar.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'threadsTabs', { get: () => threadsTabs, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// kit-1675: carry-overs test/flash-dashboard-load.test.mjs's R1-R8 read in the page: index.html's top-level `const drafts`
+// (:3812) and `const VIEWER` (:3827), whose assignments throw, and `let PAGE_VERSION` (:3851), a getter and setter over shell's
+if (typeof window !== 'undefined') Object.defineProperty(window, 'drafts', { get: () => shell.drafts, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+if (typeof window !== 'undefined') Object.defineProperty(window, 'VIEWER', { get: () => viewer(), set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+if (typeof window !== 'undefined') Object.defineProperty(window, 'PAGE_VERSION', { get: () => shell.PAGE_VERSION, set: (v: any) => { shell.PAGE_VERSION = v; }, configurable: false });
 // index.html's top-level `const SHELL_ROUTES` (:1929), read by test/dashboard-shell.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'SHELL_ROUTES', { get: () => SHELL_ROUTES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });

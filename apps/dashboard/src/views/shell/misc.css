@@ -32,8 +32,6 @@
   .status-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .handoff pre { white-space: pre-wrap; margin: 0; font-size: 12px; }
   .tcard.inert { cursor: default; }
-  .down-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--red) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red-fg); font-weight: 500; }
-  .down-banner a { color: inherit; }
   .mon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; }
   .mon-card h4 { margin: 0; display: flex; align-items: center; gap: 8px; }
   .mon-card .mon-url { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin: 2px 0 8px; }

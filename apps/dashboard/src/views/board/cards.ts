@@ -8,6 +8,7 @@ import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { cardMenu, ticketMap, words } from '../words';
 import { wordsState } from '../words/state';
+import { choreColumnHtml, choreMovesOf } from './chore-work';
 import { filtersNow } from './filters';
 import { goalFeatures } from './progress';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
@@ -60,13 +61,14 @@ export function boardCols(items: Loose, crit: Loose, { only = false, inert = fal
       </div>`; }).join('')}${total > cards.length ? `<div class="more">+ ${total - cards.length} more</div>` : ''}</div>`;
   }).join('');
 }
-// The Board: the tickets (joined with /api/data's ticket rows for held_by) and planners the header's filters keep.
+// The Board: the tickets (joined with /api/data's ticket rows for held_by) and planners the header's filters keep,
+// then the Chore work column with the chore moves they keep.
 export function renderBoard() {
   const f = filtersNow('board');
   const ctx = { goalFeatures: (f as Loose).goal ? goalFeatures((f as Loose).goal) : null };
   const rows = new Map(((shell.DATA as Loose).tickets || []).map((t: Loose) => [t.id, t]));
   const items = (shell.DATA as Loose).progress.tickets.map((t: Loose) => ({ ...t, held_by: (rows.get(t.id) as Loose)?.held_by ?? null })).filter((t: Loose) => boardKeep(t, f, ctx));
   $('planners')!.innerHTML = plannerCards(((shell.DATA as Loose).planners || []).filter((x: Loose) => boardKeep(x, f, ctx)));
-  $('board-cols')!.innerHTML = boardCols(items, new Set((shell.DATA as Loose).critical_path));
+  $('board-cols')!.innerHTML = boardCols(items, new Set((shell.DATA as Loose).critical_path)) + choreColumnHtml(choreMovesOf((shell.DATA as Loose).next_moves).filter((m: Loose) => boardKeep(m, f, ctx)));
 }
 export const sevBadge = (n: Loose) => (n >= 3 ? 'high' : n === 2 ? 'medium' : 'low');

@@ -1,0 +1,7 @@
+{
+  "file": "test/alpha-dashboard-route.test.mjs",
+  "ticket": "kit-1782-tests-read-the-app-not-the-old-page",
+  "sha256": "408848456114b126e582cb259505985f19758834a41f4b035a9b1d9b3ae16254",
+  "source_sha256": "ceed3f71c2ce24bd94345b5138e75ea00e2b3517ba5de69d0682cf90a793c509",
+  "note": "D2's stable page is the dashboard build's index.html under its hashed policy"
+}
