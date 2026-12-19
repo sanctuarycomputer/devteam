@@ -4,7 +4,8 @@
 // and refuses a component with no specimens file or no specimen; --duplicates lists a class rendered
 // outermost in two view folders of the fixture apps; nothing but the page's own files names it; APPS.md,
 // package.json and .gitignore say apps-src@2. On a built dashboard: / (index.html) loads none of the
-// design-system view's chunks and links nowhere to it. In the tree (its CLI serves the built apps), with
+// design-system view's chunks and links nowhere to it, and holds the shell in place, in no hidden block.
+// In the tree (its CLI serves the built apps), with
 // Chrome, Node 24 and the dashboard installed: a scratch copy of the dashboard with the fixture
 // components in src/shared/ui/, built by its own build script and served by the tree's dashboard server,
 // opened at /#design-system under emulated light and dark, and at / without the hash, /#design-systemx and
@@ -209,6 +210,7 @@ test('D4 nothing leads to the page: only page.tsx and the view name design-syste
   const gate = read(path.join(VIEW, 'gate.tsx'));
   assert.match(gate, /import\('\.\/index'\)/, 'the gate loads the view by a dynamic import');
   assert.doesNotMatch(gate, /^import [^;]*from '\.\/index'/m, 'and never statically');
+  assert.doesNotMatch(gate, /<Suspense\b/, 'and wraps the shell in no Suspense boundary, whose markup the export would hide until up to 300 ms after the first paint (E2 checks the built page)');
   const view = read(path.join(VIEW, 'index.tsx'));
   assert.match(view, /<Contain><Draw specimen=\{s\} on=\{/, 'each specimen renders as its own component inside its boundary');
   assert.doesNotMatch(view, /\.render\(on[A-Z]/, 'and never in the page\'s own render, where a throw would take the page');
@@ -245,6 +247,15 @@ test('E1 / (index.html) loads none of the design-system view\'s chunks, and no p
   for (const f of loaded) if (f.endsWith('.js')) assert.doesNotMatch(read(f), MARK, `${m(f)}, which / loads, doesn't hold the view`);
   for (const f of walk(builtAt).filter((x) => x.endsWith('.html'))) assert.doesNotMatch(read(f), /href="[^"]*#design-system/, `${posix(path.relative(builtAt, f))} links nowhere to the page`);
   function m(f) { return posix(path.relative(builtAt, f)); }
+});
+
+test('E2 / (index.html) holds the shell where it is drawn: no hidden block that React\'s inline script would show later', { skip: builtAt ? false : NOT_BUILT }, () => {
+  const index = read(path.join(builtAt, 'index.html'));
+  assert.match(index, /data-view="shell"/, 'the page holds the shell');
+  // React's markers for a boundary it moved out of place: <div hidden id="S:0">, and $RC("B:0","S:0"), which waits
+  // up to 300 ms after the first paint to show it; nothing inside is hydrated, so nothing asks for data, before that
+  assert.doesNotMatch(index, /<div hidden(?:="")? id="S:/, 'no part of the page sits in a hidden block');
+  assert.doesNotMatch(index, /\$RC\(/, 'and no script shows one later');
 });
 
 // ---- in the tree, in Chrome ----
@@ -406,7 +417,7 @@ test('F1 in the tree: /#design-system from the dashboard server, light and dark:
   if (kids) f1Started = { pids: kids.map((p) => p.pid), groups: [...new Set(kids.map((p) => p.pgid))].filter((g) => g !== procs().find((p) => p.pid === process.pid)?.pgid) };
   if (kids) assert.ok(f1Started.pids.includes(dash.p.pid), 'F1 sees the server it started');
   const url = (hash) => `http://127.0.0.1:${port}/${hash}`;
-  const open = async (hash, scheme) => {
+  const open = async (hash, scheme, held = []) => {
     live('a page');
     const p = await chrome.newPage();
     later(() => p.close());
@@ -414,6 +425,8 @@ test('F1 in the tree: /#design-system from the dashboard server, light and dark:
     await p.send('Runtime.enable');
     await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
     await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
+    // a held file's request is stopped and never answered
+    if (held.length) await p.send('Fetch.enable', { patterns: held.map((f) => ({ urlPattern: `*/${f}` })) });
     await p.send('Page.navigate', { url: url(hash) });
     return p;
   };
@@ -427,8 +440,7 @@ test('F1 in the tree: /#design-system from the dashboard server, light and dark:
     const p = await open('#design-system', scheme);
     await until(() => p.ev("document.querySelectorAll('[data-view=\"design-system\"] [data-ds-token]').length > 0"), `${scheme}: the design-system view drawn with its tokens`);
     assert.equal(await p.ev("matchMedia('(prefers-color-scheme: dark)').matches"), scheme === 'dark', `${scheme}: the scheme is emulated`);
-    // the export streams the shell in a hidden block, which React's inline script drops up to 300 ms after the
-    // first paint; on a fast machine the tokens are drawn before that. Until it goes, it is never shown
+    // the view takes the place of the shell's markup, which the export holds where it is drawn: never both
     assert.equal(await p.ev("(() => { const e = document.querySelector('[data-view=\"shell\"]'); return !e || !!e.closest('[hidden]'); })()"), true, `${scheme}: the shell isn't shown`);
     await until(() => p.ev("document.querySelector('[data-view=\"shell\"]') === null"), `${scheme}: the shell isn't on the page`);
     // tokens: every custom property the layout CSS defines, with its value now
@@ -483,6 +495,20 @@ test('F1 in the tree: /#design-system from the dashboard server, light and dark:
   {
     const p = await open('#design-system/fixture-beta', 'light');
     await until(() => p.ev("(() => { const e = document.getElementById('design-system/fixture-beta'); if (!e || scrollY === 0) return false; const r = e.getBoundingClientRect(); return r.top >= -1 && r.top < innerHeight; })()"), '#design-system/fixture-beta opens the page at fixture-beta');
+  }
+  // with the view's chunk held back, the gate alone keeps the shell dead: above, the view may take its place
+  // before React comes to hydrate it, hold or no hold. Three seconds after the gate asked for the view is ample
+  // for a shell that would hydrate; a slower machine could only miss one, never fail here
+  {
+    const p = await open('#design-system', 'light', dsChunks);
+    await until(() => p.ev(`${JSON.stringify(dsChunks)}.some((c) => [...document.scripts].some((s) => s.src.endsWith('/' + c)))`), 'the gate asked for the view');
+    await new Promise((r) => setTimeout(r, 3000));
+    assert.equal(await p.ev("document.querySelector('[data-view=\"design-system\"]')"), null, 'held: the view has not come');
+    assert.equal(await p.ev("(() => { const e = document.querySelector('[data-view=\"shell\"]'); return !!e && !Object.keys(e).some((k) => k.startsWith('__reactFiber')); })()"), true, 'held: the shell is the markup the server sent, not hydrated');
+    const w = await p.ev('window.__w');
+    assert.equal(w.boot, 0, 'held: the shell never booted');
+    assert.deepEqual(w.asked.filter((u) => new URL(u, 'http://x').pathname.startsWith('/api/')), [], 'held: no /api/ request');
+    assert.deepEqual([w.sockets, w.timers], [[], []], 'held: no socket, no poll');
   }
   // / without the hash mounts the shell, and fetches none of the view
   const p = await open('', 'light');
