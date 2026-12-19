@@ -294,6 +294,8 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
     const shas = cases.map(([, , files]) => {
       F.g(['checkout', '-q', '--detach', 'origin/main'], F.old);
       for (const [f, t] of Object.entries(files)) {
+        // '' is project/log itself: what was there (a folder, its files) goes first
+        if (t !== null) fs.rmSync(F.landed(f), { recursive: true, force: true });
         if (t === null) fs.rmSync(F.landed(f));
         else if (typeof t === 'object') { fs.mkdirSync(path.dirname(F.landed(f)), { recursive: true }); fs.symlinkSync(t.link, F.landed(f)); }
         else write(F.landed(f), t);
@@ -306,6 +308,8 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
     return F.probe(`${JSON.stringify(cases.map(([, b], i) => [b, shas[i]]))}.map(([b, sha]) => logRule(b, sha))`);
   };
   const good = { [file(ACME)]: text(obs(ACME, 1)) };
+  assert.equal(F.g(['ls-tree', '--name-only', 'origin/main', LOG], F.old), '', 'C15: main has no log landed yet');
+  const folder = /(^|\n)project\/log: the log is a folder, not mode /;
   const cases = [
     ['an outside writer\'s file', 'chore-log', good, null],
     ['from a ticket', 'ticket/app-12-fix', good, /outside\/outside-acme-m202612\.jsonl: this PR may not change it \(only chore-log/],
@@ -326,6 +330,15 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
     ['a link whose target is a whole line', 'chore-log', { [file(ACME)]: { link: text(obs(ACME, 1)).trimEnd() } }, /outside\/outside-acme-m202612\.jsonl: a log file is a plain file \(mode 100644\), not mode 120000/],
     ['a link at the top level', 'chore-log', { 'supervisor-2026-12.jsonl': { link: text(obs(ACME, 1)).trimEnd() } }, /supervisor-2026-12\.jsonl: a log file is a plain file/],
     ['an outside writer\'s file at the top level', 'chore-log', { [`${ACME}.jsonl`]: text(obs(ACME, 1)) }, /an outside writer's lines belong in outside\//],
+    // project/log itself, on a main with no log landed: no file under it changes, so only its own path can refuse it
+    ['the log folder a link', 'chore-log', { '': { link: 'elsewhere' } }, new RegExp(folder.source + '120000')],
+    ['the log folder a link, from a ticket', 'ticket/app-12-fix', { '': { link: 'elsewhere' } }, new RegExp(folder.source + '120000')],
+    ['the log folder a plain file', 'chore-log', { '': text(obs(ACME, 1)) }, new RegExp(folder.source + '100644')],
+    ['the log folder a plain file, from a ticket', 'ticket/app-12-fix', { '': text(obs(ACME, 1)) }, new RegExp(folder.source + '100644')],
+    ['outside/ a link', 'chore-log', { outside: { link: 'elsewhere' } }, /(^|\n)project\/log\/outside: a log file is a plain file \(mode 100644\), not mode 120000/],
+    ['outside/ a link, from a ticket', 'ticket/app-12-fix', { outside: { link: 'elsewhere' } }, /(^|\n)project\/log\/outside: a log file is a plain file \(mode 100644\), not mode 120000/],
+    ['outside/ a plain file', 'chore-log', { outside: text(obs(ACME, 1)) }, /(^|\n)project\/log\/outside: the log holds only <writer>\.jsonl files/],
+    ['outside/ a plain file, from a ticket', 'ticket/app-12-fix', { outside: text(obs(ACME, 1)) }, /(^|\n)project\/log\/outside: the log holds only <writer>\.jsonl files/],
   ];
   judge(cases).forEach((fails, i) => {
     const [label, , , why] = cases[i];
@@ -339,11 +352,19 @@ test('C14-C16 log-sync lands outside/ on chore-log, and the log rule holds the f
     ['the file deleted', 'chore-log', { [file(ACME)]: null }, /log files are never deleted/],
     ['a line dated before the last', 'chore-log', { [file(ACME)]: text(obs(ACME, 1), obs(ACME, 0)) }, /is earlier than the line before it/],
     ['a line no reader takes', 'chore-log', { [file(ACME)]: text(obs(ACME, 1), { ...obs(ACME, 2), kind: 'other' }) }, /added outside\/outside-acme-m202612\.jsonl:2: /],
+    ['the log folder made a link', 'chore-log', { '': { link: 'elsewhere' } }, new RegExp(folder.source + '120000')],
   ];
   judge(after).forEach((fails, i) => {
     const [label, , , why] = after[i];
     if (why) assert.match(fails.join('\n'), why, `C16: ${label}`); else assert.deepEqual(fails, [], `C16: ${label}`);
   });
+  // a main whose project/log is a link (landed before the rule): the commit that puts the folder back passes
+  fs.rmSync(F.landed(''), { recursive: true, force: true });
+  fs.symlinkSync('elsewhere', F.landed(''));
+  F.g(['add', '-A', LOG], F.old);
+  F.g(['commit', '-qm', 'x'], F.old);
+  F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
+  assert.deepEqual(judge([['back', 'chore-log', { '': null, [file(ACME)]: text(obs(ACME, 1)) }]])[0], [], 'C16: the log folder put back where main has a link');
 });
 
 test('C17-C19 a fleet move: an unlanded outside file holds it, and the new machine gets them all', () => {
@@ -358,7 +379,7 @@ test('C17-C19 a fleet move: an unlanded outside file holds it, and the new machi
   const log = (bs) => bs.filter((b) => /^the live log is not on main/.test(b)).join('\n');
   const before = blockers();
   assert.match(log(before), new RegExp(`${file(ACME)}: 2 line\\(s\\)`), 'C17: an outside file main doesn\'t have');
-  assert.match(before.join('\n'), /files in run\/ the kit didn't make, which don't move: stray\.md:/, 'C18: the stray file alone, not the outside lock');
+  assert.match(before.join('\n'), /files in run\/ the kit didn't make, which don't move: stray\.md, log\/outside\/junk\.jsonl:/, 'C18: the stray file and the stray outside file, by name, not the outside lock');
   const live = Object.fromEntries(fs.readdirSync(F.live('.')).filter((f) => f.endsWith('.jsonl')).map((f) => [f, read(F.live(f))]));
   F.onMain({ ...live, [file(ACME)]: text(obs(ACME, 1)) });
   assert.match(log(blockers()), new RegExp(`\\(${file(ACME)}: 1 line\\(s\\)\\)`), 'C17: landed in part, it still counts, alone');
@@ -421,8 +442,13 @@ test('C22-C23 log-unsynced counts an outside line, from the end of its file alon
   const look = () => F.probe('const r = logUnsynced(); ({ hours: r?.hours ?? null, reads: outsideReads() })');
   write(F.live(file(ACME)), big(ACME, 20 * 1024 * 1024));
   assert.equal(look().hours, null, 'C22: an outside line no newer than the rest says nothing');
-  // the newest line of the whole log is an outside one, 30 hours on, with a half-written one after it
+  // a file in outside/ that is no outside writer's: log-sync never carries it, so its newer line counts for nothing,
+  // here and below, where it stays, 50 hours on, beside a writer's line 30 hours on
+  const later = new Date(Date.now() + 50 * 3600000).toISOString();
+  for (const f of ['outside/junk.jsonl', 'outside/outside-12-fix.jsonl']) write(F.live(f), line({ ...obs(ACME, 1), at: later }));
+  assert.equal(look().hours, null, 'C22: a stray in outside/ with a line two days past what origin holds');
   const at = new Date(Date.now() + 30 * 3600000).toISOString();
+  // the newest line of the whole log is an outside one, 30 hours on, with a half-written one after it
   const last = line({ ...obs(ACME, 1), id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-${ACME}`, at, detail: 'y'.repeat(3600) });
   fs.appendFileSync(F.live(file(ACME)), last + last.slice(0, 3000));
   const now = look();
