@@ -11,9 +11,9 @@ import path from 'node:path';
 export const MARK = '// devteam-launcher: kit-package@1';
 export const OLD_LAYOUT = "#!/usr/bin/env node\n// devteam, an old-layout kit (a test fixture's, kit-1859): the cli.mjs beside this file, as the single file ran\nawait import('./cli.mjs');\n";
 
-// In the repo or folder at root (its docs/devteam/scripts/devteam.mjs): where that file carries the launcher's marker
-// and a cli.mjs is beside it, write OLD_LAYOUT in its place and return the launcher's text; else change nothing and
-// return null.
+// In the repo or folder at root (its docs/devteam/scripts/devteam.mjs): where that file carries the launcher's marker,
+// write OLD_LAYOUT in its place and return the launcher's text, or throw, changing nothing, when no cli.mjs is beside
+// it; where it carries no marker (the source's single file), change nothing and return null.
 export function oldLayout(root) {
   const scripts = path.join(root, 'docs', 'devteam', 'scripts');
   const f = path.join(scripts, 'devteam.mjs');
