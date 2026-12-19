@@ -42,6 +42,10 @@ const CHECK = 'test/release/package-check.mjs';
 const CHECK_COPY = path.join(splitSrc, 'overlay', AREA, 'files', CHECK);
 const ENTRY = path.join(splitSrc, 'ledger', 'tests', 'release', 'package-check.mjs.json');
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+// a split tree (kit-1775's test): HEAD is already split, so the files read are the shipped ones, and a
+// comparison with main's file would compare a file with itself; those parts run only at the source
+const SPLIT_TREE_WHY = "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
 
 // a split dir: every manifest*.json and the named areas
 function splitDir(name, areas) {
@@ -79,6 +83,7 @@ const SPLIT_SKIP = head.r.status === 1 && splitLines.length > 0 && splitLines.ev
 // made from is broken, not drifted, and is judged.
 function driftSkip(patch) {
   if (SPLIT_SKIP) return SPLIT_SKIP;
+  if (SPLIT_TREE) return false; // nothing was patched in a split tree, so nothing drifted
   const p = path.join(splitSrc, 'overlay', AREA, 'patches', patch);
   const madeFrom = fs.existsSync(p) ? fs.readFileSync(p, 'utf8').match(/^index ([0-9a-f]{40})\.\./m)?.[1] : undefined;
   const now = run('git', ['-C', root, 'rev-parse', `${sha}:${PATCHES[patch]}`]).stdout.trim();
@@ -88,6 +93,7 @@ function driftSkip(patch) {
 // package-check.mjs drifted at HEAD: its text is not the one the ledger entry was written against
 function checkSkip() {
   if (SPLIT_SKIP) return SPLIT_SKIP;
+  if (SPLIT_TREE) return false; // in a split tree HEAD's package-check.mjs is the shipped one, which the tests judge
   let entry = null;
   try { entry = JSON.parse(fs.readFileSync(ENTRY, 'utf8')); } catch { return false; }
   const now = sha256(show(CHECK));
@@ -96,12 +102,15 @@ function checkSkip() {
 // the area's whole copy of package-check.mjs written at HEAD
 function checkWritten() {
   assert.equal(head.r.status, 0, head.r.stderr);
+  if (SPLIT_TREE) return assert.equal(head.read(CHECK), fs.readFileSync(CHECK_COPY, 'utf8'), `the tree's ${CHECK} is the area's copy, byte for byte`);
   assert.ok(items(mine(head.j, 'applied')).includes(`file ${CHECK}`), `the area writes ${CHECK}: ${items(mine(head.j, 'applied')).join('; ')}`);
   assert.equal(head.read(CHECK), fs.readFileSync(CHECK_COPY, 'utf8'), `the tree's ${CHECK} is the area's copy`);
 }
 // the patch applied at HEAD
 function applied(patch) {
   assert.equal(head.r.status, 0, head.r.stderr);
+  // in a split tree the tool hands HEAD back unchanged (kit-1775), so the file each test reads is the shipped one
+  if (SPLIT_TREE) return assert.equal(head.j.already_split, true, `${patch}: in a split tree the split hands HEAD back: ${head.r.stdout.slice(0, 300)}`);
   const s = mine(head.j, 'stale').find((x) => x.name === patch);
   assert.equal(s, undefined, `${patch} applies: ${s?.why}`);
   assert.ok(items(mine(head.j, 'applied')).includes(`patch ${patch}`), `${patch} is applied: ${items(mine(head.j, 'applied')).join('; ')}`);
@@ -191,6 +200,12 @@ test('S1 the tree\'s package.json: layout 2, bin devteam -> docs/devteam/scripts
   assert.deepEqual(p.bin, BIN, 'S1 bin { "devteam": "docs/devteam/scripts/cli.mjs" }');
   assert.deepEqual(p.dependencies, {}, 'S1 dependencies still {}');
   assert.ok(head.has(BIN.devteam), 'S1 the bin is a file of the tree');
+  if (SPLIT_TREE) {
+    // no main's package.json here: the shipped one holds exactly these keys, its files and its repository
+    assert.deepEqual(Object.keys(p).sort(), ['bin', 'dependencies', 'description', 'devteam', 'files', 'license', 'name', 'repository', 'version'], 'S1 the tree\'s package.json holds nothing else');
+    assert.deepEqual([p.name, p.files, p.repository], ['@sanctuarycomputer/devteam', ['docs/devteam/', '!docs/devteam/project/', '!docs/devteam/run/'], { type: 'git', url: 'git+https://github.com/sanctuarycomputer/devteam.git' }], 'S1 the name, files and repository');
+    return;
+  }
   const { devteam: _a, bin: _b, ...rest } = p;
   const { devteam: _c, bin: _d, ...restWas } = was;
   assert.deepEqual(rest, restWas, 'S1 nothing else in package.json changed');
@@ -238,10 +253,15 @@ exit 0
 test('S3 release.yml\'s check and publish jobs stage the apps with --apps; deploy calls box-deploy.yml after assets and npm (DEPLOY_IF), on a full release only, passing the hook; the triggers are kept', { skip: driftSkip('release-yml.patch') }, () => {
   applied('release-yml.patch');
   const w = yaml(head.read(REL));
-  const was = yaml(show(REL));
-  assert.deepEqual(w.on.release, was.on.release, 'S3 the release event is kept');
-  assert.deepEqual(w.on.pull_request, { paths: [...was.on.pull_request.paths.slice(0, 1), DEP, ...was.on.pull_request.paths.slice(1)] }, 'S3 a pull request that changes box-deploy.yml runs release.yml too, the rest of its paths kept');
-  assert.deepEqual(Object.keys(w.on).sort(), Object.keys(was.on).sort(), 'S3 no other trigger');
+  // in a split tree there is no main's file: the triggers are stated, and the tree's copies of
+  // release-workflow.pack's W1, W3 and W4 pin publish, assets and npm step by step
+  const was = SPLIT_TREE ? null : yaml(show(REL));
+  if (SPLIT_TREE) assert.deepEqual(w.on, { release: { types: ['published'] }, pull_request: { paths: [REL, DEP, 'package.json', 'apps/**', 'test/release/**'] } }, 'S3 the triggers: a published release, and a pull request that changes the release files');
+  else {
+    assert.deepEqual(w.on.release, was.on.release, 'S3 the release event is kept');
+    assert.deepEqual(w.on.pull_request, { paths: [...was.on.pull_request.paths.slice(0, 1), DEP, ...was.on.pull_request.paths.slice(1)] }, 'S3 a pull request that changes box-deploy.yml runs release.yml too, the rest of its paths kept');
+    assert.deepEqual(Object.keys(w.on).sort(), Object.keys(was.on).sort(), 'S3 no other trigger');
+  }
   assert.equal(w.on.release.types[0], 'published', 'S3 on release: published');
   for (const name of ['check', 'publish']) {
     const job = w.jobs[name];
@@ -264,6 +284,7 @@ test('S3 release.yml\'s check and publish jobs stage the apps with --apps; deplo
   assert.equal(dep['runs-on'], undefined, 'S3 deploy has no runner of its own');
   assert.equal(w.jobs.publish.environment, 'npm-publish', 'S3 publish is still in npm-publish');
   assert.deepEqual(Object.keys(w.jobs).sort(), ['assets', 'build', 'check', 'deploy', 'npm', 'publish'], 'S3 the jobs');
+  if (SPLIT_TREE) return;
   // the tree keeps main's three release jobs: assets and npm as they are, publish but for the apps
   assert.deepEqual(w.jobs.assets, was.jobs.assets, 'S3 the tree keeps main\'s assets job');
   assert.deepEqual(w.jobs.npm, was.jobs.npm, 'S3 the tree keeps main\'s npm job');
@@ -294,20 +315,28 @@ test('S3b the tree\'s deploy if is true exactly when assets succeeded and npm su
 test('S4 box-deploy.yml takes workflow_call only, and a patch\'s minor is read from box-deploy.yml\'s runs and release.yml\'s deploy jobs; its step otherwise keeps every line', { skip: driftSkip('box-deploy-yml.patch') }, () => {
   applied('box-deploy-yml.patch');
   const w = yaml(head.read(DEP));
-  const was = yaml(show(DEP));
+  // in a split tree there is no main's file: what main's gave is stated, and the line-by-line comparison runs
+  // only at the source (the tree's machine.box copy runs the step's branches)
+  const was = SPLIT_TREE ? null : yaml(show(DEP));
   assert.deepEqual(w.on, { workflow_call: { secrets: { RENDER_DEPLOY_HOOK: { required: 'false' } } } }, 'S4 workflow_call is the one trigger, its release trigger removed');
   assert.equal(w.concurrency, undefined, 'S4 no workflow-level concurrency');
   const job = w.jobs.deploy;
-  assert.deepEqual(job.concurrency, was.concurrency, 'S4 the same concurrency, on the job');
+  assert.deepEqual(job.concurrency, SPLIT_TREE ? { group: 'box-deploy', 'cancel-in-progress': 'false' } : was.concurrency, 'S4 the same concurrency, on the job');
   assert.equal(job.if, "github.repository == 'sanctuarycomputer/devteam' && github.event_name == 'release' && !github.event.release.prerelease", 'S4 only for a full release event in this repository');
   assert.equal(job.environment, 'box', 'S4 still in the box environment');
-  assert.deepEqual(job.permissions, was.jobs.deploy.permissions, 'S4 the same permissions');
+  assert.deepEqual(job.permissions, SPLIT_TREE ? { contents: 'read', actions: 'read' } : was.jobs.deploy.permissions, 'S4 the same permissions');
   const r = step(job, 'Deploy the box at this release\'s commit');
-  const r0 = step(was.jobs.deploy, 'Deploy the box at this release\'s commit');
-  assert.deepEqual(r.env, r0.env, 'S4 the step reads the same event fields');
+  const EVENT = { HOOK: '${{ secrets.RENDER_DEPLOY_HOOK }}', SHA: '${{ github.sha }}', TAG: '${{ github.event.release.tag_name }}', PUBLISHED: '${{ github.event.release.published_at }}', GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' };
+  assert.deepEqual(r.env, SPLIT_TREE ? EVENT : step(was.jobs.deploy, 'Deploy the box at this release\'s commit').env, 'S4 the step reads the same event fields');
   assert.match(r.run, /gh run list --workflow box-deploy\.yml --commit "\$base" -L 100 --json event,conclusion/, 'S4 a patch still reads box-deploy.yml\'s runs (a minor before R)');
   assert.match(r.run, /gh run list --workflow release\.yml --commit "\$base" -L 100 --json databaseId,event/, 'S4 and release.yml\'s runs at its minor');
   assert.match(r.run, /select\(\.name == "deploy \/ deploy" and \.conclusion == "success"\)/, 'S4 counting only a successful deploy job, never a run that only published');
+  if (SPLIT_TREE) {
+    assert.ok(r.run.includes('and its package is already published, so it can\'t be published again; run box-pins bump --release v$mx.$((my + 1)).0 in a release-prep PR, merge it, and cut v$mx.$((my + 1)).0"'), 'S4 a minor refused for its stamp is told to cut the next minor');
+    for (const l of MAIN_STAMP_LINES) assert.ok(!r.run.includes(l), `S4 main's old advice is gone: ${l}`);
+    return;
+  }
+  const r0 = step(was.jobs.deploy, 'Deploy the box at this release\'s commit');
   const now = new Set(r.run.split('\n'));
   assert.deepEqual(r0.run.split('\n').filter((l) => !now.has(l)).map((l) => l.trim()), [
     ...MAIN_STAMP_LINES,
@@ -330,6 +359,9 @@ function treeRepo(name, { pkg, apps = ['dashboard', 'hub'], before } = {}) {
   const g = (...a) => execFileSync('git', a, { cwd: repo, stdio: 'pipe', env });
   g('init', '-q', '-b', 'main');
   g('add', '-A');
+  // a case that commits docs/devteam/apps/ commits it even where the tree's docs/devteam/.gitignore ignores apps/
+  // (a split tree's does; the area-alone split's doesn't)
+  if (fs.existsSync(path.join(repo, 'docs', 'devteam', 'apps'))) g('add', '-f', 'docs/devteam/apps');
   g('-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'tree');
   g('-c', 'tag.gpgsign=false', 'tag', 'v1.2.3');
   const home = path.join(d, 'home');
@@ -523,7 +555,7 @@ test('S10 box-deploy\'s step: a patch lands when its minor deployed by box-deplo
   assert.equal(m.curls, '', 'S10 a refused minor never calls the hook');
 });
 
-test('S11 the ledger entry accepts the area\'s package-check.mjs: its file and ticket, the copy\'s sha256, and HEAD\'s text as its source', { skip: checkSkip() }, () => {
+test('S11 the ledger entry accepts the area\'s package-check.mjs: its file and ticket, the copy\'s sha256, and HEAD\'s text as its source', { skip: SPLIT_TREE ? SPLIT_TREE_WHY : checkSkip() }, () => {
   checkWritten();
   const entry = JSON.parse(fs.readFileSync(ENTRY, 'utf8'));
   assert.deepEqual(Object.keys(entry).sort(), ['file', 'sha256', 'source_sha256', 'ticket'], 'S11 the entry\'s fields');
@@ -543,8 +575,12 @@ test('S11 the ledger entry accepts the area\'s package-check.mjs: its file and t
 test('S12 main\'s box-deploy step tells a minor refused for its stamp to fix forward with the next minor, never to move its tag or publish it again', () => {
   const m = deployStep({ TAG: 'v9.2.0', VERIFY: '1' }, { file: show(DEP) });
   assert.equal(m.status, 1, `S12 a minor whose stamp fails: exit 1 (${m.out})`);
-  assert.match(m.out, /^refusing v9\.2\.0: cloud\/Dockerfile isn't stamped and pinned for it, and a released tag is never moved, so box-pins bump --release v9\.2\.0 can't land for it; run box-pins bump --release v9\.3\.0 in a release-prep PR, merge it, and cut v9\.3\.0$/m, 'S12 fix forward: the next minor');
-  assert.match(m.out, /^refusing v9\.2\.0: .*box-pins bump --release v9\.2\.0/m, 'S12 machine.box.test.mjs\'s match still holds');
+  // in a split tree HEAD's step is the shipped one, whose refusal also says the package is already published
+  if (SPLIT_TREE) assert.match(m.out, /^refusing v9\.2\.0: cloud\/Dockerfile isn't stamped and pinned for it, and its package is already published, so it can't be published again; run box-pins bump --release v9\.3\.0 in a release-prep PR, merge it, and cut v9\.3\.0$/m, 'S12 fix forward: the next minor');
+  else {
+    assert.match(m.out, /^refusing v9\.2\.0: cloud\/Dockerfile isn't stamped and pinned for it, and a released tag is never moved, so box-pins bump --release v9\.2\.0 can't land for it; run box-pins bump --release v9\.3\.0 in a release-prep PR, merge it, and cut v9\.3\.0$/m, 'S12 fix forward: the next minor');
+    assert.match(m.out, /^refusing v9\.2\.0: .*box-pins bump --release v9\.2\.0/m, 'S12 machine.box.test.mjs\'s match still holds');
+  }
   assert.doesNotMatch(m.out, /publish the release again|move the tag/, 'S12 never "publish the release again" or a tag move');
   assert.equal(m.curls, '', 'S12 a refused minor never calls the hook');
   // a leading-zero minor is read in base 10, not octal (task-4 T4-3)

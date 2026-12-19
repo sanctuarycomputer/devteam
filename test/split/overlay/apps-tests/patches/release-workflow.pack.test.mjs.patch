@@ -1,0 +1,70 @@
+diff --git a/test/release-workflow.pack.test.mjs b/test/release-workflow.pack.test.mjs
+index 5bdcd5f054e5e28892a16f5fc8928d5155bc4a91..cb79ce7219cc6cf9f108a1435923b9e262744eef 100644
+--- a/test/release-workflow.pack.test.mjs
++++ b/test/release-workflow.pack.test.mjs
+@@ -1,20 +1,31 @@
+ // The release workflow's package check and publish jobs: the tarball's contents, the LICENSE, and the
+ // workflow's publish, assets and npm jobs.
++// The split tree's copy (kit-1777): the package is layout 2, so check and publish download the apps and stage
++// them with --apps, and the jobs are six, deploy among them, under main's test names.
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { execFileSync, spawnSync } from 'node:child_process';
+ import fs from 'node:fs';
+ import path from 'node:path';
+-import { alphaDir, check, CHECK_STEPS, env, fixtureRepo, read, REPO, runs, scratch, SETUP, SUMMARY, tgz, wf } from './lib/kit-1202-release-workflow.mjs';
++import { alphaDir, check, CHECK_STEPS as MAIN_CHECK_STEPS, env, fixtureRepo, read, REPO, runs, scratch, SETUP, SUMMARY, tgz, wf } from './lib/kit-1202-release-workflow.mjs';
+ import { untar } from './release/package-check.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+ const uses = (job) => job.steps.map((s) => s.uses).filter(Boolean);
+ 
++const APPS_DOWNLOAD = { uses: 'actions/download-artifact@v4', with: { pattern: 'apps', 'merge-multiple': 'true', path: '${{ runner.temp }}/apps' } };
+ const PUBLISH_STEPS = [
+   { uses: 'actions/checkout@v5', with: { 'fetch-depth': '0', 'persist-credentials': 'false' } },
+   ...SETUP,
+-  { name: 'Check the package', shell: 'bash', env: { TAG: '${{ github.event.release.tag_name }}' }, run: `set -euo pipefail\nnode test/release/package-check.mjs --tag "$TAG" --alpha "$RUNNER_TEMP/alpha" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1\n${SUMMARY}` },
++  APPS_DOWNLOAD,
++  { name: 'Check the package', shell: 'bash', env: { TAG: '${{ github.event.release.tag_name }}' }, run: `set -euo pipefail\nnode test/release/package-check.mjs --tag "$TAG" --alpha "$RUNNER_TEMP/alpha" --apps "$RUNNER_TEMP/apps" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1\n${SUMMARY}` },
++];
++// layout 2: the check job's steps stage the apps as publish's do
++const CHECK_STEPS = [
++  MAIN_CHECK_STEPS[0],
++  ...SETUP,
++  APPS_DOWNLOAD,
++  { name: 'Check the package', shell: 'bash', run: `set -euo pipefail\nnode test/release/package-check.mjs --tag v0.0.0 --tree HEAD --alpha "$RUNNER_TEMP/alpha" --apps "$RUNNER_TEMP/apps" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1\n${SUMMARY}` },
+ ];
+ 
+ // ---- W1 to W6: publish attests, assets attaches, npm publishes behind NPM_PUBLISH (kit-1051) ------
+@@ -116,7 +127,7 @@ process.stdout.write(out); process.stderr.write(r.stderr); process.exit(r.status
+     const fx = fixtureRepo(`alpha-swap-${i}`, { apps: ['dashboard'] });
+     const swap = path.join(fx.d, 'swap.tgz');
+     fs.writeFileSync(swap, tgz([entry]));
+-    const r = check(fx, ['--alpha', alphaDir(fx.d, { apps: ['dashboard'] })], { extraEnv: { PATH: hostile.PATH, FAKE_NPM_TGZ: swap } });
++    const r = check(fx, ['--alpha', alphaDir(fx.d, { apps: ['dashboard'] }), '--apps', alphaDir(path.join(fx.d, 'root-build'), { apps: ['dashboard'] })], { extraEnv: { PATH: hostile.PATH, FAKE_NPM_TGZ: swap } });
+     assert.equal(r.status, 1, `R15 ${what}: refused (${r.err})`);
+     assert.match(r.err, says, `R15 ${what}: says so`);
+     assert.ok(!fs.existsSync(path.join(fx.d, 'out', 'package.tgz')), `R15 ${what}: no tarball at the publish path`);
+@@ -133,11 +144,11 @@ test('W1 publish: contents: read, id-token: write and attestations: write only,
+   assert.deepEqual(Object.keys(p).sort(), ['environment', 'if', 'needs', 'outputs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'], 'W1 nothing else in the job');
+   const attest = p.steps.find((s) => s.uses?.startsWith('actions/attest-build-provenance@'));
+   assert.match(attest?.uses ?? '', PIN, 'W1 attest-build-provenance pinned by a 40-hex commit');
+-  assert.deepEqual(p.steps, [...PUBLISH_STEPS.slice(0, 4), ...SIGNED_STEPS], 'W1 the publish job\'s steps, exactly');
++  assert.deepEqual(p.steps, [...PUBLISH_STEPS.slice(0, 5), ...SIGNED_STEPS], 'W1 the publish job\'s steps, exactly');
+   assert.doesNotMatch(runs(p), /npm publish/, 'W1 publish no longer publishes to npm');
+   assert.doesNotMatch(runs(p), /npm (ci|install|i|run|exec|rebuild)\b|npx |DEVTEAM_BASE_PATH/, 'W1 no npm ci and no build (R5)');
+   assert.equal(p.steps.find((s) => s.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth'], '0', 'W1 the tag is fetched (R5)');
+-  assert.deepEqual(p.steps.find((s) => s.uses?.startsWith('actions/download-artifact@'))?.with, { pattern: 'alpha', 'merge-multiple': 'true', path: '${{ runner.temp }}/alpha' }, 'W1 it downloads only the alpha (R5)');
++  assert.deepEqual(p.steps.filter((s) => s.uses?.startsWith('actions/download-artifact@')).map((s) => s.with), [{ pattern: 'alpha', 'merge-multiple': 'true', path: '${{ runner.temp }}/alpha' }, { pattern: 'apps', 'merge-multiple': 'true', path: '${{ runner.temp }}/apps' }], 'W1 it downloads only the alpha and the apps (R5)');
+ });
+ 
+ test('W1b Name the pack, run as Actions runs it: npm pack\'s name for package.json\'s name at the tag\'s version, the checked bytes, and the name as an output', () => {
+@@ -204,7 +215,7 @@ test('W5 build and check keep contents: read only; the jobs are assets, build, c
+   assert.deepEqual(w.jobs.build.permissions, { contents: 'read' }, 'W5 build: contents: read');
+   assert.deepEqual(w.jobs.check.permissions, { contents: 'read' }, 'W5 check: contents: read');
+   assert.deepEqual(w.jobs.check.steps, CHECK_STEPS, 'W5 check\'s steps unchanged');
+-  assert.deepEqual(Object.keys(w.jobs).sort(), ['assets', 'build', 'check', 'npm', 'publish'], 'W5 the jobs');
++  assert.deepEqual(Object.keys(w.jobs).sort(), ['assets', 'build', 'check', 'deploy', 'npm', 'publish'], 'W5 the jobs');
+ });
+ 
+ test('W6 on a pull request only build and check run: publish, assets and npm each need a release event', () => {

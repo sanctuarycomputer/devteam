@@ -1,0 +1,19 @@
+{
+  "file": "test/split-release.test.mjs",
+  "source_sha256": "9d2ad85f272adf91df6d85ab9734d23b2ff23d343e74955b2b71c69d2605b543",
+  "authors": [
+    "kit-1777-release-and-gateway-tests-on-the-package"
+  ],
+  "reviewer": "kit-1777's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "S11 the ledger entry accepts the area's package-check.mjs: its file and ticket, the copy's sha256, and HEAD's text as its source",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It checks the parity ledger's entry for the area's package-check.mjs, a record of the split, not shipped. The shipped package-check.mjs runs in the tree in S5 and S6.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

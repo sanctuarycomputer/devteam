@@ -26,9 +26,18 @@ async function bufferIs(R, want, what) {
   const g = JSON.parse(got), first = g.findIndex((l, i) => l !== want[i]);
   assert.fail(`${what}: ${g.length} lines for ${want.length}; first difference at ${first}: ${JSON.stringify(g.slice(Math.max(0, first - 2), first + 3))} for ${JSON.stringify(want.slice(Math.max(0, first - 2), first + 3))}`);
 }
+// xterm's rows lower than its viewport element, which sits at its top: what a wheel xterm skipped leaves (wheel, below)
+const STUCK = `(() => { const t = termTab('supervisor').term; return !!t && t.buffer.active.viewportY > 0 && t.element.querySelector('.xterm-viewport').scrollTop === 0; })()`;
+// xterm's scroll state and the history held, printed when a wheel never shows its line
+const STATE = `(() => { const s = termTab('supervisor'), b = s.term?.buffer.active; return JSON.stringify({ viewportY: b?.viewportY, length: b?.length, scrollTop: s.term?.element.querySelector('.xterm-viewport').scrollTop, hist: s.hist?.lines.length ?? null, histBusy: s.histBusy }); })()`;
 // one wheel turn up over the screen
 async function wheel(R) {
   const at = await R.p.at('.term-box[data-term="supervisor"] .term-screen');
+  // xterm 5.5.0 skips the scroll event its own move of the viewport element fires (a paint's), and a wheel handled
+  // before that event is dispatched is skipped with it: at 2000 px that leaves the element at its top and xterm's rows
+  // lower, where no wheel up moves either again (CI runs 48934150079, 49055248095). A short turn down first, which
+  // xterm reads, joins them again
+  if (await R.p.ev(STUCK)) await R.p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: 100 });
   await R.p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -2000 });
 }
 // the wheel turned up until line shows in xterm's rows
@@ -38,6 +47,8 @@ async function wheelTo(R, line) {
     await sleep(150);
     if (await R.p.ev(`${screenText()}.split('\\n').includes(${JSON.stringify(line)})`)) return true;
   }
+  // the state it ended in, so a red names it (kit-1600)
+  console.log('# wheelTo ' + line + ': ' + (await R.p.ev(STATE).catch((e) => e.message)));
   return false;
 }
 
