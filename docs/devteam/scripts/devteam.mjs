@@ -34386,10 +34386,18 @@ const rulingHolds = (r, x) => {
 // The owner's answer to an --acks question, as a Yes: their own pick, or the leading label of an
 // answer from their own terminal. Never chat or a thread (answer refuses those on an --acks question):
 // there the supervisor types the answer, and the owner's Yes is the owner's alone, as recurring-edit's is.
-const ownerSaysYes = (v) => {
+const ownerSaysYes = (v, label = 'Yes') => {
   if (v?.status !== 'answered' || v.rewritten || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return false;
-  const label = v.in_words === false ? v.choice : v.in_words === null ? String(v.answer ?? '').split(' — ')[0] : null;
-  return typeof label === 'string' && sameAnswer(label, 'Yes');
+  const picked = v.in_words === false ? v.choice : v.in_words === null ? String(v.answer ?? '').split(' — ')[0] : null;
+  return typeof picked === 'string' && sameAnswer(picked, label);
+};
+// The days the owner's own pick on an --acks question sets finding a aside for: Yes, the days asked
+// (clamped 1 to OWNER_ACK_DAYS_MAX); a length the question offered (ACK_LENGTHS), its days, Infinity for
+// Yes until it changes; anything else (No, words, a default, a length it never offered), null.
+const ownerAckDays = (v, a) => {
+  if (ownerSaysYes(v)) return Number.isInteger(a?.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
+  const l = ACK_LENGTHS.find((l) => (v.labels ?? []).includes(l.label) && ownerSaysYes(v, l.label));
+  return l ? l.days ?? Infinity : null;
 };
 // An owner finding-ack from a question, while it holds: { until, facts, question }, else null.
 function ownerRuling(o, now = Date.now()) {
@@ -34399,14 +34407,16 @@ function ownerRuling(o, now = Date.now()) {
   const v = questionView(q);
   // the finding of this ack among those the question names
   const a = acksList(v.acks).find((x) => `${x.kind} ${x.subject}` === o.subject);
-  if (!a || !ownerSaysYes(v)) return null;
-  const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
-  const until = Date.parse(o.created_at) + days * DAY;
-  if (!(now < until) || Date.parse(o.created_at) < Date.parse(v.answered_at)) return null;
+  if (!a) return null;
+  const days = ownerAckDays(v, a);
+  if (days === null) return null;
+  // Yes until it changes: no end date; it ends only as rulingHolds says, or by a later question
+  const until = days === Infinity ? null : Date.parse(o.created_at) + days * DAY;
+  if ((until !== null && !(now < until)) || Date.parse(o.created_at) < Date.parse(v.answered_at)) return null;
   // only the owner's latest word counts: a later --acks question on the same finding, open or answered
   // (a No to a worse reading included), undoes this one; a later Yes writes its own ack
   if (logObjects('question').some((x) => x.id !== q.id && acksList(x.acks).some((y) => y.kind === a.kind && y.subject === a.subject) && String(x.created_at) > String(q.created_at) && ['open', 'answered'].includes(questionView(x).status))) return null;
-  return { until: new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
+  return { until: until === null ? null : new Date(until).toISOString(), facts: ackFacts(a.detail, a.kind, a.severity), severity: a.severity, ...(typeof a.sev === 'number' ? { sev: a.sev } : {}), question: q.id };
 }
 // Each time flag k is given, its values (parseArgs keeps only the last): ['--acks', 'a', 'b', '--acks', 'c']
 // reads [['a', 'b'], ['c']]. A bare --k is one empty list.
@@ -34478,7 +34488,14 @@ function ackFromAnswer(id, by) {
   const v = questionView(logGet(id));
   const list = acksList(v.acks);
   if (!list.length) return null;
-  if (!ownerSaysYes(v)) return list.length === 1 ? `${list[0].kind} ${list[0].subject} stays up: only a Yes sets it aside` : `${list.map((a) => `${a.kind} ${a.subject}`).join(', ')} stay up: only a Yes sets them aside`;
+  if (ownerAckDays(v, list[0]) === null) {
+    const up = list.length === 1 ? `${list[0].kind} ${list[0].subject} stays up: only a Yes sets it aside` : `${list.map((a) => `${a.kind} ${a.subject}`).join(', ')} stay up: only a Yes sets them aside`;
+    if (ownerSaysYes(v, 'No')) return up;
+    // their words, a reading or a default: the lengths a new question offers, so the next answer is one pick
+    const days = list[0].days ?? OWNER_ACK_DAYS;
+    const picks = ackChoices(list).slice(0, -1).map((c) => (c.label === 'Yes' ? `Yes (${plural(days, 'day')})` : c.label));
+    return `${up}; to set ${list.length === 1 ? 'it' : 'them'} aside for a while, ask again (ask --acks … --new-because "<their words>"), and the owner picks one there: ${picks.join(', ')}`;
+  }
   const m = collectMetrics(0);
   return list.map((a) => {
     const what = `${a.kind} ${a.subject}`;
@@ -34490,7 +34507,8 @@ function ackFromAnswer(id, by) {
     // the question first, always: ownerRuling reads it there
     const line = appendLog({ ...fields, refs: [id, ...fitRefs({ ...fields, question: id }, findingObsRefs(key))] }, by);
     dropUnattended(a.kind, a.subject);
-    const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
+    const days = ownerAckDays(v, a);
+    if (days === Infinity) return `${line.id}: ${what} set aside until what it says changes or it grows more severe (no end date)`;
     return `${line.id}: ${what} set aside for ${days} day(s), until ${new Date(Date.parse(line.at) + days * DAY).toISOString().slice(0, 10)}, or until what it says changes or it grows more severe`;
   }).join('; ');
 }

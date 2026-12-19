@@ -35,7 +35,7 @@ function load(view) {
 const ruling = (view, ago) => load({ ...view, answered_at: at(ago) }).ownerRuling(ack(ago), now);
 const finding = (detail = ACKS.detail, severity = ACKS.severity) => ({ kind: ACKS.kind, subject: ACKS.subject, detail, severity, sev: 2 });
 
-test('C1: Yes until it changes holds at day 91 with the same facts, and a changed fact ends it', { todo: 'Task 2' }, () => {
+test('C1: Yes until it changes holds at day 91 with the same facts, and a changed fact ends it', () => {
   const v = pick('Yes until it changes');
   const r = ruling(v, 91 * DAY);
   assert.ok(r, 'Yes until it changes still holds at day 91');
@@ -46,7 +46,7 @@ test('C1: Yes until it changes holds at day 91 with the same facts, and a change
   assert.equal(rulingHolds(r, finding(ACKS.detail, 'high')), false, 'a higher severity: raised again');
 });
 
-test('C2: a pick that names days ends then, as a plain Yes ends at the days asked', { todo: 'Task 2' }, () => {
+test('C2: a pick that names days ends then, as a plain Yes ends at the days asked', () => {
   for (const [choice, days] of [['Yes', 7], ['Yes for 2 weeks', 14], ['Yes for 30 days', 30], ['Yes for 90 days', 90]]) {
     const v = pick(choice);
     assert.ok(ruling(v, (days - 1) * DAY), `${choice}: holds on day ${days - 1}`);
@@ -62,6 +62,8 @@ test('C3: who may answer is unchanged, for every length, and ownerSaysYes means 
     assert.equal(ruling(pick(choice, { rewritten: true }), H), null, `${choice} on a rewritten question`);
     assert.equal(ruling(pick(null, { in_words: true, choice: null, answer: choice, words: choice }), H), null, `${choice} in words`);
   }
+  // a reading of their words is the supervisor's, never the owner's pick
+  assert.equal(ruling(pick(null, { in_words: true, choice: null, words: 'yes for two weeks', answer: 'yes for two weeks', reading: { choice: 'Yes for 2 weeks' }, label: 'Yes for 2 weeks', read_by: 'supervisor' }), H), null, 'a reading of yes for two weeks');
   // a length the question didn't offer (asked before lengths were) is no pick, even typed in the terminal
   assert.equal(ruling(pick(null, { in_words: null, choice: null, labels: ['Yes', 'No'], answer: 'Yes until it changes' }), H), null, 'a length not offered');
   const { ownerSaysYes } = load(pick('Yes'));
@@ -136,19 +138,27 @@ test('C4, C6: the question offers the lengths, and words name the lengths', asyn
     const v30 = view(q30);
     ok(old, ['answer', q30, '--choice', 'No']);
     assert.deepEqual(v.labels, LABELS);
-    assert.match(v.context, /Yes until it changes/);
+    assert.match(v.context, / Or pick how long: Yes for 2 weeks, Yes for 30 days, Yes for 90 days, or Yes until it changes \(no end date\)\. No, or no answer, keeps it up\.$/);
+    assert.match(v30.context, / Or pick how long: Yes for 2 weeks, Yes for 90 days, or Yes until it changes \(no end date\)\. No, or no answer, keeps it up\.$/);
     assert.deepEqual(v30.labels, ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes', 'No'], 'asked for 30 days: Yes is the 30, offered once');
   });
 
-  await t.test('C6: words set nothing aside, and the reply names the lengths on offer; chat still refused', { todo: 'Task 2' }, () => {
+  await t.test('C6: words set nothing aside, and the reply names the lengths on offer; chat still refused', () => {
     const q = ask();
     const said = ok(old, ['answer', q, 'check back again in 2 weeks instead of 30 days', '--in-words']);
     assert.match(said, /stays up: only a Yes sets it aside/);
-    for (const l of ['Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes']) assert.ok(said.includes(l), `the reply names ${l}: ${said}`);
+    assert.match(said, /ask again/);
+    for (const l of ['Yes (30 days)', 'Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes']) assert.ok(said.includes(l), `the reply names ${l}: ${said}`);
     assert.ok(!acked(), 'words alone');
-    const q2 = ask();
+    // asked again for the words, the owner's next answer is one pick
+    const q2 = sup(['ask', '--acks', `${K} ${S}`, '--question', 'Set the reminder aside, as you said?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'the owner said: check back again in 2 weeks instead of 30 days']).split('\n').pop().trim();
+    assert.deepEqual(view(q2).labels, ['Yes', 'Yes for 2 weeks', 'Yes for 90 days', 'Yes until it changes', 'No']);
+    // a pick from chat is refused and leaves the question open
     const r = run(old, ['answer', q2, 'Yes until it changes', '--from-chat', '--said', 'yes, forever'], SUP);
     assert.notEqual(r.status, 0);
     assert.match(`${r.err}\n${r.out}`, /never one recorded from chat/);
+    assert.ok(!acked(), 'nothing set aside from chat');
+    assert.match(ok(old, ['answer', q2, '--choice', 'Yes for 2 weeks']), /set aside for 14 day\(s\)/);
+    assert.ok(acked() && !open(), 'the owner\'s pick sets it aside');
   });
 });

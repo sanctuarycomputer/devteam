@@ -105,7 +105,7 @@ test('ask --acks, twice: both findings on the question, the owner\'s Yes sets bo
     assert.match(v.context, /If you answer Yes, each of these 2 reminders is set aside for 7 days/);
     assert.ok(v.context.includes(`- "${K}: ${S}" (high), which says now: `), v.context);
     assert.ok(v.context.includes(`- "${R}: ${RS}" (`), v.context);
-    assert.match(v.context, /No, or no answer, keeps them all up\./);
+    assert.match(v.context, /\nOr pick how long: Yes for 2 weeks, Yes for 30 days, Yes for 90 days, or Yes until it changes \(no end date\)\.\nNo, or no answer, keeps them all up\.$/);
     const yes = v.choices.find((c) => c.label === 'Yes');
     assert.ok(yes.detail.includes(`${K}: ${S}`) && yes.detail.includes(`${R}: ${RS}`), yes.detail);
     for (const one of [A, B]) assert.match(fails(['ask', '--acks', one, '--question', 'Set it aside again?', '--recommendation', 'Yes']), new RegExp(`${q} already asks the owner`), one);
