@@ -1,14 +1,12 @@
 // ticket drop (kit-1846), its refusals: while anything still needs the ticket (an open dependent, its
 // worker, its open PR, on forge git and on GitHub), for a ticket already closed, for a fix ticket, for
-// bad input, for anyone but the supervisor; and, for scope the owner approved (a goal of its feature, or
-// an owner's record it was made from), without the owner's answer about it in --refs.
+// bad input, and for anyone but the supervisor. Scope the owner approved: ticket-drop.scope.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line, write } from './lib/kit.mjs';
 import { lander } from './lib/done-elsewhere.mjs';
-import { project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { recordsFixture } from './lib/multirepo-home-fixture.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -47,11 +45,17 @@ test('ticket drop: refused while anything still needs it, for a closed or fix ti
     // C2a: anyone but the supervisor
     assert.match(drop('ch-01-x', { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'fx' }), /ticket drop: the supervisor does this/);
     assert.match(drop('ch-01-x', { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-01-x' }), /ticket drop: the supervisor does this/);
+    // an owner thread's session and the responder are each told the supervisor does it (the owner's
+    // own shell, with no role, in the main checkout, writes as the supervisor: supervisorOnly passes it)
+    assert.match(drop('ch-01-x', { DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: 't-20261218-000000000-owner' }), /ticket drop: the supervisor does this; a thread's session tells it/);
+    assert.match(drop('ch-01-x', { DEVTEAM_ROLE: 'responder' }), /ticket drop: the supervisor does this; hand it over/);
     // C2b: bad input: no reason, no refs, a reason over 500 characters, over 10 refs, a ref the log
     // doesn't have, the ticket itself, a ticket (that is a supersede)
     assert.match(F.refused(['ticket', 'drop', 'ch-01-x', '--refs', ref]), /usage: ticket drop <id> --reason/);
     assert.match(F.refused(['ticket', 'drop', 'ch-01-x', '--reason', 'r']), /usage: ticket drop <id> --reason/);
     assert.match(drop('ch-01-x', SUP, [ref], 'x'.repeat(501)), /--reason is at most 500 characters/);
+    // a reason is printed back: an escape, a line break, a bidi mark are refused
+    for (const bad of ['\u001b[31mred\u001b[0m', 'one\nsecond line', 'tab\there', 'a \u202e b']) assert.match(drop('ch-01-x', SUP, [ref], bad), /--reason is one line of plain text/);
     assert.match(drop('ch-01-x', SUP, Array.from({ length: 11 }, (_, i) => `o-20990101-00000000${i % 10}-supervisor${i}`)), /--refs names at most 10 records/);
     assert.match(drop('ch-01-x', SUP, ['q-20990101-000000000-supervisor']), /--refs q-20990101-000000000-supervisor: no such record/);
     assert.match(drop('ch-01-x', SUP, ['ch-01-x']), /--refs ch-01-x: no such record in the log \(a ticket is not settled by itself\)/);
@@ -89,8 +93,21 @@ test('ticket drop: refused while anything still needs it, for a closed or fix ti
     // C2g: a fix ticket ends with its incident
     F.hand({ type: 'ticket', id: 'ch-11-fix', title: 'fix', feature: 'chores', component: 'ch', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/ch-11-fix/**'], done_when: ['its check passes in CI'], notes: 'upkeep' }, 'supervisor');
     assert.match(drop('ch-11-fix'), /ch-11-fix is a fix ticket: it ends with its incident/);
+    // C2l: both lines must fit before either is written: a reason of 500 three-byte characters and ten
+    // refs with long ids (a worker's records, named by its long ticket id) fit the set line, not the act
+    const long = `ch-12-${'l'.repeat(94)}`;
+    F.ticket(long);
+    const refsLong = Array.from({ length: 10 }, () => F.hand({ type: 'phase', to: 'spec' }, long));
+    F.ticket('ch-13-big');
+    const wide = '\u6f22'.repeat(500);
+    assert.match(drop('ch-13-big', SUP, refsLong, wide), /the drop's log lines would be over 4096 bytes: shorten --reason or name fewer --refs/);
+    assert.equal(json(F.sup(['ticket', 'show', 'ch-13-big'])).dropped ?? null, null, 'nothing written');
+    assert.doesNotMatch(F.sup(['history', 'ch-13-big']), /dropped ticket ch-13-big/);
     // every refused ticket that was open stays open
-    for (const id of ['ch-01-x', 'ch-02-root', 'ch-05-pr']) assert.ok(F.active(id), `${id} is still open`);
+    for (const id of ['ch-01-x', 'ch-02-root', 'ch-05-pr', 'ch-13-big']) assert.ok(F.active(id), `${id} is still open`);
+    // and with fewer refs the same reason fits
+    const fits = F.try(['ticket', 'drop', 'ch-13-big', '--reason', wide, '--refs', ...refsLong.slice(0, 2)]);
+    assert.equal(fits.status, 0, fits.err);
   } finally { F.done(); }
 });
 
@@ -137,49 +154,6 @@ test('ticket drop: on GitHub, an open PR from ticket/<id> refuses it, and so doe
     assert.equal(r.status, 0, r.err);
     assert.match(r.out, /^dropped ch-01-gh: nobody needs it/);
   } finally { F.done(); }
-});
-
-test('ticket drop: approved scope (a goal the owner approved, or made from an owner\'s record) needs the owner\'s answer about it', () => {
-  const P = project('drop-scope');
-  const { F, sup, owner } = P;
-  const G = P.ready('Scope kept');
-  P.feature('fsc', G);
-  P.ticket('s-01-a', 'fsc');
-  const note = first(sup(['observe', '--subject', 's-01-a', '--kind', 'note', '--detail', 'the supervisor thinks it is moot']));
-  const q = first(sup(['ask', '--blocks', 's-01-a', '--question', 'Do we still want a?', '--recommendation', 'no', '--stake', '3', '--urgency', '3']));
-  const other = first(sup(['ask', '--question', 'Lunch at noon?', '--recommendation', 'yes', '--stake', '1', '--urgency', '1']));
-  owner(['answer', other, 'Yes']);
-  const r = (id, refs) => F.run(F.old, ['ticket', 'drop', id, '--reason', 'moot', '--refs', ...refs], SUP);
-  const scope = (id, by) => new RegExp(`${id} serves ${by}, which the owner approved: .*--refs names the owner's answer`);
-  // C3a: a supervisor's own record, an open question about it, or the owner's answer about something
-  // else settles nothing for approved scope
-  for (const refs of [[note], [q], [other]]) {
-    const x = r('s-01-a', refs);
-    assert.notEqual(x.status, 0, `${refs}: ${x.out}`);
-    assert.match(x.err, scope('s-01-a', G));
-  }
-  // C3b: the owner's answer about it does
-  owner(['answer', q, 'No']);
-  const ok = r('s-01-a', [note, q]);
-  assert.equal(ok.status, 0, ok.err);
-  assert.match(ok.out, /^dropped s-01-a: moot/);
-
-  // C3c: a chore made from an owner's record is approved scope too; the record it was made from doesn't
-  // settle its drop, the owner's answer about it does
-  const dir = path.join(F.old, 'docs/devteam/run/log');
-  const d = new Date();
-  const k = `k-${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}-owner`;
-  fs.appendFileSync(path.join(dir, `owner-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', channel: 'cli', type: 'knowledge', kind: 'preference', statement: 'make a chore ch-20-from to keep the stub tidy', scope: 'all', status: 'accepted', evidence: [], id: k, at: d.toISOString(), by: 'owner' }));
-  sup(['ticket', 'add', 'ch-20-from', '--json', JSON.stringify({ title: 'from the owner', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/ch-20-from/**'], done_when: ['its check passes in CI'], notes: 'upkeep', from: [k] })]);
-  for (const refs of [[note], [k]]) {
-    const x = r('ch-20-from', refs);
-    assert.notEqual(x.status, 0, `${refs}: ${x.out}`);
-    assert.match(x.err, scope('ch-20-from', k));
-  }
-  const q2 = first(sup(['ask', '--blocks', 'ch-20-from', '--question', 'Still tidy the stub?', '--recommendation', 'no', '--stake', '1', '--urgency', '1']));
-  owner(['answer', q2, 'No']);
-  const ok2 = r('ch-20-from', [q2]);
-  assert.equal(ok2.status, 0, ok2.err);
 });
 
 test('ticket drop: each repo is asked by its own forge: a linked repo on GitHub by gh, home on git by run/pr', () => {

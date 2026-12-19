@@ -9608,14 +9608,16 @@ function ticketDoneElsewhere(id) {
   out(`landed by ${landing.via}`);
   out(evidence);
 }
+// The classes an owner's answer cuts scope in, for ticket drop (below)
+const DROP_SCOPE_CLASSES = ['chore-drop', 'release-scope', 'goal-change'];
 // ticket drop <id> --reason r --refs <id>…: the supervisor closes, for good, a ticket that will never be
 // built (kit-1846): the answer or decision that settled it went the other way. Its superseded_by names
 // the first record in --refs, so every reader that skips a closed ticket (isActive and the others that
 // read superseded_by) skips it; its dropped record keeps why and what settled it. Refused while anything
 // still needs it (an open dependent, its worker, its open PR), for a ticket already closed, and, for a
 // ticket of scope the owner approved (a goal of its feature, or an owner's record it came from), unless
-// --refs names the owner's answer. Its hold ends with it. Undone with ticket set <id> --json
-// '{"superseded_by": null, "dropped": null}'.
+// --refs names the owner's answer to drop it. Both lines fit, or neither is written. Its hold ends
+// with it. Undone with ticket set <id> --json '{"superseded_by": null, "dropped": null}'.
 function ticketDrop(id) {
   const usage = 'usage: ticket drop <id> --reason "<why it will never be built>" --refs <the answer or decision that settled it>…';
   supervisorOnly('ticket drop');
@@ -9624,6 +9626,8 @@ function ticketDrop(id) {
   const refs = [...new Set(listFlag('refs').map((r) => String(r).trim()).filter(Boolean))];
   if (!reason || !refs.length) die(usage);
   if (reason.length > 500) die('--reason is at most 500 characters');
+  // the reason is printed back (the drop, status, show, history, a later refusal): one line of plain text
+  if (UNSAFE_TEXT.test(reason)) die('--reason is one line of plain text (no line breaks, tabs, or control or bidi characters)');
   if (refs.length > 10) die('--refs names at most 10 records');
   const t = logGet(id);
   if (t?.type !== 'ticket') die(`no ticket ${id}`);
@@ -9660,25 +9664,28 @@ function ticketDrop(id) {
     if (open.length) die(`${id}'s PR is open in ${X.name} (#${open.map((p) => p.number).join(', #')}): close it first, then drop it`);
   }
   // scope the owner approved: a goal of its feature the owner made ready (goal decide approve), or an
-  // owner's record it was made from. Dropping it cuts that scope, so the owner's answer about this
-  // ticket must settle it: a question the owner answered that names it (blocks it, or its words name
-  // it), or a record the owner wrote that names it; never what it was made from. The goal's approval names
-  // no ticket of it, so it settles nothing unless the owner's words there name this one.
+  // owner's record it was made from. Dropping it cuts that scope, so the owner's own yes to this drop
+  // must be among --refs: a question the owner answered as recommended, asked as an owner-decision in a
+  // class that cuts scope, about this ticket (it blocks it, or --ticket), recommending to drop it. An
+  // answer to keep it, a clarification, another class's answer or a record the owner wrote approves no drop.
   const approved = [
     ...(t.feature === CHORES ? [] : ticketGoals(t).filter((g) => (g.updates ?? []).some((u) => u.status === 'ready' || u.decision?.verdict === 'approve')).map((g) => g.id)),
     ...(t.from ?? []).filter((r) => writerClass(logGet(r)?.created_by ?? '') === 'owner'),
   ];
-  // its id as a whole word (ids are [a-z0-9-]: s-01-a is not named by s-01-ab)
-  const namesIt = (o) => new RegExp(`(^|[^a-z0-9-])${id}([^a-z0-9-]|$)`).test(JSON.stringify(o));
   const ownerSettles = (r) => {
     const o = logGet(r);
-    if (!o || (t.from ?? []).includes(r)) return false;
-    if (o.type === 'question') { const v = questionView(o); return v.status === 'answered' && ((o.blocks ?? []).includes(id) || namesIt(o)); }
-    return writerClass(o.created_by ?? '') === 'owner' && namesIt(o);
+    if (o?.type !== 'question') return false;
+    const v = questionView(o);
+    // matched is true only for the owner's own answer, agreeing with the recommendation
+    return v.kind === 'owner-decision' && DROP_SCOPE_CLASSES.includes(v.class) && v.matched === true && /\bdrop\b/i.test(String(v.recommendation ?? '')) && ((o.blocks ?? []).includes(id) || o.ticket === id);
   };
-  if (approved.length && !refs.some(ownerSettles)) die(`${id} serves ${approved.join(', ')}, which the owner approved: dropping it cuts that scope, so --refs names the owner's answer that settles it (a question about it the owner answered, or an owner's turn or record that names it); ${refs.join(', ')} ${refs.length === 1 ? 'is' : 'are'} none`);
-  appendLog({ type: 'ticket', op: 'set', id, superseded_by: refs[0], dropped: { why: reason, refs }, ...(isHeld(t) ? { held: null, held_for: null, held_until: null } : {}) }, 'supervisor');
-  appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `dropped ticket ${id}: ${reason} (settled by ${refs.join(', ')})`, refs: [id, ...refs], reversible: true }, 'supervisor');
+  if (approved.length && !refs.some(ownerSettles)) die(`${id} serves ${approved.join(', ')}, which the owner approved: dropping it cuts that scope, so --refs names the owner's answer that settles it: a question about it (ask --blocks ${id}) in class ${DROP_SCOPE_CLASSES.join(', ')}, recommending to drop it, that the owner answered as recommended; ${refs.join(', ')} ${refs.length === 1 ? 'is' : 'are'} none`);
+  // both lines are checked before either is written: a drop is whole or not at all
+  const setLine = { type: 'ticket', op: 'set', id, superseded_by: refs[0], dropped: { why: reason, refs }, ...(isHeld(t) ? { held: null, held_for: null, held_until: null } : {}) };
+  const actLine = { type: 'act', decision: citing(), class: 'replan-within-feature', what: `dropped ticket ${id}: ${reason} (settled by ${refs.join(', ')})`, refs: [id, ...refs], reversible: true };
+  if (!lineFits(setLine, 'supervisor') || !lineFits(actLine, 'supervisor')) die(`the drop's log lines would be over ${LINE_MAX} bytes: shorten --reason or name fewer --refs`);
+  appendLog(setLine, 'supervisor');
+  appendLog(actLine, 'supervisor');
   out(`dropped ${id}: ${reason}`);
 }
 // The landing of a ticket's own records PR in home, for a ticket in a linked repo whose records are in
@@ -70862,7 +70869,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
   ticket done-elsewhere <id> --commit <sha> | --pr <n> | --records-pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; --records-pr <n> closes a linked repo's ticket whose work is only its records in home (its touches its records folder, no commit on its repo's ticket/<id>) by its own records PR, which GitHub merged into home's main from ticket/<id>, changing only its records, with an approving final; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
-  ticket drop <id> --reason r --refs <id>…   supervisor: close for good a ticket that will never be built, citing the answer or decision that settled it (--refs; for a ticket of a goal the owner approved, or made from an owner's record, one of them is the owner's answer); refused while an open ticket depends on it, its worker runs or its PR is open, and for a merged, done-elsewhere or superseded ticket; its hold ends with it, and no move, finding, ready line or wait names it again; ticket set <id> --json '{"superseded_by": null, "dropped": null}' reopens it
+  ticket drop <id> --reason r --refs <id>…   supervisor: close for good a ticket that will never be built, citing the answer or decision that settled it (--refs; for a ticket of a goal the owner approved, or made from an owner's record, one of them is the owner's answer to drop it: an owner-decision about it in class chore-drop, release-scope or goal-change, recommending the drop, answered as recommended); refused while an open ticket depends on it, its worker runs or its PR is open, and for a merged, done-elsewhere or superseded ticket; its hold ends with it, and no move, finding, ready line or wait names it again; ticket set <id> --json '{"superseded_by": null, "dropped": null}' reopens it
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
