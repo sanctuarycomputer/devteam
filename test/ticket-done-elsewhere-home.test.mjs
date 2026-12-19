@@ -264,3 +264,198 @@ test("a linked repo's ticket closed by --commit still reads on its own repo's ma
     fs.rmSync(F.base, { recursive: true, force: true });
   }
 });
+
+// A revert on main, in git's words ("This reverts commit <sha>"), pushed to origin: its sha.
+function revertOn(F, cwd, sha, branch, ...a) {
+  F.g(['revert', '--no-edit', ...a, sha], cwd);
+  F.g(['push', '-q', 'origin', `HEAD:${branch}`], cwd);
+  return F.g(['rev-parse', 'HEAD'], cwd);
+}
+const rowOf = (F, env, x) => { const s = json(F.okIn(F.old, ['status', '--json'], SUP, env)); return (s.tickets ?? s).find((t) => t.id === x); };
+
+test('reverts: a records PR whose merge was reverted on home\'s main closes nothing', () => {
+  const { F, gh, head, close } = setup('de-home-reverted');
+  try {
+    const merged = githubMerge(F, 7, `ticket/${ID}`, head);
+    gh.pr(7, { head: `ticket/${ID}`, sha: head, merge: merged });
+    const back = revertOn(F, F.old, merged, 'main', '-m', '1');
+    const r = close('--records-pr', '7');
+    assert.notEqual(r.status, 0, `a reverted records PR closes nothing: ${r.out}`);
+    assert.match(r.err, new RegExp(`${merged.slice(0, 12)} was reverted on home's main by ${back.slice(0, 12)} "Revert "Merge pull request #7 from o/ticket/${ID}"": its work is no longer there, so it closes nothing`));
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, null, 'nothing was closed');
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
+
+test('reverts: a --pr close whose merge was reverted closes nothing', () => {
+  const { F, gh } = setup('de-pr-reverted');
+  const { old, g, ticket, runIn } = F;
+  try {
+    ticket('api-50-pr', { touches: ['src/y.js'] });
+    g(['checkout', '-qb', 'chore-y', 'main'], old);
+    write(path.join(old, 'src/y.js'), 'y\n'); g(['add', '-A'], old); g(['commit', '-qm', 'y'], old);
+    const y = g(['rev-parse', 'HEAD'], old);
+    g(['push', '-q', 'origin', 'chore-y'], old); g(['checkout', '-q', 'main'], old);
+    const m = githubMerge(F, 10, 'chore-y', y);
+    gh.pr(10, { head: 'chore-y', sha: y, merge: m });
+    const back = revertOn(F, old, m, 'main', '-m', '1');
+    const r = runIn(old, ['ticket', 'done-elsewhere', 'api-50-pr', '--pr', '10', '--reason', 'chore-y did it'], SUP, gh.env);
+    assert.notEqual(r.status, 0, `a reverted PR closes nothing: ${r.out}`);
+    assert.match(r.err, new RegExp(`${m.slice(0, 12)} was reverted on home's main by ${back.slice(0, 12)}`));
+    assert.equal(rowOf(F, gh.env, 'api-50-pr').merge_sha, null, 'nothing was closed');
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
+
+test('reverts: a records-pr close reverted afterwards reads open again, and landed again once that revert is reverted', () => {
+  const { F, gh, head, close } = setup('de-home-revert-after');
+  const { old, okIn } = F;
+  try {
+    const merged = githubMerge(F, 7, `ticket/${ID}`, head);
+    gh.pr(7, { head: `ticket/${ID}`, sha: head, merge: merged });
+    assert.equal(close('--records-pr', '7').status, 0);
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, merged);
+    const back = revertOn(F, old, merged, 'main', '-m', '1');
+    const readyIds = () => json(okIn(old, ['ready', '--json'], SUP, gh.env)).ready.map((r) => r.id);
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, null, 'its records PR reverted, it reads open again');
+    assert.ok(readyIds().includes(ID), 'and is open work again');
+    assert.equal(rowOf(F, gh.env, 'console-11-after').deps_merged, false, 'its dependent waits on it again');
+    // main moves on with an unrelated commit: the revert read at the last main still stands
+    write(path.join(old, 'notes.txt'), 'n\n'); F.g(['add', '-A'], old); F.g(['commit', '-qm', 'notes'], old); F.g(['push', '-q', 'origin', 'main'], old);
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, null, 'main moved on, the revert still stands');
+    // main rewritten to before the revert (a force-push): the revert is gone, so it reads landed again
+    const tip = F.g(['rev-parse', 'HEAD'], old);
+    F.g(['reset', '-q', '--hard', merged], old); F.g(['push', '-q', '--force', 'origin', 'main'], old);
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, merged, 'main rewritten past the revert, it reads landed');
+    F.g(['reset', '-q', '--hard', tip], old); F.g(['push', '-q', '--force', 'origin', 'main'], old);
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, null, 'the revert back on main, it reads open');
+    revertOn(F, old, back, 'main');
+    assert.equal(rowOf(F, gh.env, ID).merge_sha, merged, 'the revert reverted, its close reads landed again');
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
+
+test('reverts: a --pr close reverted afterwards reads open again', () => {
+  const F = recordsFixture('de-revert-after');
+  const { old, g, runIn, ticket } = F;
+  try {
+    F.edit((j) => { j.forge = 'github'; });
+    g(['commit', '-qam', 'home on github'], old); g(['push', '-q', 'origin', 'main'], old);
+    const gh = stubGh(F);
+    // --pr, in home: chore-y's PR did its work
+    ticket('api-51-pr', { touches: ['src/y.js'] });
+    g(['checkout', '-qb', 'chore-y', 'main'], old);
+    write(path.join(old, 'src/y.js'), 'y\n'); g(['add', '-A'], old); g(['commit', '-qm', 'y'], old);
+    const y = g(['rev-parse', 'HEAD'], old);
+    g(['push', '-q', 'origin', 'chore-y'], old); g(['checkout', '-q', 'main'], old);
+    // main moves on before the merge, so the merge has a main side to revert
+    write(path.join(old, 'notes.txt'), 'n\n'); g(['add', '-A'], old); g(['commit', '-qm', 'notes'], old);
+    const m = githubMerge(F, 11, 'chore-y', y);
+    gh.pr(11, { head: 'chore-y', sha: y, merge: m });
+    const r = runIn(old, ['ticket', 'done-elsewhere', 'api-51-pr', '--pr', '11', '--reason', 'chore-y did it'], SUP, gh.env);
+    assert.equal(r.status, 0, r.err);
+    assert.equal(rowOf(F, gh.env, 'api-51-pr').merge_sha, m);
+    // a revert of the merge's main side (-m 2) leaves chore-y's work there: still landed
+    revertOn(F, old, m, 'main', '-m', '2');
+    assert.equal(rowOf(F, gh.env, 'api-51-pr').merge_sha, m, 'a revert that kept the PR\'s side leaves it landed');
+    revertOn(F, old, m, 'main', '-m', '1');
+    assert.equal(rowOf(F, gh.env, 'api-51-pr').merge_sha, null, 'its PR reverted, it reads open again');
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
+
+test('reverts: a --commit close whose commit a merge brought reads open again once that merge is reverted', () => {
+  const F = recordsFixture('de-commit-revert-after');
+  const { old, g, okIn, runIn, ticket } = F;
+  try {
+    // --commit, in console: a commit of console-40-other's, which merge brought to console's trunk
+    const { code } = readyInHome(F, 'console-40-other');
+    okIn(old, ['merge', 'console-40-other'], SUP);
+    g(['fetch', '-q', 'origin'], F.console);
+    const landed = g(['rev-parse', 'origin/trunk'], F.console);
+    ticket('console-41-same', { touches: ['src/main.js'] });
+    const c = runIn(old, ['ticket', 'done-elsewhere', 'console-41-same', '--commit', code, '--reason', 'its work came with console-40-other'], SUP);
+    assert.equal(c.status, 0, c.err);
+    assert.equal(rowOf(F, {}, 'console-41-same').merge_sha, code);
+    g(['checkout', '-q', '--detach', 'origin/trunk'], F.console);
+    revertOn(F, F.console, landed, 'trunk', '-m', '1');
+    assert.equal(rowOf(F, {}, 'console-41-same').merge_sha, null, 'the merge that brought its commit reverted, it reads open again');
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
+
+test('rebase: a rebase-merged records PR has every commit read, not only the last, from where its branch last took main in', () => {
+  const { F, gh } = setup('de-home-rebase');
+  const { old, g } = F;
+  // GitHub's rebase merge of a branch: each of its commits since main, replayed on home's main by GitHub, pushed; the last
+  const rebaseMerge = (commits) => {
+    for (const c of commits) g(['-c', 'committer.name=GitHub', '-c', 'committer.email=noreply@github.com', 'cherry-pick', '--allow-empty', c], old);
+    g(['push', '-q', 'origin', 'main'], old);
+    return g(['rev-parse', 'HEAD'], old);
+  };
+  const two = (id, first) => {
+    F.ticket(id, { kind: 'spike', touches: [`docs/devteam/project/tickets/${id}/`] });
+    const a = homeRecords(F, id, first);
+    const b = homeRecords(F, id, { 'reviews/final-1.md': `- Records: ${a.sha}\n${review('reviewer-b', a.sha)}` });
+    return [a.sha, b.sha];
+  };
+  try {
+    // both commits in the folder: a rebase merge closes it, at its last commit
+    const [c1, c2] = two('console-62-ok', { 'spec.md': '# spec\n' });
+    const m62 = rebaseMerge([c1, c2]);
+    gh.pr(62, { head: 'ticket/console-62-ok', sha: c2, merge: m62 });
+    const ok = F.runIn(old, ['ticket', 'done-elsewhere', 'console-62-ok', '--records-pr', '62', '--reason', 'x'], SUP, gh.env);
+    assert.equal(ok.status, 0, `a rebase merge inside the folder closes it: ${ok.err}`);
+    assert.equal(rowOf(F, gh.env, 'console-62-ok').merge_sha, m62);
+    // a branch that took main in (main had changed README.md since it began), then merged by GitHub: closes
+    const took = 'console-63-took';
+    F.ticket(took, { kind: 'spike', touches: [`docs/devteam/project/tickets/${took}/`] });
+    const t1 = homeRecords(F, took, { 'spec.md': '# spec\n' });
+    write(path.join(old, 'README.md'), 'main moved\n'); g(['add', '-A'], old); g(['commit', '-qm', 'main moved'], old); g(['push', '-q', 'origin', 'main'], old);
+    g(['fetch', '-q', 'origin'], t1.rw); g(['merge', '-q', '--no-edit', 'origin/main'], t1.rw);
+    const t2 = homeRecords(F, took, { 'reviews/final-1.md': `- Records: ${t1.sha}\n${review('reviewer-b', t1.sha)}` });
+    const m63 = githubMerge(F, 63, `ticket/${took}`, t2.sha);
+    gh.pr(63, { head: `ticket/${took}`, sha: t2.sha, merge: m63 });
+    const tk = F.runIn(old, ['ticket', 'done-elsewhere', took, '--records-pr', '63', '--reason', 'x'], SUP, gh.env);
+    assert.equal(tk.status, 0, `a branch that took main in is read from there, and closes: ${tk.err}`);
+    // a stray commit outside the folder, reverted on the branch before the final: rebase-merged, closes
+    const stray = 'console-64-stray';
+    F.ticket(stray, { kind: 'spike', touches: [`docs/devteam/project/tickets/${stray}/`] });
+    const s1 = homeRecords(F, stray, { 'spec.md': '# spec\n' });
+    write(path.join(s1.rw, 'README.md'), 'stray\n'); g(['add', '-A'], s1.rw); g(['commit', '-qm', 'stray'], s1.rw);
+    const s2 = g(['rev-parse', 'HEAD'], s1.rw);
+    g(['revert', '--no-edit', s2], s1.rw);
+    const s3 = g(['rev-parse', 'HEAD'], s1.rw);
+    const s4 = homeRecords(F, stray, { 'reviews/final-1.md': `- Records: ${s1.sha}\n${review('reviewer-b', s1.sha)}` }).sha;
+    const m64 = rebaseMerge([s1.sha, s2, s3, s4]);
+    gh.pr(64, { head: `ticket/${stray}`, sha: s4, merge: m64 });
+    const st = F.runIn(old, ['ticket', 'done-elsewhere', stray, '--records-pr', '64', '--reason', 'x'], SUP, gh.env);
+    assert.equal(st.status, 0, `a stray commit reverted on the branch leaves its net change in the folder, and closes: ${st.err}`);
+    // the first commit changes README.md, outside the folder; the second only adds the final
+    const wide = 'console-60-wide';
+    const [a, b] = two(wide, { 'spec.md': '# spec\n' });
+    const rw = path.join(old, '.worktrees', `records-${wide}`);
+    g(['reset', '-q', '--hard', a], rw);
+    write(path.join(rw, 'README.md'), 'wide\n'); g(['add', '-A'], rw); g(['commit', '-q', '--amend', '--no-edit'], rw);
+    const a2 = g(['rev-parse', 'HEAD'], rw);
+    g(['cherry-pick', b], rw); g(['push', '-q', '--force', 'origin', `ticket/${wide}`], rw);
+    const b2 = g(['rev-parse', 'HEAD'], rw);
+    gh.pr(60, { head: `ticket/${wide}`, sha: b2, merge: rebaseMerge([a2, b2]) });
+    const r = F.runIn(old, ['ticket', 'done-elsewhere', wide, '--records-pr', '60', '--reason', 'x'], SUP, gh.env);
+    assert.notEqual(r.status, 0, `its first commit left the records folder, so it is refused: ${r.out}`);
+    assert.match(r.err, new RegExp(`home's PR #60 changed README\\.md outside ${wide}'s records folder`));
+    // a head that isn't here: its commits can't be read
+    const [, h61] = two('console-61-gone', { 'spec.md': '# spec\n' });
+    gh.pr(61, { head: 'ticket/console-61-gone', sha: 'e'.repeat(40), merge: rebaseMerge([h61]) });
+    const gone = F.runIn(old, ['ticket', 'done-elsewhere', 'console-61-gone', '--records-pr', '61', '--reason', 'x'], SUP, gh.env);
+    assert.notEqual(gone.status, 0, `a head that isn't here is refused: ${gone.out}`);
+    assert.match(gone.err, /home's PR #61's head eeeeeeeeeeee is not here, so its commits can't be read: fetch it \(git fetch origin pull\/61\/head\)/);
+  } finally {
+    fs.rmSync(F.base, { recursive: true, force: true });
+  }
+});
