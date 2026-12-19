@@ -1,5 +1,5 @@
 diff --git a/test/artifact-private.test.mjs b/test/artifact-private.test.mjs
-index 64ad580441c3899060f1a7b0957493a084b1d454..558605d3413ebfe9595ed396caaabda4812cd838 100644
+index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d279c6ae6 100644
 --- a/test/artifact-private.test.mjs
 +++ b/test/artifact-private.test.mjs
 @@ -10,9 +10,12 @@ import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ index 64ad580441c3899060f1a7b0957493a084b1d454..558605d3413ebfe9595ed396caaabda4
  
  // nothing here writes under the real ~/.devteam: the kits under test get a scratch HOME
  const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-home-'));
-@@ -86,12 +89,12 @@ test('the kit never offers a private artifact for publishing: its manifest is re
+@@ -87,12 +90,12 @@ test('the kit never offers a private artifact for publishing: its manifest is re
      assert.equal(F.run(F.old, ['artifact', 'manifest', 'open', '--json']).status, 0, 'private: false publishes as before');
      assert.equal(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins')?.private, true, 'the Library row says private');
      // an older kit: this one with its manifest keys as they were before "private"
@@ -32,7 +32,7 @@ index 64ad580441c3899060f1a7b0957493a084b1d454..558605d3413ebfe9595ed396caaabda4
      refused(F.run(F.old, ['artifact', 'check', 'margins']), /margins\/artifact\.json: unknown key "private"/);
      const old = F.run(F.old, ['artifact', 'manifest', 'margins', '--json']);
      refused(old, /margins is broken on main: margins\/artifact\.json: unknown key "private"/);
-@@ -99,7 +102,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
+@@ -100,7 +103,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
      // what the older kit caches for the tree (broken, no private) is described again by this one, never served
      fs.unlinkSync(path.join(F.old, 'docs/devteam/run/cache/artifacts-landed.json'));
      assert.match(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins').error, /unknown key "private"/);
@@ -41,7 +41,7 @@ index 64ad580441c3899060f1a7b0957493a084b1d454..558605d3413ebfe9595ed396caaabda4
      const healed = JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins');
      assert.deepEqual([healed.error, healed.private], [null, true]);
    } finally { F.done(); }
-@@ -499,11 +502,12 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
+@@ -500,11 +503,12 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
    } finally { F.done(); }
  });
  
@@ -59,7 +59,7 @@ index 64ad580441c3899060f1a7b0957493a084b1d454..558605d3413ebfe9595ed396caaabda4
    const me = { project: 'alpha', root: '/srv/alpha', port: 4321 };
    const box = (artifacts) => ({ alpha: { root: '/srv/alpha', port: 4321, artifacts } });
    const st = (a, pub) => { const r = ctx.publicState(a, pub, me); return [r.state, [...r.actions]]; };
-@@ -513,10 +517,11 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
+@@ -514,10 +518,11 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
    assert.deepEqual(st({ ...priv, published: { tree: 't1' } }, box({})), ['none', ['forget']], 'a stale record: Forget, never Restore');
    assert.deepEqual(st({ ...priv, published: { tree: 't0' } }, box({ margins: 't0' })), ['public', ['unpublish']], 'still served: only Unpublish');
    // the viewer's Public tile and its ⋯ menu say the same: Forget for a stale record, Unpublish for a served copy
