@@ -4,10 +4,11 @@
 // tab is goalsState.GOALS_TAB. bootGoals() runs, once, what index.html runs of goals's lines at load, in its order:
 // the fleet box's listeners, the goal order's, and the tab bar's binding. It lives here because those listeners
 // assign this module's lets (an import can't be assigned).
-import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { emptyHtml } from '../../shared/ui/empty';
 import { press, redrawNow } from '../data';
-import { bindTabBar, empty, headFor, parseHead, tabBar } from '../shell';
+import { tabPanel } from '../../shared/shell/shell';
+import { bindTabBar, empty, tabBar } from '../shell';
+import { pageTabGo } from '../shell/page-tab';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { closedGoalCardHtml, goalCardHtml, upkeepCardHtml } from './cards';
@@ -32,7 +33,7 @@ export function renderGoals() {
   const o = (shell.DATA as Loose).ooda, R = o.roadmap, openQs = (shell.DATA as Loose).questions || [];
   const live = activeGoalsOf(o.goals);
   const met = o.goals.filter((g: Loose) => g.status === 'met'), gone = o.goals.filter((g: Loose) => g.status === 'abandoned');
-  const tabs = tabBar({ tabs: [{ id: 'active', label: 'Active', count: live.length + ((shell.DATA as Loose).upkeep ? 1 : 0) }, { id: 'met', label: 'Met', count: met.length }, { id: 'letgo', label: 'Let go', count: gone.length }], selected: goalsState.GOALS_TAB });
+  const goalTabs = [{ id: 'active', label: 'Active', count: live.length + ((shell.DATA as Loose).upkeep ? 1 : 0) }, { id: 'met', label: 'Met', count: met.length }, { id: 'letgo', label: 'Let go', count: gone.length }];
   const grid = (cards: Loose) => `<div class="g12 goal-grid">${cards.join('')}</div>`;
   let body;
   if (goalsState.GOALS_TAB === 'active') {
@@ -42,7 +43,8 @@ export function renderGoals() {
     const list = goalsState.GOALS_TAB === 'met' ? met : gone;
     body = list.length ? grid(list.map((g: Loose) => closedGoalCardHtml(g, R, openQs))) : emptyHtml({ html: 'None' });
   }
-  const html = tabs + body;
+  const html = tabBar({ tabs: goalTabs, selected: goalsState.GOALS_TAB, panel: 'goals-pane' })
+    + tabPanel({ panel: 'goals-pane', tabs: goalTabs, selected: goalsState.GOALS_TAB }, body);
   const list = $('goals-list')!;
   const ae = document.activeElement;
   const inList = !!ae && ae !== document.body && list.contains(ae);
@@ -232,16 +234,9 @@ export function bootGoals() {
     e.stopImmediatePropagation();
     cancelGoalDrag(true);
   }, true);
-  // Selecting a tab is a new entry (#goals, #goals?gt=met), so Back restores the tab before and a reload keeps it.
-  bindTabBar($('goals') as Loose, { onSelect: (id: Loose) => {
-    if (!goalsState.GOALS_TABS.includes(id)) return;
-    const cur = parseHead(location.hash, SHELL_ROUTES) as Loose;
-    const state = cur.link === undefined && !cur.legacy && cur.page === 'goals' ? { ...cur.state } : {};
-    if (id === 'active') delete state.gt; else state.gt = id;
-    goalsState.GOALS_TAB = id;
-    renderGoals();
-    location.hash = headFor({ page: 'goals', state });
-  } });
+  // Selecting a tab is a new entry (#goals, #goals/met), so Back restores the tab before and a reload keeps it;
+  // under a peek it replaces the entry (pageTabGo).
+  bindTabBar($('goals') as Loose, { onSelect: (id: Loose) => { if (goalsState.GOALS_TABS.includes(id)) pageTabGo('goals', 'gt', id, 'active'); } });
 }
 // index.html's top-level `let GOALS_HTML` (index.html:4656), read by test/dashboard.threads-pins.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'GOALS_HTML', { get: () => GOALS_HTML, set: (v: any) => { GOALS_HTML = v; }, configurable: false });

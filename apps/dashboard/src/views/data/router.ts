@@ -7,13 +7,16 @@ import { drawFilterPage, filterHead } from '../board';
 import { renderGoals } from '../goals';
 import { goalsState } from '../goals/state';
 import { openLib } from '../library';
+import { loopBar } from '../loop/loop-bar';
 import { openAct, openBuiltin, openDecision, openFeature, openFile, openGoal, openJob, openLearning, openLesson, openMilestone, openObservation, openPlanner, openProblem, openQuestion, openRelease, openRetro, openSignal, openStory, openThread, openTicket, openWave } from '../peek-kinds';
 import { peekHide } from '../peeks';
 import { peeksState } from '../peeks/state';
 import { closeReview, openReview } from '../review';
 import { reviewState } from '../review/state';
+import { tabSelected } from '../../shared/shell/shell';
 import { headFor, parseHead, showPage, stampFor } from '../shell';
 import { $ } from '../shell/page';
+import { pageTabGo } from '../shell/page-tab';
 import { shell } from '../shell/state';
 import { tlPins } from '../thread';
 import { thCarry, thFreshness, thRemember, thRoute, tlLeave, tlRoute } from '../threads-panel';
@@ -157,10 +160,11 @@ export function leaveReview() { if (RV_FROM !== null) history.back(); else locat
 
 export function showTab(tab: Loose) {
   dataState.TAB = tab;
-  document.querySelectorAll('#loop-tabs [data-tab]').forEach((b: Loose) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+  loopBar();
+  $('loop-pane')!.setAttribute('aria-labelledby', `tab-loop-pane-${tabSelected(dataState.LOOP_TABS.map((id: Loose) => ({ id })), tab)}`);
   document.querySelectorAll('.loop-panel').forEach((p: Loose) => { p.hidden = p.dataset.panel !== tab; });
 }
 
-export const loopTab = (tab: Loose) => goHead(tab && tab !== 'observe' ? `#loop/${tab}` : '#loop');
+export const loopTab = (tab: Loose) => dataState.LOOP_TABS.includes(tab) && pageTabGo('loop', 'lt', tab, 'observe');
 // index.html's top-level `let LAST_HEAD` (index.html:8094), read by test/dashboard.typing.test.mjs
 if (typeof window !== 'undefined') Object.defineProperty(window, 'LAST_HEAD', { get: () => LAST_HEAD, set: (v: any) => { LAST_HEAD = v; }, configurable: false });

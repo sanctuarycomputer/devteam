@@ -1,12 +1,10 @@
 // kit-996: the Loop's draw (index.html's loop lines): renderOoda, which draws its four tabs, and the Decide tab's
-// words (matchedWords, decisionUnder, decideRows, renderDecisions).
+// words (matchedWords, decideRows, renderDecisions).
 // `Loose` is `any`: the page's data has no fixed shape in index.html.
 import { renderGoals } from '../goals';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
-import { shell } from '../shell/state';
-import { authorityWords, words } from '../words';
-import { wordsState } from '../words/state';
+import { words } from '../words';
 import { loopDraw, mayCorrect } from './tables';
 type Loose = any;
 
@@ -66,26 +64,11 @@ export function matchedWords(q: Loose) {
   if (q.in_words) return 'not yet: you answered in your own words, which the supervisor reads';
   return q.matched ? 'yes: you went with its recommendation' : 'no: you chose otherwise';
 }
-export function decisionUnder(r: Loose) {
-  if (r.who === 'supervisor' && ['decision', 'act'].includes(r.kind)) return authorityWords(r.under);
-  const u = r.under || {};
-  // in the owner's own words (kit-313): the supervisor's reading, or none yet, never "went with" it
-  const aq = r.kind === 'answer' ? ((shell.DATA as Loose).questions || []).find((x: Loose) => x.id === r.id) : null;
-  if (r.kind === 'answer') return [aq?.read_by ? `in your own words, read by the supervisor as “${esc(aq.label)}”` : aq?.in_words ? 'in your own words, not yet read' : '', !aq?.in_words && u.recommendation ? (u.matched ? 'went with its recommendation' : `its recommendation was “${esc(u.recommendation)}”`) : '', u.autonomy ? `moved ${esc(words(u.autonomy.class))} to ${esc((wordsState.RUNG_WORDS as Loose)[u.autonomy.rung])}` : '', u.standing_rule ? `and gave a standing rule: “${esc(u.standing_rule)}”` : '', u.channel === 'chat' ? 'said in the supervisor chat' : u.channel === 'thread' ? 'said in a thread' : ''].filter(Boolean).join(' · ');
-  if (r.kind === 'correction') return [u.severity != null ? `severity ${esc(u.severity)}` : '', u.repaired ? `repaired: ${esc(u.repaired)}` : 'not repaired yet'].filter(Boolean).join(' · ');
-  if (r.kind === 'rule') return u.status === 'accepted' ? '' : esc(u.status);
-  return '';
-}
 // A routine act (a merge the gates passed, a worker started, a default applied) is its own call under
 // the constitution; it is in the Act tab, and here only on request, so judgment calls stay in view.
 export const routine = (r: Loose) => r.kind === 'act' && r.under?.authority === 'constitution';
-// The Decide tab draws at most this many rows; with its filters as they start (no routine acts, any
-// writer, any class), the rows it draws are decideRows(o): a call has its Correct only there.
-export const DECIDE_SHOWN = 80;
 // the calls that have a Correct (on Decide, on Act and in their peeks): the supervisor's own, not yet corrected
 export const decideRows = (o: Loose) => (o?.decisions || []).filter(mayCorrect);
-// A decision that is complete in itself: a noise ruling explains a signal, and no act carries it out.
-export const NO_ACT_CLASSES = ['orient-noise'];
 export function renderDecisions(o: Loose) {
   // Decide: every call the data gives but routine acts (Include routine acts shows them), as a table (loop-tables)
   loopDraw('decide', o);
