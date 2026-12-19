@@ -7,26 +7,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
+import { cleanup } from './lib/dashboard-page.mjs';
 import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 
-// The fixture, and one cleanup for it: every dashboard the test started is stopped (it and what it runs
-// write into the fixture, its tmux folder among it, until they are gone), and only then is the fixture
-// removed. Hooks run in the order they are registered and a failing one skips those after it, so a
-// removal registered before a stop would leave the dashboard running and the file waiting out its watchdog.
-function fixture(t, name) {
-  const F = threadsFixture(name);
-  const stops = [];
-  t.after(async () => {
-    for (const stop of stops.splice(0).reverse()) await stop();
-    F.done();
-  });
-  // a dashboard on the fixture, stopped before the fixture is removed
-  const start = (args) => { const d = startDashboard(F.old, F.env({}), args); stops.push(() => d.stop()); return d; };
-  return { F, start };
-}
-
 test('the owner presses a recommendation of 400+ characters on the dashboard, and the answer records that pick', async (t) => {
-  const { F, start } = fixture(t, 'long-rec');
+  const F = threadsFixture('long-rec');
+  // last registered, first run: the dashboard is stopped before the fixture it writes into is removed
+  const later = cleanup(t);
+  later(() => F.done());
   const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
@@ -39,7 +27,8 @@ test('the owner presses a recommendation of 400+ characters on the dashboard, an
 
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
-  const d = start(['--port', String(port)]);
+  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
+  later(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const post = (body) => fetch(`${B}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
 
@@ -80,7 +69,10 @@ test('the owner presses a recommendation of 400+ characters on the dashboard, an
 // multibyte text, the owner's press with such a note and rule is recorded; one byte over, ask refuses it; and a note
 // past the room left is kept whole beside the pick, in parts.
 test('any recommendation ask takes can be picked with a note: the bound, in ASCII and multibyte text, and a note past it', async (t) => {
-  const { F, start } = fixture(t, 'long-rec-bound');
+  const F = threadsFixture('long-rec-bound');
+  // last registered, first run: the dashboard is stopped before the fixture it writes into is removed
+  const later = cleanup(t);
+  later(() => F.done());
   const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
@@ -99,7 +91,8 @@ test('any recommendation ask takes can be picked with a note: the bound, in ASCI
 
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
-  const d = start(['--port', String(port)]);
+  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
+  later(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const post = (body) => fetch(`${B}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
   const picks = async (rec, note, rule) => {
