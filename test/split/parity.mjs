@@ -521,7 +521,29 @@ export function readsOldPage(text) {
   }
   return false;
 }
-export function unportedVm({ source, tree }) {
+// retired: the run's retired tests (readRetired's, so a stale entry gives none); ran: every test either side
+// ran. The tree's text is read without the calls of the retired tests, so a file is listed while anything
+// else in it reads an old page: a live test, or a helper outside the retired test's own call. A call is left
+// out only when it is sure to be the retired test: at the file's top level, its name written out, no subtest
+// of it in the run (one has its own result, and may be live), and as many calls of that name as the run
+// retired (kit-1950).
+export function unportedVm({ source, tree, retired = [], ran = [] }) {
+  const withoutRetired = (text, names) => {
+    const masked = stripComments(text, { mask: true });
+    let code = stripComments(text);
+    const depth = (end) => { let n = 0; for (const c of masked.slice(0, end)) n += '([{'.includes(c) ? 1 : ')]}'.includes(c) ? -1 : 0; return n; };
+    const calls = [];
+    for (const m of masked.matchAll(/(?<![\w$.])(?:test|nodeTest)\s*\(/g)) {
+      const open = m.index + m[0].length - 1, end = open + 1 + callArgs(masked, open).length;
+      const name = /^\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*,/.exec(code.slice(open + 1, end));
+      if (name && masked[end] === ')' && depth(m.index) === 0) calls.push({ name: name[2].replace(/\\(.)/g, '$1'), open, end });
+    }
+    for (const c of calls) {
+      if (calls.filter((x) => x.name === c.name).length !== names.filter((x) => x === c.name).length) continue;
+      code = code.slice(0, c.open + 1) + code.slice(c.open + 1, c.end).replace(/[^\n]/g, ' ') + code.slice(c.end);
+    }
+    return code;
+  };
   const dir = path.join(source, 'test');
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`).filter((f) => {
@@ -530,7 +552,8 @@ export function unportedVm({ source, tree }) {
     const b = path.join(tree, f);
     if (!fs.existsSync(b)) return false;
     const c = fs.readFileSync(b, 'utf8');
-    return /\bnode:vm\b/.test(c) && readsOldPage(c);
+    const names = retired.filter((r) => r.file === f && !ran.some((t) => t.file === f && t.name?.startsWith(r.name + ' > '))).map((r) => r.name);
+    return /\bnode:vm\b/.test(c) && readsOldPage(names.length ? withoutRetired(c, names) : c);
   });
 }
 
@@ -966,7 +989,7 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   // the split's helpers differing leaves out (kit-1783): listed apart, never passed or failed
   r.left_out = diff.leftOut ?? [];
   r.differing = diff.map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) }));
-  r.unported_vm = b.split.ok ? unportedVm({ source, tree }) : [];
+  r.unported_vm = b.split.ok ? unportedVm({ source, tree, retired: r.retired, ran: [...all.source.tests, ...all.tree.tests] }) : [];
   r.startup = b.startup ?? null;
   // each file's seconds on each side, and those slower in the tree: information only, never in isClean (kit-1874)
   r.seconds = { source: all.source.seconds, tree: all.tree.seconds };
