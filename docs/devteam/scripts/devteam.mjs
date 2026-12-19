@@ -6262,7 +6262,7 @@ const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('h
 // of a line, naming it, or naming a merge that brought it (the merge holds it, the merge's first parent
 // doesn't); a merge's revert counts only when it kept that first parent (git revert -m 1: "reversing
 // changes made to <first parent>"). A squash keeps its branch's messages: a line there is doubtful (maybe)
-// when a later one names a commit not on main, as the branch may have reverted its own revert. Doubt reads
+// when a later one names a commit it doesn't hold, as the branch may have reverted its own revert. Doubt reads
 // as landed: a doubtful line never undoes the commit asked about, but does undo a revert of it. A revert
 // made by hand in other words isn't seen. Main's reverts are listed with git's other
 // facts, one entry per repo holding the main they were read at: a newer main reads only the commits
@@ -6285,8 +6285,10 @@ function revertedBy(commit, main, cwd = HOME_CWD) {
       const [sha, body = ''] = rec.replace(/^\n+/, '').split('\0');
       if (!FULL_SHA.test(sha ?? '')) continue;
       const lines = [...body.matchAll(/^[ \t]*This reverts commit ([0-9a-f]{7,40})\b(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,40})\b)?/gm)];
-      // oldest first, as GitHub's squash has them; git merge --squash's own message is newest first
-      if (/^Squashed commit of the following:/m.test(body)) lines.reverse();
+      // oldest first, as GitHub's squash has them; what follows git merge --squash's own header is newest first
+      const header = body.search(/^Squashed commit of the following:/m);
+      const after = header < 0 ? -1 : lines.findIndex((m) => m.index > header);
+      if (after >= 0) lines.push(...lines.splice(after).reverse());
       for (const m of lines) found.push({ sha, of: m[1], kept: m[2] ?? null });
     }
     // the commits they name, in one read: the full sha, and a merge's first parent
@@ -6298,13 +6300,13 @@ function revertedBy(commit, main, cwd = HOME_CWD) {
       const parents = [...(head(o) ?? '').matchAll(/^parent ([0-9a-f]{40,64})$/gm)].map((p) => p[1]);
       return { sha, m: head(o) === null ? null : o.oid, kept, p1: parents.length > 1 ? parents[0] : null };
     });
-    // from the last line of each message back: once one names a commit not on main, those before it are doubtful
+    // from the last line of each message back: once one names a commit the squash doesn't hold, those before it are doubtful
     const fresh = [];
     let relanded = null;
     for (const v of listed.reverse()) {
       fresh.unshift(v.sha === relanded ? { ...v, maybe: true } : v);
       if (listed.filter((o) => o.sha === v.sha).length < 2) continue;
-      const on = v.m ? ancestorOf(v.m, B, cwd) : false;
+      const on = v.m ? ancestorOf(v.m, v.sha, cwd) : false;
       if (on === null) return null;
       if (!on) relanded = v.sha;
     }

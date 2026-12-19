@@ -435,6 +435,19 @@ test('reverts: a later merge\'s revert, a quoted revert and one re-landed in the
     assert.equal(at(), merged, 'a re-land in a newest-first squash message leaves it landed');
     say('Squashed commit of the following:', indented, `    This reverts commit ${undo}.`);
     assert.equal(at(), null, 'a newest-first squash message that reverts it last reads open');
+    // that revert reverted, and a squash that may or may not revert this one in turn
+    const tip = () => g(['rev-parse', 'HEAD'], old);
+    say('chore-back-again (#18)', `This reverts commit ${tip()}.`);
+    assert.equal(at(), merged, 'that revert reverted, it reads landed');
+    say('chore-unsure (#19)', `This reverts commit ${tip()}.`, `This reverts commit ${undo}.`);
+    assert.equal(at(), merged, 'a doubtful revert of its re-land leaves it landed');
+    // git merge --squash's header inside a later commit's message: what comes before it stays oldest first
+    say('chore-mixed (#20)', bodies[0], `This reverts commit ${undo}.`, '* take in x', 'Squashed commit of the following:', '    add x');
+    assert.equal(at(), merged, 'a squash header after a re-land leaves it landed');
+    // a branch squashed and then merged too: its commits are on main now, but not in the squash
+    say('chore-back (#21)', ...bodies);
+    githubMerge(F, 22, 'chore-back', g(['rev-parse', 'chore-back'], old));
+    assert.equal(at(), merged, 'a squash re-landing it reads the same once its branch is merged too');
   } finally {
     fs.rmSync(F.base, { recursive: true, force: true });
   }
