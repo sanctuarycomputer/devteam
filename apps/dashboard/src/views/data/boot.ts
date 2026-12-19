@@ -18,7 +18,7 @@ import { peeksState } from '../peeks/state';
 import { renderReviewPreview, reviewAnswer, reviewDecline } from '../review';
 import { reviewState } from '../review/state';
 import { loadFleet } from '../settings';
-import { esc } from '../shell';
+import { bindTabBar, esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
 import { hubRouteStart } from '../../lib/hub-route';
@@ -258,7 +258,7 @@ export function bootData() {
     if (viewerState.AV) leaveArtifact(); else if (reviewState.RV) leaveReview(); else if (peekIsOpen()) closeDrawer(); else thEscapePage();
   });
   document.addEventListener('click', (e: Loose) => { if (e.target.closest('[data-rv-close]')) leaveReview(); });
-  $('loop-tabs')?.addEventListener('click', (e: Loose) => { const b = e.target.closest('[data-tab]'); if (b) loopTab(b.dataset.tab); });
+  bindTabBar($('loop-tabs') as Loose, { onSelect: (id: Loose) => loopTab(id) });
   showTab(dataState.TAB);
   addEventListener('beforeunload', (e: Loose) => { if (SAVING) { e.preventDefault(); e.returnValue = ''; } });
   // queued: index.html adds these after the threads panel's Shift loop (index.html:10274 before :12463), and the
