@@ -42,8 +42,10 @@ const toast = (...a: Loose[]) => (window as Loose).toast(...a);
 // and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
 // report: what a failure report says when build() threw before anything was sent ({ action, id, client, cause, said }).
 // flashKey: the flash's own key, when one press key covers presses whose refusals must each stay shown (kit-1614).
-// (index.html:11298, kit-732; report, kit-1706)
-export function press(key: Loose, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, report, flashKey = `press:${key}` }: Loose) {
+// landed: whether a read has already shown what this press wrote (a thread's Send, by its own id): a failure after
+// that (the connection cut while the server's answer was on its way) is its success, never "Not saved".
+// (index.html:11298, kit-732; report, kit-1706; landed, #1353)
+export function press(key: Loose, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, report, flashKey = `press:${key}`, landed }: Loose) {
   SAVING++;
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
@@ -62,6 +64,7 @@ export function press(key: Loose, { build, apply, overlay, undo, restore, errId,
       try { out = await r.json(); } catch { out = null; }
       if (!r.ok || !out) error = TERSE_REFUSAL.test(out?.error ?? '') ? plain || PLAIN_REFUSAL : [out?.error || `the server answered ${r.status}`, out?.out].filter(Boolean).join(' · ');
     } catch (e) { error = `could not send: ${(e as Loose).message || e}`; }
+    if (error && landed?.()) { error = null; out = null; }
     if (error) {
       // the operator sees it too (reportFailure): a server's refusal by its status, anything else from the page's short list
       try {
