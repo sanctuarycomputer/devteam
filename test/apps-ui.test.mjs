@@ -820,7 +820,8 @@ const PAIRS = `((pairs) => {${DOM_DIFF}
 // getPropertyValue and getPropertyPriority, sorted; so two keys are equal when the rules declare the same
 // properties with the same values, in any order. A grouping rule (@media) keys its head and its rules' keys;
 // any other rule its cssText. A pin [selector, property, value, token] (MINIFIED's, one side's value) puts token
-// in place of the property and its longhands when the rule has that selector and the property that value.
+// in place of the property and its longhands (the ones it sets, so not background-blend-mode), priority kept, when
+// the rule has that selector and the property that value, as the running Chrome prints it (RULES' says).
 const RULE_KEY = `const ruleKey = (r, pins = []) => {
     if (r.style && r.selectorText !== undefined) {
       const names = new Set([...r.style]);
@@ -833,10 +834,10 @@ const RULE_KEY = `const ruleKey = (r, pins = []) => {
         else if ((c === ';' && depth === 0) || i === text.length) { const d = text.slice(at, i); const n = d.slice(0, d.indexOf(':')).trim(); if (n) names.add(n); at = i + 1; }
       }
       const pinned = [];
-      for (const [sel, prop, value, token] of pins) {
+      for (const [sel, prop, [value, longhands], token] of pins) {
         if (sel !== r.selectorText || r.style.getPropertyValue(prop) !== value) continue;
-        for (const n of [...names]) if (n === prop || n.startsWith(prop + '-')) names.delete(n);
-        pinned.push(prop + ': ' + token);
+        for (const n of [prop, ...longhands]) names.delete(n);
+        pinned.push(prop + ': ' + token + (r.style.getPropertyPriority(prop) ? ' !' + r.style.getPropertyPriority(prop) : ''));
       }
       const decls = [...[...names].map((n) => n + ': ' + r.style.getPropertyValue(n) + (r.style.getPropertyPriority(n) ? ' !' + r.style.getPropertyPriority(n) : '')), ...pinned].sort();
       return r.selectorText + ' { ' + decls.join('; ') + ' }';
@@ -844,12 +845,15 @@ const RULE_KEY = `const ruleKey = (r, pins = []) => {
     if (r.cssRules) return r.cssText.slice(0, r.cssText.indexOf('{')).trim() + ' { ' + [...r.cssRules].map((x) => ruleKey(x, pins)).join(' ') + ' }';
     return r.cssText;
   };`;
+// says: a declaration's value as the running Chrome prints it, and the longhands it sets, parsed the way the sources are: versions differ
+// (kit-1882: `background: transparent` is `transparent` in Chrome 158 and `none` in 159).
 // page and sources: the keys with MINIFIED's pins (the page's with each built value, the sources' with each source
 // value); pagePlain and sourcesPlain: the keys without them.
 const RULES = `((files, minified) => {
   ${RULE_KEY}
-  const builtPins = minified.map(([sel, prop, , built], i) => [sel, prop, built, '<minified ' + i + '>']);
-  const sourcePins = minified.map(([sel, prop, source], i) => [sel, prop, source, '<minified ' + i + '>']);
+  const says = (prop, value) => { const s = new CSSStyleSheet(); s.replaceSync('x { ' + prop + ': ' + value + ' }'); const d = s.cssRules[0].style; return [d.getPropertyValue(prop), [...d]]; };
+  const builtPins = minified.map(([sel, prop, , built], i) => [sel, prop, says(prop, built), '<minified ' + i + '>']);
+  const sourcePins = minified.map(([sel, prop, source], i) => [sel, prop, says(prop, source), '<minified ' + i + '>']);
   const texts = (rules, pins) => [...rules].map((r) => ruleKey(r, pins));
   const page = [], pagePlain = [];
   for (const s of document.styleSheets) { try { page.push(...texts(s.cssRules, builtPins)); pagePlain.push(...texts(s.cssRules)); } catch {} }
@@ -858,13 +862,13 @@ const RULES = `((files, minified) => {
   return { page, sources, pagePlain, sourcesPlain };
 })`;
 // The build's minifier rewrites `background: none` or `transparent` to `0 0` in these four moved rules, the same
-// bytes it wrote before the move: [selector, property, source value, built value], as Chrome reports them. U9
-// allows a value difference only where it is one of these, exactly.
+// bytes it wrote before the move: [selector, property, source value, built value], as the CSS writes them. U9
+// allows a value difference only where it is one of these, exactly, each as the running Chrome prints it (RULES' says).
 export const MINIFIED = [
-  ['.att-pill button[data-pill-remove]', 'background', 'none', '0px 0px'],
-  ['.cb-row > .cbox > textarea', 'background', 'transparent', '0px 0px'],
-  ['.cbox > .cbar [data-cb-clip]', 'background', 'none', '0px 0px'],
-  ['.dropbox textarea, .tl-compose .dropbox textarea', 'background', 'transparent', '0px 0px'],
+  ['.att-pill button[data-pill-remove]', 'background', 'none', '0 0'],
+  ['.cb-row > .cbox > textarea', 'background', 'transparent', '0 0'],
+  ['.cbox > .cbar [data-cb-clip]', 'background', 'none', '0 0'],
+  ['.dropbox textarea, .tl-compose .dropbox textarea', 'background', 'transparent', '0 0'],
 ];
 // the classes a specimens file passes in (its className literals): a view's own, on the elements it gives
 const passedClasses = (n) => {
@@ -1056,7 +1060,8 @@ test('U9 in the tree: on /, every rule of every component\'s own CSS loads after
     if (!plain.length) wrong.push(`MINIFIED's ${sel} names no rule of a component's own CSS`);
     for (const r of plain) if (pagePlain.includes(r)) wrong.push(`MINIFIED's ${sel} (${prop}: ${source} -> ${built}) is not needed: the rule is on / as it is`);
   }
-  assert.deepEqual(wrong, [], 'every component rule loads on / after shell.css and before the view CSS it left (after it, for AFTER_VIEW\'s)');
+  // the rules first, each without what / has in its place: the parity report keeps only an error's first 200 characters
+  assert.deepEqual(wrong, [], `${wrong.length} wrong: ${wrong.map((w) => w.split('; / has its selector as ')[0]).join('; ')}\nevery component rule loads on / after shell.css and before the view CSS it left (after it, for AFTER_VIEW's)`);
 });
 
 // kit-1043: the hub's built page, docs/devteam/apps/hub/index.html in the tree: its stylesheets, in document order,
