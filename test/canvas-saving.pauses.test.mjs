@@ -183,7 +183,7 @@ check('a page open long before a short stall is owed the stall, not its time ope
 });
 
 check('a git that never answers holds up no page\'s document', async () => {
-  const F = project('canvas-slow-git', { DEVTEAM_GH_TIMEOUT_MS: '1000' });
+  const F = project('canvas-slow-git', { DEVTEAM_TEST: '1', DEVTEAM_GH_TIMEOUT_MS: '1000' });
   let dash = null;
   try {
     await F.make('demo');

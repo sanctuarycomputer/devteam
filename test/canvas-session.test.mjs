@@ -67,7 +67,7 @@ function project(name, hub, env = {}) {
   };
   // on a free port, or on `at`, in this file's own block
   const start = async (at = null) => {
-    const e = F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_GH_TIMEOUT_MS: '8000', PATH: `${path.join(F.base, 'bin')}${path.delimiter}${process.env.PATH}`, ...env });
+    const e = F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_TEST: '1', DEVTEAM_GH_TIMEOUT_MS: '8000', PATH: `${path.join(F.base, 'bin')}${path.delimiter}${process.env.PATH}`, ...env });
     if (at === null) { const { dash, port } = await dashboardOnFreePort(F.old, e); return { dash, port, url: `http://127.0.0.1:${port}` }; }
     const dash = startDashboard(F.old, e, ['--port', String(at)]);
     const port = at;
