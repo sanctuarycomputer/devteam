@@ -6,7 +6,9 @@
 // URL beside the view's i; qvRef (threads-panel's views/threads-panel/question.ts) is a binding wireThreadSend sets.
 // kit-1758: the Send id and the turn shown (#830), the too-long words (#967), the note a slow Send leaves (#1295) and the
 // spot given back (#1216). The answering chip's calls (tlChip ... tlChipSent) and the marked turn's (headU, uDrop) are
-// views/thread-parts' stubs, wired like the rest. #1353's adoption of a started thread is kit-1804's.
+// views/thread-parts' stubs, wired like the rest.
+// kit-1804: #1353's adoption: a threads read that shows a new thread's first turn names it before its command answers
+// (p.adopt, called by threads-panel's tlRelay), and a Send so shown is saved whatever its answer does (press's landed).
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
@@ -118,14 +120,36 @@ export function tlSend() {
     el.textContent = `${SLOW}${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`} so far. The server hasn't answered yet.`;
   };
   const untick = () => { if (!p.tick) return; clearInterval(p.tick); p.tick = 0; const el = tlEl('e-tl'); if (el?.textContent.startsWith(SLOW)) el.textContent = ''; };
+  // the server named the thread (p.real): what was kept under the page's own id goes to it, once; by the command's
+  // answer (onOk), or for a new thread by a threads read that shows it first (tlAdoptStarted, p.adopt)
+  const toReal = () => {
+    // files dropped while the thread was being started go on with it, under its id (the box's key too)
+    if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
+    // and its chip state (a dismissal, final J J5) to its id
+    if (p.real && p.real !== p.thread) tlChipMove(p.thread, p.real);
+    if (threadsPanelState.TL.open === p.thread && p.real !== p.thread) {
+      threadsPanelState.TL.open = p.real;
+      // the card is this thread's under its id now, as it is: words typed since Send (kept under the pending
+      // key) carry over, and the composer keeps them, its caret and the focus (kit-89 spec §4)
+      const card = tlEl('tl-card');
+      if (card.dataset.key === p.thread) { const words = tlEl('tl-c-text')?.value ?? ''; card.dataset.key = p.real; lsDel(tlDraftKey(p.thread)); if (words) tlDraftSet(p.real, words); }
+    }
+    if (threadState.TH.adopt === p.thread) threadState.TH.adopt = p.real;
+  };
+  // the server's threads show the new thread, its first turn with this Send's id: its words are saved, so the note goes
+  if (!t) p.adopt = (id: Loose) => { untick(); p.real = id; p.landed = true; toReal(); };
   press(`tl:${p.thread}`, {
     build: () => {
-      const id = p.real ?? p.firstOf?.real ?? null;
+      // a new thread's Send starts it, though a read named it already (p.adopt): sent again with the same id, the server
+      // answers with the thread it started (already taken), never a turn of its own
+      const id = p.fresh ? null : p.real ?? p.firstOf?.real ?? null;
       // the first words were refused, so there is no thread to say this into
       if (!id && p.firstOf) throw new Error("the thread wasn't started (its first words weren't saved), so this wasn't sent either");
       if (id) { p.real = id; return { action: resolved ? 'thread-reopen' : 'thread-say', body: { id, text, ...sent } }; }
       return { action: 'thread-new', body: { title: p.fresh.title, subject: p.fresh.subject || undefined, text, ...frame, ...sent } };
     },
+    // the read showed this Send's turn: saved, whatever its answer does on the way back
+    landed: () => !!p.landed,
     // a Send refused before it went: the first Send, by its id, is its root cause, kept with it
     report: () => ({ action: resolved ? 'thread-reopen' : 'thread-say', id: p.thread, client, cause: p.firstOf?.client, said: p.firstOf ? 'start' : 'page' }),
     apply: () => {
@@ -183,23 +207,13 @@ export function tlSend() {
       taken = null;
       // a new thread's earlier refused try was keyed by its own pending id: its words went through now
       if (!t) unflash('press:tl:pending-*');
-      if (!p.real) p.real = String(out.out || '').split('\n')[0].trim();
-      // files dropped while the thread was being started go on with it, under its id (the box's key too)
-      if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
-      // and its chip state (a dismissal, final J J5) to its id
-      if (p.real && p.real !== p.thread) tlChipMove(p.thread, p.real);
+      // (no answer: a failure after a read showed the Send saved, press's landed)
+      if (!p.real) p.real = String(out?.out || '').split('\n')[0].trim();
+      toReal();
       // the server took the words: the chip they carried is spent (the button's), held until its read shows them
       tlChipSent(t ? t.id : p.real, chip);
       // a session's (kit-109) first: sent to, held, or not typed, naming it; one expression, as kit-104's reads it
-      threadsPanelState.TL.typed[p.real] = ((said: Loose, m?: Loose) => ((m = /(^|\n)sent to ((?:the agent on|the planner for) [^\n]+|this thread's agent)/.exec(said)) ? { session: 'typed', who: m[2] } : (m = /(^|\n)held for (this thread's agent): it is (starting|at work)/.exec(said)) ? { session: m[3] === 'starting' ? 'starting' : 'busy', who: m[2] } : (m = /(^|\n)waits for (this thread's agent): /.exec(said)) ? { session: 'waits', who: m[2] } : (m = /(^|\n)not delivered: (this thread's agent) couldn't start/.exec(said)) ? { session: 'failed', who: m[2] } : (m = /(^|\n)recorded and held: [^\n]*?((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal/.exec(said)) ? { session: 'held', who: m[2] } : (m = /(^|\n)not delivered: ((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal didn't take it/.exec(said)) ? { session: 'missed', who: m[2] } : null))(String(out.out || '')) ?? (/(^|\n)(recorded and held: the responder's|not delivered to the responder)/.test(out.out || '') ? 'responder-late' : /(^|\n)sent to the responder/.test(out.out || '') ? 'responder' : /(^|\n)the responder is busy/.test(out.out || '') ? 'queued' : /(^|\n)recorded and held/.test(out.out || '') ? 'held' : /supervisor's pane/.test(out.out || ''));
-      if (threadsPanelState.TL.open === p.thread && p.real !== p.thread) {
-        threadsPanelState.TL.open = p.real;
-        // the card is this thread's under its id now, as it is: words typed since Send (kept under the pending
-        // key) carry over, and the composer keeps them, its caret and the focus (kit-89 spec §4)
-        const card = tlEl('tl-card');
-        if (card.dataset.key === p.thread) { const words = tlEl('tl-c-text')?.value ?? ''; card.dataset.key = p.real; lsDel(tlDraftKey(p.thread)); if (words) tlDraftSet(p.real, words); }
-      }
-      if (threadState.TH.adopt === p.thread) threadState.TH.adopt = p.real;
+      if (out) threadsPanelState.TL.typed[p.real] = ((said: Loose, m?: Loose) => ((m = /(^|\n)sent to ((?:the agent on|the planner for) [^\n]+|this thread's agent)/.exec(said)) ? { session: 'typed', who: m[2] } : (m = /(^|\n)held for (this thread's agent): it is (starting|at work)/.exec(said)) ? { session: m[3] === 'starting' ? 'starting' : 'busy', who: m[2] } : (m = /(^|\n)waits for (this thread's agent): /.exec(said)) ? { session: 'waits', who: m[2] } : (m = /(^|\n)not delivered: (this thread's agent) couldn't start/.exec(said)) ? { session: 'failed', who: m[2] } : (m = /(^|\n)recorded and held: [^\n]*?((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal/.exec(said)) ? { session: 'held', who: m[2] } : (m = /(^|\n)not delivered: ((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal didn't take it/.exec(said)) ? { session: 'missed', who: m[2] } : null))(String(out.out || '')) ?? (/(^|\n)(recorded and held: the responder's|not delivered to the responder)/.test(out.out || '') ? 'responder-late' : /(^|\n)sent to the responder/.test(out.out || '') ? 'responder' : /(^|\n)the responder is busy/.test(out.out || '') ? 'queued' : /(^|\n)recorded and held/.test(out.out || '') ? 'held' : /supervisor's pane/.test(out.out || ''));
       tlRelay();
       tlRefresh();
     },
