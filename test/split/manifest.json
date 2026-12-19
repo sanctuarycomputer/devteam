@@ -35,6 +35,7 @@
     { "name": "canvas-command", "from": { "decl": "cmdCanvas" } },
     { "name": "secrets", "from": { "banner": "secrets:" } },
     { "name": "questions", "from": { "decl": "STAKE_WORDS" } },
+    { "name": "hooks", "from": { "decl": "HOOK_EVENTS" } },
     { "name": "observe", "from": { "decl": "PROBE_FILE" } },
     { "name": "scores", "from": { "banner": "the weekly learning record" } },
     { "name": "goals", "from": { "banner": "9. goals" } },
