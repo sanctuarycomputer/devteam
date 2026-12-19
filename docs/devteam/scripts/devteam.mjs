@@ -6259,10 +6259,81 @@ const activeTickets = () => new Map([...tickets()].filter(([, t]) => isActive(t)
 // A ticket whose work landed elsewhere (another ticket's PR, an operator's PR): the supervisor closed
 // it with `ticket done-elsewhere`, naming the commit on main that did it. Its record, else null.
 const doneElsewhereOf = (t) => (t && typeof t.done_elsewhere === 'object' && t.done_elsewhere !== null && typeof t.done_elsewhere.commit === 'string' ? t.done_elsewhere : null);
-// The commit a ticket was closed done elsewhere at, while it is still on its repo's main: re-read as a
-// merge is, so a main rewritten past it opens the ticket again (a repo this machine can't read reads as
-// not landed, as its merges do). Else null.
-const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('home') : R; const main = D?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, D.root) === true; };
+// The commit a ticket was closed done elsewhere at, while it is still on its repo's main and no revert
+// there stands against it (revertedBy): re-read as a merge is, so a main rewritten past it, or a revert
+// since, opens the ticket again (a repo this machine can't read reads as not landed, as its merges do).
+const doneElsewhereOnMain = (de, R) => { const D = de?.repo === 'home' ? repo('home') : R; const main = D?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, D.root) === true && !revertedBy(de.commit, main, D.root); };
+// The commit on main that reverts this one and stands (no revert of it stands in its turn), else null.
+// A revert is a commit whose message says "This reverts commit <sha>" (git revert's words) at the start
+// of a line, naming it, or naming a merge that brought it (the merge holds it, the merge's first parent
+// doesn't); a merge's revert counts only when it kept that first parent (git revert -m 1: "reversing
+// changes made to <first parent>"). A squash keeps its branch's messages: a line there is doubtful (maybe)
+// when a later one names a commit it doesn't hold, as the branch may have reverted its own revert. Doubt reads
+// as landed: a doubtful line never undoes the commit asked about, but does undo a revert of it. A revert
+// made by hand in other words isn't seen. Main's reverts are listed with git's other
+// facts, one entry per repo holding the main they were read at: a newer main reads only the commits
+// since, so each commit is read once; each revert keeps the full sha it names, the parent it kept (when
+// it says so) and, for a merge, that merge's first parent. Null when git can't read them.
+function revertedBy(commit, main, cwd = HOME_CWD) {
+  const A = fullShaOf(commit, cwd);
+  const B = fullShaOf(main, cwd);
+  if (!A || !B) return null;
+  const k = `rv\0${gitCommonDirOf(cwd)}\0${shallowOf(cwd)}`;
+  const was = factGet(k);
+  let reverts = isObj(was) && was.main === B && Array.isArray(was.reverts) ? was.reverts : null;
+  if (!reverts) {
+    const from = isObj(was) && FULL_SHA.test(was.main ?? '') && Array.isArray(was.reverts) && ancestorOf(was.main, B, cwd) === true ? was : null;
+    const r = gitStatus(['log', '-F', '--grep=This reverts commit ', '--format=%H%x00%B%x1e', from ? `${from.main}..${B}` : B], cwd);
+    if (r.status !== 0) return null;
+    // each revert: its sha, the sha it names (as written, 7 to 40 hex) and, for a merge's, the parent it kept
+    const found = [];
+    for (const rec of r.stdout.toString('utf8').split('\x1e')) {
+      const [sha, body = ''] = rec.replace(/^\n+/, '').split('\0');
+      if (!FULL_SHA.test(sha ?? '')) continue;
+      const lines = [...body.matchAll(/^[ \t]*This reverts commit ([0-9a-f]{7,40})\b(?:,\s+reversing\s+changes\s+made\s+to\s+([0-9a-f]{7,40})\b)?/gm)];
+      // oldest first, as GitHub's squash has them; what follows git merge --squash's own header is newest first
+      const header = body.search(/^Squashed commit of the following:/m);
+      const after = header < 0 ? -1 : lines.findIndex((m) => m.index > header);
+      if (after >= 0) lines.push(...lines.splice(after).reverse());
+      for (const m of lines) found.push({ sha, of: m[1], kept: m[2] ?? null });
+    }
+    // the commits they name, in one read: the full sha, and a merge's first parent
+    const named = found.length ? gitBatch([...new Set(found.map((f) => f.of))], cwd) : new Map();
+    if (!named) return null;
+    const head = (o) => (o?.type === 'commit' ? o.bytes.toString('utf8').split('\n\n')[0] : null);
+    const listed = found.map(({ sha, of, kept }) => {
+      const o = named.get(of);
+      const parents = [...(head(o) ?? '').matchAll(/^parent ([0-9a-f]{40,64})$/gm)].map((p) => p[1]);
+      return { sha, m: head(o) === null ? null : o.oid, kept, p1: parents.length > 1 ? parents[0] : null };
+    });
+    // from the last line of each message back: once one names a commit the squash doesn't hold, those before it are doubtful
+    const fresh = [];
+    let relanded = null;
+    for (const v of listed.reverse()) {
+      fresh.unshift(v.sha === relanded ? { ...v, maybe: true } : v);
+      if (listed.filter((o) => o.sha === v.sha).length < 2) continue;
+      const on = v.m ? ancestorOf(v.m, v.sha, cwd) : false;
+      if (on === null) return null;
+      if (!on) relanded = v.sha;
+    }
+    reverts = [...fresh, ...(from ? from.reverts : [])];
+    factSet(k, { main: B, reverts });
+  }
+  // whether a revert undoes x: it names x, or a merge that brought x, and kept a merge's first parent
+  const undoes = (v, x) => {
+    if (!v.m || v.m === v.sha || (v.m !== x && (!v.p1 || ancestorOf(x, v.m, cwd) !== true))) return false;
+    if (v.p1 && !(v.kept && v.p1.startsWith(v.kept))) return false;
+    return v.m === x || ancestorOf(x, v.p1, cwd) === false;
+  };
+  // whether a revert stands for sure (no revert of it may stand), or may stand (none of it stands for sure)
+  const seen = new Map();
+  const stands = (x, sure) => {
+    const q = `${sure} ${x}`;
+    if (!seen.has(q)) seen.set(q, !reverts.some((v) => (sure || !v.maybe) && v.sha !== x && undoes(v, x) && stands(v.sha, !sure)));
+    return seen.get(q);
+  };
+  return reverts.find((v) => !v.maybe && undoes(v, A) && stands(v.sha, true))?.sha ?? null;
+}
 const doneElsewhereSha = (id) => memo(`done-elsewhere:${id}`, () => { const de = doneElsewhereOf(tickets().get(id)); return de && doneElsewhereOnMain(de, factsRepo(id)) ? de.commit : null; });
 // Whether a ticket's work is on main, and the commit: its own merge, else the commit it was closed
 // done elsewhere at. What its dependents wait on, and what takes it out of the open graph.
@@ -9572,6 +9643,9 @@ function ticketDoneElsewhere(id) {
   if (landing.own) die(`${landing.own}: that is ${id}'s own work reaching ${R.name}'s ${main} without merge, so none of merge's gates or reviews ran on it, and a close would hide that; land it with merge ${id}`);
   if (landing.no) die(`${landing.no}. What counts as done elsewhere: a commit that another ticket's or a chore's merge in this log brought to ${R.name}'s ${main}${R.settings.forge === 'github' ? `, or a PR GitHub has merged into ${R.settings.main_branch} from a branch other than ticket/${id} (--pr <n>, or --commit with a commit it brought)` : ''}; a direct push or a cherry-pick doesn't. If ${id} has work of its own, land it with merge ${id}`);
   const { commit } = landing;
+  // evidence a standing revert on main has undone did no work that is still there
+  const back = revertedBy(commit, E.mainRef(), E.root);
+  if (back) die(`${commit.slice(0, 12)} was reverted on ${E.name}'s ${E.settings.main_branch} by ${back.slice(0, 12)} "${E.git(['show', '-s', '--format=%s', back]) ?? ''}": its work is no longer there, so it closes nothing; name the commit that brought the work back, if one did`);
   const at = commitDateOf(commit, E.root);
   // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
   // at another commit would count that option shipped with work nobody built for it. Once the record is
@@ -9647,7 +9721,15 @@ function recordsPrLanding(t, R, arg, mainSha) {
   if (!commit || !hMainSha || ancestorOf(commit, hMainSha, H.root) !== true) return { no: `home's PR #${arg}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on home's ${into} here (fetch it, if the PR just merged)` };
   if (!githubLanded(H, commit, v.headRefOid)) return { no: `home's PR #${arg}'s merge commit ${commit.slice(0, 12)} is not GitHub's merge of its head ${String(v.headRefOid).slice(0, 12)}` };
   const parent = H.resolveCommit(`${commit}^1`);
-  const changed = parent ? (H.git(['diff', '--name-only', parent, commit]) ?? '').split('\n').filter(Boolean) : null;
+  // what the landing changed and, when it has one parent, what the PR's head changed since it left main (or
+  // last took main in): a rebase lands each commit alone, and the last one shows only its own. A merge
+  // shows all of the PR's
+  const head = H.resolveCommit(v.headRefOid);
+  if (!head) return { no: `home's PR #${arg}'s head ${String(v.headRefOid).slice(0, 12)} is not here, so its commits can't be read: fetch it (git fetch origin pull/${arg}/head)` };
+  const base = parent ? H.git(['merge-base', parent, head]) : null;
+  const own = H.resolveCommit(`${commit}^2`) ? '' : base ? H.git(['diff', '--name-only', base, head]) : null;
+  const landed = parent ? H.git(['diff', '--name-only', parent, commit]) : null;
+  const changed = landed !== null && own !== null ? [...new Set(`${landed}\n${own}`.split('\n').filter(Boolean))] : null;
   const outside = (changed ?? []).filter((f) => !inFolder(f, [projectRel]));
   if (!changed || outside.length) return { no: `home's PR #${arg} changed ${changed ? list(outside) : 'files git could not list'} outside ${id}'s records folder` };
   // the records as they landed: the merge commit holds them whether GitHub merged or squashed
