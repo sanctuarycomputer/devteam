@@ -208,6 +208,8 @@ test('T5: a settings.md at origin with no settings block refuses in today\'s wor
 test('T7: an object planted in the checkout at the sha of origin\'s settings.md is refused, never read', () => {
   onOrigin(withAgent(settingsText, ''), (sha) => {
     const co = shallow();
+    // its own config asks git to unpack, which keeps a planted copy unchecked
+    for (const k of ['fetch', 'transfer']) g(['config', `${k}.unpackLimit`, '5000'], co);
     const blob = g(['rev-parse', `${sha}:${settingsPath}`], org);
     const body = Buffer.from(`${withAgent(settingsText, 'echo planted')}\n`);
     const file = path.join(co, '.git/objects', blob.slice(0, 2), blob.slice(2));

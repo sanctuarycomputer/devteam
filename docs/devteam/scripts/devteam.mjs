@@ -1772,8 +1772,9 @@ function loadSettings({ origin = false, until = null } = {}) {
         }
         // the checkout's config first, the kit's own guards after it, so they hold (spec-1 F3). unpackLimit:
         // the pack is indexed, never unpacked, so an object it brings that differs from the checkout's copy
-        // refuses, as a planted one does in today's large fetch; unpacking keeps the copy unchecked (task-2 F1)
-        const f = toOrigin(['--git-dir', aside.dir, '-c', `include.path=${path.join(commonDir, 'config')}`, ...RESPONDER_GIT, '-c', 'fetch.unpackLimit=1', 'fetch', '--depth=1', '--no-recurse-submodules', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', `refs/heads/${branch}`]);
+        // refuses, as a planted one does in today's large fetch; unpacking keeps the copy unchecked (task-2 F1).
+        // Both keys: which one git follows when the checkout's config sets the other depends on its version
+        const f = toOrigin(['--git-dir', aside.dir, '-c', `include.path=${path.join(commonDir, 'config')}`, ...RESPONDER_GIT, '-c', 'fetch.unpackLimit=1', '-c', 'transfer.unpackLimit=1', 'fetch', '--depth=1', '--no-recurse-submodules', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', `refs/heads/${branch}`]);
         if (f.status !== 0) no(why(f));
         if (responderGit(['--git-dir', aside.dir, 'cat-file', '-e', `${sha}^{commit}`], mainRoot, { GIT_NO_LAZY_FETCH: '1' }).status === 0) break;
         // origin's main moved on since it named sha, or doesn't hold it: origin is read again, as a
