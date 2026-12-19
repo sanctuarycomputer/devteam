@@ -407,7 +407,7 @@ test('B9: a git read that fails asks the owner: it is never nothing there, or no
     releases(P);
     chore(P, 'fix-whole', (w) => ownKit(P, w, { mark: false }));
     for (const [call, pattern] of [
-      ['diff', '"diff --name-only "*"scripts/*.mjs"'],
+      ['diff', '"diff --ignore-submodules=none --name-only "*"-- :(top)docs/devteam/scripts"'],
       ['ls-tree', '"ls-tree --full-tree "*"-- docs/devteam/scripts/devteam.mjs"'],
       ['ls-tree', '"ls-tree --full-tree --name-only "*"-- docs/devteam/package.json"'],
       ['ls-tree', '"ls-tree --full-tree --name-only "*"/settings.md"'],
