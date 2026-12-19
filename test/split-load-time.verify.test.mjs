@@ -1,6 +1,7 @@
 // T6 of the load-time overlay (split from split-load-time.test.mjs, kit-1203): the kit's tree at this
 // checkout's HEAD, made as split-load-time.tree.test.mjs makes it (the same setup, copied), and --verify of
-// it is clean. The verify runs once at module level, and T6 asserts its result (d-20261204-094838635).
+// it is clean. The verify runs once at module level (setup(), at the source only), and T6 asserts its result
+// (d-20261204-094838635).
 // CI runs it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -20,6 +21,11 @@ const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env,
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'split-load-time-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
+// In the split tree (package.json devteam.layout 2, kit-1776) there is nothing to split or verify: no setup
+// runs, and T6 skips, retired by name (test/split/ledger/retired/).
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+const TOOL_ONLY = "the split tool's own check: it judges what the split writes or reports, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
+const setup = () => {
 // ---- T: the kit's tree at its base ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 // whoami, help and validate as the source's devteam.mjs prints them, then the tree written at the
@@ -77,9 +83,11 @@ const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })
 if (fs.existsSync(lib)) walk(lib);
 const site = (rule) => J.overlay?.applied?.find((a) => a.area === 'load-time' && a.kind === 'rule' && a.name === rule)?.sites ?? [];
 // T6's --verify of the tree, once, here: T6 asserts its result (kit-1203, d-20261204-094838635)
-const verified = run(process.execPath, [tool, '--verify', '--at', sha, '--tree', KIT], { cwd: tmp });
+return run(process.execPath, [tool, '--verify', '--at', sha, '--tree', KIT], { cwd: tmp });
+};
+const verified = SPLIT_TREE ? null : setup();
 
-test('T6: --verify of the tree is clean: nothing changed but the sites the report lists', () => {
+test('T6: --verify of the tree is clean: nothing changed but the sites the report lists', { skip: SPLIT_TREE && TOOL_ONLY }, () => {
   const v = verified;
   assert.equal(v.status, 0, v.stdout + v.stderr);
   assert.match(v.stdout, /accepted as changed by the overlay: .*\(head\)/);
