@@ -1,0 +1,7 @@
+{
+  "file": "test/flash-overlays.test.mjs",
+  "ticket": "kit-1616-apps-port-overlay-flashes",
+  "sha256": "7889590c6711a0445a1f46df3c07b5dc9f67502045ba3bf36a0bc088a4f405eb",
+  "source_sha256": "8db152116a340c156467a277562ce241a812e32010ca4d754f077ce2bb23b41b",
+  "note": "kit-1616-apps-port-overlay-flashes: new in the tree. Main's checks on the app: A0 reads the dashboard app's sources, A3 the built shell module both apps import (and that the hub draws no Threads tab), the poll is held through `loading`, and the stand-in lens's refusal is spared by its origin."
+}
