@@ -960,6 +960,10 @@ const KW = {
   ],
 };
 test('K1: the tree changes only the kit-watch lines the spec names, and each test has its ledger entry', { skip: (SPLIT_TREE && TOOL_ONLY) || skipFor('K1') }, () => {
+  // the entry pins the text the parity run judges, the full split's, where the tests area has rewritten the
+  // test's reads too. A1's split has that area and this file's doesn't (kit-1941). A1 itself may skip, on
+  // another patch's drift; this doesn't.
+  assert.equal(a1Run.status, 0, `A1's split ended ${a1Run.signal ?? a1Run.status}: ${a1Run.stderr}`);
   for (const [f, changes] of Object.entries(KW)) {
     const head = run('git', ['-C', root, 'show', `${sha}:test/${f}`]).stdout;
     const tree = treeText(`test/${f}`);
@@ -969,7 +973,7 @@ test('K1: the tree changes only the kit-watch lines the spec names, and each tes
     assert.deepEqual(diff, changes, `${f}: only the named lines change`);
     const entry = path.join(root, 'test/split/ledger/tests', `${f}.json`);
     assert.ok(fs.existsSync(entry), `${f}: a ledger entry`);
-    assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: 'kit-984-apps-serve', sha256: sha256(tree), source_sha256: sha256(head) });
+    assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: 'kit-984-apps-serve', sha256: sha256(fs.readFileSync(path.join(tmp, 'tree-a1', 'test', f))), source_sha256: sha256(head) }, `${f}: its ledger entry, hashed on the tree with the tests area`);
   }
 });
 

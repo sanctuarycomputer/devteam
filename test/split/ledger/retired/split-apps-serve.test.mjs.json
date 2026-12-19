@@ -1,6 +1,6 @@
 {
   "file": "test/split-apps-serve.test.mjs",
-  "source_sha256": "61b083197bfbab8d39769d952ce3b790c607c7d6cebb624c6f3882ffd6d36126",
+  "source_sha256": "e8d2e82c41ee0c608464031f4879c54bac8d48afdff7c58fbff7ebf63059228e",
   "authors": [
     "kit-1776-split-tests-apps-and-image-on-the-package"
   ],
