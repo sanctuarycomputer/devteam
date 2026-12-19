@@ -15,7 +15,8 @@ export const TERM_LIB = {
   js: 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js', jsSri: 'sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/',
   css: 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css', cssSri: 'sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP',
 };
-export const TERM_IDS = ['supervisor', 'shell'];
+// IT-2 (terminal@1.1, kit-1769): session, the open thread's own session's pane (TERM.sessionT's), session:<t> to the server
+export const TERM_IDS = ['supervisor', 'shell', 'session'];
 export const isTermTab = (id: Loose) => TERM_IDS.includes(id);
 // The poll (design, Polling): 150 ms; a read over 300 ms doubles it up to 2 s, a fast one brings it back; 5 s while
 // the supervisor isn't running. A key post carries at most 4096 bytes; a body over 100 KB is refused here.

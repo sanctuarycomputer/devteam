@@ -9,6 +9,7 @@ import { shell } from '../shell/state';
 import { wordsState } from '../words/state';
 import { STALE, drawOrHold, load, sending } from './boot';
 import { dataState } from './state';
+import { flushFailures, reportFailure } from './failures';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -39,8 +40,9 @@ const toast = (...a: Loose[]) => (window as Loose).toast(...a);
 // (press:<key>, shared by every copy of a card), at the surface its control is on (its e-<errId> anchor in
 // a peek, in Threads, or on the page), with Open: the caller's open, else the anchor's control scrolled to
 // and focused. That control's next success clears it, and every success toasts saved ("Saved"; false: none).
-// (index.html:11298, kit-732)
-export function press(key: Loose, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open }: Loose) {
+// report: what a failure report says when build() threw before anything was sent ({ action, id, client, cause, said }).
+// (index.html:11298, kit-732; report, kit-1706)
+export function press(key: Loose, { build, apply, overlay, undo, restore, errId, onOk, onError, plain, saved = 'Saved', open, report }: Loose) {
   SAVING++;
   const ov = overlay ? { ...overlay, confirmedAt: 0 } : null;
   if (ov) OVERLAYS.set(key, ov);
@@ -49,13 +51,23 @@ export function press(key: Loose, { build, apply, overlay, undo, restore, errId,
   const run = prev.then(async () => {
     let out: Loose = null;
     let error: Loose = null;
+    let sent: Loose = null;
+    let status: Loose = null;
     try {
       const { action, body } = build();
+      sent = { action, body };
       const r = await sending(() => fetch(`/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      status = r.status;
       try { out = await r.json(); } catch { out = null; }
       if (!r.ok || !out) error = TERSE_REFUSAL.test(out?.error ?? '') ? plain || PLAIN_REFUSAL : [out?.error || `the server answered ${r.status}`, out?.out].filter(Boolean).join(' · ');
     } catch (e) { error = `could not send: ${(e as Loose).message || e}`; }
     if (error) {
+      // the operator sees it too (reportFailure): a server's refusal by its status, anything else from the page's short list
+      try {
+        const rp = (() => { try { return report?.() ?? {}; } catch { return {}; } })();
+        const b = sent?.body ?? {};
+        reportFailure({ action: sent?.action ?? rp.action ?? String(key).split(':')[0], said: sent ? 'net' : rp.said ?? 'page', cause: sent ? undefined : rp.cause, status: status ?? undefined, id: typeof b.id === 'string' ? b.id : rp.id, client: typeof b.client === 'string' ? b.client : rp.client, files: Array.isArray(b.files) ? b.files.length : undefined });
+      } catch {}
       // what the server did before it refused (a partly posted set of secrets) shows on the next read
       load({ force: true });
       if (ov && OVERLAYS.get(key) === ov) OVERLAYS.delete(key);
@@ -86,6 +98,7 @@ export function press(key: Loose, { build, apply, overlay, undo, restore, errId,
       return false;
     }
     if (ov) ov.confirmedAt = Date.now();
+    flushFailures();
     try { onOk?.(out); } catch (e) { console.error(e); }
     unflash(`press:${key}`);
     if (saved !== false) toast(saved || 'Saved');

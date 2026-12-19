@@ -16,6 +16,7 @@ import { threadsPanelState } from '../threads-panel/state';
 import { afterPress, bootData, drawHeld, drawOrHold, inboxCount, inboxTitle, load, promptCount } from './boot';
 import { wireHubCounts } from './hub-counts';
 import { press, redrawNow } from './press';
+import { failQueue, failWho, flushFailures, reportFailure } from './failures';
 import { render } from './render';
 import { hideDrawer, route, showTab } from './router';
 import { dataState } from './state';
@@ -38,6 +39,12 @@ expose('viewerBoot', viewerBoot);
 expose('drawOrHold', drawOrHold);
 // kit-1768: a carry-over, not a COMPAT global: test/hub-phone-fresh.test.mjs calls it in the page, with INBOX_D (below)
 expose('inboxTitle', inboxTitle);
+// kit-1706: carry-overs, not COMPAT globals: test/flash-review-threads.test.mjs calls them in the page (APPS.md, the
+// kit-1706 line)
+expose('reportFailure', reportFailure);
+expose('flushFailures', flushFailures);
+expose('failQueue', failQueue);
+expose('failWho', failWho);
 
 // kit-1768: what hubCountsPost reads of the page (hub-counts.ts imports nothing)
 wireHubCounts({ hubRoute, shell, threadsPanelState, tState: (t: any) => tState(t), inboxCount: () => inboxCount() });
