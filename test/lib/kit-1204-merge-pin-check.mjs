@@ -83,7 +83,7 @@ export function setup() {
     const base = scratch(name);
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
-    // main is on a layout-1 release (mainPin): in the split tree its kit is an old-layout one, as upstream's (kit-1859)
+    // main's own kit is the single file, as at the source, whatever mainPin names: in the split tree it is an old-layout one (kit-1859)
     oldLayout(root);
     editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: mainBase, ...(upstream ? { upstream_repo: upstream } : {}) }));
     writePair(root, pairOf(mainPin));
