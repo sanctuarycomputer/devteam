@@ -1,0 +1,48 @@
+diff --git a/test/alpha-e2e.test.mjs b/test/alpha-e2e.test.mjs
+index 69f09be6220c1842c2698faa947debdaca5c7f74..d18dd34cb47e11da27cfaf88d6959da3f15df018 100644
+--- a/test/alpha-e2e.test.mjs
++++ b/test/alpha-e2e.test.mjs
+@@ -14,6 +14,8 @@
+ // Every server runs with a scratch HOME, ports in this file's block (never 4320 or 4321; the gateway's
+ // are free ones, as test/gateway-alpha.test.mjs has them) and every DEVTEAM_* of the shell unset.
+ // Checks are numbered as in the ticket's spec (E1 to E8).
++// The split tree's copy (kit-1777): the package is layout 2, so release.yml's check also stages the apps built
++// at the root (--apps): here the fixture's out/ folders, less unknown types, without the back link.
+ // Ports: +50 the dashboard's hub (the dashboard itself is pinned on a free port outside the block)
+ import { test, before, after } from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -143,12 +145,25 @@ function stageAlpha(d) {
+   }
+   return a;
+ }
++// layout 2: the build job's root build, staged as the apps (the fixture's out/ folders, less unknown types)
++function stageApps(d) {
++  const a = path.join(d, 'apps');
++  for (const app of APPS) fs.cpSync(path.join(AB, app, 'out'), path.join(a, app), { recursive: true });
++  const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) walk(f); else if (!KNOWN.includes(path.extname(e.name).slice(1))) fs.rmSync(f); } };
++  walk(a);
++  // the root build is the stable page, which holds nothing of the alpha (E6): its text says root, not alpha
++  const mark = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) mark(f); else if (['.html', '.js', '.json'].includes(path.extname(f))) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replaceAll('alpha fixture', 'root fixture')); } };
++  mark(a);
++  return a;
++}
+ // a registry of this file's own: fake-registry.mjs copied byte for byte beside a fixtures/kit-install/
+ // registry/ holding the packed tarball and its provenance, so its FIXTURES names that folder
+ async function ownRegistry(tgz, commit, upstreamDir) {
+   const r = scratch('registry');
+   fs.mkdirSync(path.join(r, 'test', 'lib'), { recursive: true });
+   fs.copyFileSync(path.join(testDir, 'lib', 'fake-registry.mjs'), path.join(r, 'test', 'lib', 'fake-registry.mjs'));
++  // in the tree fake-registry.mjs reads through the tests' helper (the tests area's cliRead), so it sits beside it too
++  fs.copyFileSync(path.join(testDir, 'lib', 'cli-source.mjs'), path.join(r, 'test', 'lib', 'cli-source.mjs'));
+   const reg = path.join(r, 'test', 'fixtures', 'kit-install', 'registry');
+   fs.mkdirSync(reg, { recursive: true });
+   fs.copyFileSync(tgz, path.join(reg, `devteam-${VERSION}.tgz`));
+@@ -234,7 +249,7 @@ before(async () => {
+   S.staged = stageAlpha(S.fx.d);
+   S.out = path.join(S.fx.d, 'pack');
+   const env = Object.fromEntries(Object.entries(clean(S.home)).filter(([k]) => !k.startsWith('DEVTEAM_')));
+-  S.pack = spawnSync(process.execPath, [path.join(REPO, 'test', 'release', 'package-check.mjs'), '--tag', TAG, '--alpha', S.staged, '--out', S.out], { cwd: S.fx.repo, env, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL' });
++  S.pack = spawnSync(process.execPath, [path.join(REPO, 'test', 'release', 'package-check.mjs'), '--tag', TAG, '--alpha', S.staged, '--apps', stageApps(S.fx.d), '--out', S.out], { cwd: S.fx.repo, env, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL' });
+   S.tgz = path.join(S.out, 'package.tgz');
+   if (S.pack.status !== 0) return;
+   // E2: the registry, and a project pinned to it and installed

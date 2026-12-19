@@ -17,7 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadPart } from './lib/load-part.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
+// kit-1926: a Node with no module.registerHooks skips first, as test/split-start-up.test.mjs does: loadPart needs it
+const hooked = !!module.registerHooks;
+const NO_TYPES = (hooked ? false : 'this Node has no module.registerHooks') || (process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)');
 const test = (name, fn) => nodeTest(name, { skip: NO_TYPES }, fn);
 const DASH = 'apps/dashboard/src/', HUB = 'apps/hub/src/';
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');

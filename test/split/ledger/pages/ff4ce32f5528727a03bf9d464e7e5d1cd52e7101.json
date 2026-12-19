@@ -1,0 +1,7 @@
+{
+  "commit": "ff4ce32f5528727a03bf9d464e7e5d1cd52e7101",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1769-apps-port-streamed-replies"
+  },
+  "note": "kit-1112 (#1206): tlCardBody's Resolve press ended on a thread no longer open, carried by kit-1536-apps-tl-resolving-polled (views/thread/thread.ts); kit-1769-apps-port-streamed-replies checks thread-bar.edges in the tree and closes the entry."
+}

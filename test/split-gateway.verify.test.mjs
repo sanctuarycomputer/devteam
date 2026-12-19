@@ -20,6 +20,8 @@ const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env,
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'split-gateway-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const lines = (t) => t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+// a split tree (kit-1775's test): HEAD is already split, so the split tool has nothing to split or verify there
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it judges the split's report, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split" : false;
 
 // The split dir: the manifests and the tool as this checkout has them, with the overlay areas this file
 // judges kept by name: the gateway's, and the tests' (kit-893), which takes over rewireGatewayReads.
@@ -52,12 +54,12 @@ const verifyTree = () => {
   return verified;
 };
 
-test('G1e: split --verify finds no problem in the gateway\'s modules', () => {
+test('G1e: split --verify finds no problem in the gateway\'s modules', { skip: SPLIT_TREE }, () => {
   const v = verifyTree();
   assert.deepEqual(v.of('cloud/gateway.mjs')?.problems, [], `the gateway verifies: ${v.out.slice(0, 2000)}`);
 });
 
-test('G1f: and none in the CLI\'s, so verify exits 0', () => {
+test('G1f: and none in the CLI\'s, so verify exits 0', { skip: SPLIT_TREE }, () => {
   const v = verifyTree();
   assert.deepEqual(v.of('docs/devteam/scripts/devteam.mjs')?.problems, [], `the CLI verifies: ${v.out.slice(0, 2000)}`);
   assert.equal(v.status, 0, v.out.slice(0, 2000));
@@ -79,7 +81,7 @@ function verifyWith(edit) {
 let identity = null;
 const same = () => (identity ??= verifyWith((m) => m));
 
-test('G7a: verify lists each fileParts read inside CLIENT and PAGES as accepted, in both', () => {
+test('G7a: verify lists each fileParts read inside CLIENT and PAGES as accepted, in both', { skip: SPLIT_TREE }, () => {
   const v = same();
   const acc = v.gw?.inTemplates ?? [];
   assert.ok(acc.some((x) => / in CLIENT$/.test(x)) && acc.some((x) => / in PAGES$/.test(x)), `reads accepted in both: ${acc.join(', ')}`);
@@ -87,7 +89,7 @@ test('G7a: verify lists each fileParts read inside CLIENT and PAGES as accepted,
   assert.equal(v.status, 0);
 });
 
-test('G7b: the CLI\'s verify result is as before: no problems, no template reads, the independent count equal', () => {
+test('G7b: the CLI\'s verify result is as before: no problems, no template reads, the independent count equal', { skip: SPLIT_TREE }, () => {
   const v = same();
   assert.deepEqual([v.cli?.problems, v.cli?.inTemplates ?? [], v.cli?.parts?.equal, v.cli?.parts?.source === v.cli?.parts?.tree], [[], [], true, true]);
 });
