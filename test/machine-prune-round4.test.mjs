@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
 import { pruneFixture, linux, key, age, pause, of, sid, yarn } from './lib/prune-fixture.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
@@ -138,7 +139,8 @@ test('a hub port that records no project reads the machine hub\'s record, and sa
     assert.deepEqual(of(t, 'temp-ephemeral').map((f) => [f.where, f.safe, /^set aside/.test(f.done)]), [[path.join(fs.realpathSync(inside), yarn(1)), true, true]]);
     assert.ok(!fs.existsSync(y));
 
-    const slow = path.join(old, 'docs/devteam/scripts/devteam.mjs');
+    // the kit's entry, which every command runs: devteam.mjs at the source, cli.mjs in the package
+    const slow = kitEntry(path.join(old, 'docs/devteam'));
     fs.writeFileSync(slow, `${fs.readFileSync(slow, 'utf8')}\nif (process.argv[2] === 'status') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);\n`);
     const u = of(F.prune(['--only', 'worktree-unread'], { DEVTEAM_PRUNE_STATUS_MS: '1500' }), 'worktree-unread');
     assert.match(u[0]?.why ?? '', /didn't answer in \dm?.*: a run by hand gives it 5 minutes and won't judge them; the daily run gives it 40/);

@@ -126,6 +126,8 @@ export function tlSend() {
       if (id) { p.real = id; return { action: resolved ? 'thread-reopen' : 'thread-say', body: { id, text, ...sent } }; }
       return { action: 'thread-new', body: { title: p.fresh.title, subject: p.fresh.subject || undefined, text, ...frame, ...sent } };
     },
+    // a Send refused before it went: the first Send, by its id, is its root cause, kept with it
+    report: () => ({ action: resolved ? 'thread-reopen' : 'thread-say', id: p.thread, client, cause: p.firstOf?.client, said: p.firstOf ? 'start' : 'page' }),
     apply: () => {
       threadsPanelState.TL.pend.push(p);
       if (files.length) taken = takeAttach(`tl:${key}`);
