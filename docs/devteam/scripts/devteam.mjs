@@ -1278,11 +1278,11 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   // as data, never run (read, below); a kit where either doesn't read so needs the owner's
   // governance-edit answer. A commit that changes no kit script compares as it always has, and so
   // does one where either side has no kit scripts at all.
-  // A side whose devteam.mjs is the launcher runs the release it pins when the pin is layout 2, whatever
-  // code is copied beside it, or when no cli.mjs is: its kit is that release's tag, fetched from the
-  // base's upstream_repo (kit-1751), and there the pin's change is the kit's change. The marker only says
-  // which file to check, since the PR writes it: the file must be the tag's own, byte for byte. One that
-  // isn't, or a tag that can't be read, is a side that doesn't read: the owner's governance-edit.
+  // A side that pins layout 2 runs the release it pins, whatever code is copied beside its launcher: its
+  // kit is that release's tag, fetched from the base's upstream_repo (kit-1751), and there the pin's
+  // change is the kit's change. That holds only while its devteam.mjs is a regular file with the tag's own
+  // bytes. Nothing the PR writes says otherwise: any other devteam.mjs (the launcher's marker line or not),
+  // a tag that can't be read, or a head that leaves the base's layout-2 pin doesn't read, and the owner is asked.
   let owner = OWNER_SETTINGS;
   let drifted = () => null;
   let added = () => false;
@@ -1293,22 +1293,24 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
   const mjs = `:(top)${scripts}/*.mjs`;
   const touched = scripts && !!look(['diff', '--name-only', base, head, '--', mjs]);
   const hasKit = (ref) => !!look(['ls-tree', '-r', '--full-tree', '--name-only', ref, '--', `${scripts}/`]);
-  // the version a side runs by its pin, else null
+  // the version a side pins in layout 2 ('?' when it isn't X.Y.Z), else null
   const pinOf = (ref) => {
     if (kitRel !== 'docs/devteam') return null;
-    if (!fileAt(ref, `${scripts}/devteam.mjs`)?.split('\n')[1]?.startsWith('// devteam-launcher: ')) return null;
     try {
       const j = JSON.parse(fileAt(ref, `${kitRel}/package.json`));
-      if (j.devteam?.layout !== 2 && look(['ls-tree', '--full-tree', '--name-only', ref, '--', `${scripts}/cli.mjs`])) return null;
-      return Object.values(j.dependencies).find((v) => /^\d+\.\d+\.\d+$/.test(v)) ?? null;
+      return j.devteam.layout === 2 ? Object.values(j.dependencies ?? {}).find((v) => /^\d+\.\d+\.\d+$/.test(v)) ?? '?' : null;
     } catch { return null; }
   };
   const pa = pinOf(base), pb = pinOf(head);
-  // the commit a side's kit is read at: its own, or its pinned release's (null: it can't be read, or the
-  // side's launcher isn't that release's, and the side is in fake)
-  const fake = new Set();
-  const kitAt = (ref, pin) => {
-    if (!pin) return ref;
+  // the commit a side's kit is read at: its own, or its pinned release's. null: it can't be read, and
+  // unlike says why when the tag isn't the reason
+  const unlike = new Map();
+  const kitAt = (side, ref, pin) => {
+    if (!pin) {
+      if (side === 'base' || !pa) return ref;
+      unlike.set(side, `${kitRel}/package.json at the head no longer pins a layout-2 release, as main's does`);
+      return null;
+    }
     const up = a.upstream_repo;
     const url = /^[\w.-]+\/[\w.-]+$/.test(up ?? '') ? `https://github.com/${up}.git` : up;
     if (typeof url !== 'string' || !url) return null;
@@ -1316,27 +1318,23 @@ function ownerSettingsChanged(base, head, { sync = null } = {}) {
     try {
       const f = recurringRegistry.git(['fetch', '--quiet', '--no-tags', url, `+refs/tags/v${pin}:${tmp}`], { env: { GIT_TERMINAL_PROMPT: '0' } });
       if (!f.ok) return null;
-      const blob = (at) => look(['rev-parse', '--verify', '--quiet', `${at}:${scripts}/devteam.mjs`]);
-      const real = blob(tmp), own = blob(ref);
-      if (!real || !own) return null;
-      if (own !== real) { fake.add(ref); return null; }
+      // the blob of devteam.mjs where it is a regular file
+      const file = (at) => /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(look(['ls-tree', '--full-tree', at, '--', `${scripts}/devteam.mjs`]) ?? '')?.[1] ?? null;
+      const real = file(tmp);
+      if (!real) return null;
+      if (file(ref) !== real) { unlike.set(side, `${scripts}/devteam.mjs at the ${side} isn't the launcher of its pinned release v${pin}`); return null; }
       return look(['rev-parse', '--verify', '--quiet', `${tmp}^{commit}`]);
     } finally { git(['update-ref', '-d', tmp]); }
   };
   const judged = (touched || pa !== pb) && (pa || hasKit(base)) && (pa || pb || hasKit(head));
-  const ka = judged ? kitAt(base, pa) : null, kb = judged ? kitAt(head, pb) : null;
+  const ka = judged ? kitAt('base', base, pa) : null, kb = judged ? kitAt('head', head, pb) : null;
   // when both sides run the same release, no default moved
   if (judged && !(ka && ka === kb)) {
     // a block that isn't an object (null, a list) sets nothing, as settingsAt reads it
     const raw = (ref) => { const j = JSON.parse(blocks.get(ref)); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; };
     const ra = raw(base), rb = raw(head);
-    const isFake = (side, pin) => {
-      if (!fake.has(side === 'base' ? base : head)) return false;
-      const key = `${scripts}/devteam.mjs at the ${side} is marked as the launcher but isn't the one in its pinned release v${pin}, so the owner's defaults can't be compared`;
-      if (!unread.some((u) => u.key === key)) unread.push({ key, cls: 'governance-edit' });
-      return true;
-    };
-    const want = (ref, name, side) => { const r = ref && read(ref, name); if (r?.v && typeof r.v === 'object' && !Array.isArray(r.v)) return r.v; const pin = side === 'base' ? pa : pb; if (!isFake(side, pin)) unread.push({ key: `${name} in ${scripts}/ does not read at the ${side}${pin ? `'s pinned release v${pin}` : ''} as literal data, so the owner's defaults can't be compared`, cls: 'governance-edit' }); return null; };
+    const unreadAt = (key) => { if (!unread.some((u) => u.key === key)) unread.push({ key, cls: 'governance-edit' }); };
+    const want = (ref, name, side) => { const r = ref && read(ref, name); if (r?.v && typeof r.v === 'object' && !Array.isArray(r.v)) return r.v; const pin = side === 'base' ? pa : pb; unreadAt(`${unlike.get(side) ?? `${name} in ${scripts}/ does not read at the ${side}${pin ? `'s pinned release v${pin}` : ''} as literal data`}, so the owner's defaults can't be compared`); return null; };
     const da = want(ka, 'SETTINGS_DEFAULTS', 'base'), db = want(kb, 'SETTINGS_DEFAULTS', 'head'), ob = want(kb, 'OWNER_SETTINGS', 'head');
     // unreadable: settings.md's own changes are still compared, over the running kit's defaults
     if (!unread.length) {
