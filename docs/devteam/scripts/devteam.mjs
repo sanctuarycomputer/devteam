@@ -34460,7 +34460,7 @@ function askAcks() {
   if (findings.some((f) => !f.kind || !f.subject)) die('--acks "<finding-kind> <subject>": the finding as metrics prints it (one --acks per finding)');
   const twice = findings.find((f, i) => findings.findIndex((g) => g.kind === f.kind && g.subject === f.subject) !== i);
   if (twice) die(`--acks: ${twice.kind} ${twice.subject} is named twice; name each finding once`);
-  // raised now, or set aside by the owner's answer (the way back: asking again undoes it while asked);
+  // raised now, or set aside by the owner's answer (the way back: asking again ends it, unless withdrawn);
   // the supervisor's own ack is not the owner's, and is not asked about
   const m = collectMetrics(0);
   const live = [...m.findings, ...m.acknowledged.filter((x) => x.ack?.question)];

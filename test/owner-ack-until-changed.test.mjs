@@ -161,5 +161,10 @@ test('C4, C6: the question offers the lengths, and words name the lengths', asyn
     assert.ok(!acked(), 'nothing set aside from chat');
     assert.match(ok(old, ['answer', q2, '--choice', 'Yes for 2 weeks']), /set aside for 14 day\(s\)/);
     assert.ok(acked() && !open(), 'the owner\'s pick sets it aside');
+    // a reason to ask again is kept only for a finding the owner answered about
+    fs.writeFileSync(path.join(old, '.aider.a'), 'x\n');
+    g(['add', '-f', '.aider.a'], old);
+    const q3 = sup(['ask', '--acks', 'tracked-runtime-file .aider.a', '--question', 'Leave that harness file tracked in git?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'no one asked before']).split('\n').pop().trim();
+    assert.equal(view(q3).new_because ?? null, null, 'never answered about: nothing to ask again');
   });
 });

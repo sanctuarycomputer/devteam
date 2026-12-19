@@ -49,8 +49,8 @@ test('C8, C1e: asking again undoes the owner\'s set-aside while asked; Yes until
 
   // (b) the owner picks Yes until it changes on a question that names the production key (high) first;
   // the budget spent, the runtime finding reads high while set aside
-  const q1 = asked('--acks', 'production-key-in-worktrees config/master.key');
-  assert.deepEqual(view(q1).acks.map((a) => a.severity).sort(), ['high', 'medium'], 'two findings, each its own severity');
+  const q1 = sup(['ask', '--acks', 'production-key-in-worktrees config/master.key', ...ask().slice(1)]).split('\n').pop().trim();
+  assert.deepEqual(view(q1).acks.map((a) => a.severity), ['high', 'medium'], 'two findings, the production key first, each its own severity');
   ok(old, ['answer', q1, '--choice', 'Yes until it changes']);
   const ruled = state();
   assert.ok(ruled.acked && !ruled.open, 'set aside by the owner');
