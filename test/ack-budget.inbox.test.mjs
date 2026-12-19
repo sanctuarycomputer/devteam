@@ -243,10 +243,10 @@ test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the findin
     assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside?', '--recommendation', 'Yes', '--options', 'a', 'b'], SUP), /kit writes its choices/);
     assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside?', '--recommendation', 'Yes', '--default', 'Yes'], SUP), /never their silence/);
   });
-  await t.test('the question shows Yes and No and the period; one open question per finding', () => {
+  await t.test('the question shows Yes, the lengths and No and the period; one open question per finding', () => {
     const q = ask('--for-days', '7');
     const v = view(q);
-    assert.deepEqual(v.labels, ['Yes', 'No']);
+    assert.deepEqual(v.labels, ['Yes', 'Yes for 2 weeks', 'Yes for 30 days', 'Yes for 90 days', 'Yes until it changes', 'No']);
     assert.match(v.context, /If you answer Yes, the reminder "production-key-in-worktrees: config\/master\.key" \(high\) is set aside for 7 days, or until what it says changes or it grows more severe/);
     assert.deepEqual({ ...v.acks, detail: undefined }, { kind: K, subject: S, severity: 'high', days: 7, detail: undefined });
     assert.match(fails(['ask', '--acks', `${K} ${S}`, '--question', 'Set it aside again?', '--recommendation', 'Yes'], SUP), new RegExp(`${q} already asks the owner`));

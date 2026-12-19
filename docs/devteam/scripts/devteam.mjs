@@ -16947,7 +16947,7 @@ function askLine({ thread, about, reask } = {}) {
   if (flags.acks !== undefined) {
     if (kind !== 'owner-decision') die(`--acks asks the owner yes or no: --kind owner-decision, not --kind ${kind}`);
     const own = ['goal-met', 'registry-attest', 'recurring-edit', 'browser-handover', STUCK_CLASS].includes(cls) ? `--class ${cls}` : ['choices', 'options', 'secrets', 'link-change', 'change', 'approves', 'remediations'].find((k) => flags[k] !== undefined);
-    if (own) die(`--acks is a plain yes or no, and the kit writes its choices (Yes, No): not with ${own.startsWith('--') ? own : `--${own}`}`);
+    if (own) die(`--acks is a plain yes or no, and the kit writes its choices (Yes, the lengths, No): not with ${own.startsWith('--') ? own : `--${own}`}`);
     if (!/^(yes|no)$/i.test(String(flagStr('recommendation') ?? '').trim())) die('--acks needs --recommendation Yes or No: Yes to set the finding aside, No to keep it up and act on it');
     if (flagStr('default') !== undefined && /^yes\b/i.test(flagStr('default').trim())) die('--acks: no --default Yes: only the owner\'s own Yes sets a finding aside, never their silence');
   }
@@ -16956,7 +16956,7 @@ function askLine({ thread, about, reask } = {}) {
   if (flags.acks === undefined) {
     const picks = [...(flags.options === undefined ? [] : listFlag('options').map(String)), ...[].concat(flags.choices === undefined ? [] : jsonFlag('choices') ?? []).map((c) => String(c?.label ?? ''))];
     const setAside = picks.find(isSetAsideLabel);
-    if (setAside !== undefined) die(`a choice "${setAside.trim()}" sets nothing aside: the owner's answer to a question asked without --acks acks no finding, so the finding would stay up. To have the owner set a finding aside, ask it with ask --acks "<kind> <subject>" --question "…" --recommendation Yes|No (the kit writes Yes and No; their own Yes sets it aside); to ask something else, name the choice for what it does`);
+    if (setAside !== undefined) die(`a choice "${setAside.trim()}" sets nothing aside: the owner's answer to a question asked without --acks acks no finding, so the finding would stay up. To have the owner set a finding aside, ask it with ask --acks "<kind> <subject>" --question "…" --recommendation Yes|No (the kit writes Yes, the lengths they may pick instead, and No; their own pick sets it aside for that long); to ask something else, name the choice for what it does`);
   }
   // --options takes each choice as its own value (or one JSON array of strings). One value holding
   // several choices joined by | ("yes|no", "Merge it | Let it go") would show the owner a single choice
@@ -17536,9 +17536,12 @@ function askLine({ thread, about, reask } = {}) {
   const ackWhat = (a) => `"${a.kind}: ${a.subject}" (${a.severity}${a.spent ? ', shown high now only because it has been set aside often' : ''})`;
   if (acksAsked) {
     recommendation = /^yes$/i.test(recommendation.trim()) ? 'Yes' : 'No';
+    // the other lengths on offer, named before the last sentence (which says what No and silence do)
+    const lengths = ackChoices(acksAsked).slice(1, -1).map((c) => (c.label === 'Yes until it changes' ? `${c.label} (no end date)` : c.label));
+    const pickHow = `Or pick how long: ${lengths.length > 2 ? `${lengths.slice(0, -1).join(', ')}, or ${lengths.at(-1)}` : lengths.join(' or ')}.`;
     context = [context, acksAsked.length === 1
-      ? `If you answer Yes, the reminder ${ackWhat(acksAsked[0])} is set aside for ${ackDays}, or until what it says changes or it grows more severe (it says now: ${acksAsked[0].detail}). No, or no answer, keeps it up.`
-      : `If you answer Yes, each of these ${acksAsked.length} reminders is set aside for ${ackDays}, or until what it says changes or it grows more severe:\n${acksAsked.map((a) => `- ${ackWhat(a)}, which says now: ${a.detail}`).join('\n')}\nNo, or no answer, keeps them all up.`].filter(Boolean).join('\n\n');
+      ? `If you answer Yes, the reminder ${ackWhat(acksAsked[0])} is set aside for ${ackDays}, or until what it says changes or it grows more severe (it says now: ${acksAsked[0].detail}). ${pickHow} No, or no answer, keeps it up.`
+      : `If you answer Yes, each of these ${acksAsked.length} reminders is set aside for ${ackDays}, or until what it says changes or it grows more severe:\n${acksAsked.map((a) => `- ${ackWhat(a)}, which says now: ${a.detail}`).join('\n')}\n${pickHow}\nNo, or no answer, keeps them all up.`].filter(Boolean).join('\n\n');
   }
   // what the owner may already have said about it: never in the way of asking
   // and a decision they already made is refused, unless something material changed (--new-because)
@@ -17577,7 +17580,7 @@ function askLine({ thread, about, reask } = {}) {
   }
   const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, follows: follows ?? undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? (acksAsked.length === 1 ? [{ label: 'Yes', detail: `Set the reminder aside for ${ackDays}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : [{ label: 'Yes', detail: `Set all ${acksAsked.length} reminders aside for ${ackDays} (${acksAsked.map((a) => `${a.kind}: ${a.subject}`).join('; ')}), each until what it says changes.` }, { label: 'No', detail: 'Keep them all up: the fleet acts on each.' }]) : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? ackChoices(acksAsked) : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     // a planner's default waits at least the 15 minutes integrity holds its line to, however short the
     // setting, counted from the line's own time (appendLog, after any wait for the file's lock: review
     // 15 E), so a short window is never cut below that floor by the wait
@@ -34353,6 +34356,8 @@ const OWNER_ACK_DAYS = 30;
 // took several, and one asked with a single --acks now), or several, stored as a list.
 const acksList = (a) => (isObj(a) ? [a] : Array.isArray(a) ? a.filter(isObj) : []);
 const OWNER_ACK_DAYS_MAX = 90;
+// The lengths an --acks question offers beside Yes (the days asked) and No (ackChoices): fixed words, so a pick is read by its label alone
+const ACK_LENGTHS = [{ label: 'Yes for 2 weeks', days: 14 }, { label: 'Yes for 30 days', days: 30 }, { label: 'Yes for 90 days', days: 90 }, { label: 'Yes until it changes', days: null }];
 // The facts: the detail as it reads, but for its clock: every number with a time unit ("5 min", "3 h",
 // "5.3h", "2 d", "4 days", "1 day(s)", "12 minutes") is an age or a wait that ticks, and is masked. On
 // the findings whose duration is a measurement (MEASURED_DURATION: a gate's or a test's median, a reply's
@@ -34449,6 +34454,21 @@ function askAcks() {
     const base = x.base ?? x;
     return { kind, subject, detail: String(x.detail ?? ''), severity: base.severity, ...(typeof base.sev === 'number' ? { sev: base.sev } : {}), days, ...(x.ack_spent && base.severity !== x.severity ? { spent: true } : {}) };
   });
+}
+// The choices of an --acks question (askAcks' findings): Yes for the days asked, each other length
+// (ACK_LENGTHS), Yes until it changes only where no finding's facts carry a clock (a reminder about a wait
+// reads the same as it waits, so it would never change: ackFacts masks its clock), and No.
+function ackChoices(acks) {
+  const days = acks[0].days ?? OWNER_ACK_DAYS;
+  const one = acks.length === 1;
+  const lengths = ACK_LENGTHS.filter((l) => (l.days === null ? acks.every((a) => !ackFacts(a.detail, a.kind, a.severity).includes('#t')) : l.days !== days));
+  return [
+    one ? { label: 'Yes', detail: `Set the reminder aside for ${plural(days, 'day')}, or until what it says changes.` } : { label: 'Yes', detail: `Set all ${acks.length} reminders aside for ${plural(days, 'day')} (${acks.map((a) => `${a.kind}: ${a.subject}`).join('; ')}), each until what it says changes.` },
+    ...lengths.map((l) => ({ label: l.label, detail: l.days === null
+      ? (one ? 'Set it aside with no end date: it comes back only when what it says changes or it grows more severe.' : 'Set them all aside with no end date, each until what it says changes or grows more severe.')
+      : `${one ? 'Set it aside' : 'Set them all aside'} for ${l.label.slice('Yes for '.length)}, ${one ? 'or' : 'each'} until what it says changes.` })),
+    one ? { label: 'No', detail: 'Keep it up: the fleet acts on it.' } : { label: 'No', detail: 'Keep them all up: the fleet acts on each.' },
+  ];
 }
 // The owner's answer to an --acks question: their Yes sets each finding it names aside (ownerRuling),
 // one owner finding-ack apiece, if it is still live and reads as it did when asked; a No keeps them
