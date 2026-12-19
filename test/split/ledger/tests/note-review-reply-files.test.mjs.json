@@ -1,0 +1,7 @@
+{
+  "file": "test/note-review-reply-files.test.mjs",
+  "ticket": "kit-1676-apps-port-note-review-reply",
+  "sha256": "6847437dda650c997e881110b4ec3b2a936a1f2b03b42e6678da8aeb81c2355d",
+  "source_sha256": "25f46c66997a219b67afef63bbdbe8d6908b6bbc13ab92a64fb51def181e36b8",
+  "note": "kit-1676-apps-port-note-review-reply: kit-1538's test in the apps tree. C1 writes fileUrl's path itself (the app has no fileUrl on window); every other line is the kit file's."
+}
