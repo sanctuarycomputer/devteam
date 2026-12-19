@@ -135,9 +135,10 @@ test('the sync that brought the package broke it: the line puts back the single 
 });
 
 test('a branch that changed the folder in two commits: the line goes back past both, to before the merge', () => {
-  const root = mainWhoseMerge(PACKAGE, { [`${S}/cli.mjs`]: BROKEN }, { then: { [`${S}/lib/dispatch.mjs`]: 'export const dispatch = () => 2;\n' } });
+  const root = mainWhoseMerge(PACKAGE, { [`${S}/cli.mjs`]: BROKEN }, { before: [{ [`${S}/cli.mjs`]: `${CLI}// the version before the merge\n` }], then: { [`${S}/lib/dispatch.mjs`]: 'export const dispatch = () => 2;\n' } });
   repair(root);
   passes(root, 'two commits on the branch');
+  assert.equal(fs.readFileSync(path.join(root, S, 'cli.mjs'), 'utf8'), `${CLI}// the version before the merge\n`, 'the version just before the merge, not an older one');
   assert.deepEqual(changed(root), [`${S}/cli.mjs`, `${S}/lib/dispatch.mjs`]);
 });
 
@@ -177,9 +178,17 @@ test("a package install, a local commit on main: the landing command stops, and 
   assert.equal(git(root, 'rev-list', '--count', 'HEAD..@{u}').trim(), '0', 'main has the fix');
 });
 
-test('a damaged copy of a module the last merge did not change: the line mends it too', () => {
+test("a damaged copy of a module the last merge did not change: supervisor.md's step 4 mends it, and the line does too", () => {
   const root = mainWhoseMerge(PACKAGE, { [`${S}/cli.mjs`]: `${CLI}// a comment\n` });
-  write(root, { [`${S}/lib/sub/part.mjs`]: 'export const = ;\n' });
+  const damage = () => write(root, { [`${S}/lib/sub/part.mjs`]: 'export const = ;\n' });
+  damage();
+  assert.equal(hook(root).status, 2, 'the damaged copy blocks');
+  const step4 = ruleSays(/`(git checkout HEAD -- [^`]+)` mends it/);
+  const ran = spawnSync('/bin/sh', ['-c', step4], { cwd: root, encoding: 'utf8', env });
+  assert.equal(ran.status, 0, `${step4}: ${ran.stderr}`);
+  passes(root, 'step 4');
+  assert.deepEqual(changed(root), [], 'step 4 leaves the folder as committed');
+  damage();
   repair(root);
   passes(root, 'damaged copy');
 });
