@@ -427,7 +427,10 @@ test('F1 in the tree: /#design-system from the dashboard server, light and dark:
     const p = await open('#design-system', scheme);
     await until(() => p.ev("document.querySelectorAll('[data-view=\"design-system\"] [data-ds-token]').length > 0"), `${scheme}: the design-system view drawn with its tokens`);
     assert.equal(await p.ev("matchMedia('(prefers-color-scheme: dark)').matches"), scheme === 'dark', `${scheme}: the scheme is emulated`);
-    assert.equal(await p.ev("document.querySelector('[data-view=\"shell\"]')"), null, `${scheme}: the shell isn't on the page`);
+    // the export streams the shell in a hidden block, which React's inline script drops up to 300 ms after the
+    // first paint; on a fast machine the tokens are drawn before that. Until it goes, it is never shown
+    assert.equal(await p.ev("(() => { const e = document.querySelector('[data-view=\"shell\"]'); return !e || !!e.closest('[hidden]'); })()"), true, `${scheme}: the shell isn't shown`);
+    await until(() => p.ev("document.querySelector('[data-view=\"shell\"]') === null"), `${scheme}: the shell isn't on the page`);
     // tokens: every custom property the layout CSS defines, with its value now
     const shown = await p.ev("Object.fromEntries([...document.querySelectorAll('[data-ds-token]')].map((e) => [e.dataset.dsToken, [e.querySelector('.ds-value').textContent, getComputedStyle(document.documentElement).getPropertyValue(e.dataset.dsToken).trim(), !!e.querySelector('.ds-swatch')]]))");
     for (const n of tokenNames) {
