@@ -12,6 +12,7 @@ import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
+import { cleanup } from './lib/dashboard-page.mjs';
 import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
@@ -26,7 +27,9 @@ const wordsOf = (n, tail) => {
 
 function setup(t, name) {
   const F = threadsFixture(name);
-  t.after(() => F.done());
+  // last registered, first run: the dashboard is stopped before the fixture it writes into is removed
+  const later = cleanup(t);
+  later(() => F.done());
   fs.mkdirSync(path.join(F.old, 'docs/devteam/project'), { recursive: true });
   fs.writeFileSync(path.join(F.old, 'docs/devteam/project/strategy.md'), '# Strategy\n');
   const from = F.goal.split('\n')[0].trim();
@@ -37,22 +40,22 @@ function setup(t, name) {
   const askYN = () => firstId(F.sup(['ask', '--question', TEXTS[n++], '--choices', YN, ...RATE]));
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
   const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean));
-  return { F, askOpen, askYN, view, lines };
+  return { F, later, askOpen, askYN, view, lines };
 }
 
-async function dashboard(t, F) {
+async function dashboard(later, F) {
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
-  t.after(() => d.stop());
+  later(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const post = (action, body) => fetch(`${B}/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   return { B, post };
 }
 
 test('a 5,000- and a 20,000-character answer on a no-choice question are kept whole, and every reader sees them whole', async (t) => {
-  const { F, askOpen, view, lines } = setup(t, 'long-answers');
-  const { B, post } = await dashboard(t, F);
+  const { F, later, askOpen, view, lines } = setup(t, 'long-answers');
+  const { B, post } = await dashboard(later, F);
   for (const [n, tail] of [[5000, 'zanzibarquill'], [20000, 'oxbowlantern']]) {
     const Q = askOpen();
     const words = wordsOf(n, tail);
@@ -82,8 +85,8 @@ test('a 5,000- and a 20,000-character answer on a no-choice question are kept wh
 });
 
 test('words alone and a pick with a long note are kept whole, and the supervisor reads and cites from their end', async (t) => {
-  const { F, askYN, view } = setup(t, 'long-answers-read');
-  const { post } = await dashboard(t, F);
+  const { F, later, askYN, view } = setup(t, 'long-answers-read');
+  const { post } = await dashboard(later, F);
   // words alone, 20,000 characters: the reading cites the last sentence
   const Q = askYN();
   const words = wordsOf(20000, 'so yes, go ahead with it');
@@ -105,8 +108,8 @@ test('words alone and a pick with a long note are kept whole, and the supervisor
 });
 
 test("a goal's 20,000-character decision notes are kept whole on the goal and on its approval's answer", async (t) => {
-  const { F, view } = setup(t, 'long-answers-goal');
-  const { post } = await dashboard(t, F);
+  const { F, later, view } = setup(t, 'long-answers-goal');
+  const { post } = await dashboard(later, F);
   const { goal, question } = F.approval();
   const notes = wordsOf(20000, 'heronbasket');
   const r = await post('goal-decide', { id: goal, verdict: 'refine', notes });
@@ -117,8 +120,8 @@ test("a goal's 20,000-character decision notes are kept whole on the goal and on
 });
 
 test("where a limit still applies, the owner reads what to shorten and by how much; a missing part shows the start", async (t) => {
-  const { F, askOpen, askYN, view, lines } = setup(t, 'long-answers-limits');
-  const { post } = await dashboard(t, F);
+  const { F, later, askOpen, askYN, view, lines } = setup(t, 'long-answers-limits');
+  const { post } = await dashboard(later, F);
   const Q = askOpen();
   const plain = async (res, re, what) => {
     const body = await res.text();
@@ -159,11 +162,11 @@ test("where a limit still applies, the owner reads what to shorten and by how mu
 // Chinese is 135,000 bytes, under the 50,000 characters the page allows. Through the real dashboard and its real
 // child process (runOwnerAction's spawn), not the test runner's file-passing helper.
 test('a 45,000-character Chinese answer and goal notes are saved through the real dashboard, and it stays up', async (t) => {
-  const { F, askOpen, view } = setup(t, 'long-answers-cjk');
+  const { F, later, askOpen, view } = setup(t, 'long-answers-cjk');
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
-  t.after(() => d.stop());
+  later(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const post = (action, body) => fetch(`${B}/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
   const up = async (what) => {
@@ -225,8 +228,8 @@ const withLink = (cutAt, tail, n = 9000) => {
 };
 
 test('a claim link in long words never leaves its token in the log or any reader, and the words stay whole', async (t) => {
-  const { F, askOpen, view, lines } = setup(t, 'long-answers-claim');
-  const { B } = await dashboard(t, F);
+  const { F, later, askOpen, view, lines } = setup(t, 'long-answers-claim');
+  const { B } = await dashboard(later, F);
   const noToken = (s, where) => { for (const p of FAKE_PIECES) assert.ok(!s.includes(p), `${where}: holds the token's "${p}"`); };
   const cases = [
     ['across a part boundary, cut right after "#"', withLink(0, 'plovercairn'), 'plovercairn'],
