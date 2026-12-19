@@ -1,0 +1,7 @@
+{
+  "file": "test/planner-asks-owner.fix-26.test.mjs",
+  "ticket": "kit-1762-apps-port-planner-asks",
+  "sha256": "bd355e35ff675d10eeffe30228bd15aac4c4b122d46ba7d3d58834eaedfb2e4e",
+  "source_sha256": "2697c456f6e391d64e469d002a7508b653ebe7b313fcb0cc1e9e360b1f9de608",
+  "note": "kit-1762-apps-port-planner-asks: the page cases cut their names out of the app's files (types taken off, the app's state objects over the test's globals) in place of index.html's text; every assertion as main has it; the three regexes over the page's props.ts and records.ts lines go, as the next three assert them on the app's files"
+}

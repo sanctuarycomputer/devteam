@@ -5,7 +5,9 @@
 // place (a part in no file, or in two), reads what runs at load as the script's rest (the launcher, the
 // entry, init's module, any module's lines outside its declarations), and still calls a change to what
 // the image doesn't run, or to a module's imports, a patch. No box command runs: the checkout's
-// kit reads a repo of its own holding this commit's single file and the split tool's tree of it.
+// kit reads a repo of its own holding this commit's single file and the split tool's tree of it. In
+// the split tree itself (kit-1838), where HEAD is already split, the tree is HEAD's own files and the
+// single file is the one the tree's tests read back.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -47,54 +49,78 @@ const lines = (t) => t.split('\n');
 const above = (text, i, note = '// kit-1746 probe') => { const l = lines(text); l.splice(i - 1, 0, note); return l.join('\n'); };
 
 const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024, ...o });
-// the old layout: the single file at this checkout's HEAD, the commit the tree is split from
 const head = run('git', ['-C', REPO, 'rev-parse', 'HEAD']).stdout.trim();
-const source = run('git', ['-C', REPO, 'show', `${head}:${SCRIPT}`]).stdout;
-assert.ok(source.length > 1e6, `the single file at ${head}`);
+const splitDir = path.join(REPO, 'test/split');
+const paths = run('git', ['-C', REPO, 'ls-tree', '-r', '-z', '--name-only', head]).stdout.split('\0').filter(Boolean);
+const shown = new Map();
+const show = (f) => { if (!shown.has(f)) { const r = run('git', ['-C', REPO, 'show', `${head}:${f}`]); shown.set(f, r.status === 0 ? r.stdout : null); } return shown.get(f); };
+const manifests = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(f)).sort()
+  .map((name) => ({ name, M: JSON.parse(fs.readFileSync(path.join(splitDir, name), 'utf8')) }));
+// HEAD is the package's layout already (the split tool's tree, as parity runs this file in it) when
+// split.mjs would call it split: package.json's devteam.layout is 2 and every manifest's modules and
+// entry are tracked. Then the tree is HEAD's own CLI files, and the single file is what the tree's
+// tests read back for devteam.mjs (test/lib/cli-source.mjs); otherwise both come from HEAD as below
+const isSplit = (() => {
+  let pkg = null;
+  try { pkg = JSON.parse(show('package.json')); } catch { return false; }
+  const tracked = new Set(paths);
+  return pkg?.devteam?.layout === 2 && manifests.every(({ M }) => [...M.modules.map((m) => `${M.dir}/${m.name}.mjs`), ...(M.entry ? [M.entry] : [])].every((f) => tracked.has(f)));
+})();
+const scripts = path.dirname(SCRIPT);
+const mine = (f) => f.startsWith(`${scripts}/`) && f.endsWith('.mjs');
+const tree = {};
+let source;
+if (isSplit) {
+  // the parts the package ships: the launcher, the entry and lib/, together the whole kit, at HEAD
+  for (const f of paths.filter(mine)) tree[f] = show(f);
+  const shipped = Object.values(tree).reduce((n, t) => n + (t?.length ?? 0), 0);
+  assert.ok(shipped > 1e6, `the package's CLI files at ${head}: ${shipped} characters`);
+  source = fs.readFileSync(KIT, 'utf8');
+  assert.ok(source.length > 1e6, `the single file read back from the tree at ${head}`);
+} else {
+  // the old layout: the single file at this checkout's HEAD, the commit the tree is split from
+  source = show(SCRIPT) ?? '';
+  assert.ok(source.length > 1e6, `the single file at ${head}`);
+  await splitHere();
+}
 // the package's layout: the split tool's tree of HEAD, made in memory as split.mjs --out makes it
 // (cutover-tree@1: every manifest's build, then the overlay, load-time's init among it), its CLI's
 // files kept. The two areas that only rewrite test files (tests, apps-tests) are left out: they
 // write nothing under scripts/ and are most of the split's time (CI's 300 s watchdog, kit-1746)
-const splitDir = path.join(REPO, 'test/split');
-const { build } = await import(pathToFileURL(path.join(splitDir, 'lib/split.mjs')));
-const { loadOverlay, applyOverlay } = await import(pathToFileURL(path.join(splitDir, 'lib/overlay.mjs')));
-const paths = run('git', ['-C', REPO, 'ls-tree', '-r', '-z', '--name-only', head]).stdout.split('\0').filter(Boolean);
-const shown = new Map();
-const show = (f) => { if (!shown.has(f)) { const r = run('git', ['-C', REPO, 'show', `${head}:${f}`]); shown.set(f, r.status === 0 ? r.stdout : null); } return shown.get(f); };
-const builds = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(f)).sort().map((name) => {
-  const M = JSON.parse(fs.readFileSync(path.join(splitDir, name), 'utf8'));
-  const src = show(M.source);
-  assert.ok(src, `${name}: ${M.source} at ${head}`);
-  return { name, M, src, b: build(src, M, { sha: head }) };
-});
-const OV = await loadOverlay(splitDir);
-assert.deepEqual(OV.problems, [], 'the overlay loads');
-// the two areas left out: their rules and overrides run here on the plain split, with every tracked file
-// outside test/, and what they change, their files/ and their patches' targets are all under test/. A
-// rule that writes the CLI only for some test file, or only once another area has run, isn't seen
-const LEFT_OUT = ['tests', 'apps-tests'];
-const leftOut = OV.folders.filter((f) => LEFT_OUT.includes(f.name));
-assert.deepEqual(leftOut.map((f) => f.name).sort(), [...LEFT_OUT].sort(), 'the overlay has both areas');
-const alone = await applyOverlay({ folders: leftOut, builds, show, paths: paths.filter((f) => !f.startsWith('test/')), sha: head });
-assert.deepEqual([...alone.report.stale, ...alone.report.conflicts], [], 'every left-out rule and override applied');
-const plain = new Map(builds.flatMap(({ b }) => [...b.modules, ...(b.entry ? [b.entry] : [])].map((m) => [m.file, m.text])));
-const theirs = [
-  ...[...alone.text].filter(([f, text]) => plain.get(f) !== text).map(([f]) => f),
-  ...alone.files.map((x) => x.path),
-  ...leftOut.flatMap((f) => f.patches).flatMap((x) => [...fs.readFileSync(x.abs, 'utf8').matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm)].map((m) => m[1])),
-];
-assert.ok(theirs.includes('test/lib/cli-source.mjs'), 'the left-out rules ran');
-assert.deepEqual(theirs.filter((f) => !f.startsWith('test/')), [], 'the areas left out change only files under test/');
-const ov = await applyOverlay({ folders: OV.folders.filter((f) => !LEFT_OUT.includes(f.name)), ignored: OV.ignored, builds, show, paths, sha: head });
-const scripts = path.dirname(SCRIPT);
-const mine = (f) => f.startsWith(`${scripts}/`) && f.endsWith('.mjs');
-// as split.mjs writes them: the commit's files, the generated ones (as overlaid), the files rules
-// wrote, then the overlay's files/
-const tree = {};
-for (const f of paths.filter(mine)) tree[f] = show(f);
-for (const { b } of builds) for (const m of [...b.modules, ...(b.entry ? [b.entry] : [])]) if (mine(m.file)) tree[m.file] = ov.text.get(m.file) ?? m.text;
-for (const [f, text] of ov.text) if (mine(f)) tree[f] = text;
-for (const x of ov.files) if (mine(x.path)) tree[x.path] = fs.readFileSync(x.abs, 'utf8');
+async function splitHere() {
+  const { build } = await import(pathToFileURL(path.join(splitDir, 'lib/split.mjs')));
+  const { loadOverlay, applyOverlay } = await import(pathToFileURL(path.join(splitDir, 'lib/overlay.mjs')));
+  const builds = manifests.map(({ name, M }) => {
+    const src = show(M.source);
+    assert.ok(src, `${name}: ${M.source} at ${head}`);
+    return { name, M, src, b: build(src, M, { sha: head }) };
+  });
+  const OV = await loadOverlay(splitDir);
+  assert.deepEqual(OV.problems, [], 'the overlay loads');
+  // the two areas left out: their rules and overrides run here on the plain split, with every tracked file
+  // outside test/, and what they change, their files/ and their patches' targets are all under test/. A
+  // rule that writes the CLI only for some test file, or only once another area has run, isn't seen
+  const LEFT_OUT = ['tests', 'apps-tests'];
+  const leftOut = OV.folders.filter((f) => LEFT_OUT.includes(f.name));
+  assert.deepEqual(leftOut.map((f) => f.name).sort(), [...LEFT_OUT].sort(), 'the overlay has both areas');
+  const alone = await applyOverlay({ folders: leftOut, builds, show, paths: paths.filter((f) => !f.startsWith('test/')), sha: head });
+  assert.deepEqual([...alone.report.stale, ...alone.report.conflicts], [], 'every left-out rule and override applied');
+  const plain = new Map(builds.flatMap(({ b }) => [...b.modules, ...(b.entry ? [b.entry] : [])].map((m) => [m.file, m.text])));
+  const theirs = [
+    ...[...alone.text].filter(([f, text]) => plain.get(f) !== text).map(([f]) => f),
+    ...alone.files.map((x) => x.path),
+    ...leftOut.flatMap((f) => f.patches).flatMap((x) => [...fs.readFileSync(x.abs, 'utf8').matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm)].map((m) => m[1])),
+  ];
+  assert.ok(theirs.includes('test/lib/cli-source.mjs'), 'the left-out rules ran');
+  assert.deepEqual(theirs.filter((f) => !f.startsWith('test/')), [], 'the areas left out change only files under test/');
+  const ov = await applyOverlay({ folders: OV.folders.filter((f) => !LEFT_OUT.includes(f.name)), ignored: OV.ignored, builds, show, paths, sha: head });
+  // as split.mjs writes them: the commit's files, the generated ones (as overlaid), the files rules
+  // wrote, then the overlay's files/
+  for (const f of paths.filter(mine)) tree[f] = show(f);
+  for (const { b } of builds) for (const m of [...b.modules, ...(b.entry ? [b.entry] : [])]) if (mine(m.file)) tree[m.file] = ov.text.get(m.file) ?? m.text;
+  for (const [f, text] of ov.text) if (mine(f)) tree[f] = text;
+  for (const x of ov.files) if (mine(x.path)) tree[x.path] = fs.readFileSync(x.abs, 'utf8');
+}
 assert.ok(tree[`${scripts}/cli.mjs`] && Object.keys(tree).some((f) => f.startsWith(`${scripts}/lib/`)), 'the tree has the entry and modules');
 
 g(['init', '-q', '-b', 'main']);

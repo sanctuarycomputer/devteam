@@ -1,0 +1,19 @@
+{
+  "file": "test/split-gateway.templates-d.test.mjs",
+  "source_sha256": "9074530bc207a65f3f4f7c4ceacfba03095e84fafdaecb87887cc354c73850e1",
+  "authors": [
+    "kit-1777-release-and-gateway-tests-on-the-package"
+  ],
+  "reviewer": "kit-1777's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "G7d: templates that is not a list of names is a problem",
+      "tree": "skipped",
+      "why": "It judges the split tool: a split made at HEAD, its report, its --verify or its overlay. A split tree (package.json devteam.layout 2), like the package, is already split: the tool hands it back with no split and no report, so it skips there (ruling d-20261217-183609845).",
+      "split_tool": {
+        "ships_nothing": "It runs --verify with an edited manifest's templates; a manifest is the tool's input, not shipped.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

@@ -61,6 +61,8 @@ test('P1: --at HEAD writes parity.json and parity.md with every field the summar
   const md = fs.readFileSync(path.join(pWork, 'parity.md'), 'utf8');
   for (const line of ['- Source: ', '- Verify: ', '- Stale items: ', '- Failing tests: ', '- Unported node:vm tests: ', '- Start-up (whoami, 3 runs each): ', '- Unacknowledged page commits: ']) assert.ok(md.includes(line), `parity.md lacks "${line}"`);
   assert.ok(md.includes('- Pages: no apps yet') || md.includes('- Page '), 'parity.md names the pages');
+  assert.ok(md.includes('- Start-up with a compile cache (information only, 3 runs each): ') || md.includes('- Start-up with a compile cache (information only): not measured ('), 'parity.md gives start-up with a compile cache');
+  assert.ok(md.includes('- Slower in the tree (over 1.5 times and over 10 s more; information only): '), 'parity.md counts the files slower in the tree');
 });
 
 test('P2: both sides ran the named files, test by test, in the tree and at the source', { skip: TREE }, () => {
@@ -69,6 +71,8 @@ test('P2: both sides ran the named files, test by test, in the tree and at the s
   for (const side of ['source', 'tree']) {
     assert.deepEqual(part[side].files, FAST, side);
     assert.ok(part[side].tests.filter((t) => t.status === 'pass').length >= 2, `${side} ran tests`);
+    assert.deepEqual(Object.keys(part[side].seconds ?? {}).sort(), FAST, `${side} has each file's seconds`);
+    for (const f of FAST) assert.ok(part[side].seconds[f] >= 0, `${side}: ${f} took ${part[side].seconds[f]} s`);
   }
   assert.deepEqual(pr.failing, []);
 });
@@ -876,4 +880,98 @@ test('C48: release-check fails unless every release job succeeded and Node 18, 2
   assert.equal(r.status, 1, `a file in two 18 lists fails: ${r.stdout}`);
   r = runStep(listsDir('c48', { ...all, 'list-24-chain': ['test/a.test.mjs'] }), cov);
   assert.equal(r.status, 0, `a 24 list beside them is not 18, 20 or 22's: ${r.stdout}${r.stderr}`);
+});
+
+// ---- kit-1874: each file's seconds, the files slower in the tree, start-up with a compile cache ----
+test('C49: the summary rows give each file\'s seconds; a row whose time is a timed-out run\'s, or no row, gives none', () => {
+  const text = ['# test/a.test.mjs', 'ok 1 - a', '# test/b.test.mjs', 'ok 1 - b', '# test/c.test.mjs', 'not ok 1 - c', '# test/d.test.mjs', 'not ok 1 - d', '# test/e.test.mjs', 'ok 1 - e', '# test/f.test.mjs', 'ok 1 - f', '# test/h.test.mjs', 'not ok 1 - h', '# test/i.test.mjs', 'ok 1 - i', '# test/j.test.mjs', 'ok 1 - j',
+    'summary: 8 files, concurrency 2',
+    'test/a.test.mjs  12.3  ok', 'test/b.test.mjs  301.0  timed out', 'test/c.test.mjs  4.0  failed (exit 1), and on its retry timed out', 'test/d.test.mjs  0.5  failed (exit 1)', 'test/e.test.mjs  2.0  ok, FLAKY (first run failed (exit 1)), near timeout',
+    // a row's time is its first run's, unless a listed flake's retry passed (run.mjs): h and i carry the watchdog's, j its retry's
+    'test/h.test.mjs  300.2  timed out, and on its retry failed (exit 1)', 'test/i.test.mjs  120.0  timed out, then passed on its retry: flaky, not listed in test/flaky.json', 'test/j.test.mjs  3.0  ok, FLAKY (first run timed out)',
+    // a second run.mjs output joined on (rest 1/n: alone, then the shard), with d run again
+    '# test/g.test.mjs', 'ok 1 - g', '# test/d.test.mjs', 'ok 1 - d', 'summary: 2 files, concurrency 2', 'test/g.test.mjs  1.5  ok', 'test/d.test.mjs  0.7  ok', ''].join('\n');
+  assert.deepEqual(parseTap(text).seconds, { 'test/a.test.mjs': 12.3, 'test/d.test.mjs': 0.7, 'test/e.test.mjs': 2, 'test/g.test.mjs': 1.5, 'test/j.test.mjs': 3 }, 'a file run again keeps its last row\'s time (d: 0.5, then 0.7)');
+});
+
+test('C50: report() keeps each side\'s seconds in parity.json, and parity.md lists, slowest first, the files over 1.5 times and over 10 s more in the tree; the list changes no verdict', async () => {
+  const { stub } = argvStub('c50');
+  const work = path.join(tmp, 'c50-work');
+  await build({ sha: LSHA, repo: L, work, startupRuns: 1, files: ['test/a.test.mjs'], split: stub });
+  const source = { 'test/slow.test.mjs': 20, 'test/slower.test.mjs': 40, 'test/ratio.test.mjs': 10, 'test/more.test.mjs': 30, 'test/ten.test.mjs': 10, 'test/zero.test.mjs': 0, 'test/gone.test.mjs': 5, 'test/fast.test.mjs': 50 };
+  const tree = { 'test/slow.test.mjs': 30.2, 'test/slower.test.mjs': 100, 'test/ratio.test.mjs': 19.9, 'test/more.test.mjs': 45, 'test/ten.test.mjs': 20, 'test/zero.test.mjs': 10.5, 'test/new.test.mjs': 99, 'test/fast.test.mjs': 20 };
+  write(path.join(work, 'parts/files.json'), JSON.stringify({ part: 'files', source: { files: [], tests: [], seconds: source }, tree: { files: [], tests: [], seconds: tree } }));
+  const r = await report({ sha: LSHA, repo: L, work, mainRef: 'main' });
+  const want = [
+    { file: 'test/slower.test.mjs', source_s: 40, tree_s: 100, ratio: 2.5 },
+    { file: 'test/slow.test.mjs', source_s: 20, tree_s: 30.2, ratio: 30.2 / 20 },
+    { file: 'test/zero.test.mjs', source_s: 0, tree_s: 10.5, ratio: null },
+  ];
+  assert.deepEqual(r.seconds, { source, tree }, 'each side\'s seconds');
+  assert.deepEqual(r.slow, want, 'over 1.5 times and over 10 s more, slowest in the tree first; 1.5 times or 10 s more exactly is not over');
+  const j = JSON.parse(fs.readFileSync(path.join(work, 'parity.json'), 'utf8'));
+  assert.deepEqual([j.seconds, j.slow], [{ source, tree }, want], 'parity.json has both');
+  const md = fs.readFileSync(path.join(work, 'parity.md'), 'utf8');
+  assert.ok(md.includes('- Slower in the tree (over 1.5 times and over 10 s more; information only): 3\n'), `parity.md lacks the count line:\n${md}`);
+  assert.ok(md.includes('## Slower in the tree, information only (3)\n\n- `test/slower.test.mjs`: 100.0 s in the tree, 40.0 s at the source (2.50×)\n- `test/slow.test.mjs`: 30.2 s in the tree, 20.0 s at the source (1.51×)\n- `test/zero.test.mjs`: 10.5 s in the tree, 0.0 s at the source\n'), `parity.md lacks the section:\n${md}`);
+  assert.equal(r.clean, isClean({ ...r, slow: [] }), 'the list changes no verdict');
+  const ok = { ...base, sha: 'a'.repeat(40), pages: 'no apps yet', startup: judgeStartup({ runs: 50, source_ms: 100, tree_ms: 100 }), slow: want };
+  assert.equal(isClean(ok), true, 'a clean report with slower files stays clean');
+  assert.match(summary({ ...ok, clean: isClean(ok) }), /^# parity@1 at aaaaaaaa: clean \(1:1\)$/m);
+});
+
+test('C51: start-up with a compile cache: each first start has an empty HOME of its own, the later starts one HOME a start filled; NODE_COMPILE_CACHE, NODE_DISABLE_COMPILE_CACHE and XDG_CACHE_HOME are not passed on', async () => {
+  const parity = await import('./split/parity.mjs');
+  assert.equal(typeof parity.startupCache, 'function', 'parity.mjs measures start-up with a compile cache');
+  const d = path.join(tmp, 'c51'), log = path.join(d, 'log.jsonl');
+  // a stand-in devteam.mjs: it logs its side, HOME, whether a cache was there, and the cache switches it got; the tree's keeps a
+  // cache, the source's makes only the empty folder (as kit-1754 does before Node writes into it)
+  const fake = (keeps) => `import fs from 'node:fs';
+import path from 'node:path';
+const c = path.join(process.env.HOME, '.cache', 'devteam', 'compile', 'k');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ side: path.basename(process.cwd()), home: process.env.HOME, had: fs.existsSync(path.join(c, 'x')), env: [process.env.NODE_COMPILE_CACHE, process.env.NODE_DISABLE_COMPILE_CACHE, process.env.XDG_CACHE_HOME] }) + '\\n');
+fs.mkdirSync(c, { recursive: true });
+${keeps ? "fs.writeFileSync(path.join(c, 'x'), 'code');\n" : ''}`;
+  for (const [side, keeps] of [['source', false], ['tree', true]]) write(path.join(d, side, 'docs/devteam/scripts/devteam.mjs'), fake(keeps));
+  const work = path.join(d, 'work');
+  fs.mkdirSync(work);
+  const c = parity.startupCache({ source: path.join(d, 'source'), tree: path.join(d, 'tree'), runs: 3, tmp: work, from: { ...process.env, NODE_COMPILE_CACHE: path.join(d, 'nc'), NODE_DISABLE_COMPILE_CACHE: '1', XDG_CACHE_HOME: path.join(d, 'xdg') } });
+  assert.equal(c.runs, 3);
+  assert.equal(c.failed, undefined, JSON.stringify(c));
+  assert.deepEqual([c.source.kept, c.tree.kept], [false, true], 'the tree kept a compile cache, the source none (an empty folder is none)');
+  for (const s of ['source', 'tree']) for (const k of ['first_ms', 'later_ms']) assert.ok(c[s][k] > 0, `${s} ${k}`);
+  const lines = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  for (const side of ['source', 'tree']) {
+    const mine = lines.filter((l) => l.side === side);
+    assert.equal(mine.length, 7, `${side}: 3 first starts, one that fills the cache, 3 later starts`);
+    const homes = Map.groupBy ? Map.groupBy(mine, (l) => l.home) : mine.reduce((m, l) => m.set(l.home, [...(m.get(l.home) ?? []), l]), new Map());
+    assert.deepEqual([...homes.values()].map((x) => x.length).sort(), [1, 1, 1, 4], `${side}: a HOME for each first start, one for the rest`);
+    for (const [, x] of homes) if (x.length === 1) assert.equal(x[0].had, false, `${side}: a first start found a cache`);
+    const later = [...homes.values()].find((x) => x.length === 4);
+    assert.deepEqual(later.map((x) => x.had), side === 'tree' ? [false, true, true, true] : [false, false, false, false], `${side}: the later starts ran on the cache the first of them kept`);
+    for (const l of mine) assert.deepEqual(l.env, [null, null, null], `${side}: a cache switch reached the start`); // undefined, through JSON
+    for (const h of homes.keys()) {
+      assert.equal(path.dirname(h), work, `${h} is not in the work folder`);
+      assert.equal(fs.existsSync(h), false, `${h} was left behind`);
+    }
+  }
+  // a side that fails is not measured, and says why
+  write(path.join(d, 'tree', 'docs/devteam/scripts/devteam.mjs'), 'process.stderr.write("boom\\n"); process.exit(3);\n');
+  const f = parity.startupCache({ source: path.join(d, 'source'), tree: path.join(d, 'tree'), runs: 2, tmp: work });
+  assert.match(f.failed?.tree ?? '', /^exit 3: boom/);
+});
+
+test('C52: parity.md gives the package\'s first and later start beside the single script\'s, as information only, and says whether each kept a compile cache', () => {
+  const cache = { runs: 10, source: { first_ms: 101, later_ms: 99, kept: false }, tree: { first_ms: 900, later_ms: 150, kept: true } };
+  const ok = { ...base, sha: 'a'.repeat(40), pages: 'no apps yet', startup: { ...judgeStartup({ runs: 50, source_ms: 100, tree_ms: 100 }), cache } };
+  assert.equal(isClean(ok), true, 'a first start nine times the script\'s changes no verdict');
+  const line = (r) => summary({ ...r, clean: isClean(r) }).split('\n').find((l) => l.startsWith('- Start-up with a compile cache')) ?? '';
+  assert.equal(line(ok), '- Start-up with a compile cache (information only, 10 runs each): the package 900 ms at its first start (an empty compile cache), 150 ms later (a warm one); the single script 101 ms first, 99 ms later, and it keeps no compile cache');
+  const none = { ...ok, startup: { ...ok.startup, cache: { ...cache, tree: { first_ms: 120, later_ms: 118, kept: false } } } };
+  assert.equal(line(none), '- Start-up with a compile cache (information only, 10 runs each): the package 120 ms at its first start (an empty compile cache), 118 ms later (a warm one); the single script 101 ms first, 99 ms later, and it keeps no compile cache; the package kept none either');
+  const both = { ...ok, startup: { ...ok.startup, cache: { ...cache, source: { ...cache.source, kept: true } } } };
+  assert.match(line(both), /; the single script 101 ms first, 99 ms later, and it kept a compile cache too$/);
+  const failed = { ...ok, startup: { ...ok.startup, cache: { runs: 10, failed: { tree: 'exit 3: boom' } } } };
+  assert.equal(isClean(failed), true, 'not measured changes no verdict either');
+  assert.equal(line(failed), '- Start-up with a compile cache (information only): not measured (tree: exit 3: boom)');
 });
