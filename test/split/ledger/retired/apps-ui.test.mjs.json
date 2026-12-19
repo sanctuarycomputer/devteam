@@ -1,9 +1,10 @@
 {
   "file": "test/apps-ui.test.mjs",
-  "source_sha256": "5c1272fd1ae67b2e007091acc2247acde7eaf5d50ce215ae8ed50c78c5aea183",
+  "source_sha256": "4707cc933954610ad91a56c6fe6dbe196a709b3f30a7753f89a3ee8764a70d8f",
   "authors": [
     "kit-1778-retire-old-page-and-split-only-tests",
-    "kit-1771-apps-port-canvas-library-and-small"
+    "kit-1771-apps-port-canvas-library-and-small",
+    "kit-1882-apps-ui-u9-on-chrome-159"
   ],
   "reviewer": "kit-1778's final reviewer (supervisor)",
   "tests": [
