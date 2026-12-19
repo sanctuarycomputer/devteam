@@ -59966,18 +59966,25 @@ const recurringLock = Object.freeze({
   },
   // where node's own options end in a command line: the script node runs, or -1 when the program
   // isn't node (an editor, a timeout wrapper) or an option comes that a run of this script can't be
-  // known to carry. Only these are passed: --no-deprecation, --max-old-space-size=n, a preload (-r,
-  // --require or --import with the next argument, or --require= and --import=), and -- before the script.
+  // known to carry. Node is the program this kit runs on, which is what starts a runner, whatever its
+  // name, and any node, nodejs or either with a major (Fedora's node is node-22). That first one is
+  // matched word by word, since off Linux processInfo splits a path at its spaces (fnm's on macOS);
+  // words are never joined to look for another node, which would take timeout 60 /x/node for one.
+  // Only these options are passed: --no-deprecation, --no-warnings, --enable-source-maps,
+  // --max-old-space-size=n (or with underscores), a preload (-r, --require or --import with the next
+  // argument, or --require= and --import=), and -- before the script.
   // Any other option might run something else (-e, -p, -, --run=, --test, --watch, and --no-print, which
   // evaluates the next argument) or take the next argument as its value (-C <x> runs what follows <x>),
   // so it makes no runner: a real run started that way is missed, never another process taken for one
   scriptAt(a) {
-    if (!['node', 'nodejs'].includes(path.basename(a[0] ?? ''))) return -1;
-    for (let n = 1; n < a.length; n++) {
+    const own = process.execPath.split(/\s+/);
+    const first = own.every((x, n) => a[n] === x) ? own.length : /^node(js)?(-?\d+)?$/.test(path.basename(a[0] ?? '')) ? 1 : -1;
+    if (first < 0) return -1;
+    for (let n = first; n < a.length; n++) {
       if (a[n] === '--') return n + 1 < a.length ? n + 1 : -1;
       if (!a[n].startsWith('-')) return n;
       if (['-r', '--require', '--import'].includes(a[n])) n++;
-      else if (!/^--(no-deprecation|max-old-space-size=\d+|(require|import)=.+)$/.test(a[n])) return -1;
+      else if (!/^--(no-deprecation|no-warnings|enable-source-maps|(max-old-space-size|max_old_space_size)=\d+|(require|import)=.+)$/.test(a[n])) return -1;
     }
     return -1;
   },

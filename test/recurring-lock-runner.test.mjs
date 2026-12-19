@@ -1,5 +1,5 @@
 // The recurring lock's takeover kills the old runner only when that pid is a real scheduled-checks run
-// (kit-1816): node itself, running this repo's kit script as its first script argument, then
+// (kit-1816): node itself, by the name it is installed under, running this repo's kit script as its first script argument, then
 // `recurring run --due`. An editor, a `timeout` wrapper or another node program that only carries the
 // same words is never taken for it, nor is node with an option it can't place before the script; a real
 // run still is, under the launcher's name and cli.mjs's, asked from main's checkout and from a newer
@@ -68,11 +68,14 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
   const nodejs = path.join(tmp, 'bin', 'nodejs');
   fs.mkdirSync(path.dirname(nodejs));
   fs.symlinkSync(process.execPath, nodejs);
+  // and as Fedora installs it: node links to node-22, so process.execPath, which starts the runner, is node-22
+  const node22 = path.join(tmp, 'bin', 'node-22');
+  fs.symlinkSync(process.execPath, node22);
 
   // the takeover's kills: recorded; signalled only to the case's own pid, and only while `live`
   let target = 0, live = false;
   const kills = [];
-  const shim = { pid: process.pid, platform: process.platform, env: {}, kill: (pid, sig) => { kills.push([pid, sig]); if (live && pid === target) process.kill(pid, sig); return true; } };
+  const shim = { pid: process.pid, platform: process.platform, execPath: process.execPath, env: {}, kill: (pid, sig) => { kills.push([pid, sig]); if (live && pid === target) process.kill(pid, sig); return true; } };
   // git as the kit runs it; the checkouts never change while the cases run, so each call is made once
   const gitMemo = new Map();
   const recurringRegistry = { git: (a, o) => { const k = JSON.stringify([a, o?.cwd]); if (!gitMemo.has(k)) { const r = spawnSync('git', a, { ...o, env: { ...env0, HOME }, encoding: 'utf8' }); gitMemo.set(k, { ok: r.status === 0, out: r.stdout }); } return gitMemo.get(k); } };
@@ -95,6 +98,9 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
     [true, `node ${s}`, M, node, [at(M, s), ...RUN]],
     [true, `node ${s} by a relative path`, M, node, [`${SCRIPTS}/${s}`, ...RUN]],
     [true, `node with its own flags, then ${s}`, M, node, ['--no-deprecation', '--max-old-space-size=512', at(M, s), ...RUN]],
+    [true, `node --no-warnings, then ${s}`, M, node, ['--no-warnings', at(M, s), ...RUN]],
+    [true, `node --enable-source-maps, then ${s}`, M, node, ['--enable-source-maps', at(M, s), ...RUN]],
+    [true, `node --max_old_space_size=300, then ${s}`, M, node, ['--max_old_space_size=300', at(M, s), ...RUN]],
     [true, `node -r <preload>, then ${s}`, M, node, ['-r', pre, at(M, s), ...RUN]],
     [true, `node --require <preload>, then ${s}`, M, node, ['--require', pre, at(M, s), ...RUN]],
     [true, `node --import <preload>, then ${s}`, M, node, ['--import', pre, at(M, s), ...RUN]],
@@ -102,6 +108,7 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
     [true, `node --import=<preload>, then ${s}`, M, node, [`--import=${pre}`, at(M, s), ...RUN]],
     [true, `node -- ${s}`, M, node, ['--', at(M, s), ...RUN]],
     [true, `nodejs ${s}`, M, nodejs, [at(M, s), ...RUN]],
+    [true, `node-22 ${s}`, M, node22, [at(M, s), ...RUN]],
     [true, `node ${s} of main's worktree`, W, node, [at(W, s), ...RUN]],
     [true, `timeout's node child running ${s}`, M, 'timeout', ['60', node, at(M, s), ...RUN], 'child'],
   ];
@@ -127,15 +134,34 @@ test('R1-R3: a takeover kills a real scheduled-checks run, never another process
     [true, "node running main's install from before the kit update", M, node, [old, ...RUN]],
     [false, "a timeout wrapper around node running main's install from before the kit update", M, 'timeout', ['60', node, old, ...RUN]],
   ];
+  // [the runner?, what, the asker's process.execPath, the command line before the script]: asked about with
+  // no process behind them. Off Linux processInfo splits ps's line on spaces, so a node whose path has one
+  // (fnm's on macOS) comes in pieces
+  const spaced = '/Users/x/Library/Application Support/fnm/node-versions/v22.23.4/installation/bin/node';
+  const odd = '/opt/node/bin/node-v22.23.4-linux-x64';
+  const lines = [
+    [true, 'the node the kit runs on, its path split at a space', spaced, spaced.split(' ')],
+    [true, 'the node the kit runs on, under a name of its own', odd, [odd]],
+    [true, 'node22', node, ['/usr/bin/node22']],
+    [false, 'a timeout wrapper around a node whose path has a space', spaced, ['timeout', '60', ...spaced.split(' ')]],
+    [false, "another program, named as the first word of node's path, running another script", spaced, [spaced.split(' ')[0], 'x.mjs']],
+    [false, 'node --no-print (it evaluates the next argument and exits at once)', node, [node, '--no-print']],
+    [false, 'nodemon', node, ['/usr/bin/nodemon']],
+    [false, 'node-gyp', node, ['/usr/bin/node-gyp']],
+  ];
   const kids = [];
   try {
-    // node --no-print evaluates the script's path as code and exits at once, so there is no process to ask about
-    await t.test('node --no-print <script> and the words, by its command line: not the runner', () => {
-      for (const s of ['devteam.mjs', 'cli.mjs']) {
-        made.set(-1, [node, '--no-print', at(M, s), ...RUN]);
-        assert.deepEqual(askers.map(([k, lock]) => [k, lock.isRunner(-1)]), askers.map(([k]) => [k, false]), `node --no-print ${s} and the words: not the runner`);
-      }
-    });
+    for (const [want, what, execPath, before] of lines) {
+      await t.test(`${what}, by its command line: ${want ? 'the runner' : 'not the runner'}`, () => {
+        shim.execPath = execPath;
+        try {
+          for (const s of ['devteam.mjs', 'cli.mjs']) {
+            made.set(-1, [...before, at(M, s), ...RUN]);
+            assert.deepEqual(askers.map(([k, lock]) => [k, lock.isRunner(-1)]), askers.map(([k]) => [k, want]), `${what}, then ${s} and the words: ${want ? 'the runner' : 'not the runner'}`);
+          }
+        } finally { shim.execPath = process.execPath; }
+      });
+    }
     for (const [want, what, cwd, prog, args, ask, skipped] of cases) {
       await t.test(what, { skip: skipped ?? false }, async () => {
         // its own process group, so the whole of it is stopped after (timeout's child too)
