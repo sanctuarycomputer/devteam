@@ -64043,20 +64043,41 @@ function cmdWait() {
   // with its kind (timeout, exit n, spawn error, not JSON), which doesn't change with the error's text.
   let subFailed = null;
   let subFailKind = null;
+  // The line of a failed child's stderr that says what went wrong. A die() ends on its message, the
+  // last line. An uncaught error ends on Node's 'Node.js vNN' footer, and its error line ('TypeError:
+  // …') is the first line after the caret (^) under the source line; with no caret (or nothing after
+  // it), the last line before the footer that starts at its first column and isn't a caret or a
+  // closing '}', so never a stack frame or an error's indented fields (kit-1661).
+  const caretLine = (l) => /^\s*\^+\s*$/.test(l);
+  const failLine = (stderr) => {
+    const ls = (stderr || '').split('\n').filter((l) => l.trim());
+    if (/^Node\.js v\d/.test(ls.at(-1)?.trim() ?? '')) {
+      ls.pop();
+      const caret = ls.findLastIndex(caretLine);
+      if (caret >= 0 && caret < ls.length - 1) return ls[caret + 1];
+      const own = ls.findLast((l) => /^\S/.test(l) && !caretLine(l) && l.trim() !== '}');
+      if (own) return own;
+    }
+    return ls.at(-1) ?? '';
+  };
+  // a failed metrics run's whole stderr, overwritten by the next one that fails, and named by the report
+  const metricsStderrFile = path.join(runDir, 'wait-metrics-stderr.txt');
+  const stderrSaid = '; the last failed run\'s whole stderr is in run/wait-metrics-stderr.txt';
   const sub = (args, owner = false) => {
     if (trace) started.push(args);
     const env = args[0] === 'metrics' && failsNow(metricsRuns++) ? { ...process.env, DEVTEAM_TEST_METRICS_FAIL: failHow || 'exit' } : process.env;
     const r = spawnSync(...kitChild([self, ...args], { owner }), { cwd: mainRoot, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: childMs, killSignal: 'SIGKILL' });
     if (args[0] === 'messages' && failMessagesFrom !== null && messagesRuns++ >= failMessagesFrom) { subFailed = 'failed on request (test)'; return null; }
     if (args[0] === 'messages' && failMessages > 0) { failMessages--; subFailed = 'failed on request (test)'; return null; }
-    const errLine = (r.stderr || '').trim().split('\n').pop().replace(/\s+/g, ' ').slice(0, 200).trim();
+    const errLine = failLine(r.stderr).replace(/\s+/g, ' ').slice(0, 200).trim();
     subFailKind = r.error?.code === 'ETIMEDOUT' ? 'timeout' : r.error ? `spawn ${r.error.code ?? 'error'}` : r.status !== 0 ? `exit ${r.status ?? r.signal}` : null;
     subFailed = subFailKind === 'timeout' ? `timed out after ${Math.round(childMs / 1000)}s`
       : r.error ? r.error.code ?? r.error.message
       : subFailKind ? `${subFailKind}${errLine ? `: ${errLine}` : ''}`
       : null;
-    if (subFailed) return null;
-    try { return JSON.parse(r.stdout); } catch { subFailKind = 'not JSON'; subFailed = 'its output was not JSON'; return null; }
+    const keep = () => { if (args[0] === 'metrics') try { fs.mkdirSync(runDir, { recursive: true }); fs.writeFileSync(metricsStderrFile, r.stderr ?? ''); } catch {} };
+    if (subFailed) { keep(); return null; }
+    try { return JSON.parse(r.stdout); } catch { subFailKind = 'not JSON'; subFailed = 'its output was not JSON'; keep(); return null; }
   };
   // What arrived since the last wait woke the supervisor counts as new, though it is already in the
   // first snapshot: a worker's message that lands during the tick (or while metrics runs, which on a
@@ -64517,7 +64538,7 @@ function cmdWait() {
     if (!why) { if (lastFail) lastFail.ended = true; return false; }
     const kind = now.metricsFailKind;
     if (metricsReported?.kind === kind && metricsReported.at > quietSince) { quietFails++; lastFail = { why }; return false; }
-    report(`metrics failed (${why}): the tick is due; look at why (devteam.mjs metrics --json)`, lines);
+    report(`metrics failed (${why}): the tick is due; look at why (devteam.mjs metrics --json)${stderrSaid}`, lines);
     try { fs.writeFileSync(metricsFailFile, `${JSON.stringify({ kind, at: Date.now() })}\n`); } catch {}
     return true;
   };
@@ -64637,8 +64658,8 @@ function cmdWait() {
     if (lines.length) { markSpent(now, lines); return report('something needs you:', lines); }
     if (signalWoke(now.key)) return report(signalReason, [], lastSnapAt);
   }
-  if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)`, []);
-  if (lastFail) return report(`metrics failed ${quietFails} time(s) in this wait, last (${lastFail.why}), and its last run worked: the tick is due; look at why (devteam.mjs metrics --json)`, []);
+  if (lastFail && !lastFail.ended) return report(`metrics still failing (${lastFail.why}): the tick is due; look at why (devteam.mjs metrics --json)${stderrSaid}`, []);
+  if (lastFail) return report(`metrics failed ${quietFails} time(s) in this wait, last (${lastFail.why}), and its last run worked: the tick is due; look at why (devteam.mjs metrics --json)${stderrSaid}`, []);
   // a last snapshot whose messages child failed read nothing: the report says so first, never as quiet;
   // the owner's lines since are named by the next wait (wait-since holds; kit-600 final-1b F2)
   if (readAt !== lastSnapAt) return report(`the messages child failed (${stateWhy ?? 'no result'}): nothing new could be read in ${minutes} min; the next wait names what came since: the tick is due; look at why (devteam.mjs messages --open --to supervisor --json --with-wait-state)`, []);
