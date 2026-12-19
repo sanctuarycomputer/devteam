@@ -34278,7 +34278,7 @@ function collectMetrics(since, reviewsSince = 0) {
   if (accounts?.supervisor_limit) {
     // the id is read back from a file any agent could write: only one that could be an id is shown
     const id = SESSION_ID.test(accounts.supervisor_limit.session ?? '') ? accounts.supervisor_limit.session : null;
-    add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${id ? supervisorRecovery(id) : 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
+    add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${supervisorRecovery(id, { pick: true }) ?? 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
   }
   // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
   const quiet = supervisorQuietNow(accounts);
@@ -40649,16 +40649,21 @@ function startedSkippingPermissions(args) {
 const withoutSkipPermissions = (cmd) => cmd.replace(new RegExp(`\\s${SKIP_PERMISSIONS}(?=\\s|$)`, 'g'), '');
 const isSupervisorProcess = (p) => !!p && p.env.includes('DEVTEAM_ROLE=supervisor');
 // The line that brings the supervisor back by hand (in a terminal, after a dead machine or a refused
-// restart): DEVTEAM_ROLE first, as its own start has it. Null without a conversation to resume.
+// restart): DEVTEAM_ROLE first, as its own start has it. Null without a conversation to resume, unless
+// pick and Claude Code: then its own list to choose it from (claude --resume with no id).
 // Permission prompts stay on unless the supervisor running now was started without them.
-function supervisorRecovery(id) {
-  if (!id) return null;
-  const cmd = supervisorResumeCommand(id) ?? loadSettings().resume_command.replace(/^claude(?=\s|$)/, `claude --resume ${id}`);
+// With the kit's guards, as every start has them (kit-1668): a Claude Code line names the policy, and
+// its first half writes it (supervisor-policy), so a read still writes nothing and && starts nothing
+// when the policy can't be written.
+function supervisorRecovery(id, { pick = false } = {}) {
+  const rc = loadSettings().resume_command;
+  if (!id && !(pick && /^claude(\s|$)/.test(rc))) return null;
+  const cmd = id ? supervisorResumeCommand(id) ?? rc.replace(/^claude(?=\s|$)/, `claude --resume ${id}`) : /\s--continue(\s|$)/.test(rc) ? rc.replace(/(\s)--continue(?=\s|$)/, '$1--resume') : rc.replace(/^claude(?=\s|$)/, 'claude --resume');
   const { target } = resolvePane(supervisorTarget());
   const agent = target ? paneAgentProcess(target) : null;
-  // with its Stop hook once a start (recover, the restart after a limit) has written it (supervisor.md
-  // §6, Every ask is an Inbox question); printed only, so it writes nothing
-  return `DEVTEAM_ROLE=supervisor ${withSupervisorPolicy(isSupervisorProcess(agent) && startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd), { write: false })}`;
+  const kept = isSupervisorProcess(agent) && startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd);
+  const guarded = withSupervisorPolicy(kept, { write: false });
+  return `${guarded !== kept ? `node ${shq(path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs'))} supervisor-policy && ` : ''}DEVTEAM_ROLE=supervisor ${guarded}`;
 }
 // A supervisor in tmux stopped at a limit, on its exact conversation: claude --resume <id> from
 // resume_command, in place of the pane's process, after the same refusals as a worker. Claude Code
@@ -41256,7 +41261,9 @@ function recoverOne() {
   // after every early return, as cmdRecover's line before the lock: a supervisor left stopped needs
   // no owner's command, so origin is read only for a start (kit-764)
   const s = loadSettings();
-  const id = supervisorSessionId();
+  // --fresh: a new conversation with its prompt, never one found (a setup session's, or an old one
+  // on a machine the fleet moved back to) (kit-1668)
+  const id = flags.fresh ? null : supervisorSessionId();
   const exact = /^claude(\s|$)/.test(s.resume_command);
   const missing = (s.worktree_files ?? []).filter((f) => !fs.existsSync(path.join(mainRoot, f)));
   const how = id ? `resume session ${id}` : 'start fresh';
@@ -41332,6 +41339,47 @@ function cmdRecover() {
   out(say);
   if (say.startsWith('NOT started')) process.exitCode = 1;
   if (run) { const r = spawnSync(process.env.SHELL || '/bin/sh', ['-c', run], { cwd: mainRoot, stdio: 'inherit' }); process.exitCode = r.status ?? 1; }
+}
+// supervisor-policy: write the supervisor's policy and print its path, for a by-hand start.
+// supervisor-policy --check: whether the agent this runs under was started with the kit's guards
+// (kit-1668). Read from that agent's own arguments when the kit can see it: Claude Code with
+// --settings naming this repo's supervisor policy, which holds both hooks. When it can't (Claude Code's
+// sandbox runs a command where its parents aren't visible), from the environment the policy itself
+// sets, DEVTEAM_SUPERVISOR_POLICY. Exit 0 when guarded, or when the agent isn't Claude Code (the kit's
+// guards are Claude Code's only); otherwise exit 1, with the start that fits.
+function cmdSupervisorPolicy() {
+  if (!flags.check) return out(supervisorPolicy());
+  const policy = supervisorPolicyFile();
+  const text = readText(policy) ?? '';
+  // the Bash guard as this kit writes it (' bash-ok 42;, since v0.122.0) or as v0.102.0 to v0.121.x
+  // did (node '<kit>' bash-ok): a policy is read as its session's start wrote it, and a sync rewrites none
+  const hooked = /' bash-ok(?: 42;|")/.test(text) && text.includes("' stop-ok --supervisor");
+  const id = supervisorSessionId();
+  const start = onBox() ? `run: box-recover --force --fresh --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here --fresh`;
+  // --fresh, since the session that fails is a setup or a hand start, whose own conversation recover
+  // would take for the supervisor's; a resume, guarded, is the owner's choice
+  const fix = `exit this session and ${start} (it starts the supervisor fresh, with its prompt${id ? `; without --fresh it resumes conversation ${id}, guarded` : ''})`;
+  const not = (why, how = fix) => { process.exitCode = 1; out(`NOT guarded: ${why}, so it doesn't supervise: ${how}`); };
+  // an agent the kit can't see and no marker: a hand start, or a guarded one an older kit started, whose
+  // policy set no marker (final-2 I1); nothing here tells them apart, so it fails closed and names the
+  // start that keeps the conversation, guarded
+  const resume = onBox() ? `run: box-recover --force --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here`;
+  const resumeFix = `exit this session and ${resume} (it resumes the supervisor's conversation with the guards${id ? `, ${id}` : ''}; with --fresh it starts it fresh instead)`;
+  const agent = agentAncestor();
+  if (!agent) {
+    const marked = process.env.DEVTEAM_SUPERVISOR_POLICY;
+    if (marked && realPath(marked) === realPath(policy) && hooked) return out(`guarded: its environment names ${policy}, which its policy sets (its agent can't be seen from here)`);
+    return not(`no agent session can be seen running this command, and its environment names no supervisor policy of this repo's${marked ? ` (DEVTEAM_SUPERVISOR_POLICY=${marked})` : ' (a supervisor an older kit started has none to show)'}`, resumeFix);
+  }
+  const claude = agent.args.slice(0, 2).some((a) => /(^|\/)claude(\.[cm]?js)?$/.test(a) || a.includes('/claude-code/') || a.includes('/claude/versions/'));
+  if (!claude) return out(`guarded as far as the kit can: the agent (${path.basename(agent.args[1] ?? agent.args[0])}) isn't Claude Code, and the kit's guards are Claude Code's only`);
+  const at = agent.args.indexOf('--settings');
+  const named = at >= 0 ? agent.args[at + 1] ?? null : null;
+  // the whole line too, on every platform: off Linux ps splits a path at its spaces
+  const line = agent.args.join(' ');
+  const passed = (named && realPath(named) === realPath(policy)) || line.includes(`--settings ${policy} `) || line.endsWith(`--settings ${policy}`);
+  if (passed && hooked) return out(`guarded: started with ${policy}`);
+  not(`this session was started without the kit's guards (its Bash guard and its Stop hook; ${named ? `--settings ${named}` : 'no --settings'}${passed ? ', a policy without both hooks' : ''})`);
 }
 // Every repo on this machine, for `recover --machine`: a file each in ~/.devteam, written by each
 // dashboard's tick and the supervisor's own commands. The hub won't do: it lists what answers on the
@@ -41424,6 +41472,14 @@ const projectJson = (root, args) => { try { return JSON.parse(projectKit(root, a
 // Whether a repo's kit has recover, from its own help: what it says it does, however a later kit
 // is written inside. help reads nothing of the repo's and writes nothing.
 const kitHasRecover = (root) => /^\s+recover \[/m.test(projectKit(root, ['help']) ?? '');
+// Whether a repo's own kit starts its supervisor with the kit's guards, its Bash guard and its Stop hook
+// (kit-1668): one whose help lists supervisor-policy (this change on, however its code is laid out), or
+// whose script writes a supervisor policy holding both (v0.102.0 on). Its help is run; its code is read.
+function kitStartsGuarded(root) {
+  if (/^\s+supervisor-policy\s/m.test(projectKit(root, ['help']) ?? '')) return true;
+  const text = readText(kitAt(root)) ?? '';
+  return text.includes('hooks: { PreToolUse: bashOkHook(), Stop:') && text.includes('stop-ok --supervisor');
+}
 // The supervisor's pane a repo noted, for the machine's commands: marked, on a kit with recover;
 // bare, as it is written, on a kit older than recover, which never marks it (nor does legacyRecover,
 // which writes only what that kit writes). Its supervisor has no role-less pane to take but by its
@@ -41477,16 +41533,16 @@ function recoverMachine() {
     const wasUp = listed.has(root);
     const where = session ? { session, window: tmuxName(`sup-${name}`) } : null;
     let said;
-    if (!kitHasRecover(root)) {
-      // A kit older than recover has no record of being up: only the box's list, or --force, says so.
-      if (listFile && !wasUp && !force) said = 'left stopped (not running before the restart; --force starts it)';
-      else if (!where || !(wasUp || force)) said = 'NOT started (its kit is older than recover: upgrade it, or use its fleet status recovery line)';
-      else said = legacyRecover(root, name, { dry, force, ...where });
+    if (!kitStartsGuarded(root)) {
+      // Its own kit would start a supervisor without the kit's guards (every kit before v0.102.0, those
+      // from before recover included): nothing is asked of it, and it stays listed for the next try.
+      if (listFile && !wasUp && !force) said = 'left stopped (not running before the restart; its kit has no guards: update it before --force)';
+      else said = `NOT started (its kit would start a supervisor without the kit's guards, its Bash guard and its Stop hook, as every kit before v0.102.0 does: update that repo's kit to the latest release (README, Upgrading a project), then recover --machine --force --only ${name}, box-recover --force --only ${name} on a box)`;
     } else {
       // Each repo's own kit: a repo's kit can be another version, and its log and rules are its own.
       const env = { ...process.env };
       for (const k of ['DEVTEAM_HOME', 'DEVTEAM_RUN', 'DEVTEAM_PROJECT', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
-      const args = ['recover', ...(dry ? ['--dry-run'] : []), ...(force ? ['--force'] : []), ...(wasUp ? ['--was-up'] : []), ...(where ? ['--session', where.session, '--window', where.window] : [])];
+      const args = ['recover', ...(dry ? ['--dry-run'] : []), ...(force ? ['--force'] : []), ...(flags.fresh ? ['--fresh'] : []), ...(wasUp ? ['--was-up'] : []), ...(where ? ['--session', where.session, '--window', where.window] : [])];
       const r = spawnSync(process.execPath, [kitAt(root), ...args], { cwd: root, env, encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'] });
       said = (r.stdout ?? '').trim() || `NOT started (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().replace(/^devteam: /, '').slice(0, 200)})`;
       if (r.status !== 0) failed = true;
@@ -41501,66 +41557,6 @@ function recoverMachine() {
   }
   if (failed) process.exitCode = 1;
 }
-// A repo whose kit is older than recover, on a box: brought back as the box always did, from what
-// that repo's own kit says (its hold, its conversation, its commands, its prompt), so nothing of it
-// is read by this kit's rules. It writes only what that kit writes too: the pane it noted and the
-// prompt file. Delete this when no box has a repo on a kit before recover (machine status: behind=).
-const LEGACY_RECOVER_MESSAGE = 'The box restarted, and this is you, resumed on your own conversation; what was in flight did not finish. Follow supervisor.md §11, after your own restart: §1 again. Every worker and planner window went with the restart; accounts-tick relaunches each one the kit launched, one per tick (§11), so give it those first. §1.4 sends to recovery only the tickets still without a window after it has caught up, or all of them on a kit too old to relaunch. Nothing about this restart came from the owner: record nothing as theirs from it. Then keep the loop, as before the restart: run the tick (§3) now, then wait with devteam.mjs wait and tick again when it returns, until the owner stops you. A summary to the owner doesn\'t end it.';
-function legacyRecover(root, name, { dry, force, session, window }) {
-  const run = path.join(root, 'docs', 'devteam', 'run');
-  const paneFile = supervisorPaneFile(run);
-  const go = () => {
-    // bare, as that kit writes it: only to see whether its supervisor is up, never to type into it
-    const noted = readText(paneFile)?.trim() || null;
-    if (supervisorPaneIn(root, noted, null)) return 'already running';
-    // A window this opened moments ago is still a shell until the agent execs. Only if that pane
-    // started at the repo's root: pane ids restart at %0 with the tmux server, so after a deploy
-    // a noted id can be anyone's.
-    const startedAt = new Map((sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_start_path}']) ?? '').split('\n').map((l) => l.split('\t')));
-    if (noted && fileAge(paneFile) < RECOVER_STARTING_MS && startedAt.has(noted) && realPath(startedAt.get(noted)) === realPath(root)) return 'already running (brought back moments ago)';
-    const status = projectJson(root, ['fleet', 'status', '--json', '--no-fetch']);
-    if (!status || typeof status !== 'object') return 'NOT started (could not read whether its fleet is held)';
-    const mode = status.fleet?.mode ?? 'run';
-    if (!['run', 'park', 'drain'].includes(mode)) return 'NOT started (could not read whether its fleet is held)';
-    if (mode !== 'run' && !force) return `left stopped (its fleet is held: ${mode})`;
-    const said = (projectKit(root, ['supervisor-session']) ?? '').trim();
-    const id = /^[\w-]+$/.test(said) ? said : null;
-    const files = projectJson(root, ['settings', '--get', 'worktree_files']);
-    const missing = (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && !fs.existsSync(path.join(root, f)));
-    if (dry) return `would ${id ? `resume session ${id}` : 'start fresh'}${missing.length ? ` (missing here: ${missing.join(' ')})` : ''}`;
-    let cmd;
-    let msg;
-    if (id) {
-      cmd = (projectKit(root, ['settings', '--get', 'resume_command']) ?? '').trim();
-      if (!` ${cmd} `.includes(' --continue ')) return 'NOT started (its resume_command has no --continue to replace)';
-      cmd = ` ${cmd} `.replace(' --continue ', ` --resume ${id} `).trim();
-      msg = LEGACY_RECOVER_MESSAGE;
-    } else {
-      cmd = (projectKit(root, ['settings', '--get', 'agent_command']) ?? '').trim();
-      msg = (projectKit(root, ['prompt', 'supervisor']) ?? '').trim();
-      if (!cmd || !msg) return 'NOT started (its kit gave no agent_command or supervisor prompt)';
-    }
-    if (missing.length) msg = `${msg}\n\nThis machine is missing: ${missing.join(' ')} (worktree_files). Before unparking or starting any worker, ask the owner for each in the Inbox: an owner-action question with --secrets and the sink file:<path>. Never in chat.`;
-    if (!tmux(['has-session', '-t', `=${session}`])) return `NOT started (no tmux session ${session})`;
-    const promptFile = path.join(run, 'supervisor-prompt.txt');
-    fs.writeFileSync(promptFile, `${msg}\n`);
-    const pane = sh('tmux', ['new-window', '-dP', '-F', '#{pane_id}', '-t', `=${session}:`, '-n', window, '-c', root]);
-    if (!pane) return 'NOT started (tmux would not open its window)';
-    // bare, as that kit writes it: a supervisor-pane-role there is a file its kit doesn't know, which
-    // its fleet status says holds a move
-    fs.writeFileSync(paneFile, pane);
-    // by pane id: a dot in a window name reads as a pane to tmux; under that pane's typing lock in the
-    // repo's own run folder (kit-618). A pane just opened has no floor of the owner's; a busy lock is
-    // a window that could not be typed into
-    const typed = typeLock.run(pane, (outer) => !(outer && ownerLineOpen(pane)) && tmux(['send-keys', '-t', pane, '-l', `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix(session)}${cmd} ${id ? `"$(cat '${promptFile}')"` : shq(promptPointer(promptFile))}`]) && tmux(['send-keys', '-t', pane, 'Enter']), { run });
-    if (typed.busy || !typed.value) return `NOT started (its window opened but could not be typed into: pane ${pane})`;
-    return `${id ? `resumed session ${id}` : 'started fresh'}${missing.length ? ` (asked to get: ${missing.join(' ')})` : ''}`;
-  };
-  if (dry) return go();
-  fs.mkdirSync(run, { recursive: true });
-  return withLock(path.join(run, 'recover'), go, { staleMs: 90000, waitMs: 100000 });
-}
-
 // ===== machine: every project on this machine, for whoever looks after it =====
 //
 // What a box's operator works from (process/operator.md), and the owner can run on a laptop: a digest
@@ -50155,7 +50151,7 @@ const IMAGE_RUNS = {
     'servePage', 'servePageAsset',
     // recover --machine (a project's own recover runs from that project's kit, never the image's;
     // its recoverOne is listed below as a crossing, since it writes supervisor-up.json)
-    'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
+    'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'kitStartsGuarded', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine',
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)
@@ -54174,10 +54170,11 @@ function tmuxWindowList(session, format = '#W') {
   const r = tmuxAsk(['list-windows', '-t', `=${session}`, '-F', format]);
   return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
-// Environment variables that mark a process as inside one running agent session (Claude Code's).
+// Environment variables that mark a process as inside one running agent session (Claude Code's), and
+// the supervisor policy's own marker (kit-1668), which a window or a server it starts must not inherit.
 // CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG is no marker but a setting every session should keep: the box
 // sets it so an account switch (cswap) stops no session at "This session belongs to another account".
-const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID)$/;
+const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID|DEVTEAM_SUPERVISOR_POLICY)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
 function sessionMarkerPrefix(session = tmuxSession()) {
   const markers = [...new Set([...Object.keys(process.env), ...(sh('tmux', ['show-environment', '-g']) ?? '').split('\n'), ...(sh('tmux', ['show-environment', '-t', `=${session}`]) ?? '').split('\n')].map((l) => l.replace(/^-/, '').split('=')[0]).filter((k) => SESSION_MARKERS.test(k)))].sort();
@@ -56802,7 +56799,7 @@ function moveChecklist(s, memory = []) {
     ...(commands.size ? [`log in to the commands that take posted secrets: ${[...commands].join(', ')}`] : []),
     ...(s.forge === 'git' ? ['copy run/pr/ from the old checkout (forge git keeps the PR text there)'] : []),
     ...(memory.length ? [`your agent's own memory for this project (${memory.length} file(s) under ${path.dirname(path.dirname(memory[0].path))}) isn't in the repo; the supervisor folded what the next session needs into knowledge and its handoff, so nothing to copy`] : []),
-    `start the supervisor in the repo: open ${agent} there and say "Assume the role of the devteam supervisor and resume the fleet" (or step 9's command: DEVTEAM_ROLE=supervisor ${agent} "$(node docs/devteam/scripts/devteam.mjs prompt supervisor)"); tmux need only be installed: the workers get a tmux session of their own`,
+    'start the supervisor in the repo, with the kit\'s guards: node docs/devteam/scripts/devteam.mjs recover --force --here --fresh (step 9\'s start; its prompt sees the parked fleet); tmux need only be installed: the workers get a tmux session of their own',
     'the supervisor runs fleet unpark, or fleet undrain for a drained fleet (it rebuilds run/log from the landed log, prints the parity fingerprint, puts every goal back as it was) and restarts each parked session with the command it prints',
     'in the browser you use there: open the hub and turn on "Notify me of new Inbox items" again (a browser setting)',
     `restart the dashboard where it outlives the session: tmux new-window -d -t '=${tmuxSession()}' -n dashboard 'node docs/devteam/scripts/devteam.mjs dashboard' (or another terminal), then open the hub, http://127.0.0.1:${HUB_PORT}, which lists every instance on the machine (or the address the dashboard prints)`,
@@ -70034,14 +70031,14 @@ const supervisorPolicyFile = () => path.join(runDir, 'agent', 'supervisor-claude
 function supervisorPolicy() {
   const policy = supervisorPolicyFile();
   fs.mkdirSync(path.dirname(policy), { recursive: true });
-  fs.writeFileSync(policy, `${JSON.stringify({ hooks: { PreToolUse: bashOkHook(), Stop: [{ hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' stop-ok --supervisor` }] }] } }, null, 2)}\n`);
+  fs.writeFileSync(policy, `${JSON.stringify({ env: { DEVTEAM_SUPERVISOR_POLICY: policy }, hooks: { PreToolUse: bashOkHook(), Stop: [{ hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' stop-ok --supervisor` }] }] } }, null, 2)}\n`);
   return policy;
 }
 // A Claude Code supervisor command with that policy: any other agent command as it is. Written only
 // where a supervisor is started (recover, restartSupervisor); a command that is only printed (the
-// by-hand line, which a read such as fleet status shows) writes nothing, and names the file only once
-// a start has written it.
-const withSupervisorPolicy = (cmd, { write = true } = {}) => (/^claude(\s|$)/.test(cmd ?? '') && !/\s--settings\s/.test(` ${cmd} `) && (write || fs.existsSync(supervisorPolicyFile())) ? cmd.replace(/^claude/, `claude --settings '${write ? supervisorPolicy() : supervisorPolicyFile()}'`) : cmd);
+// by-hand line, which a read such as fleet status shows) writes nothing and names the file, which
+// that line's own first half writes (supervisorRecovery).
+const withSupervisorPolicy = (cmd, { write = true } = {}) => (/^claude(\s|$)/.test(cmd ?? '') && !/\s--settings\s/.test(` ${cmd} `) ? cmd.replace(/^claude/, `claude --settings '${write ? supervisorPolicy() : supervisorPolicyFile()}'`) : cmd);
 // The agent's trust in its folder, before it starts (agent_trust_command); a dialog left up is a finding.
 function trustWorktree(wt, s, R) {
   if (s.agent_trust_command && typeof s.agent_trust_command !== 'string') warn('agent_trust_command is not a string (a shell command), so it was not run');
@@ -71202,8 +71199,9 @@ const HELP_SETUP = `Setup and roles
   init [--name n] [--upstream-base vX]   project folders, settings, .gitignore, the devteam section of AGENTS.md
   prompt supervisor | worker <id> | planner <feature> | responder    the prompt a session starts with
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
+  supervisor-policy [--check]        write the supervisor's Claude Code policy (its Bash guard and Stop hook) and print its path: the first half of a by-hand start; --check says whether the agent running it was started with it (exit 1 if not, with the command that does)
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
-  recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
+  recover [--dry-run] [--force] [--here] [--fresh] | recover --machine [--dry-run] [--force] [--fresh] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json] | machine boot-notice | machine events [n] | machine prune [--quick] [--apply] [--json] [--only <class>[,<class>…]] | machine prune --restore [<id>|<path>|<run>]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json; the sentence the box's restart notice opens with, from its boot ledger (boot-notice: how many boots in the last hour, how long the last lived, its last /tmp, memory and oom readings, whether the deploy changed, BOOT LOOP at 3 in an hour on one deploy); the box's own Render events, one line each (events, box-events: the key from ~/.box/render-api-key or RENDER_API_KEY, never printed); what the machine holds that nothing needs (finished worktrees, processes and claude agents left by ended sessions, agents nobody is waiting on with their tokens since a parent last spoke, stale scratch and temp files, rotated logs, big caches, deleted files still held open), one line a finding, SAFE or REPORT, read-only: --quick the processes and agents alone, in seconds; --apply acts on the SAFE ones only (processes by SIGTERM then SIGKILL, files nothing uses and nobody wrote to lately, set aside for 48 hours before they go, so --restore <id> puts one back; never one holding a git checkout, never a worktree), each looked at again right before, none while a project moves machines, and logs each act in ~/.devteam/prune-<port>.log, never from a worker, planner, responder or thread session; stacksbot's and ~/operator's are only reported; watchman is read from its state file, never started; Upkeep runs it daily and its SAFE process classes every 10 minutes. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
@@ -71417,7 +71415,7 @@ const COMMANDS_GOALS = {
   goal: cmdGoal, retro: cmdRetro, chore: cmdChore, duties: cmdDuties,
 };
 const COMMANDS_LOG = {
-  log: cmdLog, record: cmdRecord, failures: cmdFailures, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
+  log: cmdLog, record: cmdRecord, failures: cmdFailures, peek: cmdPeek, sensor: cmdSensor, 'log-check': cmdLogCheck, remediate: cmdRemediate, 'accounts-tick': cmdAccountsTick, 'auto-start-tick': cmdAutoStartTick, 'supervisor-session': cmdSupervisorSession, 'supervisor-policy': cmdSupervisorPolicy, recover: cmdRecover, machine: cmdMachine, 'operator-thread': cmdOperatorThread, dispose: cmdDispose, 'log-sync': cmdLogSync, history: cmdHistory,
 };
 const COMMANDS_HOLDS = {
   drain: cmdDrain, undrain: cmdUndrain, fleet: cmdFleet, handoff: cmdHandoff, wait: cmdWait,
