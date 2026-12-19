@@ -5447,9 +5447,15 @@ function logRule(headRef, sha, R = repo('home')) {
   // each changed name with its mode there; -z: a name git would quote is judged too
   const modes = new Map();
   const raw = (git(['diff', '--raw', '--no-renames', '-z', base, sha]) ?? '').split('\0');
-  for (let i = 0; i + 1 < raw.length; i += 2) if (raw[i + 1].startsWith(prefix)) modes.set(raw[i + 1].slice(prefix.length), raw[i].split(' ')[1]);
-  const changed = [...modes.keys()];
   const fails = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const mode = raw[i].split(' ')[1];
+    if (raw[i + 1].startsWith(prefix)) modes.set(raw[i + 1].slice(prefix.length), mode);
+    // project/log itself is a folder, which git never lists: a link, a file or a submodule put at its path
+    // (on a main with no log yet, no file under it is deleted to refuse it) would hide the log from every rule below
+    else if (raw[i + 1] === prefix.slice(0, -1) && mode !== '000000') fails.push(`project/log: the log is a folder, not mode ${mode}`);
+  }
+  const changed = [...modes.keys()];
   const branch = headRef.replace(/^refs\/heads\//, '');
   const allowed = (name) => (branch === LOG_BRANCH ? !isPlanFile(name) : branch.startsWith('plan/') ? name === `plan-${branch.slice('plan/'.length)}.jsonl` : false);
   for (const name of changed) {
@@ -33271,7 +33277,8 @@ function logUnsynced() {
   let outside = [];
   try { live = fs.readdirSync(liveLogDir()).filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)); } catch { return null; }
   // an outside folder that can't be listed hides only its own lines: log-sync names it, and the rest still count
-  try { outside = outsideDirs()[0]; } catch {}
+  // only an outside writer's files, as log-sync carries them: a stray's lines never leave this machine
+  try { outside = outsideDirs()[0].filter((f) => writerOfFile(f)); } catch {}
   // an outside file is in no fold, so the end of the file itself is read: its last whole line, which four
   // lines' worth from its end hold, past a half-written one
   const lastOf = (f) => {
@@ -56683,7 +56690,8 @@ function fleetStatus() {
   // run/recurring/ is the recurring runner's (its lock, tails and log): named here, as a fresh
   // process may not have run the runner's code that names it
   runPath('recurring');
-  const loose = (fs.existsSync(runDir) ? fs.readdirSync(runDir) : []).filter((f) => !RUN_KNOWN.has(f) && !f.endsWith('.lock'));
+  // and a file in run/log/outside/ that is no outside writer's, which log-sync leaves behind (named as a path in run/)
+  const loose = [...(fs.existsSync(runDir) ? fs.readdirSync(runDir) : []).filter((f) => !RUN_KNOWN.has(f) && !f.endsWith('.lock')), ...outsideDirs()[0].filter((f) => !writerOfFile(f)).map((f) => `log/${f}`)];
   if (loose.length) blockers.push(`files in run/ the kit didn't make, which don't move: ${loose.join(', ')}: move what matters into ${projectRel}/ (a chore) and delete the rest`);
   // a check running now would be cut off by the move, its checkout and lock left behind
   const rl = recurringLock.read();
