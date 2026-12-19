@@ -1,0 +1,7 @@
+{
+  "file": "test/interactive-sessions.card.test.mjs",
+  "ticket": "kit-1769-apps-port-streamed-replies",
+  "sha256": "101b675832a30b0028b7b349cdbeb955e035dc2c812fe1e367715c5536e7efc2",
+  "source_sha256": "a60e37b906ffc4d139b068b12a01f51e55714bf1a0755e8e2329bf989fbd7c01",
+  "note": "kit-1769-apps-port-streamed-replies: tlSend's words are read from the built app's lib-dist/lib/thread-send.js and tCardState is lib-dist/lib/threads-core-rules.js's, wired with threadsCoreState alone, in place of index.html's text; with no lib-dist/ each test skips, and under CI the file fails; every other line as main has it"
+}
