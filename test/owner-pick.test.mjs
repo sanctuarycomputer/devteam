@@ -32,12 +32,12 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   assert.ok(fs.existsSync(app), 'the app\'s source is at apps/dashboard/src');
   const appText = fs.readdirSync(app, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(app, f), 'utf8')).join('\n');
   perEntry(C, labelsIn(innerDecl(appText, 'doneCant', 'the app')));
-  // none until kit-1889 ports the press to the app, or exactly the page's
+  // its secrets press posts exactly the page's labels (kit-1889)
   button(appText, 'the app');
   const press = appText.split('\n').filter((l) => l.includes('answerPress(id, card, errId, answer, '));
   assert.equal(press.length, 1, 'the secrets card\'s press in the app');
   const inApp = [...press[0].matchAll(/\bchoice: ?(['"])(.*?)\1/g)].map((m) => m[2]);
-  if (inApp.length) assert.deepEqual(inApp, POSTED, 'the app posts the page\'s labels');
+  assert.deepEqual(inApp, POSTED, 'the app posts the page\'s labels');
   if (fs.existsSync(page)) {
     const html = fs.readFileSync(page, 'utf8');
     perEntry(C, labelsIn(innerDecl(html, 'doneCant', 'index.html')));
