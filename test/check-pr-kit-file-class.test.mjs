@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { oldLayout } from './lib/old-layout.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const GOV = 'docs/devteam/governance/quality.md';
@@ -16,7 +17,15 @@ const CODE = 'docs/devteam/scripts/kit-1658-note.txt'; // a new kit file of no c
 const STORE = 'docs/devteam/secrets.enc.yaml'; // an encrypted store under the kit path
 
 let F;
-before(() => { F = fleetFixture('cp-kit-class'); });
+// in the split tree the kit is the launcher, and every sync here would be a launcher sync that must pin its tag:
+// the fleet's main gets an old-layout kit, as these tests mean (kit-1859's helper); at the source nothing changes
+before(() => {
+  F = fleetFixture('cp-kit-class');
+  if (oldLayout(F.old) !== null) {
+    F.g(['commit', '-qam', 'an old-layout kit'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
+  }
+});
 after(() => F?.done());
 
 // settings.md's json block with upstream_base (or another key) set, in a checkout
