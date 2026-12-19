@@ -16,8 +16,9 @@
 // calls location.reload(), the only one the app passes to setInterval at 1000 ms), since the build minifies its name;
 // R1 appends to the build's route index.html (docs/devteam/apps/dashboard/index.html), the file the tree's server
 // fingerprints (apps-serve's pageVersion); R7's viewer tab is ready once flash is on window too (bootShell puts it
-// there, after VIEWER). The page globals R1-R8 read (drafts, SECRET_DRAFTS, SENDING, PAGE_VERSION,
-// VIEWER) are kit-1675 carry-overs (APPS.md, the kit-1675 line).
+// there, after VIEWER). A1's ld-fail flag is read and cleared in the tab's own document only: the hook runs in the
+// app's same-origin preview frame (#pv-frame) too, which could take the flag just before A1's reload. The page globals
+// R1-R8 read (drafts, SECRET_DRAFTS, SENDING, PAGE_VERSION, VIEWER) are kit-1675 carry-overs (APPS.md, the kit-1675 line).
 // Ports: +21/+22 (pinned)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,8 +58,8 @@ const LD = `(() => {
   const ael = window.addEventListener;
   window.addEventListener = function (t, f, o) { return ael.call(this, t, t === 'beforeunload' ? (e) => { if (!window.__noLeaveAsk) return f(e); } : f, o); };
   const f0 = window.fetch;
-  const S = window.__ld = { fail: sessionStorage.getItem('ld-fail') === '1' ? Infinity : 0, page: null, stale: false, reads: 0, pageDown: false, pageHold: false, pageAsked: false, release: () => {} };
-  sessionStorage.removeItem('ld-fail');
+  const S = window.__ld = { fail: window === top && sessionStorage.getItem('ld-fail') === '1' ? Infinity : 0, page: null, stale: false, reads: 0, pageDown: false, pageHold: false, pageAsked: false, release: () => {} };
+  if (window === top) sessionStorage.removeItem('ld-fail');
   window.fetch = async (u, o) => {
     if (S.pageDown && String(u) === location.pathname) throw new TypeError('Failed to fetch');
     if (S.pageHold && String(u) === location.pathname) { S.pageAsked = true; await new Promise((r) => { S.release = r; }); }
