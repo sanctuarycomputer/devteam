@@ -113,16 +113,31 @@ test('the dates and the answers are those read one commit at a time', () => {
   assert.deepEqual(now.m, before.m, 'and metrics answers the same');
 });
 
-test('a command that writes asks for each date alone, as before', () => {
+// ack collects every finding in its read phase as metrics does, so it reads its dates as metrics does (kit-1881);
+// with the batched reads off, as a command that writes has them, it asks for each date alone, as before
+test('ack reads its dates with the walk, as metrics does; with the batched reads off it asks for each alone, as before', () => {
   const F = small();
-  cold(F);
   const spy = gitShim(F);
-  spy.reset();
-  const r = F.runIn(F.old, ['ack', 'idle-capacity', 'not raised', '--reason', 'looked'], SUP, spy.env);
-  assert.match(r.err, /no current finding idle-capacity/);
-  const got = calls(spy);
-  assert.deepEqual(got.filter(allDates), [], 'no walk outside the read-only commands');
-  assert.ok(got.filter(oneDate).length >= 5, `one show a merge: ${got.filter(oneDate).length}`);
+  const ack = () => {
+    cold(F);
+    spy.reset();
+    const r = F.runIn(F.old, ['ack', 'idle-capacity', 'not raised', '--reason', 'looked'], SUP, spy.env);
+    assert.match(r.err, /no current finding idle-capacity/);
+    return calls(spy);
+  };
+  const now = ack();
+  const dir = path.join(F.old, 'docs/devteam/scripts');
+  const re = /^(export )?const batchedReads = .*;$/m;
+  const [file, ...more] = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => f.endsWith('.mjs') && re.test(fs.readFileSync(f, 'utf8')));
+  assert.ok(file && !more.length, 'batchedReads is in one file');
+  const src = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, src.replace(re, '$1const batchedReads = () => false;'));
+  let before;
+  try { before = ack(); } finally { fs.writeFileSync(file, src); }
+  assert.deepEqual(before.filter(allDates), [], 'no walk with the batched reads off');
+  assert.ok(before.filter(oneDate).length >= 5, `one show a merge: ${before.filter(oneDate).length}`);
+  assert.ok(now.filter(allDates).length >= 1, 'ack walks the dates now');
+  assert.ok(now.filter(oneDate).length < before.filter(oneDate).length, `fewer dates alone: ${now.filter(oneDate).length} now, ${before.filter(oneDate).length} before`);
 });
 
 // commitDateOf by itself, with a read-only command's read cache on, and every git process it starts counted
