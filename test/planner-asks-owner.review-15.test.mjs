@@ -88,9 +88,11 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     // Reopen and Undo send no words: the same stale view reopens the thread and writes no turn
     const had = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.length;
     assert.equal(reopen(n1).length, had);
-    // a turn that isn't this thread's is refused, and the thread stays resolved
+    // a turn that isn't this thread's, another thread's or none's, is refused, and the thread stays resolved
+    const elsewhere = F.shownIn(F.owner(['thread', 'new', '--title', 'another', '--', 'Something else']).split('\n')[0]);
+    assert.match(elsewhere, /^u-/);
     F.owner(['thread', 'resolve', planT, '--outcome', 'Done']);
-    assert.match(F.fails(['thread', 'reopen', planT, '--shown=u-20200101-000000000-owner']), /not a turn in/);
+    for (const u of [elsewhere, 'u-20200101-000000000-owner']) assert.match(F.fails(['thread', 'reopen', planT, `--shown=${u}`]), /not a turn in/, u);
     assert.equal(JSON.parse(F.owner(['thread', 'show', planT, '--json'])).status, 'resolved');
     F.owner(['thread', 'reopen', planT]);
   });

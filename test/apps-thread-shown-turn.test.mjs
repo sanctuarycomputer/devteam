@@ -43,12 +43,14 @@ ${appCut('viewer/notes/index.ts', 'export const tShown = ', '\n')}${appCut('thre
 };
 
 const LIMITS = { T_TURN_MAX: 4000, T_ENCODED_MAX: 4000, T_TITLE_MAX: 80 };
+// another thread, first in every list, with a turn of its own: a press that takes the wrong thread names it
+const OTHER = { id: 't-0', status: 'resolved', outcome: 'Done', turns: [{ id: 'u-9', by: 'supervisor', text: 'nine' }] };
 // What one side sends for a press on the open card's `attr`; with `then`, what Undo sends on the toast that press gives,
 // `then` having changed the threads in between, as a read of them does. press() takes every request. The composer holds
 // "Yes" under a chip for q-1.
 function sends(side, thread, attr, then = null) {
   const clicks = [], sent = [], toasts = [], nothing = () => {};
-  const TL = { threads: [thread], pend: [], open: thread.id, drawnAt: {}, resolving: false }, TH = { th: 'open', t: thread.id };
+  const TL = { threads: [OTHER, thread], pend: [], open: thread.id, drawnAt: {}, resolving: false }, TH = { th: 'open', t: thread.id };
   const el = { addEventListener: nothing, textContent: '', value: 'Yes', dataset: { key: thread.id } };
   const c = {
     ...Object.fromEntries(imports('thread/boot.ts').filter((n) => !['tShown', 'tlAct', 'tlSend'].includes(n)).map((n) => [n, nothing])),
@@ -89,8 +91,8 @@ for (const [what, press, want] of [
   ['Send on a resolved thread after a newer turn arrived', [done(OLD, SEEN, NEWER), SEND], reopenWith('u-3')],
   ['Not yet', [ready(OLD, SEEN), NOT_YET], [{ action: 'thread-say', body: { id: 't-1', text: 'Not yet', shown: 'u-2' } }]],
   ['Undo', [ready(OLD, SEEN), ACCEPT, () => {}], reopen('u-2')],
-  ['Undo after a newer turn arrived', [ready(OLD, SEEN), ACCEPT, (TL) => { TL.threads = [done(OLD, SEEN, NEWER)]; }], reopen('u-3')],
-  ['Undo with the thread gone from the list', [ready(OLD, SEEN), ACCEPT, (TL) => { TL.threads = []; }], []],
+  ['Undo after a newer turn arrived', [ready(OLD, SEEN), ACCEPT, (TL) => { TL.threads = [OTHER, done(OLD, SEEN, NEWER)]; }], reopen('u-3')],
+  ['Undo with the thread gone from the list', [ready(OLD, SEEN), ACCEPT, (TL) => { TL.threads = [OTHER]; }], []],
 ]) test(`the same press: ${what}`, () => {
   if (PAGE) assert.deepEqual(sends('page', ...press), want, 'the page');
   assert.deepEqual(sends('app', ...press), want, 'the app');
