@@ -1,7 +1,7 @@
 {
   "file": "test/canvas-editor.view.test.mjs",
-  "ticket": "kit-1207-browser-gateway-files-split",
-  "sha256": "e1d944271e81b39bfbe6a53e1710cf0d35e3da6cbb38d853d32872fe1d0d8f3b",
+  "ticket": "kit-1958-switch-tree-ts-tests-skip-old-node",
+  "sha256": "9691f47568eef3438517ca4b0847c3b593555120d377eb7fca4e02b912589cd9",
   "source_sha256": "8a1ab93f47ae9f2beaf42a0f9007822cee8d23ff41a592594dedec5889df7421",
-  "note": "kit-1020: the hostile document's C2.1 and C2.2 count the built canvas page's own /_next/ files and elements (read from view/canvas/index.html) as the page's own."
+  "note": "kit-1958: each case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20 (NO_STRIP, as apps-data-later.test.mjs does); nothing else changed. Before: kit-1207-browser-gateway-files-split: kit-1020: the hostile document's C2.1 and C2.2 count the built canvas page's own /_next/ files and elements (read from view/canvas/index.html) as the page's own."
 }

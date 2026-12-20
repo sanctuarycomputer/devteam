@@ -11,6 +11,9 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { open, openRow, part, rectOf, card, fresh, SEEN } from './lib/kit-1208-question-thread.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // kit-1378: the view at rest before one box is measured against another: the fonts in, no note box's growth frame
 // pending (CB_FRAME, compound-box; a page without it skips that part), and no animation unfinished on any box holding one of sels.
@@ -108,7 +111,7 @@ test('question view: its context open at the top, the whole answer pinned at the
   });
 });
 
-test('question view: one answer layout in qt-question, taking a question and a heading', async () => {
+test('question view: one answer layout in qt-question, taking a question and a heading', { skip: NO_STRIP }, async () => {
   // the apps tree has no index.html: its two files that hold these functions, types stripped (the blanks stripping leaves
   // before ) or , dropped, as the kit's copies' stripped helper does) and export dropped at each line's start
   const { default: module } = await import('node:module');

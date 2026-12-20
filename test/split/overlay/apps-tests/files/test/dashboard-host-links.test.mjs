@@ -8,6 +8,9 @@ import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, testDir, json, dashboardOnFreePort, statusWithHost, threadsFixture } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
 // (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
@@ -19,7 +22,7 @@ const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
 // with no lib-dist/, every test skips locally; under CI the file fails
 const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
 if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
-const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : NO_STRIP ? { ...o, skip: NO_STRIP } : o, fn); };
 const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
 const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
 const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
@@ -33,7 +36,7 @@ const tsFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) =>
   .flatMap((e) => (e.isDirectory() ? tsFiles(path.join(d, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.d.ts') ? [path.join(d, e.name)] : []));
 const stripped = (f) => module.stripTypeScriptTypes(fs.readFileSync(f, 'utf8')).replace(/ +(?=[),])/g, '');
 const appTs = () => tsFiles(APP_SRC).map(stripped).join('\n');
-const html = appTs();
+const html = NO_STRIP ? '' : appTs();
 // overview's hello-pulse block is lib-dist/lib/overview-hello.js (kit-991), imported fresh for each use as the vm
 // context was fresh, and wired with what the context gave it
 let helloN = 0;
