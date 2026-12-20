@@ -63,7 +63,13 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     // every string field is read: why_asked, settles, reasons, the answer's standing_rule
     expect(q({ goal: G, why_asked: { rung: 1, note: `for ${U}` } }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'why_asked');
     expect(q({ goal: G, settles: [U] }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'settles');
-    expect(q({ goal: G }, { answer: SAID, choice: null, standing_rule: `always for ${U}` }), SAID, /names lf-03-other/, "the answer's standing_rule");
+    expect(q({ goal: G }, { answer: SAID, choice: null, standing_rule: `always for ${U}` }), SAID, /carries standing_rule beside/, "the answer's standing_rule");
+    // review 6: anything beside the words on the answer line
+    expect(q({ goal: G }, { answer: SAID, choice: null, standing_rule: 'never drop the old table' }), SAID, /carries standing_rule beside/, 'a standing rule');
+    expect(q({ goal: G }, { answer: SAID, choice: null, files: [{ name: 'a.txt', path: 'x/a.txt', bytes: 3 }] }), SAID, /carries files beside/, 'files');
+    expect(q({ goal: G }, { answer: SAID, choice: null, autonomy: { class: 'merge-chore', rung: 1, scope: null } }), SAID, /carries autonomy beside/, 'autonomy');
+    // review 6: more refusal words, and zero-width characters taken out first
+    for (const no of ['Forget it.', 'Go — the table stays.', 'Yes but only after the audit next week.', 'Fine, scrap the email part.', 'Veto.', 'Halt this.', 'Nix the filing.', 'Just kidding.', 'Go ahead, do n\u200bot drop the table.', 'yes, no objections']) expect(q({ goal: G }, { answer: no, choice: null }), no, /reads as a no/, `declining: ${no}`);
     // a box person's answer on the dashboard
     expect(q({ goal: G }, { answer: SAID, choice: null, channel: 'dashboard', person: { id: 'p-aaaaaaaaaaaa', name: 'Sam' } }), SAID, /answered on the box by Sam/, 'a member on the dashboard');
     // other work named outside the inclusion-checked fields

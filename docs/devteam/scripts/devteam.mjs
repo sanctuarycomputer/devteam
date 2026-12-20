@@ -26461,7 +26461,9 @@ const CITE_KIT = ['v', 'id', 'type', 'op', 'at', 'by', 'created_at', 'created_by
 const CITE_ANSWER = ['answer', 'choice', 'said', 'turn', 'said_at', 'answer_seen', 'seen', 'autonomy', 'standing_rule', 'files', 'person', 'reading', 'reading_void', 'reading_withdrawn', 'corrected', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole', 'owner_said_turn', 'owner_said_at', 'signals'];
 // A negation or a hold anywhere in the owner's words: refused, since refusing too much only means asking
 // them, and a qualified yes ("yes, but not the table") is not plain enough to approve a plan on.
-const CITE_NEGATION = /\b(?:not|no|nope|nah|never|none|nothing|neither|nor|cannot|without|except|unless|rather|hold|holding|wait|later|stop|cancel|pause|postpone|defer|delay|skip|decline|reject|abort|revert|undo|park|parked|instead|hmm+)\b|n['’]t\b/i;
+const CITE_NEGATION = /\b(?:not|no|nope|nah|never|none|nothing|neither|nor|cannot|without|except|unless|rather|hold|holding|wait|later|stop|cancel|pause|postpone|defer|delay|skip|decline|reject|abort|revert|undo|park|parked|instead|hmm+|forget|scrap|veto|vetoed|negative|nix|halt|abandon|nein|nyet|kidding|but|stay|stays|keep|keeps|kept|leave|remain|remains)\b|\bonly\s+(?:after|once|when|if)\b|n['’]t\b/i;
+// zero-width and other format characters, taken out before the owner's words are matched
+const stripCf = (x) => String(x ?? '').replace(/\p{Cf}/gu, '');
 function citeTyped(v) {
   if (v.in_words === true) return String(v.answer ?? '');
   if (v.in_words === false) return String(v.words ?? '');
@@ -26478,6 +26480,11 @@ function citeWordsGap(v, q, t, cited) {
   // person is unsigned attribution, so an answer with a person or computer on it is never cited
   const line = q ? ownerAnswerOf(q) : null;
   if (v.answered_person || line?.person !== undefined || line?.via !== undefined || line?.owner_act !== undefined) return `${v.id} was answered on the box by ${v.answered_person ? `${v.answered_person.name} (${v.answered_person.id})` : 'a person or a computer'}: --cite takes only answers with no person or computer on them (the owner's own terminal); ask for this plan`;
+  // the answer is its words and pick alone: a standing rule, files or an autonomy direction beside them
+  // says more than the act could record, so it is never cited
+  const LINE_OK = new Set(['v', 'id', 'type', 'op', 'at', 'by', 'channel', 'answer', 'choice', 'question_hash', 'seen', 'answer_seen']);
+  const extra = [...Object.keys(line ?? {}).filter((k) => !LINE_OK.has(k) && (Array.isArray(line[k]) ? line[k].length : line[k] != null && line[k] !== '')), ...['standing_rule', 'autonomy'].filter((k) => v[k] != null), ...((v.files ?? []).length ? ['files'] : [])];
+  if (extra.length) return `${v.id}'s answer carries ${[...new Set(extra)].join(', ')} beside the owner's words: --cite takes an answer that is words (and a pick) alone, since the act records only those; ask for this plan`;
   if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; ask for this plan`;
   // an owner decision as ask writes one (kind owner-decision, no class: ask refuses --class owner-decision), or one in class approve-plan
   const decision = (v.kind === 'owner-decision' && (v.class == null || v.class === 'approve-plan')) || (v.class === 'approve-plan' && !isDoorQuestion(v));
@@ -26495,7 +26502,7 @@ function citeWordsGap(v, q, t, cited) {
   const strings = (x) => (typeof x === 'string' ? [x] : Array.isArray(x) ? x.flatMap(strings) : isObj(x) ? Object.values(x).flatMap(strings) : []);
   const book = new Set(['v', 'id', 'type', 'op', 'at', 'by', 'created_at', 'created_by', 'updates', 'channel', 'question_hash']);
   const fieldsOf = (o) => Object.entries(o ?? {}).filter(([k]) => !k.startsWith('__') && !book.has(k)).flatMap(([, x]) => strings(x));
-  const text = [...fieldsOf(src), ...fieldsOf(line), String(v.answer ?? '')].join('\n');
+  const text = stripCf([...fieldsOf(src), ...fieldsOf(line), String(v.answer ?? '')].join('\n'));
   const ids = [...tickets().keys(), ...logObjects('goal').map((g) => g.id)].filter((x) => x !== t.id && !goals.includes(x));
   const named = ids.filter((x) => new RegExp(`(?<![\\w-])${escapeRe(x)}(?![\\w-])`, 'i').test(text));
   if (named.length) return `${v.id}'s question or answer names ${named.slice(0, 5).join(', ')}, not ${t.id}: the owner's words there may cover that; ask for this plan`;
@@ -26507,10 +26514,10 @@ function citeWordsGap(v, q, t, cited) {
     const c = (v.choices ?? []).find((x) => isObj(x) && norm(x.label) === norm(label));
     if (DECLINING_LABEL.test(label) || c?.approves === false || (norm(label) !== norm(v.recommendation) && c?.approves !== true)) return `${v.id} was answered "${label}" with words beside it: that pick is ${DECLINING_LABEL.test(label) || c?.approves === false ? 'a no' : 'neither the recommendation nor a choice marked "approves"'}, so the words beside it approve nothing; ask for this plan`;
   }
-  const typed = citeTyped(v).replace(/\s+/g, ' ').trim();
+  const typed = stripCf(citeTyped(v)).replace(/\s+/g, ' ').trim();
   if (!typed || questionLabels(v).some((l) => bare(l) === bare(typed))) return `${v.id} was answered with a pick${label ? ` ("${label}")` : typed ? ` ("${typed}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
   if (DECLINING_LABEL.test(typed) || doorPlainNo({ label: null, words: typed }) || CITE_NEGATION.test(typed)) return `${v.id} was answered "${typed.slice(0, 80)}": that reads as a no, which approves nothing; ask for this plan if their words leave room`;
-  if (String(cited ?? '').replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
+  if (stripCf(cited).replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
   return null;
 }
 // The owner's whole answer as an act citing part of it records it: whole up to 2000 bytes, else its sha256.
@@ -26760,7 +26767,7 @@ function cmdAct() {
     auth = { rung: undefined, approval, doorCited: cls === 'approve-plan' && isDoorQuestion(approval) };
   } else auth = authorise(cls, scope, approved, refs, 'act');
   const { approval, doorCited, wordsCited } = auth;
-  const cited = wordsCited ? flagStr('cite').replace(/\s+/g, ' ').trim() : null;
+  const cited = wordsCited ? stripCf(flagStr('cite')).replace(/\s+/g, ' ').trim() : null;
   if (flags.cite !== undefined && !wordsCited) die(`--cite quotes the owner's words in an answered question; ${approved} is not one`);
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
