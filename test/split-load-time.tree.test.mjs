@@ -271,7 +271,9 @@ test("T7b: in a project the source's init made, cli.mjs whoami, help, validate a
   assert.match(P["bash-ok (the supervisor's cd into a worktree)"]?.out ?? '', /"permissionDecision":"deny"/, "bash-ok denies the supervisor's cd into a worktree");
   // the compile cache's own folders and Node's entries in them (kit-1754), and nothing else
   const KEPT = /^\.cache(\/devteam(\/compile(\/[0-9a-f]{16}(\/v\d+\.\d+\.\d+[\w.-]*(\/[0-9a-f]{8})?)?)?)?)?$/;
-  const others = () => fs.readdirSync(HOME, { recursive: true }).filter((p) => !KEPT.test(p));
+  // and the joined start's cache (kit-1960): the folder, its joined files and its kits' notes
+  const ONE = /^\.cache\/devteam\/one(\/([0-9a-f]{64}\.mjs|kit-[0-9a-f]{16}))?$/;
+  const others = () => fs.readdirSync(HOME, { recursive: true }).filter((p) => !KEPT.test(p) && !ONE.test(p));
   assert.deepEqual(others(), [], 'nothing written in HOME but the compile cache');
   fs.writeFileSync(path.join(HOME, 'stray'), '');
   assert.deepEqual(others(), ['stray'], 'another file in HOME is seen');
