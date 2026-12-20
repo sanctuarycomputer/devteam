@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { addTicket, moveErrors, project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A merge --chore act as merge writes it (merged chore-<slug> at <sha>), hand-written: the merge
 // itself needs gates and a PR text this fixture doesn't have. Returns its time.
@@ -28,9 +29,9 @@ function choreDropDecision(P, what, refs) {
 // A hold line as an older or hand-written one left it: the text from, in the one run/log line that has it, made to.
 function rewriteLog(P, from, to) {
   const dir = path.join(P.F.old, 'docs/devteam/run/log');
-  const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => fs.readFileSync(f, 'utf8').includes(from));
+  const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(from));
   assert.equal(files.length, 1, `one run/log file has ${from}`);
-  fs.writeFileSync(files[0], fs.readFileSync(files[0], 'utf8').replace(from, to));
+  fs.writeFileSync(files[0], cliRead(fs.readFileSync, fs, files[0], 'utf8').replace(from, to));
 }
 test('next-moves: a hold ends when what it waits on does (release) or its date goes by (review-hold), owed at once', async (t) => {
   // the default next_move_owed_minutes, so "owed" here can only be the hold's end

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 // (split by review round, to keep each file well under run.mjs's 300 s watchdog: the e2e with tmux stand-ins here; the rest in the other
 // planner-asks-owner.*.test.mjs files, the fixture in test/lib/planner-asks-fixture.mjs)
 
@@ -201,7 +202,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       const qd = ask('Should the price page be green?');
       const W = F.say(planT, 'Yes', OWN);
       const f = path.join(F.logDir, F.lineOf(qd).file);
-      fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('Should the price page be green?', 'Drop the audit log from the plan?'));
+      fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('Should the price page be green?', 'Drop the audit log from the plan?'));
       const r = F.run(F.old, ['answer', qd, 'Yes', '--from-turn', W], F.SUP);
       assert.notEqual(r.status, 0);
       assert.match(r.err, /words changed after the owner wrote that turn/);
@@ -210,7 +211,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       F.past(qe);
       F.sup(['questions']);
       const g = path.join(F.logDir, F.lineOf(qe).file);
-      fs.writeFileSync(g, fs.readFileSync(g, 'utf8').replace('Should the price page be red?', 'Drop the backups from the plan?'));
+      fs.writeFileSync(g, cliRead(fs.readFileSync, fs, g, 'utf8').replace('Should the price page be red?', 'Drop the backups from the plan?'));
       const d = F.run(F.old, ['answer', qe, '--defaulted'], F.SUP);
       assert.notEqual(d.status, 0);
       assert.match(d.err, /words changed after this kit first saw them/);

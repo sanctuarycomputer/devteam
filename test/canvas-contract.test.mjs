@@ -20,6 +20,7 @@ import {
   startCanvasFake, openCanvas, request, playHttp, playExchange, exchangeOptions, exchangeProblems,
 } from './lib/canvas-fake.mjs';
 import { openChrome, canDrive } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -246,7 +247,7 @@ const timed = (fn) => { const t0 = Date.now(); const v = fn(); return [v, Date.n
 
 // ---- the contract: its machine-read tables, found by their ### heading ----
 
-const contract = () => fs.readFileSync(path.join(here, 'contracts', 'canvas.md'), 'utf8');
+const contract = () => cliRead(fs.readFileSync, fs, path.join(here, 'contracts', 'canvas.md'), 'utf8');
 // Cells split at unescaped pipes; `\|` (a pipe inside a cell, as GitHub writes it) is read as `|`.
 const cellsOf = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 const spans = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
@@ -294,7 +295,7 @@ const rangesIn = (cell) => [...cell.matchAll(/(-?[0-9]+(?:\.[0-9]+)?)\.\.(-?[0-9
 // ---- the fixtures: every file under test/fixtures/canvas/ is of a known kind by its name ----
 
 const FIX = path.join(here, 'fixtures', 'canvas');
-const readFix = (rel) => JSON.parse(fs.readFileSync(path.join(FIX, rel), 'utf8'));
+const readFix = (rel) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, rel), 'utf8'));
 const MSG_KINDS = [...PAGE_KINDS, ...SERVER_KINDS];
 const NAMED = [...MSG_KINDS.map((k) => [`msg-${k}`, k]), ['presence-here', 'presence-here'], ['presence-move', 'presence-move'], ['note-anchor', 'note-anchor']];
 const MAGIC = {
@@ -397,7 +398,7 @@ const FREE_KINDS = ['page-name', 'node-name', 'text', 'prop-default', 'prop-valu
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SLUG = 'board';
 const PNG_NAME = '429be16d0a91e377.png';
-const pngBytes = () => fs.readFileSync(path.join(FIX, 'images', PNG_NAME));
+const pngBytes = () => cliRead(fs.readFileSync, fs, path.join(FIX, 'images', PNG_NAME));
 const P = (id, name = 'Ann Lee') => ({ 'x-devteam-person': `${id};name=${encodeURIComponent(name)}` });
 const PV = (id, name = 'Vi') => ({ ...P(id, name), 'x-devteam-level': 'view' });
 const W = (d) => Buffer.byteLength(`${JSON.stringify(d, null, 2)}\n`);
@@ -1619,7 +1620,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     for (const files of MEASURE_CASES.good) assert.deepEqual(measureProblems(files), [], `measure rule passes: ${files.map((f) => f.name).join(', ')}`);
     // the repo: every test/*.test.mjs, found by listing test/
     const files = fs.readdirSync(here).filter((f) => f.endsWith('.test.mjs')).sort()
-      .map((name) => ({ name, source: fs.readFileSync(path.join(here, name), 'utf8') }));
+      .map((name) => ({ name, source: cliRead(fs.readFileSync, fs, path.join(here, name), 'utf8') }));
     const me = files.find((f) => f.name === 'canvas-contract.test.mjs');
     assert.ok(me, 'this file is listed');
     assert.deepEqual(measureProblems(files), [], 'every test file obeys the rule');
@@ -2029,7 +2030,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       const k = fixtureKind(rel);
       assert.ok(k, `${rel} is of a known kind by its name`);
       if (k.kind === 'image') {
-        const bytes = fs.readFileSync(path.join(FIX, rel));
+        const bytes = cliRead(fs.readFileSync, fs, path.join(FIX, rel));
         const [hex, ext] = rel.slice('images/'.length).split('.');
         assert.equal(crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16), hex, `${rel} is named by its own hash`);
         assert.ok(MAGIC[ext](bytes), `${rel} is a ${ext} by its first bytes`);
@@ -2044,7 +2045,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
         assert.deepEqual(shapeErrors(k.shape, readFix(rel)), [], `${rel} holds to ${k.shape}`);
       } else if (['reference', 'static', 'golden'].includes(k.kind)) {
         assert.ok(k.docs.some((name) => files.includes(docFileOf(name))), `${rel} names a document fixture`);
-        const text = fs.readFileSync(path.join(FIX, rel), 'utf8');
+        const text = cliRead(fs.readFileSync, fs, path.join(FIX, rel), 'utf8');
         assert.match(text, /\S[\s\S]*\n$/, `${rel} is text ending with a line feed`);
         if (rel.endsWith('.json')) readFix(rel);
       } else {
@@ -2125,7 +2126,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     const refs = fixtureFiles().filter((f) => fixtureKind(f)?.kind === 'reference');
     assert.ok(refs.includes('ref-export.html'), 'ref-export.html is there');
     for (const rel of refs) {
-      const html = fs.readFileSync(path.join(FIX, rel), 'utf8');
+      const html = cliRead(fs.readFileSync, fs, path.join(FIX, rel), 'utf8');
       const doc = readFix(docFileOf(fixtureKind(rel).docs[0]));
       const bare = html.replace(/<!--[\s\S]*?-->/g, '');
       assert.doesNotMatch(bare, /<script|<iframe|<object|<embed|<link|<base|<meta[^>]*http-equiv|\son[a-z]+\s*=|javascript:|@import|url\(/i, `${rel}: no script, and nothing that loads`);
@@ -2373,7 +2374,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     // written `&amp;`; its spec still goes out
     const amp = { canvas: 1, rev: 3, tokens: {}, pages: [{ id: 'p1', name: 'Amp', children: [] }], nodes: {} };
     for (let i = 0; i < 350; i++) { amp.nodes[`t${i}`] = { type: 'text', parent: 'p1', name: `T${i}`, text: '&'.repeat(10000) }; amp.pages[0].children.push(`t${i}`); }
-    const imgs = Object.fromEntries(fs.readdirSync(path.join(FIX, 'images')).map((f) => [f, fs.readFileSync(path.join(FIX, 'images', f))]));
+    const imgs = Object.fromEntries(fs.readdirSync(path.join(FIX, 'images')).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(FIX, 'images', f))]));
     const opts = { canvases: { [SLUG]: exp, amp }, main: { both: exp, old: hostile }, trees: { both: TREE }, images: { [SLUG]: imgs, both: imgs, old: imgs } };
     const want = (target, doc, tree, slug) => {
       const r = target === 'web' ? C.exportWeb(doc) : target === 'tokens' ? C.exportTokens(doc) : C.exportSpec(doc, { slug, tree });
@@ -2823,7 +2824,7 @@ async function serveFixtures(extra = '') {
     if (!/^\/(?:ref-[a-z0-9-]+\.html|images\/[0-9a-f]{16}\.png)$/.test(req.url) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
     const html = req.url.endsWith('.html');
     res.writeHead(200, { 'content-type': html ? 'text/html; charset=utf-8' : 'image/png' });
-    res.end(html ? fs.readFileSync(file, 'utf8').replace('</main>', () => `${extra}</main>`) : fs.readFileSync(file));
+    res.end(html ? cliRead(fs.readFileSync, fs, file, 'utf8').replace('</main>', () => `${extra}</main>`) : cliRead(fs.readFileSync, fs, file));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { origin: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };

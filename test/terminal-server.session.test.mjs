@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { isGone, keysBody, keysTo, markPane, refusedWith, screenOf, screenUntil, termFixture, tmuxOut, tokenOf, W } from './lib/terminal-server-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const T_ID = 't-20261210-120000000-owner';
 const WHICH = `session:${T_ID}`;
@@ -25,7 +26,7 @@ function sessionWindow(T, name = `session-${T_ID}`) {
   const pane = made.stdout.trim();
   spawnSync('tmux', ['set-option', '-w', '-t', pane, 'window-size', 'manual', ';', 'resize-window', '-t', pane, '-x', '100', '-y', '40'], { env: T.env });
   for (let i = 0; i < 300 && !fs.existsSync(path.join(dir, 'ready')); i++) sleepSync(100);
-  const bytes = () => { try { return fs.readFileSync(path.join(dir, 'bytes'), 'utf8'); } catch { return ''; } };
+  const bytes = () => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'bytes'), 'utf8'); } catch { return ''; } };
   return { pane, bytes };
 }
 

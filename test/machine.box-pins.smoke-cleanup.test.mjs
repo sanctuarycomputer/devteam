@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cg, changedKit, changedRepo, fakeBins, leftNothing, lsOr, nextSmokeRun, onBranch, pinsEnv, SCRIPT, smokeRun, tmp } from './lib/machine-fixture.mjs';
 import { editKit } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // code added after an anchor in the kit's script that holds it (the one script at the source, a module in the
 // package), with an import it runs added to that module's imports region when it has none (onBranch's repo given)
 const kitAfterWith = (anchor, add, [name, from]) => (r) => {
   const f = editKit(path.join(r, 'docs/devteam'), anchor, `${anchor}${add}`);
-  const t = fs.readFileSync(f, 'utf8');
+  const t = cliRead(fs.readFileSync, fs, f, 'utf8');
   if (new RegExp(`^import [^\\n]*\\b${name}\\b[^\\n]* from '${from}';$`, 'm').test(t)) return;
   const region = '/* imports start */\n';
   assert.equal(t.split(region).length, 2, `${f} has one imports region`);
@@ -64,7 +65,7 @@ test('box-pins changed --smoke stopped mid-reader kills what the reader started 
     // the --since fixture's four readers are done: the --to fixture's first reader is hanging in hello
     let seen = 0;
     const poll = setInterval(() => {
-      const n = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).length : 0;
+      const n = fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).length : 0;
       if (n >= 4 && !seen) seen = Date.now();
       if (seen && Date.now() - seen > 2000 && !killed) { killed = true; clearInterval(poll); c.kill('SIGTERM'); }
     }, 50);

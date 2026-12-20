@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
 import { PROBE, sleep, until, data, generated, from, alive, keptHead } from './lib/kit-1211-data-at-once.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('data-at-once');
 const files = { probe: path.join(F.base, 'probe.mjs'), builds: path.join(F.base, 'builds.txt'), sleep: path.join(F.base, 'sleep.txt'), fail: path.join(F.base, 'fail') };
@@ -37,7 +38,7 @@ const setSleep = (ms) => fs.writeFileSync(files.sleep, String(ms));
 const gone = new Map(); // pid -> when its dashboard's stop ended it
 function builds() {
   // paired by pid
-  const lines = fs.readFileSync(files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+  const lines = cliRead(fs.readFileSync, fs, files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
   const ends = new Map(lines.filter(([e]) => e === 'end').map(([, pid, t]) => [pid, Number(t)]));
   return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ pid, start: Number(t), end: ends.get(pid) ?? gone.get(pid) ?? null }));
 }
@@ -132,7 +133,7 @@ test('a build is stopped past its limit; the next gets twice as long; a slow goo
   await until(() => fs.existsSync(kept), 'the good build kept');
   await running.stop();
   running = null;
-  const { took } = keptHead(fs.readFileSync(kept, 'utf8'));
+  const { took } = keptHead(cliRead(fs.readFileSync, fs, kept, 'utf8'));
   assert.ok(took > FLOOR, `the good build ran past the floor (${took} ms)`);
   // A good build of took ms (over the floor) is known, kept: the next limit is 3 times it. The warm
   // build holds until that limit stops it, and the wait ends on the stop itself, its process gone

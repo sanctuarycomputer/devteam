@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { boxFns } from './lib/kit.mjs';
 import { GW_PUBLIC, KIT, machine, nowhere, OP, otherKey, signedPress, SUBJECT, tmp } from './lib/operator-threads-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A test on a box turns the box's files off (DEVTEAM_BOX=off, lib/kit.mjs), and the kit takes that only
 // for a throwaway HOME: at the account's own home, however it is spelled, a box stays a box.
@@ -17,10 +18,10 @@ test('DEVTEAM_BOX=off turns the box\'s files off only for a throwaway home: at t
   fs.mkdirSync(passwd);
   fs.mkdirSync(tmpHome);
   fs.symlinkSync(passwd, link);
-  const pem = (f) => crypto.createPublicKey(fs.readFileSync(f, 'utf8')).export({ type: 'spki', format: 'pem' });
+  const pem = (f) => crypto.createPublicKey(cliRead(fs.readFileSync, fs, f, 'utf8')).export({ type: 'spki', format: 'pem' });
   const envKey = path.join(tmp, 'box-env-key.pub');
   fs.writeFileSync(envKey, crypto.createPublicKey(otherKey).export({ type: 'spki', format: 'pem' }));
-  const files = { '/opt/devteam/gateway.mjs': '', '/etc/devteam/thread-key.pub': fs.readFileSync(GW_PUBLIC, 'utf8') };
+  const files = { '/opt/devteam/gateway.mjs': '', '/etc/devteam/thread-key.pub': cliRead(fs.readFileSync, fs, GW_PUBLIC, 'utf8') };
   const keyOf = (B) => B.gatewayThreadKey()?.export({ type: 'spki', format: 'pem' }) ?? null;
   const off = { DEVTEAM_BOX: 'off', DEVTEAM_GATEWAY_THREAD_KEY: envKey };
   const stays = (B, why) => {
@@ -89,11 +90,11 @@ test('the store: a thread, its turns, closed and opened again, kept beside the o
 
   // nothing is ever rewritten, and a line that isn't one of ours is passed over
   const file = path.join(M.dir, 'threads.jsonl');
-  const before = fs.readFileSync(file, 'utf8');
+  const before = cliRead(fs.readFileSync, fs, file, 'utf8');
   fs.appendFileSync(file, 'not json\n{"type":"turn","op":"new","id":"x","at":"never","by":"owner","thread":"nope","text":"x"}\n{"v":1,"type":"thread","op":"new","id":"ot-20260101-000000000-abcdef","at":"2026-01-01T00:00:00.000Z","by":"operator","title":"mine"}\n');
   assert.equal(M.list().length, 1, 'a thread only the owner starts, and a broken line costs nothing');
   M.ok(['reply', id, 'still here'], OP);
-  assert.ok(fs.readFileSync(file, 'utf8').startsWith(before), 'append-only');
+  assert.ok(cliRead(fs.readFileSync, fs, file, 'utf8').startsWith(before), 'append-only');
   assert.equal(M.run(['nonsense']).status, 2);
   assert.match(M.run(['show', 'ot-20260101-000000000-000000']).stderr, /no operator thread/);
 });

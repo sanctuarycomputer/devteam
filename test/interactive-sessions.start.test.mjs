@@ -12,10 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { threadsFixture, hasTmux, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -47,10 +48,10 @@ test('IT-1: a session\'s start: marked through a slow setup, a failed setup said
   const run = (a, role = {}) => F.run(F.old, a, role);
   const ok = (a, role = {}) => { const r = run(a, role); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
   const sup = { DEVTEAM_ROLE: 'supervisor' };
-  const lines = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const acts = () => lines().filter((l) => l.type === 'act' && l.class === 'worker-slots').map((l) => l.what);
   const turnsOf = (th) => lines().filter((l) => l.type === 'turn' && l.thread === th);
-  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
+  const typed = () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '');
   const startDir = path.join(F.old, 'docs/devteam/run/session-start');
 
   await t.test('a slow worktree_setup: the start is marked throughout, and a turn meanwhile is held at once, never a second start', async () => {
@@ -73,7 +74,7 @@ test('IT-1: a session\'s start: marked through a slow setup, a failed setup said
     assert.ok(until(() => /second words/.test(typed()), 60000), `typed: ${typed()}`);
     assert.ok(typed().indexOf('first words') < typed().indexOf('second words'), typed());
     assert.equal(acts().filter((w) => w.startsWith(`made session session-${T} in `)).length, 1, acts().join('\n'));
-    assert.equal(fs.readFileSync(args, 'utf8').trim().split('\n').length, 1, 'one launch');
+    assert.equal(cliRead(fs.readFileSync, fs, args, 'utf8').trim().split('\n').length, 1, 'one launch');
     assert.ok(!fs.existsSync(path.join(startDir, marker)), 'the mark goes once the start is done');
   });
 
@@ -96,10 +97,10 @@ test('IT-1: a session\'s start: marked through a slow setup, a failed setup said
   await t.test('another harness is resumed with its own agent_command, never the default `claude --continue`', () => {
     assert.ok(until(() => /asleep/.test(run(['session', 'stop', '--thread', T2], sup).out), 30000), 'it slept');
     assert.match(ok(['session', 'resume', '--thread', T2], sup), /^resumed session-/);
-    assert.ok(until(() => fs.readFileSync(args, 'utf8').trim().split('\n').length >= 3), 'started again');
-    const last = JSON.parse(fs.readFileSync(args, 'utf8').trim().split('\n').pop());
+    assert.ok(until(() => cliRead(fs.readFileSync, fs, args, 'utf8').trim().split('\n').length >= 3), 'started again');
+    const last = JSON.parse(cliRead(fs.readFileSync, fs, args, 'utf8').trim().split('\n').pop());
     assert.ok(!last.includes('--continue') && !last.includes('--dangerously-skip-permissions'), JSON.stringify(last));
-    assert.ok(!fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts', `session-${T2}.txt`), 'utf8').includes('claude --continue'));
+    assert.ok(!cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/prompts', `session-${T2}.txt`), 'utf8').includes('claude --continue'));
   });
 
   await t.test('the machine\'s memory at its ceiling: the turn waits, said in the thread, and the tick starts the session once there is room', () => {
@@ -132,6 +133,6 @@ test('IT-1: an asleep session whose window died unslept is still bounded: its wo
   const r = F.run(F.old, ['accounts-tick'], { DEVTEAM_ROLE: 'supervisor' });
   assert.equal(r.status, 0, r.err);
   assert.ok(!fs.existsSync(wt), `removed: ${r.out}\n${r.err}`);
-  const said = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const said = fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   assert.ok(said.some((l) => l.type === 'turn' && l.thread === T && /slept for over 7 days, so its working copy was removed/.test(l.text)));
 });

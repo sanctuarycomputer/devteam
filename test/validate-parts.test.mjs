@@ -10,6 +10,7 @@ import vm from 'node:vm';
 import { kit, fleetFixture, json } from './lib/kit.mjs';
 import { SUP, partsProject } from './lib/kit-1205-validate-parts.mjs';
 import { kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The kit's split file these cases name parts of: the script that holds cmdReady, by its path in a project
 // (docs/devteam/scripts/devteam.mjs at the source, a module in the package); cmdWaves is a second part of the same file
@@ -20,7 +21,7 @@ const KITF = [...new Set([RF, GF])];
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 const DTREL = 'docs/devteam/scripts/devteam.mjs';
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 
 // The pure parts region of devteam.mjs, run on its own.
 function partsFns() {
@@ -407,9 +408,20 @@ test('D4 and ready: different parts of one split file run together; the same par
 });
 
 test('validate: each named part exists at main, in any file; another ticket\'s part errors only warn under a gate', () => {
-  const KIT4 = [...KITF, 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/supervisor.md'];
+  // kit-987: in the tree the pages are the apps (kit-package-apps): the dashboard's devteam-shell-js region moved
+  // with its markers to the shared shell, and the hub's tab bar is its own hubTab; both files, as the tree has them,
+  // go on the project's main beside the kit's
+  const DASH = 'apps/dashboard/src/shared/shell/shell.ts', HUB = 'apps/hub/src/views/hub-shell/route.ts';
+  const KIT4 = [...KITF, DASH, HUB, 'docs/devteam/process/supervisor.md'];
   const F = partsProject('parts-validate', [...KIT4, 'docs/devteam/scripts/nope.mjs']);
   try {
+    for (const f of [DASH, HUB]) {
+      fs.mkdirSync(path.dirname(path.join(F.old, f)), { recursive: true });
+      fs.writeFileSync(path.join(F.old, f), cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', f), 'utf8'));
+    }
+    F.g(['add', '-A'], F.old);
+    F.g(['commit', '-qm', 'the apps\' two files'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
     const errs = (id) => F.validate().split('\n').filter((l) => l.startsWith(`error: ${id}: touches`));
     const bad = {
       'app-11-missing': [`${RF}#noSuchPart`, /has no part noSuchPart at main/],
@@ -425,7 +437,7 @@ test('validate: each named part exists at main, in any file; another ticket\'s p
     for (const [id, [, re]] of Object.entries(bad)) { const e = errs(id); assert.equal(e.length, 1, `${id}: ${e.join(' | ')}`); assert.match(e[0], re); }
     for (const id of Object.keys(bad)) F.touches(id, [`app/${id}.txt`]);
     // one part of each of the four files the done-when names, and a region
-    F.ticket('app-21-four', [`${RF}#cmdReady`, 'docs/devteam/dashboard/index.html#devteam-shell-js', 'docs/devteam/dashboard/hub.html#tabBar', 'docs/devteam/process/supervisor.md#3-the-tick', `${GF}#globs`]);
+    F.ticket('app-21-four', [`${RF}#cmdReady`, `${DASH}#devteam-shell-js`, `${HUB}#hubTab`,'docs/devteam/process/supervisor.md#3-the-tick', `${GF}#globs`]);
     assert.deepEqual(errs('app-21-four'), []);
     // a part a dependency adds
     F.ticket('app-31-adds', [`${RF}#+cmdPartsProbe`]);

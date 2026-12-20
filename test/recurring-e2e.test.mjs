@@ -16,10 +16,11 @@ import { startWait } from './lib/kit-1202-recurring-checks.mjs';
 import { refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { CHECK, WORKER_CHORE, SUP_CHORE, DISK, HOUR, DAY, PROJ, PAGE, PEEK, rows, upkeepReady, jobReady, openDashboard, story } from './fixtures/recurring-e2e/story.mjs';
 import { raw, obs, candidates } from './fixtures/recurring-proposals/helpers.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const J = JSON.stringify;
 // the consumed C5 contract (test/fixtures/recurring/dashboard.json@1): the keys upkeep.recurring and each entry have
-const C5 = JSON.parse(fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
+const C5 = JSON.parse(cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
 // The drawn steps skip only where Chrome can't be driven and nothing says it should be: on CI, a Node with
 // WebSocket (22 or later) is one test.yml runs the chrome group on, so a missing Chrome fails them there
 // rather than letting done-whens 6 and 8 pass unseen.
@@ -50,7 +51,7 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
       S.supOk(['chore', 'pr', 'recurring', '--title', 'the CI job']);
       const wt = path.join(T.old, '.worktrees/chore-recurring');
       // the same PR with a second entry added: refused, naming it
-      const jobs = JSON.parse(fs.readFileSync(path.join(wt, PROJ, 'recurring.json'), 'utf8'));
+      const jobs = JSON.parse(cliRead(fs.readFileSync, fs, path.join(wt, PROJ, 'recurring.json'), 'utf8'));
       write(path.join(wt, PROJ, 'recurring.json'), `${J({ ...jobs, stray: { ...CHECK, title: 'Stray' } }, null, 2)}\n`);
       S.g(['commit', '-qam', 'a second job'], wt);
       S.g(['push', '-q', 'origin', 'chore-recurring'], wt);

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { json } from './lib/kit.mjs';
 import { SUP, check, chore, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { DAY, HOUR, LOG, OWNER, UID, ANY_ID, A_FLAG, DISK, DISK2, iso, raw, backdate, obs, question, observations, qidOf, plainOf, candidates, propose, ownerThread, askChange, threadAsk, declined, supervisorThread } from './fixtures/recurring-proposals/helpers.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('A2: orient lists a signal on 3 distinct days that no job or sensor covers as a recurring candidate, with a draft propose line', () => {
   const T = setup('cand-signal');
@@ -399,7 +400,7 @@ test('A12: after a reopen, a re-ask and a second decline, a further re-ask waits
 });
 
 test('A13: supervisor.md documents candidates, proposals and reopening in the Orient step and under Recurring jobs', () => {
-  const md = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
   const orient = md.slice(md.indexOf('**Orient**'), md.indexOf('### Monitoring'));
   assert.match(orient, /Recurring candidates/);
   assert.match(orient, /recurring propose/);
@@ -436,7 +437,7 @@ test('A14: a No is remembered however the kit can record it: an answer starting 
     const dir = path.join(T.old, LOG);
     for (const name of fs.readdirSync(dir).filter((x) => x.startsWith('supervisor-'))) {
       const p = path.join(dir, name);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { const o = l ? JSON.parse(l) : null; return o?.type === 'question' && o.op === 'new' && o.id === voided ? JSON.stringify({ ...o, question: 'Should I add this job after all?' }) : l; }).join('\n'));
+      fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { const o = l ? JSON.parse(l) : null; return o?.type === 'question' && o.op === 'new' && o.id === voided ? JSON.stringify({ ...o, question: 'Should I add this job after all?' }) : l; }).join('\n'));
     }
     passes(T.run(['withdraw', voided, '--reason', 'reworded'], SUP));
     refused(askChange(T, { recurring: { dd: own('dd') } }, ['--new-because', 'reworded']), new RegExp(`${voided}[^\\n]*declined`));

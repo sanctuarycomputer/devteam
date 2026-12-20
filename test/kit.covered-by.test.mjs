@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { multiFixture, fleetFixture, write, review, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ===== covered_by: merge trusts a gate's green forge checks at the exact head (kit-205) =====
 // A console sibling ticket on a github forge, with a fake gh whose `pr view` answers come from
@@ -56,7 +57,7 @@ function coveredFixture(name) {
     fs.chmodSync(path.join(bin, 'gh'), 0o755);
   };
   const merge = (args = [], id = 'console-01-a') => { const r = runIn(old, ['merge', id, ...args], COV_SUP, { PATH: `${bin}${path.delimiter}${process.env.PATH}` }); return { status: r.status, text: `${r.out}\n${r.err}` }; };
-  const calls = () => (fs.existsSync(logf) ? fs.readFileSync(logf, 'utf8').split('\n').filter(Boolean) : []);
+  const calls = () => (fs.existsSync(logf) ? cliRead(fs.readFileSync, fs, logf, 'utf8').split('\n').filter(Boolean) : []);
   const views = () => calls().filter((c) => c.startsWith('pr view '));
   const gateLines = (at = sha) => json(okIn(old, ['log', '--type', 'gate', '--json'])).filter((x) => x.gate === 'test' && x.sha === at).length;
   const act = (id = 'console-01-a') => json(okIn(old, ['log', '--type', 'act', '--json'])).find((a) => a.class === 'merge-word' && a.refs.includes(id));
@@ -246,7 +247,7 @@ function covChore(F, slug, gates) {
   const w = path.join(old, '.worktrees', `chore-${slug}`);
   g(['worktree', 'add', '-q', '-b', `chore-${slug}`, w, 'origin/main'], old);
   const f = path.join(w, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   j.gates = gates;
@@ -259,7 +260,7 @@ function covChore(F, slug, gates) {
 function covMainGates(F, gates) {
   const { old, g } = F;
   const f = path.join(old, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   j.gates = gates;

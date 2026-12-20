@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mergeAct } from './lib/done-elsewhere.mjs';
 import { fleetFixture, json, multiFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -39,7 +40,7 @@ process.exit(1);
     env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
     pr: (n, p) => { state.prs[n] = { state: 'MERGED', base: 'main', commits: [], ...p }; save(); },
     down: (v) => { state.down = v; save(); },
-    calls: () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
+    calls: () => cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
   };
 }
 
@@ -48,7 +49,7 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
   const { old, g } = F;
   try {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "github", "merge_method": "${method}"`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "github", "merge_method": "${method}"`));
     g(['commit', '-qam', 'forge github'], old);
     const gh = stubGh(F);
     const env = { ...SUP, ...gh.env };
@@ -296,7 +297,7 @@ test('done-elsewhere: a repo link\'s evidence is read from its own GitHub repo',
   try {
     const remote = 'https://github.com/org/console.git';
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(JSON.stringify(F.consoleOrigin), `${JSON.stringify(remote)}, "forge": "github"`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace(JSON.stringify(F.consoleOrigin), `${JSON.stringify(remote)}, "forge": "github"`));
     g(['commit', '-qam', 'console on github'], old);
     g(['push', '-q', 'origin', 'main'], old);
     write(path.join(F.console, 'src/new.js'), 'x\n');

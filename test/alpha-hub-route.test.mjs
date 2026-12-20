@@ -12,13 +12,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { PORTS, testDir, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
+import { PORTS, kit, testDir, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HUB = PORTS + 50;
 const ALONE = PORTS + 60;
-const TABLE = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures', 'alpha-serving.json'), 'utf8'));
+const TABLE = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'alpha-serving.json'), 'utf8'));
 const OUT = path.join(testDir, 'fixtures', 'alpha-build', 'hub', 'out');
-const HASHES = JSON.parse(fs.readFileSync(path.join(OUT, 'csp-hashes.json'), 'utf8')).pages;
+const HASHES = JSON.parse(cliRead(fs.readFileSync, fs, path.join(OUT, 'csp-hashes.json'), 'utf8')).pages;
 const INSTALLS = path.join(testDir, 'fixtures', 'kit-install', 'kit-link');
 const GOOD = '0.101.0-63959e27d616';
 const PROVENANCE_FALSE = '0.99.0-d12588c848a5';
@@ -65,7 +66,7 @@ function alphaProject(t) {
 }
 function setAlpha(root, on) {
   const f = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   fs.writeFileSync(f, text.replace(m[0], () => `\`\`\`json devteam\n${JSON.stringify({ ...JSON.parse(m[1]), alpha: on }, null, 2)}\n\`\`\``));
   const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -111,7 +112,7 @@ test("H1 the dashboard's hub serves every case of alpha-serving.json under /next
     const n = `${c.name} (${c.path.slice(0, 60)})`;
     assert.equal(r.status, c.status, `${n}: status`);
     assert.equal(r.headers['content-type'] ?? null, c.type, `${n}: type`);
-    if (c.file) assert.ok(r.body.equals(fs.readFileSync(path.join(served, c.file))), `${n}: the file's bytes (the hub app's)`);
+    if (c.file) assert.ok(r.body.equals(cliRead(fs.readFileSync, fs, path.join(served, c.file))), `${n}: the file's bytes (the hub app's)`);
     if (c.location) assert.equal(r.headers.location, c.location, `${n}: location`);
     assert.ok(!r.body.includes(outside), `${n}: nothing of the outside file`);
   }
@@ -120,7 +121,11 @@ test("H1 the dashboard's hub serves every case of alpha-serving.json under /next
   }
   const page = await ask(HUB, '/');
   assert.equal(page.status, 200, 'the hub page: 200');
-  assert.equal(page.headers['content-security-policy'], HUB_CSP, "the hub page's policy, as before");
+  // kit-1783 (apps@1 Serving): in the tree the hub page is the built hub's, under HUB_CSP with script-src
+  // 'self' and the build's / hashes, style-src 'self' 'unsafe-inline', font-src 'self' and img-src 'self' data:
+  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'csp-hashes.json'), 'utf8')).pages['/'];
+  const treeHub = `default-src 'none'; script-src 'self'${built.map((h) => ` '${h}'`).join('')}; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; frame-src ${FRAMES}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; font-src 'self'; img-src 'self' data:`;
+  assert.equal(page.headers['content-security-policy'], treeHub, "the hub page's policy, as before");
   // the setting alpha false, on main: the why-page, and /alpha.json says off
   setAlpha(root, false);
   await alphaSays(HUB, { on: false, verified: true, release: '0.101.0', why: 'off' }, 'alpha false');

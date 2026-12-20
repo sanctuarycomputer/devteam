@@ -7,6 +7,7 @@ import path from 'node:path';
 import { hasTmux, until } from './lib/kit.mjs';
 import { agent, box, conversation, dtIn, machine, nowhere, prompt, repo, REPO, shown, SID, tmp, tmuxSh } from './lib/machine-fixture.mjs';
 import { lines, OLD, skipOld, claudeCalls, upList, listLine, homeSession, windowsIn } from './lib/kit-1211-machine-box.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // recover --machine as the box runs it: box-recover's flags, a box's own folder of repos and its list.
 const boxCode = path.join(tmp, 'box-code');
@@ -16,7 +17,7 @@ const boxRecover = (args = [], env = {}) => machine(['recover', '--machine', '--
 test('a repo on a kit from before recover comes back from the box\'s list, the way the box always brought it back', { skip: !hasTmux || skipOld() }, async () => {
   homeSession();
   const old = Object.fromEntries(OLD.map((tag) => [tag, repo(`old-${tag.replace(/\./g, '-')}`, { tag, dir: boxCode, settings: tag === 'v0.25.0' ? { worktree_files: ['config/master.key'] } : {} })]));
-  for (const r of Object.values(old)) { conversation(r); assert.ok(!/recover: cmdRecover/.test(fs.readFileSync(path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'utf8')), 'a kit from before recover'); }
+  for (const r of Object.values(old)) { conversation(r); assert.ok(!/recover: cmdRecover/.test(cliRead(fs.readFileSync, fs, path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'utf8')), 'a kit from before recover'); }
   const fresh = repo('old-fresh', { tag: 'v0.28.0', dir: boxCode });
   const parked = repo('old-parked', { tag: 'v0.30.0', dir: boxCode });
   assert.equal(dtIn(parked, ['fleet', 'park', '--reason', 'moving'], { DEVTEAM_ROLE: 'supervisor' }).status, 0);
@@ -49,13 +50,13 @@ test('a repo on a kit from before recover comes back from the box\'s list, the w
       assert.match(claudeCalls(r)[0], new RegExp(`^supervisor\\|--resume ${SID} --dangerously-skip-permissions The box restarted`), 'its own resume_command, on its own conversation, as the supervisor');
       assert.match(claudeCalls(r)[0], /keep the loop, as before the restart: run the tick \(§3\) now, then wait with devteam\.mjs wait and tick again when it returns, until the owner stops you\. A summary to the owner doesn't end it\./, 'and it ends by keeping the loop');
       assert.match(claudeCalls(r)[0], /Nothing about this restart came from the owner/);
-      assert.match(fs.readFileSync(path.join(r, 'docs/devteam/run/supervisor-pane'), 'utf8'), /^%\d+$/);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(r, 'docs/devteam/run/supervisor-pane'), 'utf8'), /^%\d+$/);
       assert.ok(!fs.existsSync(path.join(r, 'docs/devteam/run/supervisor-pane-role')), 'only what its own kit writes: a file it doesn\'t know would hold a move (fleet status)');
       const st = dtIn(r, ['fleet', 'status', '--json', '--no-fetch']);
       assert.equal(st.status, 0, st.stderr);
       assert.ok(!JSON.parse(st.stdout).blockers.some((b) => /didn't make/.test(b)), `its own kit's fleet status: ${st.stdout}`);
     }
-    assert.match(fs.readFileSync(path.join(old['v0.25.0'], 'docs/devteam/run/supervisor-prompt.txt'), 'utf8'), /missing: config\/master\.key.*Inbox.*--secrets.*file:<path>/s);
+    assert.match(cliRead(fs.readFileSync, fs, path.join(old['v0.25.0'], 'docs/devteam/run/supervisor-prompt.txt'), 'utf8'), /missing: config\/master\.key.*Inbox.*--secrets.*file:<path>/s);
     assert.match(claudeCalls(fresh)[0], /^supervisor\|(--settings \S+\/supervisor-claude\.json )?--dangerously-skip-permissions .*supervisor/, 'its agent_command (with its own kit\'s Stop hook), with its own kit\'s prompt');
     assert.deepEqual(windowsIn('home').sort(), ['operator', 'sup-old-fresh', 'sup-old-v0-25-0', 'sup-old-v0-28-0', 'sup-old-v0-30-0']);
     assert.ok(!fs.existsSync(upList), 'the list is used up once they are back, the stale entry with it');
@@ -71,7 +72,7 @@ test('a repo on a kit from before recover comes back from the box\'s list, the w
     const forced = lines(boxRecover(['--force', '--only', 'old-parked']));
     assert.deepEqual(Object.keys(forced), ['old-parked']);
     assert.match(forced['old-parked'], /^started fresh/);
-    assert.ok(!fs.existsSync(upList) || fs.readFileSync(upList, 'utf8').includes(old['v0.25.0']), '--force leaves the list alone');
+    assert.ok(!fs.existsSync(upList) || cliRead(fs.readFileSync, fs, upList, 'utf8').includes(old['v0.25.0']), '--force leaves the list alone');
     const none = boxRecover(['--only', 'no-such']);
     assert.equal(none.status, 1);
     assert.match(none.stderr, /no adopted repo "no-such"/);
@@ -112,7 +113,7 @@ test('after the first deploy, a supervisor only an older image\'s ages still nam
   const kept = repo('fold-kept', { tag: 'v0.25.0', dir });
   const stopped = repo('fold-stopped', { tag: 'v0.25.0', dir });
   for (const r of [kept, stopped]) conversation(r);
-  const fold = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').find((l) => l.startsWith('if [ -f "$up.boot.at" ]; then'));
+  const fold = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').find((l) => l.startsWith('if [ -f "$up.boot.at" ]; then'));
   const up = upList.replace(/\.boot$/, '');
   fs.writeFileSync(upList, `${kept}\n`);
   fs.writeFileSync(`${upList}.at`, `${Math.floor(Date.now() / 1000) - 3600} ${kept}\n${Math.floor(Date.now() / 1000) - 7200} ${stopped}\n`);

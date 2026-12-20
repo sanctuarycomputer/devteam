@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SINGLE, editKit, editKitAll, kitCode, kitEntry, kitFileOf, kitNames, kitScript, singleScript } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const LAUNCHER = '// devteam-launcher: kit-package@1';
 // A kit folder of the test's own: scripts/<file> for each entry, text as given.
@@ -17,7 +18,7 @@ function kitOf(files) {
   return d;
 }
 const gone = (d) => fs.rmSync(d, { recursive: true, force: true });
-const read = (d, f) => fs.readFileSync(path.join(d, 'scripts', f), 'utf8');
+const read = (d, f) => cliRead(fs.readFileSync, fs, path.join(d, 'scripts', f), 'utf8');
 
 test('K1 the kit\'s scripts are every .mjs under scripts/, by path, in name order; no dot folder, no node_modules, no other file', () => {
   const d = kitOf({ 'devteam.mjs': '', 'cli.mjs': '', 'lib/b.mjs': '', 'lib/a/c.mjs': '', 'lib/x.json': '', '.kit/y.mjs': '', 'node_modules/z.mjs': '' });
@@ -138,7 +139,7 @@ test('K10 a symbolic link under scripts/ is no script of the kit: not listed, no
     fs.symlinkSync(path.join(out, 'outside.mjs'), path.join(d, 'scripts', 'link.mjs'));
     assert.deepEqual(kitCode(d), ['scripts/devteam.mjs'], 'K10 the link is not listed');
     assert.throws(() => editKit(d, 'const OUTSIDE = 1;', 'const OUTSIDE = 2;'), /the kit has "const OUTSIDE = 1;"/, "K10 its text is not the kit's");
-    assert.equal(fs.readFileSync(path.join(out, 'outside.mjs'), 'utf8'), 'const OUTSIDE = 1;\n', 'K10 the outside file is untouched');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(out, 'outside.mjs'), 'utf8'), 'const OUTSIDE = 1;\n', 'K10 the outside file is untouched');
   } finally { gone(d); gone(out); }
 });
 
@@ -170,7 +171,7 @@ test("K12 the checkout's own kit is refused by every writer, before anything is 
   // singleScript writes only a launcher kit with cli.mjs (a split tree's), so it is called only where a lost guard
   // could not write: at the source; in a tree the editKit lines above, through the same copyOf, are the check
   const entry = path.join(own, 'scripts', 'devteam.mjs');
-  const launcher = fs.existsSync(entry) && fs.readFileSync(entry, 'utf8').split('\n')[1] === LAUNCHER;
+  const launcher = fs.existsSync(entry) && cliRead(fs.readFileSync, fs, entry, 'utf8').split('\n')[1] === LAUNCHER;
   if (!launcher) assert.throws(() => singleScript(own), refused, 'K12 singleScript refuses the checkout');
   assert.throws(() => editKit(path.join(own, 'scripts', '..'), 'kit-line K12: no script holds this', 'x'), refused, 'K12 by another spelling of the path');
 });

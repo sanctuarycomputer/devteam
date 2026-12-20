@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { threadsFixture, write } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ARTIFACTS_REL = 'docs/devteam/project/artifacts';
 const page = '<!doctype html><html><body><p>a page</p></body></html>';
@@ -26,7 +27,7 @@ const land = (F) => {
   execFileSync('git', ['commit', '-qm', 'artifacts'], { cwd: F.old });
   execFileSync('git', ['push', '-q', 'origin', 'HEAD:main'], { cwd: F.old });
 };
-const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const artLines = (F) => logLines(F).filter((o) => o.type === 'artifact');
 const questionLines = (F) => logLines(F).filter((o) => o.type === 'question');
 const archivable = (F, g) => JSON.parse(F.sup(['artifact', 'archivable', g, '--json'])).map((a) => a.slug);
@@ -195,7 +196,7 @@ test('A6: no question is written and no class is added (d-20261126-041538308)', 
   const about = /archiv|library|restor/i;
   const words = JSON.parse(F.sup(['dashboard-data'])).class_words;
   assert.deepEqual(Object.entries(words).filter(([k, v]) => about.test(k) || about.test(v)), [], 'no class word about archiving');
-  const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(F.old, 'docs/devteam/governance/constitution.md'), 'utf8'));
+  const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/governance/constitution.md'), 'utf8'));
   assert.ok(block, 'the ladder block is there');
   assert.deepEqual(Object.keys(JSON.parse(block[1]).classes ?? {}).filter((k) => about.test(k)), [], 'no ladder class about archiving');
 });

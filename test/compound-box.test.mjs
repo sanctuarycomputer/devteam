@@ -14,10 +14,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import vm from 'node:vm';
 import { canDrive } from './lib/chrome.mjs';
 import { FRAMES } from './lib/dashboard-page.mjs';
 import { J, ALT, CTRL, META, SHIFT, shapeOf, BOX_FILES, BOX_HINT, CTRL_HINT, MAC_HINT, boxes, X, P, M, compoundBoxFile } from './lib/kit-1207-compound-box.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 compoundBoxFile({ mac: true });
 
@@ -151,54 +151,57 @@ test('compound box: every owner text field is one bordered box with its pills, p
   });
 });
 
-// The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
-// kit's own parts reader, as validate reads them.
+// The regions the rest of question-threads names (design: Regions for the rest of the feature), in the dashboard
+// app (kit-1763): each is in the app file that holds it, between its markers where the app keeps them (at column 0, but
+// click-actions, indented in data/boot.ts's boot function), else
+// as the function or listener the page's case names there; each CSS region's file is one shell/regions.css imports
+// (the page's "in the style"). The page's order (after threads-layer, its th-keys inside threads-layer) is the one
+// page's and has no meaning across files.
 test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, kit-716 qt-asks and qt-asks-css, the other qt- regions are empty, and all are inside no other region', () => {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
-  const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
-  const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const text = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const P = fileParts(text, 'index.html');
-  const lines = text.split('\n');
-  // every region by its column-0 markers: name -> [start line, end line] (1-based)
-  const regions = new Map();
-  lines.forEach((l, i) => { const m = /^\/\* ([A-Za-z0-9-]+) (start|end) \*\/$/.exec(l); if (!m) return; const r = regions.get(m[1]) ?? []; r[m[2] === 'start' ? 0 : 1] = i + 1; regions.set(m[1], r); });
-  const QT = ['qt-tabs', 'qt-feed', 'qt-bar', 'qt-question', 'qt-asks', 'qt-subject', 'qt-stream'];
-  for (const name of ['compound-box', 'compound-box-css', 'th-keys', 'answer-clicks', 'th-tab-wiring', 'inboxFill', ...QT, ...QT.map((q) => `${q}-css`)]) assert.ok(P.places.get(name)?.length, `${name} is a part`);
-  for (const name of ['compound-box', 'compound-box-css', 'th-keys', 'answer-clicks', 'th-tab-wiring', ...QT, ...QT.map((q) => `${q}-css`)]) assert.ok(regions.get(name)?.[0] && regions.get(name)?.[1], `${name} is a column-0 region`);
-  const inside = (name) => [...regions].filter(([n, [s, e]]) => n !== name && s < regions.get(name)[0] && e > regions.get(name)[1]).map(([n]) => n);
-  assert.deepEqual(inside('th-keys'), ['threads-layer'], 'th-keys is inside threads-layer');
-  assert.match(lines.slice(regions.get('th-keys')[0], regions.get('th-keys')[1] - 1).join('\n'), /addEventListener\('keydown'/, 'th-keys holds the key listener');
-  assert.match(lines.slice(regions.get('answer-clicks')[0], regions.get('answer-clicks')[1] - 1).join('\n'), /^document\.addEventListener\('click', async \(ev\) => \{$[\s\S]*\[data-answer\][\s\S]*\[data-correct-send\][\s\S]*^\}\);$/m, 'answer-clicks holds the whole answer click listener');
-  const wiring = lines.slice(regions.get('th-tab-wiring')[0], regions.get('th-tab-wiring')[1] - 1).join('\n');
+  const SRC = new URL('../apps/dashboard/src/', import.meta.url);
+  const read = (f) => cliRead(fs.readFileSync, fs, new URL(f, SRC), 'utf8');
+  // every region of a file by its markers (a line of its own, indented or not): name -> [start line, end line] (1-based)
+  const regionsOf = (text) => {
+    const r = new Map();
+    text.split('\n').forEach((l, i) => { const m = /^ *\/\* ([A-Za-z0-9-]+) (start|end) \*\/$/.exec(l); if (!m) return; const x = r.get(m[1]) ?? []; x[m[2] === 'start' ? 0 : 1] = i + 1; r.set(m[1], x); });
+    return r;
+  };
+  const body = (f, name) => { const lines = read(f).split('\n'), [s, e] = regionsOf(read(f)).get(name) ?? []; assert.ok(s && e && e > s, `${name} is a region of ${f}`); return lines.slice(s, e - 1).join('\n'); };
+  // a region inside no other of its file
+  const alone = (f, name) => { const r = regionsOf(read(f)), [s, e] = r.get(name); return [...r].filter(([n, [a, b]]) => n !== name && a < s && b > e).map(([n]) => n); };
+  // the regions the app keeps by their markers, and the file each is in
+  const MARKED = {
+    'compound-box-css': 'views/attachments/attachments.css', 'th-keys': 'views/thread/thread.ts', 'answer-clicks': ['views/data/boot.ts', 'click-actions'],
+    'qt-feed': 'views/threads-panel/feed.ts', 'qt-bar': 'views/thread/bar.ts', 'qt-stream': 'views/thread/bar.ts', 'qt-question': 'lib/words-plain.ts', 'qt-question (the panel)': ['views/threads-panel/question.ts', 'qt-question'], 'qt-subject': 'lib/words-plain.ts',
+    'qt-tabs-css': 'views/threads-panel/qt.css', 'qt-feed-css': 'views/threads-panel/qt.css', 'qt-bar-css': 'views/threads-panel/qt.css', 'qt-question-css': 'views/threads-panel/qt.css',
+    'qt-asks-css': 'views/thread-parts/question-turns.css', 'qt-subject-css': 'views/thread-parts/subject-card.css', 'qt-stream-css': 'views/thread-parts/session-line.css',
+  };
+  for (const [name, at] of Object.entries(MARKED)) { const [f, as] = Array.isArray(at) ? at : [at, name]; body(f, as); if (name.startsWith('qt-')) assert.deepEqual(alone(f, as), [], `${name} is inside no other region`); }
+  // the rest, by what the page's case finds in them: the box, qt-tabs' panelTab, th-tab-wiring; qt-asks has no markers
+  // in the app: its file is the region (thread-parts/question-turns.ts, its bar and turns, kit-1761's)
+  assert.match(read('views/attachments/compound-box.ts'), /^export function compoundBox\(/m, 'compound-box holds compoundBox');
+  assert.match(read('views/threads-panel/panel.ts'), /^export function panelTab\(th/m, 'qt-tabs holds panelTab');
+  assert.match(read('views/thread-parts/question-turns.ts'), /^export function qaBar\(/m, 'qt-asks holds qaBar');
+  // the CSS regions' files are in the app's one cascade
+  const order = read('views/shell/regions.css');
+  for (const f of new Set(Object.values(MARKED).flat().filter((f) => f.endsWith('.css')))) assert.match(order, new RegExp(`^@import "\\.\\./${f.replace(/^views\//, '').replace(/[.]/g, '\\.')}";$`, 'm'), `${f} is in shell/regions.css`);
+  // th-keys holds the send key and the box's submit, which the thread's keydown listener calls
+  assert.match(body('views/thread/thread.ts', 'th-keys'), /^export function submitOf\(/m, 'th-keys holds submitOf');
+  assert.match(read('views/thread/boot.ts'), /document\.addEventListener\('keydown', [\s\S]*?const go = submitOf\(e\.target\);/, 'th-keys: the keydown listener');
+  assert.match(body('views/data/boot.ts', 'click-actions'), /^ {2}document\.addEventListener\('click', async \(ev[^)]*\) => \{$[\s\S]*\[data-answer\][\s\S]*\[data-correct-send\][\s\S]*^ {2}\}\);$/m, 'answer-clicks holds the whole answer click listener');
+  const wiring = read('views/threads-panel/boot.ts');
   // kit-712 (dashboard-shell@4): the panel's two tabs, Inbox and Terminal
-  assert.equal((wiring.match(/^threadsTabs\.register\(/gm) || []).length, 2, "th-tab-wiring holds the panel's two register calls");
-  assert.match(wiring, /^bindTabBar\(\$\('th-tabs'\)/m, 'and its bindTabBar call');
-  const styleAt = lines.findIndex((l) => /^<style>/.test(l)) + 1, styleEnd = lines.findIndex((l) => /^<\/style>/.test(l)) + 1;
-  for (const q of QT) {
-    assert.deepEqual(inside(q), [], `${q} is inside no other region`);
-    assert.deepEqual(inside(`${q}-css`), [], `${q}-css is inside no other region`);
-    // qt-tabs and qt-tabs-css: kit-712 fills its own two regions (a-20261130-152039886-supervisor); kit-714 fills qt-bar, qt-bar-css and qt-stream (m-20261201-011122700); kit-718 fills qt-stream-css (a reply's parts, [data-tl-partial]); the rest stay empty
-    // kit-713 fills qt-feed and qt-feed-css (the Inbox feed)
-    // kit-715 fills qt-question and qt-question-css (a question's view and its one answer, qAnswer) and qt-subject (qSubject)
-    // kit-716 fills qt-asks and qt-asks-css (a thread's questions one at a time in its pinned bottom, d-20261202-084748041)
-    if (!['qt-tabs', 'qt-feed', 'qt-bar', 'qt-stream', 'qt-question', 'qt-subject', 'qt-asks'].includes(q)) {
-      assert.equal(regions.get(q)[1] - regions.get(q)[0], 1, `${q} is empty`);
-      assert.equal(regions.get(`${q}-css`)[1] - regions.get(`${q}-css`)[0], 1, `${q}-css is empty`);
-    }
-    if (q === 'qt-stream') assert.match(lines.slice(regions.get('qt-stream-css')[0], regions.get('qt-stream-css')[1] - 1).join('\n'), /\[data-tl-partial\]/, 'qt-stream-css styles a reply\'s parts');
-    assert.ok(regions.get(q)[0] > regions.get('threads-layer')[1], `${q} is after threads-layer's end`);
-    assert.ok(regions.get(`${q}-css`)[0] > styleAt && regions.get(`${q}-css`)[1] < styleEnd, `${q}-css is in the style`);
-  }
-  const body = (name) => lines.slice(regions.get(name)[0], regions.get(name)[1] - 1).join('\n');
-  assert.match(body('qt-question'), /^function qAnswer\(q, heading, /m, 'qt-question holds qAnswer');
-  assert.match(body('qt-question-css'), /\.qv-bar\b/, 'qt-question-css styles the answer bar');
-  assert.match(body('qt-subject'), /^function qSubject\(q\)/m, 'qt-subject holds qSubject');
+  assert.equal((wiring.match(/^ {2}threadsTabs\.register\(/gm) || []).length, 2, "th-tab-wiring holds the panel's two register calls");
+  assert.match(wiring, /^ {2}bindTabBar\(\(\$\('th-tabs'\)/m, 'and its bindTabBar call');
+  assert.match(body('views/thread-parts/session-line.css', 'qt-stream-css'), /\[data-tl-partial\]/, 'qt-stream-css styles a reply\'s parts');
+  assert.match(body('lib/words-plain.ts', 'qt-question'), /^export function qAnswer\(q[^,]*, heading/m, 'qt-question holds qAnswer');
+  assert.match(body('views/threads-panel/qt.css', 'qt-question-css'), /\.qv-bar\b/, 'qt-question-css styles the answer bar');
+  assert.match(body('lib/words-plain.ts', 'qt-subject'), /^export function qSubject\(q/m, 'qt-subject holds qSubject');
   // inboxFill: what render did for #questions and #answered-wrap, called from render
-  const fn = (name) => { const [pl] = P.places.get(name) ?? []; return pl ? lines.slice(pl.from - 1, pl.to).join('\n') : ''; };
-  assert.match(fn('inboxFill'), /\$\('questions'\)\.innerHTML/, 'inboxFill fills #questions');
-  assert.match(fn('inboxFill'), /\$\('answered'\)\.innerHTML/, 'and the answered list');
-  assert.match(fn('render'), /\binboxFill\(/, 'render calls it');
-  assert.doesNotMatch(fn('render'), /\$\('questions'\)\.innerHTML/, "render no longer fills #questions itself");
-  assert.match(fn('askDraw'), /ask-inbox/, 'askDraw keeps #ask-inbox');
+  const fnOf = (f, name) => { const t = read(f), a = t.search(new RegExp(`^(export )?function ${name}\\(`, 'm')); assert.ok(a >= 0, `${name} in ${f}`); return t.slice(a, t.indexOf('\n}\n', a)); };
+  assert.match(fnOf('views/data/render.ts', 'inboxFill'), /\('questions'\)!?\.innerHTML/, 'inboxFill fills #questions');
+  assert.match(fnOf('views/data/render.ts', 'inboxFill'), /\('answered'\)!?\.innerHTML/, 'and the answered list');
+  assert.match(fnOf('views/data/render.ts', 'render'), /\binboxFill\(/, 'render calls it');
+  assert.doesNotMatch(fnOf('views/data/render.ts', 'render'), /\('questions'\)!?\.innerHTML/, "render no longer fills #questions itself");
+  assert.match(fnOf('views/thread/thread.ts', 'askDraw'), /ask-inbox/, 'askDraw keeps #ask-inbox');
 });

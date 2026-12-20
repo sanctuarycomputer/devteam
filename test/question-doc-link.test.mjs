@@ -2,15 +2,23 @@
 // instance (q-20261119-143912078): "arrangements.nyc/docs/booking-to-leads-automation.md on
 // ticket/arrangements-230-booking-copy-to-leads" drew the ticket id as a link to the ticket in the
 // middle of the branch name, and the file itself was no link at all. linkify and fileHref run here on
-// their own source, against a DATA of our own.
-import { test } from 'node:test';
+// their built lib module (apps/dashboard/lib-dist), against a DATA of our own.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const lib = (...p) => import(pathToFileURL(path.join(LIB, ...p)).href);
+const W = UNBUILT ? null : await lib('lib', 'words-plain.js');
+const { esc } = UNBUILT ? {} : await lib('lib', 'shell-page.js');
+const { wordsState } = UNBUILT ? {} : await lib('views', 'words', 'state.js');
 const SHA_A = 'a'.repeat(40), SHA_B = 'b'.repeat(40), SHA_C = 'c'.repeat(40);
 const DATA = {
   tickets: [
@@ -32,30 +40,14 @@ const DATA = {
   },
 };
 
+// each call wires its own DATA first, as each context had its own
 function dashboard(data = DATA) {
-  const html = fs.readFileSync(path.join(ROOT, 'docs/devteam/dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('<script>', html.indexOf('</style>')) + '<script>'.length, html.lastIndexOf('</script>'));
-  // a name the page lacks takes its stand-in (repoDocHref is new: on main it is a home path's null,
-  // so the tests fail there for the bug, not for a missing name)
-  const take = (name, missing) => {
-    const fn = src.indexOf(`\nfunction ${name}(`), arrow = src.indexOf(`\nconst ${name} =`);
-    const at = (fn >= 0 ? fn : arrow) + 1;
-    if (at === 0 && missing) return missing;
-    assert.ok(at > 0, name);
-    if (fn < 0) return src.slice(at, src.indexOf(';\n', at) + 1);
-    let depth = 0, i = src.indexOf('{', at);
-    for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}' && --depth === 0) break; }
-    return src.slice(at, i + 1);
+  const wire = () => W.wireWords({ shell: { DATA: data, drafts: {}, PREVIEWS: {} }, wordsState, esc });
+  return {
+    linkify: (...a) => { wire(); return W.linkify(...a); },
+    fileHref: (...a) => { wire(); return W.fileHref(...a); },
+    linkOf: (...a) => { wire(); return W.linkOf(...a); },
   };
-  const ctx = { DATA: data, URLSearchParams };
-  vm.createContext(ctx);
-  vm.runInContext([
-    take('esc'), take('ticketMap'), take('tlink'), take('repoDocHref', 'const repoDocHref = () => null;'), take('fileHref'), take('linkify'),
-    'const qlink = (id) => `<a href="#q/${id}">q</a>`;',
-    'const idLink = (k, id) => `<a href="#id/${id}">${id}</a>`;',
-    'this.linkify = linkify; this.fileHref = fileHref;',
-  ].join('\n'), ctx);
-  return ctx;
 }
 const anchors = (h) => [...h.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => ({ attrs: m[1], text: m[2], href: (/href="([^"]*)"/.exec(m[1]) || [])[1] }));
 const unesc = (s) => s.replace(/&amp;/g, '&');
@@ -180,11 +172,7 @@ test('fileHref: a link into a GitHub repo link is its blob URL; every other link
 
 test('a question\'s see line (linkOf): a doc on GitHub opens in a new tab; a peek link opens here as before', () => {
   const ctx = dashboard();
-  vm.runInContext([
-    'const previewLinkHtml = () => "<preview>"; const previewHere = () => null; const PREVIEWS = null; const location = {}; const artLinkOf = () => "<art>";',
-    (() => { const html = fs.readFileSync(path.join(ROOT, 'docs/devteam/dashboard/index.html'), 'utf8'); const at = html.indexOf('\nconst linkOf =') + 1; return html.slice(at, html.indexOf(';\n', at) + 1); })(),
-    'this.linkOf = linkOf;',
-  ].join('\n'), ctx);
+  W.wireWords({ previewLinkHtml: () => '<preview>', previewHere: () => null });
   const a = anchors(ctx.linkOf({ title: 'Booking to leads', path: 'arrangements.nyc/docs/booking-to-leads-automation.md', ref: 'ticket/arrangements-230-booking-copy-to-leads' }));
   assert.equal(a.length, 1);
   assert.equal(unesc(a[0].href), 'https://github.com/acme/arrangements.nyc/blob/ticket/arrangements-230-booking-copy-to-leads/docs/booking-to-leads-automation.md');

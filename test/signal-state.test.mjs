@@ -9,12 +9,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, line, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const F = fleetFixture('signal-state');
 after(() => F.done());
 const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
-const settingsText = fs.readFileSync(SETTINGS, 'utf8');
+const settingsText = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8');
 // settings.md with these keys over init's block, landed on main for the calls fn makes, and init's put
 // back the same way after: salience applies as main has it, never from the checkout (kit-1707)
 const landSettings = (text) => { fs.writeFileSync(SETTINGS, text); F.g(['commit', '-q', '--allow-empty', '-m', 'settings', '--', SETTINGS], F.old); F.g(['push', '-q', 'origin', 'main'], F.old); };
@@ -443,7 +444,7 @@ test('salience A5: signals lists the keys over the bar with what they owe, signa
   }).map(([name]) => name);
   assert.deepEqual(stopped, [], 'none of these hides the ask');
 
-  const log = () => fs.readdirSync(path.join(W.run, 'log')).flatMap((f) => fs.readFileSync(path.join(W.run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const log = () => fs.readdirSync(path.join(W.run, 'log')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(W.run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const explain = (...args) => { const said = F.ok(F.old, ['signal', 'explain', ...args], W.env); return [said, log().find((l) => l.id === said.split(':')[0])]; };
   const owed = (k) => { const { explain: e, answer: a } = W.state(later).get(k).latch; return [e.owed, a.owed]; };
   const of = (d) => [d.type, d.class, d.scope, d.signals, d.rationale];

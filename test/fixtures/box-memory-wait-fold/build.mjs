@@ -7,11 +7,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { line, write } from '../../lib/kit.mjs';
 import { TICKET, fixture } from '../../lib/wait-trace.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export const FILLER = 20000;
 export const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
 // the fold trace's lines (DEVTEAM_TEST_FOLD_TRACE), none while the file isn't there
-export const folds = (file) => { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+export const folds = (file) => { try { return cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const HERE = path.dirname(new URL(import.meta.url).pathname);
 const at = (ms) => new Date(Date.parse('2026-01-01T00:00:00.000Z') + ms).toISOString();
@@ -31,7 +32,7 @@ export function foldFixture(name) {
   const g = (args) => execFileSync('git', args, { cwd: F.old, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   // an open message wakes no wait again (owed_message_minutes 0), so January's stay quiet; a 1d check on main
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {', '"owed_message_minutes": 0, "gates": {'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {', '"owed_message_minutes": 0, "gates": {'));
   write(path.join(F.old, 'docs/devteam/project/recurring.json'), `${JSON.stringify({ ci: { kind: 'check', title: 'A check', what: 'runs on a schedule', every: '1d', run: 'true' } }, null, 2)}\n`);
   g(['add', '-A']);
   const back = new Date(Date.now() - 3 * 86400000).toISOString();
@@ -46,7 +47,7 @@ export function foldFixture(name) {
     const t = at(86400000 * (i + 1));
     jan.push(line({ id: `m-${stamp(t)}-${TICKET}`, type: 'message', op: 'new', at: t, by: TICKET, to: 'supervisor', kind, text, re: null, sha: null, ticket: TICKET }));
   });
-  fs.writeFileSync(tf, jan.join('') + fs.readFileSync(tf, 'utf8'));
+  fs.writeFileSync(tf, jan.join('') + cliRead(fs.readFileSync, fs, tf, 'utf8'));
   // the bulk: the supervisor's notes, a tenth of a second apart on 2026-01-10
   const filler = [];
   for (let i = 0; i < FILLER; i++) {
@@ -76,6 +77,6 @@ export function foldFixture(name) {
     left = highs();
   }
   if (left.length) throw new Error(`high findings still open: ${JSON.stringify(left)}`);
-  const lines = fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).reduce((n, f) => n + fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).length, 0);
+  const lines = fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).reduce((n, f) => n + cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).length, 0);
   return { ...X, kit, lines, logDir };
 }

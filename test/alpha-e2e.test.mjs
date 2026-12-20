@@ -14,6 +14,8 @@
 // Every server runs with a scratch HOME, ports in this file's block (never 4320 or 4321; the gateway's
 // are free ones, as test/gateway-alpha.test.mjs has them) and every DEVTEAM_* of the shell unset.
 // Checks are numbered as in the ticket's spec (E1 to E8).
+// The split tree's copy (kit-1777): the package is layout 2, so release.yml's check also stages the apps built
+// at the root (--apps): here the fixture's out/ folders, less unknown types, without the back link.
 // Ports: +50 the dashboard's hub (the dashboard itself is pinned on a free port outside the block)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,6 +28,7 @@ import { ecKeys } from './lib/jwk.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { PORTS, kit, testDir, bareProject, dashboardOnFreePort, until, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const REPO = path.resolve(testDir, '..');
 const HUB = PORTS + 50;
@@ -50,7 +53,7 @@ const CONFIG_DIRS = /^(CLAUDE_CONFIG_DIR|CODEX_HOME|XDG_.*)$/;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-alpha-e2e-'));
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
-const read = (f) => fs.readFileSync(f);
+const read = (f) => cliRead(fs.readFileSync, fs, f);
 const g = (args, cwd) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 // the environment less every DEVTEAM_*, GIT_*, npm_config_* and config folder the kit reads before HOME
 // (CONFIG_DIRS), with lib/kit.mjs's switches, this file's hub port and instance block
@@ -136,10 +139,21 @@ function stageAlpha(d) {
   walk(a);
   for (const app of APPS) for (const [, file] of PAGES) {
     const f = path.join(a, app, file);
-    const html = fs.readFileSync(f, 'utf8');
+    const html = cliRead(fs.readFileSync, fs, f, 'utf8');
     assert.equal(html.split('</main>').length, 2, `${app}/${file}: one </main>`);
     fs.writeFileSync(f, html.replace('</main>', `${BACK}</main>`));
   }
+  return a;
+}
+// layout 2: the build job's root build, staged as the apps (the fixture's out/ folders, less unknown types)
+function stageApps(d) {
+  const a = path.join(d, 'apps');
+  for (const app of APPS) fs.cpSync(path.join(AB, app, 'out'), path.join(a, app), { recursive: true });
+  const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) walk(f); else if (!KNOWN.includes(path.extname(e.name).slice(1))) fs.rmSync(f); } };
+  walk(a);
+  // the root build is the stable page, which holds nothing of the alpha (E6): its text says root, not alpha
+  const mark = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) mark(f); else if (['.html', '.js', '.json'].includes(path.extname(f))) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replaceAll('alpha fixture', 'root fixture')); } };
+  mark(a);
   return a;
 }
 // a registry of this file's own: fake-registry.mjs copied byte for byte beside a fixtures/kit-install/
@@ -148,6 +162,8 @@ async function ownRegistry(tgz, commit, upstreamDir) {
   const r = scratch('registry');
   fs.mkdirSync(path.join(r, 'test', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(testDir, 'lib', 'fake-registry.mjs'), path.join(r, 'test', 'lib', 'fake-registry.mjs'));
+  // in the tree fake-registry.mjs reads through the tests' helper (the tests area's cliRead), so it sits beside it too
+  fs.copyFileSync(path.join(testDir, 'lib', 'cli-source.mjs'), path.join(r, 'test', 'lib', 'cli-source.mjs'));
   const reg = path.join(r, 'test', 'fixtures', 'kit-install', 'registry');
   fs.mkdirSync(reg, { recursive: true });
   fs.copyFileSync(tgz, path.join(reg, `devteam-${VERSION}.tgz`));
@@ -167,7 +183,7 @@ async function ownRegistry(tgz, commit, upstreamDir) {
 // main's settings with alpha set, committed and pushed (the kit reads main as origin has it: mainRef)
 function setAlpha(root, on) {
   const f = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   fs.writeFileSync(f, text.replace(m[0], () => `\`\`\`json devteam\n${JSON.stringify({ ...JSON.parse(m[1]), alpha: on }, null, 2)}\n\`\`\``));
   g(['add', 'docs/devteam/project/settings.md'], root);
@@ -233,7 +249,7 @@ before(async () => {
   S.staged = stageAlpha(S.fx.d);
   S.out = path.join(S.fx.d, 'pack');
   const env = Object.fromEntries(Object.entries(clean(S.home)).filter(([k]) => !k.startsWith('DEVTEAM_')));
-  S.pack = spawnSync(process.execPath, [path.join(REPO, 'test', 'release', 'package-check.mjs'), '--tag', TAG, '--alpha', S.staged, '--out', S.out], { cwd: S.fx.repo, env, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL' });
+  S.pack = spawnSync(process.execPath, [path.join(REPO, 'test', 'release', 'package-check.mjs'), '--tag', TAG, '--alpha', S.staged, '--apps', stageApps(S.fx.d), '--out', S.out], { cwd: S.fx.repo, env, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL' });
   S.tgz = path.join(S.out, 'package.tgz');
   if (S.pack.status !== 0) return;
   // E2: the registry, and a project pinned to it and installed
@@ -285,7 +301,7 @@ after(async () => {
 
 const pkgOf = (dir) => path.join(dir, 'node_modules', ...NAME_PARTS);
 const kitCurrent = () => path.join(S.project, 'docs', 'devteam', '.kit', 'current');
-const record = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'verified.json'), 'utf8'));
+const record = (dir) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'verified.json'), 'utf8'));
 // the three servers: what each serves at /next/, read how, from which install's export
 const servers = () => [
   { name: 'the dashboard', port: S.dash, app: 'dashboard', status: '/api/alpha', from: pkgOf(kitCurrent()) },
@@ -302,13 +318,13 @@ test('E8 every server runs with a scratch HOME, no DEVTEAM_* of the shell, and p
 test('E1 package-check, run as release.yml\'s publish job runs it, packs both apps\' alpha with the back link and the pages\' script hashes unchanged', () => {
   assert.equal(S.pack.status, 0, `E1 package-check exits 0 (${S.pack.stderr})`);
   assert.match(S.pack.stdout, new RegExp(`^ok: @sanctuarycomputer/devteam@${VERSION.replaceAll('.', '\\.')}, \\d+ files`, 'm'), 'E1 its ok line');
-  const list = fs.readFileSync(path.join(S.out, 'files.txt'), 'utf8').split('\n');
+  const list = cliRead(fs.readFileSync, fs, path.join(S.out, 'files.txt'), 'utf8').split('\n');
   for (const app of APPS) for (const [, file, route] of PAGES) {
     const rel = `docs/devteam/alpha/${app}/${file.split(path.sep).join('/')}`;
     assert.ok(list.includes(rel), `E1 the tarball holds ${rel}`);
-    const html = fs.readFileSync(path.join(S.staged, app, file), 'utf8');
+    const html = cliRead(fs.readFileSync, fs, path.join(S.staged, app, file), 'utf8');
     assert.ok(html.includes('id="alpha-back" href="/"'), `E1 ${app}${route}: the back link`);
-    const hashes = JSON.parse(fs.readFileSync(path.join(S.staged, app, 'csp-hashes.json'), 'utf8')).pages[route];
+    const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(S.staged, app, 'csp-hashes.json'), 'utf8')).pages[route];
     assert.deepEqual(inlineScripts(html).map(sha256), hashes, `E1 ${app}${route}: each inline script's hash is csp-hashes.json's`);
   }
 });
@@ -321,7 +337,7 @@ test('E2 a byte-identical fake-registry.mjs serves the tarball; package pin and 
   assert.equal(S.install?.status, 0, `E2 package install (${S.install?.stderr})`);
   const rec = record(kitCurrent());
   assert.deepEqual([rec.name, rec.version, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo, rec.provenance.ref, rec.provenance.commit], [NAME, VERSION, true, true, UPSTREAM, `refs/tags/${TAG}`, S.fx.commit], 'E2 verified.json: both checks passed, the provenance the fixture tag\'s');
-  const tar = fs.readFileSync(path.join(S.staged, 'dashboard', 'index.html'));
+  const tar = cliRead(fs.readFileSync, fs, path.join(S.staged, 'dashboard', 'index.html'));
   assert.ok(read(path.join(pkgOf(kitCurrent()), 'docs', 'devteam', 'alpha', 'dashboard', 'index.html')).equals(tar), 'E2 the installed dashboard page is the packed one');
   assert.ok(S.reg.requests().some((r) => r.url.includes(`devteam-${VERSION}.tgz`)), 'E2 the tarball came from this registry');
 });
@@ -374,7 +390,7 @@ test('E5 in Chrome each /next/ page of the three loads, runs its script and reco
     const { tab } = await page(chrome, keep, s, p);
     const what = `E5 ${s.name} ${p}`;
     await loaded(tab, s.app, what);
-    const h1 = /<h1>([^<]*)<\/h1>/.exec(fs.readFileSync(path.join(s.from, 'docs', 'devteam', 'alpha', s.app, file), 'utf8'))[1];
+    const h1 = /<h1>([^<]*)<\/h1>/.exec(cliRead(fs.readFileSync, fs, path.join(s.from, 'docs', 'devteam', 'alpha', s.app, file), 'utf8'))[1];
     assert.equal(await tab.ev("document.querySelector('h1').textContent"), h1, `${what}: the fixture's page`);
     assert.deepEqual(await tab.ev('window.__cspv'), [], `${what}: no policy violation`);
   }

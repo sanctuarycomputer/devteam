@@ -9,6 +9,7 @@ import path from 'node:path';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { bareProject, hasTmux, kit, PORTS, startDashboard, until } from './lib/kit.mjs';
 import { agentProgram, box, cleanup, GW_PUBLIC, machine, nowhere, OP, otherKey, prompt, seat, shown, signedPress, SUBJECT, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ----- the hub's routes, and the Overview's dock and pin ------------------------------------------
 const ask = (port, method, route, { headers = {}, body } = {}) => new Promise((resolve, reject) => {
@@ -46,8 +47,8 @@ async function hubFixture(later, name, { box: boxed = false } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(a.prog, path.join(dir, 'agent.cjs'));
   const kitOf = (args, extra = {}) => spawnSync(process.execPath, [path.join(A, 'docs/devteam/scripts/devteam.mjs'), 'operator-thread', ...args], { cwd: nowhere, encoding: 'utf8', env: { ...env, ...extra } });
-  const calls = () => (fs.existsSync(path.join(dir, '.claude-calls')) ? fs.readFileSync(path.join(dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
-  return { HUB, P, A, env, own, dir, keys: a.keys, kitOf, calls, store: () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? fs.readFileSync(path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []) };
+  const calls = () => (fs.existsSync(path.join(dir, '.claude-calls')) ? cliRead(fs.readFileSync, fs, path.join(dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  return { HUB, P, A, env, own, dir, keys: a.keys, kitOf, calls, store: () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? cliRead(fs.readFileSync, fs, path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []) };
 }
 
 test('the hub takes the owner\'s turns only from its own page, within its caps, and starts the laptop\'s operator on the first', { skip: !hasTmux, timeout: 240000 }, async (t) => {

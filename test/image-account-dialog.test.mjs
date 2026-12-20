@@ -8,8 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
-const df = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile'), 'utf8');
+const df = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile'), 'utf8');
 const block = /# account-dialog start\n([\s\S]*?)# account-dialog end/.exec(df)?.[1];
 
 function box() {
@@ -23,9 +24,9 @@ function box() {
     assert.ok(fs.existsSync(path.join(home, 'ran')), 'the boot went on past the block');
     fs.rmSync(path.join(home, 'ran'));
   };
-  const notes = () => (fs.existsSync(path.join(home, 'notes')) ? fs.readFileSync(path.join(home, 'notes'), 'utf8') : '');
+  const notes = () => (fs.existsSync(path.join(home, 'notes')) ? cliRead(fs.readFileSync, fs, path.join(home, 'notes'), 'utf8') : '');
   const write = (text, mode = 0o600) => { fs.mkdirSync(path.dirname(settings), { recursive: true }); fs.writeFileSync(settings, text); fs.chmodSync(settings, mode); };
-  const read = () => fs.readFileSync(settings, 'utf8');
+  const read = () => cliRead(fs.readFileSync, fs, settings, 'utf8');
   return { home, settings, boot, notes, write, read, done: () => fs.rmSync(home, { recursive: true, force: true }) };
 }
 
@@ -89,7 +90,7 @@ test('settings with no env get one; a symlinked file is written through its link
     fs.symlinkSync(real, L.settings);
     L.boot();
     assert.ok(fs.lstatSync(L.settings).isSymbolicLink(), 'the link stays a link');
-    assert.deepEqual(JSON.parse(fs.readFileSync(real, 'utf8')), { env: { A: '1', CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } });
+    assert.deepEqual(JSON.parse(cliRead(fs.readFileSync, fs, real, 'utf8')), { env: { A: '1', CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } });
   } finally { L.done(); }
 });
 

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, MENU } from './lib/accounts-fixture.mjs';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test("the restart record is untrusted, and a crash's lock can't wedge it", { skip: !hasTmux }, async () => {
   const F = fixture('record');
@@ -27,7 +28,7 @@ test("the restart record is untrusted, and a crash's lock can't wedge it", { ski
       assert.match(F.tick(), /restarted plan-r/, junk);
       await again(F.relaunched().length);
     }
-    assert.ok(Array.isArray(json(fs.readFileSync(F.restartsFile, 'utf8'))['plan-r']));
+    assert.ok(Array.isArray(json(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'))['plan-r']));
     // a lock left by a crash, old or dated ahead, doesn't hold the tick
     for (const when of [Date.now() - 60000, Date.now() + 3600000]) {
       write(F.restartsFile, '{}');

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
 import { PROBE, sleep, until, data, from, generated } from './lib/kit-1211-data-at-once.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('data-at-once');
 const files = { probe: path.join(F.base, 'probe.mjs'), builds: path.join(F.base, 'builds.txt'), sleep: path.join(F.base, 'sleep.txt'), fail: path.join(F.base, 'fail') };
@@ -37,7 +38,7 @@ const setSleep = (ms) => fs.writeFileSync(files.sleep, String(ms));
 const gone = new Map(); // pid -> when its dashboard's stop ended it
 function builds() {
   // paired by pid
-  const lines = fs.readFileSync(files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+  const lines = cliRead(fs.readFileSync, fs, files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
   const ends = new Map(lines.filter(([e]) => e === 'end').map(([, pid, t]) => [pid, Number(t)]));
   return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ pid, start: Number(t), end: ends.get(pid) ?? gone.get(pid) ?? null }));
 }
@@ -159,9 +160,9 @@ const hold = path.join(F.base, 'hold');
 const heldFile = path.join(F.base, 'held.txt');
 env.ZA_HOLD = hold;
 env.ZA_HELD = heldFile;
-const helds = () => { try { return fs.readFileSync(heldFile, 'utf8').split('\n').filter(Boolean).map((l) => Number(l.split(' ')[2])); } catch { return []; } };
+const helds = () => { try { return cliRead(fs.readFileSync, fs, heldFile, 'utf8').split('\n').filter(Boolean).map((l) => Number(l.split(' ')[2])); } catch { return []; } };
 const owner = (url, name, body) => fetch(`${url}/api/${name}`, { method: 'POST', headers: { origin: url, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.text() }));
-const logText = () => { try { return fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).map((f) => fs.readFileSync(path.join(logDir, f), 'utf8')).join(''); } catch { return ''; } };
+const logText = () => { try { return fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).map((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8')).join(''); } catch { return ''; } };
 
 test('kit-1847: a read after an owner action changed the log, before its answer, waits for a build that holds the action', { timeout: 180000 }, async () => {
   setSleep(2000);
