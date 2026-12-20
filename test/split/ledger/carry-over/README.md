@@ -29,6 +29,6 @@ working tree.
 
 ## `before.json`
 
-The commits on main that changed an old page before this rule and have no entry in
-[the page ledger](../pages/README.md). No commit can be added to it. Take one out in the branch that adds its
-`test/split/ledger/pages/<commit>.json`.
+It held the commits on main that changed an old page before this rule and had no entry in
+[the page ledger](../pages/README.md). Each has its entry now, so the list is empty, and it stays empty: no
+commit can be added to it.
