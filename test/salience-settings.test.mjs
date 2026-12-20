@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const SETTINGS = 'docs/devteam/project/settings.md';
 // a const's object literal in the source, from its opening line to the next `};` or `});` at the margin
 const sourceBlock = (start) => { const i = SRC.indexOf(start); assert.ok(i >= 0, `${start} in the kit`); const rest = SRC.slice(i); return rest.slice(0, rest.search(/^}\)?;/m) + 2); };
@@ -77,7 +78,7 @@ test('salience S1: production_sensors, salience and telemetry_kinds are supervis
   }
   // set on main: the marked names, the value as written (a partial one; shown, not withheld), the count
   const f = path.join(F.old, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = { ...JSON.parse(m[1]), production_sensors: { web: { check: 'abc123' }, api: { check: 'def456', confirm_with: ['web'] } }, salience: { act: 0.4, throttle: { acts_per_window: 5 } }, telemetry_kinds: ['pane-reflex', 'ack'] };
   fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
@@ -201,7 +202,7 @@ test('salience S3: validate reports a salience or production_sensors value the k
   const F = fleetFixture('salience-s3');
   t.after(() => F.done());
   const f = path.join(F.old, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const put = (o) => fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), ...o }, null, 2)));
   put({ salience: { act: 0.6, authority: { owner: 0.9 } }, production_sensors: { web: { confirm_with: ['api'] } } });

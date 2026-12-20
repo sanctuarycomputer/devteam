@@ -12,12 +12,13 @@ import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { ask, chore, editSettings, kitEdit, merge, onMain, SETTINGS, SUP } from './lib/kit-1205-owner-default-drift.mjs';
 import { chore as linkChore, dry, ownWords, setup } from './lib/link-approved-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const BLOCK = /```json devteam\s*\n([\s\S]*?)\n```/;
 // the settings block's text, edited as text (never re-serialised), in worktree w
 const editBlock = (w, fn) => {
   const f = path.join(w, SETTINGS);
-  const t = fs.readFileSync(f, 'utf8');
+  const t = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = t.match(BLOCK);
   fs.writeFileSync(f, t.replace(m[1], () => fn(m[1])));
 };
@@ -26,7 +27,7 @@ const repeat = (pairs) => (w) => editBlock(w, (b) => b.replace(/\n}$/, () => `,\
 // a copy of the block above it, its fence with a trailing space: the kit reads the first block
 const decoy = (w) => {
   const f = path.join(w, SETTINGS);
-  const t = fs.readFileSync(f, 'utf8');
+  const t = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = t.match(BLOCK);
   const i = t.indexOf(m[0]);
   fs.writeFileSync(f, `${t.slice(0, i)}\`\`\`json devteam \n${m[1]}\n\`\`\`\n\nnotes\n\n${t.slice(i)}`);
@@ -256,7 +257,7 @@ test('A15: a gate addition is judged on what lands: one that puts back the owner
     // a copy of the block above it, with main's gates as they were plus a new one: the head alone reads as an addition
     chore(F, 'gate-decoy', (w) => {
       const f = path.join(w, SETTINGS);
-      const t = fs.readFileSync(f, 'utf8');
+      const t = cliRead(fs.readFileSync, fs, f, 'utf8');
       const m = t.match(BLOCK);
       const j = JSON.parse(m[1]);
       j.gates = { ...j.gates, extra: 'true' };

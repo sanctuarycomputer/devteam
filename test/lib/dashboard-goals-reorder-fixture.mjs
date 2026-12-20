@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, startDashboard, until } from './kit.mjs';
 import { openChrome } from './chrome.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/dashboard-goals-reorder.test.mjs and its split files share, moved verbatim from test/dashboard-goals-reorder.test.mjs
 // (kit-225).
@@ -160,7 +161,7 @@ export async function settled(p, port, ids, what = 'the order') {
 // The log's lines, every file of it
 export const logOf = (root) => {
   const dir = path.join(root, 'docs/devteam/run/log');
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 };
 
 export const dashOrderActs = (root) => logOf(root).filter((l) => l.type === 'act' && l.class === 'goal-order' && l.by === 'owner' && l.channel === 'dashboard').length;

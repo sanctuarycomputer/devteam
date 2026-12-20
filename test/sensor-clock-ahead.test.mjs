@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { scratch, server, fixture } from './lib/sensor-trust-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 scratch('dt-sensor-clock-ahead-');
 // this file's own folder, for what the probes record
@@ -30,7 +31,7 @@ const polled = async (F, args, env = {}) => {
 const probe = (body) => `import fs from 'node:fs';\nconst since = process.env.DEVTEAM_SINCE;\n${body}\n`;
 const sinceLog = (name) => path.join(mine, `${name}-since.log`);
 const record = (name) => `fs.appendFileSync(${JSON.stringify(sinceLog(name))}, since + '\\n');`;
-const seen = (name) => fs.readFileSync(sinceLog(name), 'utf8').split('\n').filter(Boolean);
+const seen = (name) => cliRead(fs.readFileSync, fs, sinceLog(name), 'utf8').split('\n').filter(Boolean);
 
 describe('sensor-clock-ahead', () => {
   test('C1 after one poll with the clock 3 days ahead, then the right clock, poll --due polls each kind again', async () => {

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('dispose');
 after(() => F.done());
@@ -31,7 +32,7 @@ test('a row split by an unescaped "|" in a code span is refused, the record unch
   assert.match(r.err, /header has 7/, 'and the header\'s');
   assert.match(r.err, /escape/i, 'and says to escape the pipes');
   assert.ok(r.err.includes('\\|'), 'as \\|');
-  assert.equal(fs.readFileSync(file, 'utf8'), text, 'nothing is written');
+  assert.equal(cliRead(fs.readFileSync, fs, file, 'utf8'), text, 'nothing is written');
 });
 
 test('a row with a cell fewer than its header is refused too, the record unchanged', () => {
@@ -43,7 +44,7 @@ test('a row with a cell fewer than its header is refused too, the record unchang
   assert.match(r.err, /6 cells/);
   assert.match(r.err, /header has 7/);
   assert.match(r.err, /a cell is missing/, 'a short row is told to add its cell, not to escape a pipe');
-  assert.equal(fs.readFileSync(file, 'utf8'), text, 'nothing is written');
+  assert.equal(cliRead(fs.readFileSync, fs, file, 'utf8'), text, 'nothing is written');
 });
 
 test('a widened row is refused for its width before its disposition is read', () => {
@@ -53,14 +54,14 @@ test('a widened row is refused for its width before its disposition is read', ()
   assert.notEqual(r.status, 0, `dispose wrote the row: ${r.out}`);
   assert.match(r.err, /8 cells/);
   assert.doesNotMatch(r.err, /already has a disposition/, 'the width is checked first');
-  assert.equal(fs.readFileSync(file, 'utf8'), text, 'nothing is written');
+  assert.equal(cliRead(fs.readFileSync, fs, file, 'utf8'), text, 'nothing is written');
 });
 
 test('escaped pipes (\\|) are no cell breaks: the row is disposed, its Fix kept', () => {
   const file = put('final-6.md', record('| B6-1 | Important | spec | a.js:1 | `a\\|b` splits nothing | keep `x\\|y` here | |'));
   const r = dispose('final-6.md', 'B6-1', 'fixed in the next commit');
   assert.equal(r.status, 0, r.err);
-  const row = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.startsWith('| B6-1'));
+  const row = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').find((l) => l.startsWith('| B6-1'));
   assert.equal(cellCount(row), 7, `the row keeps the header's seven cells: ${row}`);
   assert.ok(row.includes('| `a\\|b` splits nothing |'), `the Finding keeps its escaped pipe: ${row}`);
   assert.ok(row.includes('| keep `x\\|y` here |'), `the Fix is kept: ${row}`);

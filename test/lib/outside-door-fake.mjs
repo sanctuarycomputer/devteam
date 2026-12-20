@@ -37,6 +37,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { cliRead } from './cli-source.mjs';
 
 const GH = (state) => `#!${process.execPath}
 const fs = require('node:fs');
@@ -95,7 +96,7 @@ export function outsideDoorFake(dir, { visibility = 'PRIVATE', gitleaks = true, 
   const PATH = [bin, ...String(process.env.PATH ?? '').split(path.delimiter).filter((d) => d && path.resolve(d) !== path.resolve(bin) && !has(d, 'gitleaks'))].join(path.delimiter);
   let scan = { mode: 'ok', secrets, versionExit: 0 };
   const writeScan = () => fs.writeFileSync(path.join(state, 'gitleaks.json'), JSON.stringify(scan));
-  const calls = (f) => fs.readFileSync(path.join(state, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const calls = (f) => cliRead(fs.readFileSync, fs, path.join(state, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const fake = {
     dir, bin, state, PATH,
     env: (base = process.env, ghTimeoutMs) => ({ ...base, PATH, ...(ghTimeoutMs === undefined ? {} : { DEVTEAM_GH_TIMEOUT_MS: String(ghTimeoutMs) }) }),

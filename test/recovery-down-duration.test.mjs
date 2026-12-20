@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until } from './lib/kit.mjs';
 import { fixture, OFF, UNDER } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const iso = (ms) => new Date(ms).toISOString();
 const note = (F, what, at) => F.logLine('supervisor', { type: 'act', class: 'worker-slots', what, refs: [], reversible: true }, at);
@@ -119,7 +120,7 @@ test('C7: with no stand-in, the start is read from the OS and named, and a launc
 // DEVTEAM_MACHINE_START_READS stands in for those two reads ({"init": ticks, "hz": CLK_TCK}, null for a
 // read that failed), so a test can make one fail: a failed read is unknown, never 0 (a guess: the host's boot).
 const linux = process.platform === 'linux';
-const btimeMs = () => Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))[1]) * 1000;
+const btimeMs = () => Number(/^btime (\d+)$/m.exec(cliRead(fs.readFileSync, fs, '/proc/stat', 'utf8'))[1]) * 1000;
 // the start a line names by the Linux reads, or null when it names none
 const namedStart = (detail) => { const m = /; the machine started at (\S+), by the kernel's boot time and init's start$/.exec(detail); return m ? Date.parse(m[1]) : null; };
 // the test and the tick each read btime, and a clock step between the two moves it by whole seconds
@@ -157,7 +158,7 @@ test('C10: the two reads stood in place the start at boot time plus ticks over t
 
 test('C11: with nothing stood in, the start is the boot time plus init\'s own start ticks over this machine\'s rate', { skip: !hasTmux || !linux }, async () => {
   const t0 = Date.now();
-  const stat = fs.readFileSync('/proc/1/stat', 'utf8');
+  const stat = cliRead(fs.readFileSync, fs, '/proc/1/stat', 'utf8');
   const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
   const hz = Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).stdout.trim());
   const started = Math.round(btimeMs() + (ticks / hz) * 1000);

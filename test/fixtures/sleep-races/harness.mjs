@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, write } from '../../lib/kit.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 // every spawn here is bounded: tmux and the like 10 s, a kit command 120 s (killed, never waited on)
 const T10 = { timeout: 10000, killSignal: 'SIGKILL' };
@@ -20,13 +21,13 @@ function kit(dt, cwd, env, args) {
 }
 
 const FIX = path.dirname(fileURLToPath(import.meta.url));
-export const fixtureText = (n) => fs.readFileSync(path.join(FIX, n), 'utf8');
+export const fixtureText = (n) => cliRead(fs.readFileSync, fs, path.join(FIX, n), 'utf8');
 const RUNNING = fixtureText('screen-subagent-running.txt').replace(/\n+$/, '').split('\n');
 const IDLE_SCREEN = fixtureText('screen-idle.txt').replace(/\n+$/, '').split('\n');
 const until = (fn, ms = 20000) => { const end = Date.now() + ms; for (;;) { const v = fn(); if (v || Date.now() > end) return v; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } };
 const linux = process.platform === 'linux';
 const slug = (cwd) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
-const procStart = (pid) => { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2).split(' ')[19]; };
+const procStart = (pid) => { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2).split(' ')[19]; };
 
 // A session record as Claude Code writes it (S16), planted for a pid, and its subagent records.
 function plantSession(cfg, pid, { cwd = fs.readlinkSync(`/proc/${pid}/cwd`), sessionId = '0b0b0b0b-1111-2222-3333-444444444444', startedAt = Date.now() - 60000, start = procStart(pid) } = {}) {
@@ -74,7 +75,7 @@ process.stdin.on('data',(d)=>{fs.appendFileSync(C+'/keys.txt',String(d));process
   write(path.join(ctl, 'prog'), 'claude.cjs');
   const agent = path.join(bin, 'claude');
   const settingsFile = path.join(F.old, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(settingsFile, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, settingsFile, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   Object.assign(j, { owner_sessions: true, agent_command: agent, resume_command: `${agent} --continue`, session_max_live: 3, session_idle_minutes: 1 });
@@ -88,7 +89,7 @@ process.stdin.on('data',(d)=>{fs.appendFileSync(C+'/keys.txt',String(d));process
   const run = (a, role = {}) => kit(dt, F.old, F.env(role), a);
   const ok = (a, role = {}) => { const r = run(a, role); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
   const runAsync = (a, extra) => new Promise((resolve) => execFile(process.execPath, [dt, ...a], { cwd: F.old, env: { DEVTEAM_CGROUP: NOWHERE, DEVTEAM_MEMINFO: NOWHERE, ...F.env({ ...sup, ...extra }) }, encoding: 'utf8', ...KIT }, (err, out, e) => resolve({ status: err?.code ?? 0, out: String(out).trim(), err: String(e).trim() })));
-  const lines = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const slept = (T) => lines().filter((l) => l.type === 'act' && l.class === 'worker-slots' && String(l.what).startsWith(`slept session session-${T}: `)).length;
   const launches = (T) => lines().filter((l) => l.type === 'act' && l.class === 'worker-slots' && new RegExp(`^(made|resumed) session session-${T} in `).test(String(l.what))).length;
   const notices = (T) => lines().filter((l) => l.type === 'turn' && l.thread === T && /^This thread's agent (started|woke up)/.test(String(l.text ?? ''))).map((l) => l.text);
@@ -96,9 +97,9 @@ process.stdin.on('data',(d)=>{fs.appendFileSync(C+'/keys.txt',String(d));process
   const windowOf = (T) => (tmux(['list-windows', '-a', '-F', '#S:#I #W']).stdout ?? '').split('\n').find((l) => l.endsWith(` session-${T}`))?.split(' ')[0] ?? null;
   const screenOf = (T) => { const w = windowOf(T); return w ? tmux(['capture-pane', '-p', '-t', w]).stdout ?? '' : ''; };
   const quietMs = (T) => { const w = windowOf(T); return w ? Date.now() - Number(tmux(['display-message', '-p', '-t', w, '#{window_activity}']).stdout.trim()) * 1000 : 0; };
-  const current = () => { try { return JSON.parse(fs.readFileSync(path.join(ctl, 'current.json'), 'utf8')); } catch { return null; } };
+  const current = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(ctl, 'current.json'), 'utf8')); } catch { return null; } };
   const state = (T) => ok(['session', 'state', '--thread', T]);
-  const keys = () => { try { return fs.readFileSync(path.join(ctl, 'keys.txt'), 'utf8'); } catch { return ''; } };
+  const keys = () => { try { return cliRead(fs.readFileSync, fs, path.join(ctl, 'keys.txt'), 'utf8'); } catch { return ''; } };
   // live at its prompt whatever an earlier case left (an older kit slept it where this one keeps it)
   const live = (T) => { if (!windowOf(T) || state(T) !== 'live') { fs.rmSync(path.join(ctl, 'current.json'), { force: true }); ok(['session', 'resume', '--thread', T], sup); } return up(T); };
   const show = (screen) => { write(path.join(ctl, 'screen'), screen.join('\n')); write(path.join(ctl, 'redraw'), String(Date.now())); };
@@ -128,7 +129,7 @@ process.stdin.on('data',(d)=>{fs.appendFileSync(C+'/keys.txt',String(d));process
     let at = -Infinity;
     let names = [];
     try { names = fs.readdirSync(dir).filter((n) => n === base || n.startsWith(`${base}.claim-`)); } catch {}
-    for (const n of names) { try { const x = Date.parse(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).at); if (x > at) at = x; } catch {} }
+    for (const n of names) { try { const x = Date.parse(JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, n), 'utf8')).at); if (x > at) at = x; } catch {} }
     return Date.now() - at;
   };
   // settled: no turn still held for it (a turn held while it started is typed after SESSION_SILENCE_MS),
@@ -166,7 +167,7 @@ process.stdin.on('data',(d)=>{fs.appendFileSync(C+'/keys.txt',String(d));process
   // the thread in thread list --waiting (an owner thread its session has: "this thread's agent has it")
   const waitingOn = (T) => ok(['thread', 'list', '--waiting'], sup).split('\n').some((l) => l.startsWith(`${T} `));
   const setSettings = (fn) => {
-    const t2 = fs.readFileSync(settingsFile, 'utf8');
+    const t2 = cliRead(fs.readFileSync, fs, settingsFile, 'utf8');
     const m2 = t2.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j2 = JSON.parse(m2[1]);
     fn(j2);

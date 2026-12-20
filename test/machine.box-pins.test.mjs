@@ -9,6 +9,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { kit, write } from './lib/kit.mjs';
 import { baseEnv, fakeBins, KIT, nowhere, pinsEnv, REPO, tmp } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ===== box-pins: the box image's tool pins in cloud/Dockerfile =====
 // verify, check and bump run a copy of the kit in a repo that is the kit's own (so they run as KIT_VIEWS
@@ -29,7 +30,7 @@ fs.cpSync(kit, path.join(pinsRepo, 'docs', 'devteam'), { recursive: true, filter
 let pinsCopies = 0;
 
 function pinsCopy(edit = (t) => t) {
-  let t = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8')
+  let t = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8')
     .replace(/^ARG ([A-Z_]+?)_VERSION=.*$/gm, (l, p) => (p in FIXED ? `ARG ${p}_VERSION=${FIXED[p]}` : l))
     .replace(/^ARG ([A-Z_]+_SHA256_(?:X86_64|AARCH64))=.*$/gm, (l, a) => `ARG ${a}=${fixedSum(a)}`)
     .replace(/^ARG DEVTEAM_RELEASE=.*$/m, `ARG DEVTEAM_RELEASE=${FIXED_RELEASE}`)
@@ -100,7 +101,7 @@ const closedPort = async () => { const s = net.createServer(); await new Promise
 
 const argOf = (text, name) => new RegExp(`^ARG ${name}=(.*)$`, 'm').exec(text)?.[1];
 
-const fileSha = (f) => sha256(fs.readFileSync(f));
+const fileSha = (f) => sha256(cliRead(fs.readFileSync, fs, f));
 
 const assetBody = (tool, tag, i) => `${REPOS[tool]}/${assetNames(tool, tag)[i]}/${tag}`;
 
@@ -172,7 +173,7 @@ test('verify takes a hold above the _VERSION ARG, and refuses one with no reason
 });
 
 test('verify names what it found, where (task-1 review)', () => {
-  const lineOf = (f, re) => fs.readFileSync(f, 'utf8').split('\n').findIndex((l) => re.test(l)) + 1;
+  const lineOf = (f, re) => cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').findIndex((l) => re.test(l)) + 1;
   const run = (edit) => { const f = pinsCopy(edit); return { f, r: pins(['verify', '--dockerfile', f]) }; };
   // the stray's own text is shown, even deep in a long line
   const u = run((t) => t.replace('download/v$GH_VERSION/gh_${GH_VERSION}_linux', `download/v${FIXED.GH}/gh_${FIXED.GH}_linux`));
@@ -297,10 +298,10 @@ test('check on a broken file exits 2 with its problems, in --json too', async (t
 test('box-pins bump --release v9.9.0 sets each unheld tool to latest with the assets\' real sums', async (t) => {
   const u = await upstream(t);
   const f = pinsCopy((x) => x.replace(/^ARG UV_VERSION=/m, '# hold: 0.13.8 breaks claude-swap\n$&'));
-  const before = fs.readFileSync(f, 'utf8');
+  const before = cliRead(fs.readFileSync, fs, f, 'utf8');
   const r = await pinsAsync(['bump', '--release', 'v9.9.0', '--dockerfile', f], upEnv(u));
   assert.equal(r.status, 0, r.stderr + r.stdout);
-  const after = fs.readFileSync(f, 'utf8');
+  const after = cliRead(fs.readFileSync, fs, f, 'utf8');
   assert.deepEqual(['CLAUDE_CODE', 'CLAUDE_SWAP', 'GH', 'TTYD', 'MISE', 'UV'].map((p) => argOf(after, `${p}_VERSION`)), ['2.1.308', '1.0.1', '2.105.0', '1.7.8', 'v2026.11.8', FIXED.UV]);
   for (const [tool, p] of [['gh', 'GH'], ['ttyd', 'TTYD'], ['mise', 'MISE']]) {
     assert.equal(argOf(after, `${p}_SHA256_X86_64`), sha256(assetBody(tool, LATEST[tool], 0)), `${tool} x86_64`);
@@ -470,7 +471,7 @@ test('bump writes nothing that would not verify, says a failed download in its o
   const l = await pinsAsync(['bump', '--release', 'v9.9.0', '--dockerfile', link], upEnv(u));
   assert.equal(l.status, 0, l.stderr);
   assert.ok(fs.lstatSync(link).isSymbolicLink());
-  assert.equal(argOf(fs.readFileSync(target, 'utf8'), 'DEVTEAM_RELEASE'), 'v9.9.0');
+  assert.equal(argOf(cliRead(fs.readFileSync, fs, target, 'utf8'), 'DEVTEAM_RELEASE'), 'v9.9.0');
 });
 
 test('bump downloads nothing for a tool already current', async (t) => {
@@ -478,11 +479,11 @@ test('bump downloads nothing for a tool already current', async (t) => {
   u.state.releases['tsl0922/ttyd'] = [u.release('ttyd', FIXED.TTYD)];
   for (const n of assetNames('ttyd', FIXED.TTYD)) u.state.assets[`tsl0922/ttyd/${n}`] = { status: 500 };
   const f = pinsCopy();
-  const before = fs.readFileSync(f, 'utf8');
+  const before = cliRead(fs.readFileSync, fs, f, 'utf8');
   const r = await pinsAsync(['bump', '--release', 'v9.9.0', '--dockerfile', f], upEnv(u));
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.ok(!u.state.hits.some((h) => /^\/(dl|assets)\/tsl0922\//.test(h.path)), 'no ttyd download');
-  const after = fs.readFileSync(f, 'utf8');
+  const after = cliRead(fs.readFileSync, fs, f, 'utf8');
   for (const a of ['TTYD_VERSION', 'TTYD_SHA256_X86_64', 'TTYD_SHA256_AARCH64']) assert.equal(argOf(after, a), argOf(before, a));
 });
 

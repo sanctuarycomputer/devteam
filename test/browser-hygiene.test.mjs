@@ -17,6 +17,7 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 import { until, sessionOf } from './lib/kit.mjs';
 import { validate } from './fixtures/browser/check.mjs';
 import { tmp, site, own, cli, alive, readState, started, statusJson, stopped, h, opened, hygieneFile, noSecretPrinted } from './lib/browser-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -29,7 +30,7 @@ async function colours(file, ranges) {
   const ch = await openChrome();
   try {
     const pg = await ch.newPage();
-    return await pg.ev(`new Promise((res, rej) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); res(${JSON.stringify(ranges)}.map(([y0, y1]) => { const d = x.getImageData(24, y0, 292, y1 - y0).data; const s = new Set(); for (let k = 0; k < d.length; k += 4) s.add(d[k] + ',' + d[k + 1] + ',' + d[k + 2] + ',' + d[k + 3]); return s.size; })); }; i.onerror = () => rej(new Error('not a PNG')); i.src = 'data:image/png;base64,${fs.readFileSync(file).toString('base64')}'; })`);
+    return await pg.ev(`new Promise((res, rej) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); res(${JSON.stringify(ranges)}.map(([y0, y1]) => { const d = x.getImageData(24, y0, 292, y1 - y0).data; const s = new Set(); for (let k = 0; k < d.length; k += 4) s.add(d[k] + ',' + d[k + 1] + ',' + d[k + 2] + ',' + d[k + 3]); return s.size; })); }; i.onerror = () => rej(new Error('not a PNG')); i.src = 'data:image/png;base64,${cliRead(fs.readFileSync, fs, file).toString('base64')}'; })`);
   } finally { await ch.close(); }
 }
 
@@ -150,7 +151,7 @@ test('kit-777 final-1 F2: a stop during the start steps launches no Chrome and l
 // under node:vm with only what it uses in scope, on a base folder and uid the test gives (the daemon's
 // own base is /tmp, as it runs under env -i, so a long one can't be reached through a start) -----
 
-const kitSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const kitSrc = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 // browserChromeTmp with chromeTmpFor beside it, fs as given (a stand-in can race the mkdir).
 function chromeTmpFn(fsIn = fs) {
   const i = kitSrc.indexOf('const chromeTmpFor = '), j = kitSrc.indexOf('async function browserLaunchChrome(');
@@ -158,7 +159,7 @@ function chromeTmpFn(fsIn = fs) {
   return vm.runInContext(`${kitSrc.slice(i, j)}\n;browserChromeTmp`, vm.createContext({ fs: fsIn, path, os, crypto, Buffer, process }));
 }
 // What Chrome put in its TMPDIR, from its environment (Linux: /proc).
-const tmpdirOf = (pid) => fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').find((v) => v.startsWith('TMPDIR='))?.slice(7);
+const tmpdirOf = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/environ`, 'utf8').split('\0').find((v) => v.startsWith('TMPDIR='))?.slice(7);
 const dcIn = (base, profile) => path.join(base, `dc${crypto.createHash('sha1').update(profile).digest('hex').slice(0, 6)}`);
 // A new folder whose path is exactly n bytes, in a folder of its own under the temp folder (this
 // file's tmp can be too long), removed after the test.
@@ -271,7 +272,7 @@ test('T4-1 a view port taken before the daemon binds it: start retries', { skip,
   await started(h, { DEVTEAM_TEST_BROWSER_BIND_FAIL: marker });
   assert.ok(fs.existsSync(marker), 'the first daemon failed its bind');
   assert.equal(devWindows(h).length, 1, 'one dev~ window');
-  const recs = fs.readdirSync(path.join(h.old, 'docs', 'devteam', 'run', 'previews')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(h.old, 'docs', 'devteam', 'run', 'previews', n), 'utf8'))).filter((r) => r.label === 'browser');
+  const recs = fs.readdirSync(path.join(h.old, 'docs', 'devteam', 'run', 'previews')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(h.old, 'docs', 'devteam', 'run', 'previews', n), 'utf8'))).filter((r) => r.label === 'browser');
   assert.equal(recs.length, 1, 'one browser preview record');
   const s = readState(h);
   assert.equal(recs[0].port, s.view_port);
@@ -324,7 +325,7 @@ test('T5-1 the screenshot fails closed; T5-2 an image title; T5-4 type and --; T
   const r3 = await cli(h, ['screenshot', '--out', there]);
   assert.equal(r3.status, 0, r3.err);
   assert.equal(fs.statSync(there).mode & 0o777, 0o600);
-  assert.equal(fs.readFileSync(there).subarray(1, 4).toString(), 'PNG');
+  assert.equal(cliRead(fs.readFileSync, fs, there).subarray(1, 4).toString(), 'PNG');
   // T5-7: back to an entry of the same page settles at once
   const ref = /^(e\d+) link "Part"/m.exec((await cli(h, ['snapshot'])).out)?.[1];
   assert.ok(ref, 'the Part link');

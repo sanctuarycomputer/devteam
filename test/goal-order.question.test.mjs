@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, lines, prio, prios, questionSetup, SUP, supLog } from './lib/kit-1202-goal-order.mjs';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('one goal-change question proposes a whole order, and goal order --approved applies exactly it (1 of 2: the question, its refusals and its one use)', () => {
   const F = fleetFixture('goal-order-question-1');
@@ -129,7 +130,7 @@ test("one goal-change question proposes a whole order, and goal order --approved
     // the schema: change.order is unique goal ids, two or more; a line otherwise fails log-check
     const at3 = new Date().toISOString();
     const qline = (id, order) => line({ id, type: 'question', op: 'new', at: at3, by: 'supervisor', kind: 'owner-decision', class: 'goal-change', question: 'Order?', recommendation: 'Yes', change: { order } });
-    const clean = fs.readFileSync(supLog(F), 'utf8');
+    const clean = cliRead(fs.readFileSync, fs, supLog(F), 'utf8');
     for (const bad of [[A, A], 'not a list', [A], [1, 2]]) {
       fs.writeFileSync(supLog(F), clean + qline(`q-20991231-000000000-supervisor`, bad));
       assert.equal(run(old, ['log-check']).status, 1, `order ${JSON.stringify(bad)} fails log-check`);
@@ -138,7 +139,7 @@ test("one goal-change question proposes a whole order, and goal order --approved
     assert.equal(run(old, ['log-check']).status, 0, run(old, ['log-check']).out);
     // an older reader: a schema without the field sets it aside and still passes the log
     const sf = path.join(old, 'docs/devteam/schema/log.schema.json');
-    const schema = JSON.parse(fs.readFileSync(sf, 'utf8'));
+    const schema = JSON.parse(cliRead(fs.readFileSync, fs, sf, 'utf8'));
     delete schema.$defs.types.question.properties.change.properties; // main's: change is any object
     fs.writeFileSync(sf, JSON.stringify(schema, null, 2));
     const older = run(old, ['log-check']);

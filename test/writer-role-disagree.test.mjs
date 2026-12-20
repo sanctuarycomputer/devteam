@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FEAT = 'pricing';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -24,7 +25,7 @@ function fixture(name) {
   // only the variables a case names: none of the runner's own session leaks in
   const envOf = (role) => { const e = F.env(role); for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD', 'DEVTEAM_SUPERVISOR', 'TMUX', 'TMUX_PANE']) if (!(k in role)) delete e[k]; return e; };
   const run = (cwd, args, role = {}) => { const r = spawnSync(process.execPath, [DT, ...args], { cwd, env: envOf(role), encoding: 'utf8', input: '', timeout: 120000 }); return { status: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() }; };
-  const snap = () => Object.fromEntries(fs.readdirSync(F.logDir).sort().map((f) => [f, fs.readFileSync(path.join(F.logDir, f), 'utf8')]));
+  const snap = () => Object.fromEntries(fs.readdirSync(F.logDir).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')]));
   // every line in the log, as written (files in name order, so new lines are told by text, not place)
   const lines = () => Object.values(snap()).join('').split('\n').filter(Boolean);
   // a planner in flight for FEAT (its feature serves the fixture's goal), a ticket, and an owner thread
@@ -53,7 +54,7 @@ function standIn(F, name, window = 'main', shows = 'stand-in') {
   assert.equal(r.status, 0, r.stderr);
   const last = shows.split('\n').pop();
   for (let i = 0; i < 300 && !(tmux(['capture-pane', '-p', '-t', `=${name}:${window}`]).stdout ?? '').includes(last); i++) nap(100);
-  return { target: `${name}:${window}`, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+  return { target: `${name}:${window}`, typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
 }
 
 const CLARIFY = (goal) => ['ask', '--kind', 'clarification', '--question', 'Monthly or yearly?', '--context', 'the plans page', '--recommendation', 'monthly', '--default', 'monthly', '--stake', '2', '--urgency', '2', '--goal', goal];

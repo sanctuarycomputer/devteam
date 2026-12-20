@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, hasTmux, until } from './lib/kit.mjs';
 import { FAKE } from './lib/kit-1205-turn-authority.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('turn authority (part 3 of 4: correct A14 and A16)', async (t) => {
   const F = threadsFixture('turn-authority');
@@ -14,7 +15,7 @@ test('turn authority (part 3 of 4: correct A14 and A16)', async (t) => {
     };
     const logCheck = () => { const r = F.run(F.old, ['log-check']); return { status: r.status, said: `${r.out}\n${r.err}` }; };
     // every log file, as bytes: a refused command leaves each exactly as it was, and adds none
-    const logBytes = () => new Map(fs.readdirSync(F.logDir).map((f) => [f, fs.readFileSync(path.join(F.logDir, f))]));
+    const logBytes = () => new Map(fs.readdirSync(F.logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(F.logDir, f))]));
     const refused = (args, why, role = F.SUP) => {
       const before = logBytes();
       const said = F.fails(args, role);
@@ -25,7 +26,7 @@ test('turn authority (part 3 of 4: correct A14 and A16)', async (t) => {
       return said;
     };
     // the raw lines for a record, as written
-    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id).sort((a, b) => a.at.localeCompare(b.at));
+    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id).sort((a, b) => a.at.localeCompare(b.at));
     const show = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json']));
     const say = (T, words) => F.owner(['thread', 'say', T, '--', words]).split('\n')[0];
     const q = (words) => ['--question', words, '--recommendation', 'Yes', '--goal', F.goal, '--stake', '1', '--urgency', '1'];
@@ -144,7 +145,7 @@ test('turn authority (part 4 of 4: --owner-said, correct A15 to A18, and the met
     };
     const logCheck = () => { const r = F.run(F.old, ['log-check']); return { status: r.status, said: `${r.out}\n${r.err}` }; };
     // every log file, as bytes: a refused command leaves each exactly as it was, and adds none
-    const logBytes = () => new Map(fs.readdirSync(F.logDir).map((f) => [f, fs.readFileSync(path.join(F.logDir, f))]));
+    const logBytes = () => new Map(fs.readdirSync(F.logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(F.logDir, f))]));
     const refused = (args, why, role = F.SUP) => {
       const before = logBytes();
       const said = F.fails(args, role);
@@ -155,7 +156,7 @@ test('turn authority (part 4 of 4: --owner-said, correct A15 to A18, and the met
       return said;
     };
     // the raw lines for a record, as written
-    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id).sort((a, b) => a.at.localeCompare(b.at));
+    const raw = (id) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id).sort((a, b) => a.at.localeCompare(b.at));
     const logGet = (id) => raw(id)[0];
     const show = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json']));
     const thread = (title, words) => { const T = F.owner(['thread', 'new', '--title', title, '--', words]).split('\n')[0]; return { T, U: show(T).turns[0].id }; };
@@ -166,7 +167,7 @@ test('turn authority (part 4 of 4: --owner-said, correct A15 to A18, and the met
 
     await t.test('thread ask --turn --owner-said: a held remediation, lifted only by a whole clause said after the no (A13)', () => {
       const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-      fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"resume_command":', `"remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${'a'.repeat(40)}" } }, "resume_command":`));
+      fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"resume_command":', `"remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${'a'.repeat(40)}" } }, "resume_command":`));
       F.g(['add', '-A'], F.old);
       F.g(['commit', '-qm', 'a remediation'], F.old);
       F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -256,7 +257,7 @@ test('turn authority (part 4 of 4: --owner-said, correct A15 to A18, and the met
     await t.test('metrics: chat-quote-not-found reads the owner\'s chat corrections, and leaves a hold lifted from a turn to its turn (A20)', () => {
       const findings = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((x) => x.kind === 'chat-quote-not-found');
       const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-      const was = fs.readFileSync(sf, 'utf8');
+      const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
       assert.match(was, /"resume_command": "true"/);
       fs.writeFileSync(sf, was.replace('"resume_command": "true"', '"resume_command": "claude --continue"'));
       F.g(['add', '-A'], F.old);

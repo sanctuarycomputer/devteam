@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -20,7 +21,7 @@ test('reply streams lost write: a failed log write after --after-parts took the 
   const F = threadsFixture('lost-write');
   t.after(() => F.done());
   const file = path.join(F.old, 'docs/devteam/run/thread-working.json');
-  const rec = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+  const rec = () => (fs.existsSync(file) ? JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8')) : {});
   const thread = (title) => F.owner(['thread', 'new', `First words on ${title}`, '--title', title]).split('\n')[0];
   const turns = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns;
   // the supervisor's live log file held by a lock a helper keeps fresh (withLock takes one over 10 s old as
@@ -51,7 +52,7 @@ test('reply streams lost write: a failed log write after --after-parts took the 
   const F = threadsFixture('lost-write');
   t.after(() => F.done());
   const file = path.join(F.old, 'docs/devteam/run/thread-working.json');
-  const rec = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+  const rec = () => (fs.existsSync(file) ? JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8')) : {});
   const thread = (title) => F.owner(['thread', 'new', `First words on ${title}`, '--title', title]).split('\n')[0];
   const turns = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns;
   // the supervisor's live log file held by a lock a helper keeps fresh (withLock takes one over 10 s old as

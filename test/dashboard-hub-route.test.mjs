@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -95,7 +96,7 @@ const PEEK = (kind) => `(!document.getElementById('drawer').hidden && document.b
 
 // The hub's fake, served on the hub's loopback origin (the dashboard's frame-ancestors names it), and a page of
 // the test's own that records what a top window receives.
-const FAKE = fs.readFileSync(path.join(here, 'fixtures/hub-frame-fake.html'));
+const FAKE = cliRead(fs.readFileSync, fs, path.join(here, 'fixtures/hub-frame-fake.html'));
 const serveHub = () => new Promise((resolve, reject) => {
   const s = http.createServer((req, res) => {
     if (new URL(req.url, 'http://x').pathname !== '/hub-frame-fake.html') { res.writeHead(404); return void res.end(); }
@@ -219,11 +220,10 @@ test('hub-base: an http(s) base without credentials is kept, any other ignored',
 
 // Done-when 5: hub-route goes only to the origin of the hub-base it accepted, never to any origin
 test('hubRoutePost posts hub-route only to HUB_ORIGIN', () => {
-  const page = fs.readFileSync(path.join(here, '../docs/devteam/dashboard/index.html'), 'utf8');
-  const m = page.match(/\/\* hubRoutePost start \*\/([\s\S]*?)\/\* hubRoutePost end \*\//);
-  assert.ok(m, 'the hubRoutePost region');
+  // kit-1772: in the tree index.html's hubRoutePost region is the app's src/lib/hub-route.ts, whole
+  const m = [null, cliRead(fs.readFileSync, fs, path.join(here, '../apps/dashboard/src/lib/hub-route.ts'), 'utf8')];
   const posts = m[1].match(/\.postMessage\(([^;]*)\)\s*;/g) ?? [];
   assert.ok(posts.length >= 1, 'it posts');
-  for (const call of posts) assert.match(call, /,\s*HUB_ORIGIN\s*\)\s*;$/, `${call}: to HUB_ORIGIN`);
+  for (const call of posts) assert.match(call, /,\s*hubRoute\.HUB_ORIGIN\s*\)\s*;$/, `${call}: to HUB_ORIGIN`);
   assert.doesNotMatch(m[1], /postMessage\([^;]*['"]\*['"]/, "never to '*'");
 });

@@ -7,6 +7,7 @@ import { fleetFixture, kit, write } from './kit.mjs';
 import { runNode } from './cli.mjs';
 import { ask as askWith, chore, editSettings, onMain } from './kit-1205-owner-default-drift.mjs';
 import { editKit, kitEntry, singleScript } from './kit-line.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const NAME = '@sanctuarycomputer/devteam';
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -114,7 +115,7 @@ export const ownKit = (P, dir, { mark = true, move = true } = {}) => {
   fs.cpSync(path.join(P.inst, 'scripts'), path.join(K, 'scripts'), { recursive: true });
   singleScript(K);
   const holds = path.resolve(K, editKit(K, '\n  alpha: true,\n', move ? '\n  alpha: false,\n' : '\n  alpha: true, // as released\n'));
-  if (mark) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('\n', '\n// devteam-launcher: kit-package@1\n'));
+  if (mark) fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('\n', '\n// devteam-launcher: kit-package@1\n'));
   return holds;
 };
 // merge refuses the chore, whose files a gate-change answer covers, until a governance-edit answer covers this

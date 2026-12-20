@@ -21,6 +21,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadPart as sharedLoadPart } from './lib/load-part.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // kit-1926: a Node with no module.registerHooks skips first, as test/split-start-up.test.mjs does: loadPart needs it
@@ -28,7 +29,7 @@ const hooked = !!module.registerHooks;
 const NO_TYPES = (hooked ? false : 'this Node has no module.registerHooks') || (process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)');
 const test = (name, fn) => nodeTest(name, { skip: NO_TYPES }, fn);
 const DASH = 'apps/dashboard/src/', PARTS = `${DASH}views/thread-parts/`;
-const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(ROOT, f), 'utf8');
 const load = (f) => import(pathToFileURL(path.join(ROOT, f)).href);
 const loadPart = (f) => sharedLoadPart(ROOT, f);
 const PRINT = process.argv.includes('--print-before');

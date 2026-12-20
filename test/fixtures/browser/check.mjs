@@ -2,8 +2,9 @@
 // schemaErrors (devteam.mjs) reads, with its messages, so a fixture or an output that passes here
 // passes there. devteam.mjs is a CLI and can't be imported; keep the two in step.
 import fs from 'node:fs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
-export const schema = JSON.parse(fs.readFileSync(new URL('../../contracts/browser.schema.json', import.meta.url), 'utf8'));
+export const schema = JSON.parse(cliRead(fs.readFileSync, fs, new URL('../../contracts/browser.schema.json', import.meta.url), 'utf8'));
 
 const asList = (v) => (v === undefined || v === true ? [] : Array.isArray(v) ? v : [v]);
 

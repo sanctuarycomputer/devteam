@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, write } from './lib/kit.mjs';
 import { pruneFixture, transcript, SUP, IDLE, IDLE_SH, linux, key, age, alive, waitGone, pause, of, sid, yarn } from './lib/prune-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const DEEP = 'a/b/c/d/e/f/g/h/i';
 const procs = { skip: !linux && 'the process classes read /proc' };
@@ -222,8 +223,8 @@ test('agents, their tools and what their sessions left are only reported, each b
     // an agent whose starter's shell ended, its output still read by the starter through a socket pair (as node makes a pipe)
     const pidAt = path.join(base, 'read.pid');
     const reader = F.start(path.join(base, 'w7'), process.execPath, ['-e', `const c = require('child_process').spawn('sh', ['-c', ${JSON.stringify(`${claude} ${IDLE_SH} & echo $! > ${pidAt}`)}], { stdio: ['ignore', 'pipe', 'ignore'] }); c.stdout.resume(); setInterval(() => {}, 1000)`]);
-    for (let i = 0; i < 200 && !(fs.existsSync(pidAt) && fs.readFileSync(pidAt, 'utf8').trim()); i++) pause(25);
-    const read = Number(fs.readFileSync(pidAt, 'utf8')); F.spawned.push(read);
+    for (let i = 0; i < 200 && !(fs.existsSync(pidAt) && cliRead(fs.readFileSync, fs, pidAt, 'utf8').trim()); i++) pause(25);
+    const read = Number(cliRead(fs.readFileSync, fs, pidAt, 'utf8')); F.spawned.push(read);
     // the kit's own leaked test process beside a live one's, one in a live agent's hands, and an agent a test left
     const leaked = F.leak(path.join(tmp, 'dtr-Gone01')), running = F.leak(path.join(tmp, 'dtr-Live01'), { gone: false }), agentLeft = F.leak(path.join(tmp, 'dtr-Gone02'), { prog: claude });
     const holds = F.leak(path.join(tmp, 'dtr-Gone03'), { prog: 'sh', args: ['-c', `${claude} ${IDLE_SH}; true`] });
@@ -294,7 +295,7 @@ test('while a project here is being moved to another machine, nothing is acted o
 test('the runs: --quick and --only keep the daily totals and clock; a laptop acts only when every project says so; one daily run at a time; a killed one runs again', () => {
   const F = pruneFixture('safety-runs');
   const { old, base, home, tmp, g } = F;
-  const state = () => json(fs.readFileSync(F.stateFile, 'utf8'));
+  const state = () => json(cliRead(fs.readFileSync, fs, F.stateFile, 'utf8'));
   const lock = path.join(home, '.devteam', `prune-run-${F.port}.json`);
   const duty = (extra = {}) => { const r = F.run(['machine', 'prune', '--duty'], extra, old); assert.equal(r.status, 0, r.err); return r.out; };
   try {
@@ -337,7 +338,7 @@ test('the runs: --quick and --only keep the daily totals and clock; a laptop act
     // one at a time: while one runs (its pid and start time in the lock), another leaves it to that one
     const was = state().at;
     if (linux) {
-      const t = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8');
+      const t = cliRead(fs.readFileSync, fs, `/proc/${process.pid}/stat`, 'utf8');
       const start = Number(t.slice(t.lastIndexOf(')') + 2).split(' ')[19]);
       write(lock, JSON.stringify({ v: 1, pid: process.pid, start, at: new Date().toISOString() }));
       assert.match(duty(), /another run is going on this machine/);
@@ -350,12 +351,12 @@ test('the runs: --quick and --only keep the daily totals and clock; a laptop act
       write(lock, JSON.stringify({ v: 1, pid: process.pid, start: start - 1, at: new Date(Date.now() - 31 * 60000).toISOString() }));
       assert.match(tick(), /^prune \(daily\): running in the background/m);
       for (let i = 0; i < 1200 && (!fs.existsSync(F.stateFile) || fs.existsSync(lock)); i++) pause(50);
-      assert.ok(fs.existsSync(F.stateFile), fs.readFileSync(F.logFile, 'utf8').slice(-600));
+      assert.ok(fs.existsSync(F.stateFile), cliRead(fs.readFileSync, fs, F.logFile, 'utf8').slice(-600));
     }
     // the log turns over
     F.prune(['--apply', '--only', 'temp-ephemeral']);
     entry(yarn(3));
     F.prune(['--apply', '--only', 'temp-ephemeral'], { DEVTEAM_PRUNE_LOG_MAX: '10' });
-    assert.ok(fs.existsSync(`${F.logFile}.1`) && fs.readFileSync(F.logFile, 'utf8').trim().split('\n').length === 1);
+    assert.ok(fs.existsSync(`${F.logFile}.1`) && cliRead(fs.readFileSync, fs, F.logFile, 'utf8').trim().split('\n').length === 1);
   } finally { F.done(); }
 });

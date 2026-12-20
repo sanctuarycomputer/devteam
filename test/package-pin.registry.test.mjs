@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { kit } from './lib/kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, PUBLIC } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-pin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { tmp, scratch, PAIR, GIT, packagePinPair, instance, expected, SENTINEL } = await setup();
 
@@ -31,7 +32,7 @@ test('C1 package pin <tag> writes the pair packagePinPair makes from the registr
     assert.match(I.pair()['package.json'], /"layout": 2/, 'C1 v1.0.0 is layout 2, from its manifest');
     // the kit-952 fixture pair for 0.101.0 is the same bytes
     I.dt(['package', 'pin', 'v0.101.0'], env);
-    for (const f of PAIR) assert.equal(I.pair()[f], fs.readFileSync(path.join(FIXTURES, 'pin', f), 'utf8'), `C1 ${f} for v0.101.0 is the fixture's`);
+    for (const f of PAIR) assert.equal(I.pair()[f], cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'pin', f), 'utf8'), `C1 ${f} for v0.101.0 is the fixture's`);
   } finally { await reg.close(); }
 });
 

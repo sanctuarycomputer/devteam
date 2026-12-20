@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { oldLayout } from './lib/old-layout.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const GOV = 'docs/devteam/governance/quality.md';
@@ -22,7 +23,7 @@ function choreOf(F, slug, files, { upstreamBase } = {}) {
   for (const f of files) write(path.join(w, f), `${slug} changed this.\n`);
   if (upstreamBase) {
     const sf = path.join(w, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(sf, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), upstream_base: upstreamBase }, null, 2)));
   }
@@ -101,7 +102,7 @@ test('S7: a chore named devteam-sync- that adopts no release (upstream_base wher
 test('S8: a chore named devteam-sync- that keeps the upstream_base main already names adopts nothing, and is held to its files\' classes', () => {
   // main names a release first (last in the file: the chores above read main without one)
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(sf, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), upstream_base: 'v9.2.0' }, null, 2)));
   F.g(['commit', '-qam', 'main names v9.2.0'], F.old);

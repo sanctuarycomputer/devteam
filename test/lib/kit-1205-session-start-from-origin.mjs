@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/session-start-from-origin.test.mjs and its split files share, moved verbatim from test/session-start-from-origin.test.mjs
 // (kit-1205).
@@ -17,7 +18,7 @@ export const upstream = (cwd, b) => { try { return git(['rev-parse', '--abbrev-r
 
 export const hasRef = (cwd, ref) => { try { git(['rev-parse', '--verify', '--quiet', ref], cwd); return true; } catch { return false; } };
 
-export const marker = (dir) => fs.readFileSync(path.join(dir, 'marker.txt'), 'utf8');
+export const marker = (dir) => cliRead(fs.readFileSync, fs, path.join(dir, 'marker.txt'), 'utf8');
 
 // marker.txt says "real" on a new commit of branch, pushed to origin
 export function markReal(cwd, branch) {
@@ -37,7 +38,7 @@ export function planted(cwd, parent, what = 'planted') {
 }
 
 // the start's act lines, from the live log
-export const acts = (old) => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((x) => x.type === 'act').map((x) => x.what);
+export const acts = (old) => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((x) => x.type === 'act').map((x) => x.what);
 
 // a window's name from "made worker <id> in <session:window> at …", closed on the fixture's own tmux server
 export const closeWindow = (F, made) => execFileSync('tmux', ['kill-window', '-t', `=${/ in (\S+) at /.exec(made)[1]}`], { env: F.env({}), stdio: 'ignore' });

@@ -17,12 +17,13 @@ import vm from 'node:vm';
 import { setup as registrySetup } from './fixtures/recurring-registry/shared.mjs';
 import { check, iso, JOBS, RUN, setup, status, SUP } from './lib/kit-1202-recurring-checks.mjs';
 import { kit, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SLOTS = JSON.parse(fs.readFileSync(path.join(kit, '..', '..', 'test', 'fixtures', 'recurring', 'slots.json'), 'utf8'));
+const SLOTS = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', 'test', 'fixtures', 'recurring', 'slots.json'), 'utf8'));
 
 // recurringNextSlot, loaded from the script by itself (top-level function through its closing brace)
 function nextSlotFn() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('\nfunction recurringNextSlot(');
   assert.ok(i >= 0, 'devteam.mjs has a top-level function recurringNextSlot');
   const j = src.indexOf('\n}\n', i);
@@ -89,7 +90,7 @@ test('A12: a check printing credentials logs an excerpt with none, and stores a 
     const [l] = T.runs('leak');
     assert.equal(status(l), 'pass');
     const dir = path.join(T.old, RUN, 'recurring', 'leak');
-    const tails = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+    const tails = fs.readdirSync(dir).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'));
     assert.equal(tails.length, 1);
     assert.match(tails[0], /order/, 'the tail is stored');
     for (const secret of [ghp, akia, aws, mysqlPw, pw, owner]) {
@@ -186,7 +187,7 @@ test('A20: due times come from the log alone; checks run while Upkeep is drained
 });
 
 test('A21: supervisor.md documents checks: what runs, when and where, the lock, and where output goes', () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const i = md.indexOf('\n## Recurring jobs');
   assert.ok(i >= 0);
   const j = md.indexOf('\n## ', i + 5);
@@ -254,7 +255,7 @@ test('A12b: output over 16 KB whose cut falls inside a secret keeps no part of i
     const r = await T.runner().done;
     assert.equal(r.code, 0, `${r.out}${r.err}`);
     const dir = path.join(T.old, RUN, 'recurring', 'big');
-    const [tail] = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+    const [tail] = fs.readdirSync(dir).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'));
     assert.ok(!tail.includes(aws.slice(-20)), `no part of the value: ${tail.slice(0, 120)}`);
     assert.ok(tail.startsWith('p') || tail.startsWith('tail line'), `the tail starts at a line: ${tail.slice(0, 60)}`);
     assert.ok(tail.includes('tail line 159'), "the output's end is kept");

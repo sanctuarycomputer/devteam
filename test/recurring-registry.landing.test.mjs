@@ -13,6 +13,7 @@ import path from 'node:path';
 import { write, json, gitShim, review, REAL_GIT } from './lib/kit.mjs';
 import { SUP, QID, JOBS, NOTES, check, jobsText, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { LAND_TIMEOUT, POST_SLEEP, evilCommit, recordsHome } from './lib/kit-1209-recurring-registry.landing.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 test('A15 landing: forge git, main moves between the checks and the landing: refused, and main is left as the mover left it (final-4 F3)', () => {
@@ -46,7 +47,7 @@ test('A15 landing: forge github, main moves after the checks: refused before gh 
     write(path.join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${log}"\n[ "$1 $2" = "pr view" ] && exec cat "${prFile}"\n[ "$1 $2" = "pr merge" ] && exit 0\nexit 1\n`);
     fs.chmodSync(path.join(bin, 'gh'), 0o755);
     const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
-    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+    const calls = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean) : []);
     const prMerges = () => calls().filter((c) => c.startsWith('pr merge '));
     const ghMerge = (slug, wt) => {
       const sha = T.g(['rev-parse', 'HEAD'], wt);

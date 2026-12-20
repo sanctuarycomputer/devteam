@@ -11,6 +11,7 @@ import { J } from './fixtures/artifact-viewer/harness.mjs';
 import { cli, ok, logLines, draftChange, writeNoSandboxChrome, png, near, ringAt, SLUG, PLAN } from './fixtures/artifact-annotations-e2e/stack.mjs';
 import { storyWorld, replayNotes, WIN, stepAt } from './lib/kit-1209-artifact-annotations-e2e.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const WORLD = oneWorld(async (t) => { const w1 = await storyWorld(t); Object.assign(w1, await replayNotes(t, w1)); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
@@ -56,7 +57,7 @@ test('artifact annotations, end to end: step 5 Hand over, step 6, C5c-C5e', { sk
       const s = shots[key];
       assert.ok(s, `C5c ${key}: marked in step 6`);
       assert.ok(fs.existsSync(s.file), `C5c ${key}: the printed picture ${s.file} exists`);
-      const buf = fs.readFileSync(s.file);
+      const buf = cliRead(fs.readFileSync, fs, s.file);
       assert.equal(crypto.createHash('sha256').update(buf).digest('hex'), s.shot.sum?.light, `C5c ${key}: the picture's SHA-256 is shot.sum.light`);
       assert.equal(s.shot.src, PLAN, `C5c ${key}: shot.src`);
       assert.equal(s.shot.sha, head, `C5c ${key}: shot.sha is the worktree's HEAD`);
@@ -74,7 +75,7 @@ test('artifact annotations, end to end: step 5 Hand over, step 6, C5c-C5e', { sk
   await step("C5d: N2 pictured on its view, N4's anchor gone", async () => {
     assert.ok(shots.N2 && shots.N4, 'C5d: N2 and N4 were marked in step 6');
     assert.notEqual(shots.N2.shot.anchor, 'hidden', 'C5d N2: shot.anchor is not hidden (pictured on #tab2)');
-    const p = png(fs.readFileSync(shots.N2.file)), { x, y, w, h } = BOX.N2, px = p.px(x + w - 20, y + h - 20);
+    const p = png(cliRead(fs.readFileSync, fs, shots.N2.file)), { x, y, w, h } = BOX.N2, px = p.px(x + w - 20, y + h - 20);
     assert.ok(near(px, rgb('#1a7f37')), `C5d N2: the ring encloses #annual-price's #1a7f37, not ${J(px)}`);
     assert.equal(shots.N4.shot.anchor, 'gone', "C5d N4: shot.anchor is 'gone' (#faq-cancel removed in draft 2)");
   });

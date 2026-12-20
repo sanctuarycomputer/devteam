@@ -12,6 +12,7 @@ import { fleetFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { FILE, fileChrome, devtoolsOf, tabsOf, closeTabs, tabOn } from './lib/dashboard-library-fixture.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ART = 'docs/devteam/project/artifacts';
@@ -284,7 +285,7 @@ test('L7: a canvas whose newest row is a draft in another worktree: its card lin
   P.g(['worktree', 'add', '-q', '-b', 'other-work', other, 'main'], P.old);
   t.after(() => { P.g(['worktree', 'remove', '--force', other], P.old); P.g(['branch', '-q', '-D', 'other-work'], P.old); });
   const f = path.join(other, ART, 'demo', 'canvas.json');
-  const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const doc = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
   doc.nodes['n-card'].name = 'Card, edited elsewhere';
   fs.writeFileSync(f, `${JSON.stringify(doc, null, 2)}\n`);
   const { p, soon } = await libraryPage(t);

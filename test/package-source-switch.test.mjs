@@ -30,6 +30,7 @@ import { pathToFileURL } from 'node:url';
 import { PORTS, kit, bareProject } from './lib/kit.mjs';
 import { copyWithImports, kitFns } from './lib/kit-code.mjs';
 import { singleScript } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-source-switch-'));
 let reg = null;
@@ -81,7 +82,7 @@ for (const v of VERSIONS) {
 }
 fs.writeFileSync(path.join(regDir, 'provenance.json'), `${JSON.stringify(Object.fromEntries(VERSIONS.map((v) => [v, { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${v}`, commit: UP.commits[v] }])), null, 2)}\n`);
 const { startFakeRegistry } = await import(pathToFileURL(path.join(regRoot, 'test', 'lib', 'fake-registry.mjs')).href);
-const tgzOf = (v) => fs.readFileSync(path.join(regDir, `devteam-${v}.tgz`));
+const tgzOf = (v) => cliRead(fs.readFileSync, fs, path.join(regDir, `devteam-${v}.tgz`));
 const integrityOf = (v) => `sha512-${crypto.createHash('sha512').update(tgzOf(v)).digest('base64')}`;
 // the fake's replaced pack (githubFail replaced): the same tar gzipped at level 1, as fake-registry.mjs makes it
 const replacedIntegrityOf = (v) => `sha512-${crypto.createHash('sha512').update(zlib.gzipSync(zlib.gunzipSync(tgzOf(v)), { level: 1 })).digest('base64')}`;
@@ -99,7 +100,7 @@ const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) 
 const settingsFile = (root) => path.join(root, 'docs/devteam/project/settings.md');
 const editSettings = (root, fn) => {
   const f = settingsFile(root);
-  const t = fs.readFileSync(f, 'utf8');
+  const t = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\n([\s\S]*?)\n```/.exec(t);
   fs.writeFileSync(f, t.replace(m[1], () => JSON.stringify(fn(JSON.parse(m[1])), null, 2)));
 };
@@ -178,11 +179,11 @@ const H = await (async () => {
   };
 })();
 const strip = (t) => t.replace(/\n$/, '');
-const pairAt = (dir) => Object.fromEntries(['package.json', 'package-lock.json'].map((f) => { try { return [f, fs.readFileSync(path.join(dir, 'docs/devteam', f), 'utf8')]; } catch { return [f, null]; } }));
+const pairAt = (dir) => Object.fromEntries(['package.json', 'package-lock.json'].map((f) => { try { return [f, cliRead(fs.readFileSync, fs, path.join(dir, 'docs/devteam', f), 'utf8')]; } catch { return [f, null]; } }));
 const kitFile = (p) => !/^docs\/devteam\/(project|run)\//.test(p) && p.startsWith('docs/devteam/');
 // the copy: every kit file upstream changed since the worktree's upstream_base, then upstream_base set
 function copyKit(w, tag) {
-  const baseTag = JSON.parse(/```json devteam\n([\s\S]*?)\n```/.exec(fs.readFileSync(settingsFile(w), 'utf8'))[1]).upstream_base;
+  const baseTag = JSON.parse(/```json devteam\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, settingsFile(w), 'utf8'))[1]).upstream_base;
   const files = g(['diff', '--name-only', baseTag, tag, '--', 'docs/devteam'], UP.dir).split('\n').filter(Boolean).filter(kitFile);
   for (const f of files) {
     fs.mkdirSync(path.dirname(path.join(w, f)), { recursive: true });

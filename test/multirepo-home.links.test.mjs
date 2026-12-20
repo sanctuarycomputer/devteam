@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, multiFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('three repos: the fixture validates, and links shows each', () => {
   const F = multiFixture('multi-smoke');
@@ -27,7 +28,7 @@ test('a worker in a sibling worktree runs home\'s kit: home\'s run directory and
     assert.match(who, /writer=console-01-x/, 'its own branch names it');
     assert.match(who, /home=.*\/old\b/, 'whoami names home');
     okIn(w, ['phase', 'build', '--task', 'T1'], W, { DEVTEAM_HOME: old });
-    assert.ok(fs.readFileSync(path.join(old, 'docs/devteam/run/log/console-01-x.jsonl'), 'utf8').includes('"to":"build"'), "the phase line lands in home's live log");
+    assert.ok(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log/console-01-x.jsonl'), 'utf8').includes('"to":"build"'), "the phase line lands in home's live log");
     assert.equal(json(okIn(old, ['log', '--type', 'phase', '--by', 'console-01-x', '--json']))[0].sha, g(['rev-parse', 'HEAD'], w), "the phase records the worktree's own head");
     // the same from the worktree with no DEVTEAM_HOME: home is the running kit's repo, never the cwd's
     assert.match(okIn(w, ['whoami'], W), /project=.*\/old\/docs\/devteam\/project/);
