@@ -766,3 +766,19 @@ test('a corrected release or renewal leaves the hold before it; dependents and g
   assert.equal(move('ch-09-dep', ms).flag, 'stalled', JSON.stringify(move('ch-09-dep', ms)));
   assert.equal(ms.get(`goal:${G}`).flag, 'stalled');
 });
+
+// G10's waits-for-goal copies only a draft goal's move (planAfterBlockers), and a draft goal's move is
+// never a ticket's (G5 to G11): so no waits-for-goal ever copies a merge hold. A goal planned after a
+// held, ready goal is not held up by it at all; the line stays the held goal's.
+test('a goal planned after a held goal never copies the hold (waits-for-goal follows only drafts)', () => {
+  world(SEVEN.slice(0, 3), 15 * H);
+  const G2 = first(sup(['goal', 'add', '--title', 'After the line', '--outcome', 'it follows', '--measure', 'the owner says it follows', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it follow?', '--non-goals', 'none', '--preconditions', 'one', '--priority', '2', '--from', origin]));
+  sup(['goal', 'set', G2, '--plan-after', G, '--reason', 'it builds on the line']);
+  sup(['merge', 'hold', 'home', '--reason', 'an hour', '--until', '1h']);
+  const ms = movesNow();
+  assert.equal(ms.get(`goal:${G}`).move, 'merge-held');
+  const w = ms.get(`goal:${G2}`);
+  assert.notEqual(w.move, 'waits-for-goal', JSON.stringify(w));
+  assert.ok(!('until' in w) && !w.chain, 'nothing of the hold reaches it');
+  assert.ok(![...ms.values()].some((m) => m.move === 'waits-for-goal' && m.until), 'no waits-for-goal carries a hold');
+});
