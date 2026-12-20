@@ -689,3 +689,34 @@ test('a merge hold run survives release-then-hold and end-then-hold, resets on a
   assert.match(sup(['merge', 'release', 'home', '--dry-run']), /^dry run: would release the merge hold on home \(frozen\); nothing written$/);
   assert.match(statusOf('ch-02-b'), /HELD: frozen/);
 });
+
+// PR #1537 review 3: a cached merge-held move stalls at its hold's end, not 48 h on; a corrected old
+// hold still counts towards the run.
+test('a cached merge-held move stalls at its until; a corrected hold still counts towards the run', () => {
+  const { moveFlag } = kitFns(path.join(old, 'docs/devteam'), ['moveFlag'], { Date }, ['MERGE_LINE_STOPPED_MS', 'MERGE_HOLD_CAP_MS']);
+  const three = SEVEN.slice(0, 3);
+  world(three, 15 * H);
+  sup(['merge', 'hold', 'home', '--reason', 'an hour', '--until', '1h']);
+  metrics();
+  const cached = json(fs.readFileSync(path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves;
+  assert.ok(Math.abs(Date.parse(move('ch-01-a').until) - (Date.now() + H)) < 10 * MIN, 'the ticket move carries its until');
+  for (const subject of [`goal:${G}`]) {
+    const m = cached.find((x) => x.subject === subject);
+    assert.equal(m.move, 'merge-held', subject);
+    assert.ok(Math.abs(Date.parse(m.until) - (Date.now() + H)) < 10 * MIN, `${subject}: until ${m.until}`);
+    assert.equal(moveFlag(m).flag, 'waiting', subject);
+    assert.equal(moveFlag({ ...m, until: new Date(Date.now() - MIN).toISOString() }).flag, 'stalled', `${subject}: past its until`);
+  }
+  assert.ok(!cached.some((x) => x.move !== 'merge-held' && 'until' in x), 'until is on merge-held moves only');
+
+  // an old hold corrected at a retro still held the repo: the run is not reset
+  world(three, 15 * H);
+  const actAt = (ago) => `a-${stamp(Date.now() - ago)}-supervisor`;
+  const first = actAt(50 * H);
+  add(sv, { id: first, type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'first', until: new Date(Date.now() - 3 * H).toISOString() } }, 50 * H);
+  add(sv, { id: actAt(4 * H), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'renewed', until: new Date(Date.now() + 6 * H).toISOString() } }, 4 * H);
+  ok(old, ['correct', first, '--retro', '--reason', 'held too long'], SUP);
+  const m = metrics();
+  assert.equal(m.merge_holds[0].held_since.slice(0, 13), new Date(Date.now() - 50 * H).toISOString().slice(0, 13));
+  assert.ok(m.findings.some((x) => x.kind === 'merge-hold-long'), 'merge-hold-long still raised');
+});
