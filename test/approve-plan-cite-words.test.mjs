@@ -25,7 +25,7 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     const T = ticket('lf-01-file', 'lfg', ['turns off the old email for good']);
     const U = ticket('lf-03-other', 'lfg', ['another door']);
     let n = 60;
-    const q = (o, a) => { n -= 1; return door({ ...OD, question: `How should question ${n} go?`, recommendation: 'Mint a new token', choices: [{ label: 'Mint a new token' }, { label: 'Use the old one' }], ...o }, n, a); };
+    const q = (o, a) => { n -= 1; return door({ ...OD, question: `How should question ${n} go?`, recommendation: 'Mint a new token', choices: [{ label: 'Mint a new token' }, { label: 'Use the old one', approves: true }, { label: 'Keep the test token', approves: false }, { label: 'No' }], ...o }, n, a); };
     const words = q({ goal: G }, { answer: SAID, choice: null });
     bind(T, { words });
     refused(plan(T, words), /was asked in class owner-decision, not approve-plan/, 'cited bare: still the class check');
@@ -42,8 +42,26 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     expect(list, '- file the clear old leads - turn off the email', /not the whole of what the owner typed/, 'part of a newline list');
     const pick = q({ goal: G }, 'Mint a new token');
     expect(pick, 'Mint a new token', /answered with a pick/, 'a bare pick');
-    const labelTyped = q({ goal: G }, { answer: 'Use the old one — read-only, and only hourly.', choice: 'Use the old one' });
-    expect(labelTyped, 'Use the old one — read-only, and only hourly.', /not the whole of what the owner typed/, 'label and words: the label is no typed word');
+    const labelTyped = q({ goal: G }, { answer: 'Mint a new token — read-only, and only hourly.', choice: 'Mint a new token' });
+    const altTyped = q({ goal: G }, { answer: 'Use the old one — read-only.', choice: 'Use the old one' });
+    expect(labelTyped, 'Mint a new token — read-only, and only hourly.', /not the whole of what the owner typed/, 'label and words: the label is no typed word');
+    // review 3: a pick that declines, or is marked approves:false, with words beside it
+    expect(q({ goal: G }, { answer: 'No — but use the old token read-only.', choice: 'No' }), 'but use the old token read-only.', /that pick is a no/, 'No plus words');
+    expect(q({ goal: G }, { answer: 'Keep the test token — read-only.', choice: 'Keep the test token' }), 'read-only.', /that pick is a no/, 'approves:false plus words');
+    // typed words that are a label are a pick, on the dashboard as on the terminal
+    expect(q({ goal: G }, { answer: 'Mint a new token', choice: null, channel: 'dashboard' }), 'Mint a new token', /answered with a pick/, 'words equal to a label, dashboard');
+    expect(q({ goal: G }, { answer: 'Mint a new token' }), 'Mint a new token', /answered with a pick/, 'words equal to a label, cli unkeyed');
+    // a box person's answer on the dashboard
+    expect(q({ goal: G }, { answer: SAID, choice: null, channel: 'dashboard', person: { id: 'p-aaaaaaaaaaaa', name: 'Sam' } }), SAID, /answered on the box by Sam/, 'a member on the dashboard');
+    // other work named outside the inclusion-checked fields
+    expect(q({ goal: G }, { answer: `Yes for ${U}: ${SAID}`, choice: null }), `Yes for ${U}: ${SAID}`, /question or answer names lf-03-other/, 'the answer names another ticket');
+    expect(q({ goal: G, context: `This is for ${U}.` }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'context');
+    expect(q({ goal: G, recommendation: `Do it in ${U}`, choices: [{ label: `Do it in ${U}` }] }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'recommendation and choice labels');
+    expect(q({ goal: G, evidence: [`${H}`] }, { answer: SAID, choice: null }), SAID, /names g-/, 'evidence naming another goal');
+    expect(q({ goal: G, owner_said: `about ${U}` }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'owner_said');
+    expect(q({ goal: G, follows: 'q-20261220-000000000-supervisor' }, { answer: SAID, choice: null }), SAID, /has follows/, 'follows');
+    expect(q({ goal: G, acks: [{ kind: 'finding', subject: 'x' }] }, { answer: SAID, choice: null }), SAID, /has acks/, 'acks');
+    expect(q({ goal: G, remediation: 'restart-api' }, { answer: SAID, choice: null }), SAID, /has remediation/, 'an unknown field');
     // 2: channels other than cli and dashboard
     expect(q({ goal: G }, { answer: SAID, choice: null, channel: 'chat', said: SAID }), SAID, /from chat/, 'chat');
     expect(q({ goal: G }, { answer: SAID, channel: 'thread', said: SAID, turn: 'u-20261220-000000000-owner' }), SAID, /from a thread/, 'thread');
@@ -54,9 +72,11 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     expect(q({ class: 'goal-met', goal: G }, { answer: SAID, choice: null }), SAID, /class owner-decision or approve-plan only/, 'goal-met');
     // 4: each work-naming field, set for other work
     const fields = { ticket: U, goal: H, blocks: [U], approves: [U], re: 'm-20261220-000000000-planner', sensor: 'probe-api', thread: 't-20261220-000000000-owner', change: { title: 'x' }, about_turn: 'u-20261220-000000000-owner', scope: 'component:api', links: [{ url: 'https://example.com/x' }] };
-    for (const [k, val] of Object.entries(fields)) expect(q({ [k]: val }, { answer: SAID, choice: null }), SAID, new RegExp(`names other work \\(${k} `), `${k} for other work`);
-    expect(q({ question: `Should ${U} file the leads?` }, { answer: SAID, choice: null }), SAID, /question names lf-03-other/, 'question text names another ticket');
-    expect(q({ question: `Is ${H} still the plan?` }, { answer: SAID, choice: null }), SAID, /question names g-/, 'question text names another goal');
+    expect(q({ approves: [T, U] }, { answer: SAID, choice: null }), SAID, /names other work \(approves /, 'approves this ticket and another');
+    expect(q({ blocks: [T, U] }, { answer: SAID, choice: null }), SAID, /names other work \(blocks /, 'blocks this ticket and another');
+    for (const [k, val] of Object.entries(fields)) expect(q({ [k]: val }, { answer: SAID, choice: null }), SAID, new RegExp(`(names other work \\(|has )${k} `), `${k} for other work`);
+    expect(q({ question: `Should ${U} file the leads?` }, { answer: SAID, choice: null }), SAID, /question or answer names lf-03-other/, 'question text names another ticket');
+    expect(q({ question: `Is ${H} still the plan?` }, { answer: SAID, choice: null }), SAID, /question or answer names g-/, 'question text names another goal');
     // answered again since, withdrawn
     const again = q({ goal: G }, { answer: SAID, choice: null });
     hand('owner', { type: 'question', op: 'set', id: again, corrected: { reason: 'No, mint a new token after all.' } }, n * 60000 - 45000);
@@ -79,6 +99,8 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     const T2 = ticket('lf-02-more', 'lfg', ['the same email']);
     bind(T2, { words: labelTyped });
     ok(plan(T2, labelTyped, 'read-only, and only hourly.'), 'the typed part of label — typed');
+    bind(T2, { words: altTyped });
+    ok(plan(T2, altTyped, 'read-only.'), 'the typed part beside a choice marked approves');
     bind(T2, { words });
     ok(plan(T2, words, SAID), 'a second plan the same words cover');
     // a question about this ticket by each field that can name it

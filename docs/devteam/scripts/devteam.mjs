@@ -26451,33 +26451,53 @@ function authorise(cls, scope, approved, refs, verb) {
 // the card or in their own terminal, answering an owner-decision or approve-plan question about this
 // ticket, a goal its feature serves, or no work at all, and not answered again since. Never a part of
 // it (a part can drop what qualifies the rest), a picked label, a default, or words recorded for them.
-const CITE_WORK = ['ticket', 'goal', 'blocks', 'approves', 're', 'sensor', 'thread', 'change', 'secrets', 'about_turn', 'scope', 'links'];
+// The question's fields --cite reads: those that may name only this ticket (every entry), or a goal its
+// feature serves; those that are words, read for any other ticket's or goal's id; and the kit's own. Any
+// other field set (re, sensor, thread, change, secrets, about_turn, scope, links, follows, acks, via,
+// a remediation, a review, a detail …) ties the question to other work, so it is refused.
+const CITE_ONLY_THIS = ['ticket', 'blocks', 'approves'];
+const CITE_WORDS = ['question', 'context', 'recommendation', 'options', 'choices', 'default', 'note', 'evidence', 'owner_said', 'new_because', 'settles_if', 'from', 'reason'];
+const CITE_KIT = ['v', 'id', 'type', 'op', 'at', 'by', 'created_at', 'created_by', 'updates', 'channel', 'kind', 'class', 'goal', 'confidence', 'deadline', 'stake', 'urgency', 'settles', 'why_asked', 'status', 'no_default', 'question_hash', 'reasons', 'rule_scope'];
+const CITE_ANSWER = ['answer', 'choice', 'said', 'turn', 'said_at', 'answer_seen', 'seen', 'autonomy', 'standing_rule', 'files', 'person', 'reading', 'reading_void', 'reading_withdrawn', 'corrected', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole', 'owner_said_turn', 'owner_said_at', 'signals'];
 function citeTyped(v) {
   if (v.in_words === true) return String(v.answer ?? '');
   if (v.in_words === false) return String(v.words ?? '');
   return doorAnswerParts(v).words;
 }
+const citeLabel = (v) => (v.in_words === false ? v.choice : v.in_words === null ? doorAnswerParts(v).label : null);
 function citeWordsGap(v, q, t, cited) {
   if (v.status !== 'answered' || v.answered_by !== 'owner') return `${v.id} was not answered by the owner (${v.status}): --cite quotes the owner's own words, never a default`;
   if (!['cli', 'dashboard'].includes(v.channel)) return `${v.id}'s answer came ${v.channel === 'chat' ? 'from chat' : v.channel === 'thread' ? 'from a thread' : `on channel ${JSON.stringify(v.channel ?? null)}`}: --cite takes only words the owner typed themselves on the card or in their own terminal; ask for this plan`;
+  // a box's people answer on the dashboard as the owner's writer; the line names them (person), and the
+  // kit can't tell the owner's row from a member's, so an answer with a person on it is never cited
+  const line = q ? ownerAnswerOf(q) : null;
+  if (v.answered_person || line?.person !== undefined || line?.via !== undefined || line?.owner_act !== undefined) return `${v.id} was answered on the box by ${v.answered_person ? `${v.answered_person.name} (${v.answered_person.id})` : 'a person or a computer'}: --cite takes only answers with no person or computer on them (the owner's own terminal, or a dashboard with no box people); ask for this plan`;
   if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; ask for this plan`;
   if (!['owner-decision', 'approve-plan'].includes(v.class) || isDoorQuestion(v) || ['review', 'goal-approval', 'trust'].includes(v.kind) || v.detail) return `${v.id} is a ${v.kind ?? 'question'} in class ${v.class ?? '(none)'}: --cite takes the owner's answer to a question in class owner-decision or approve-plan only`;
   const has = (x) => (Array.isArray(x) ? x.length > 0 : isObj(x) ? Object.keys(x).length > 0 : x != null && x !== '' && x !== false);
-  const field = (k) => (q && q[k] !== undefined ? q[k] : v[k]);
+  const src = q ?? v;
   const goals = features().get(t.feature)?.goals ?? [];
-  const off = CITE_WORK.filter((k) => has(field(k))).filter((k) => {
-    const x = field(k);
-    if (k === 'ticket') return x !== t.id;
-    if (k === 'goal') return !goals.includes(x);
-    if (k === 'blocks' || k === 'approves') return !asList(x).flatMap((y) => String(y).split(',')).includes(t.id);
-    return true;
-  });
-  if (off.length) return `${v.id} names other work (${off.map((k) => `${k} ${JSON.stringify(field(k)).slice(0, 60)}`).join('; ')}), not ${t.id} or a goal its feature serves: the owner's words there cover that; ask for this plan`;
+  const known = new Set([...CITE_ONLY_THIS, ...CITE_WORDS, ...CITE_KIT, ...CITE_ANSWER]);
+  const unknown = Object.keys(src).filter((k) => !k.startsWith('__') && !known.has(k) && has(src[k]));
+  if (unknown.length) return `${v.id} has ${unknown.map((k) => `${k} ${JSON.stringify(src[k]).slice(0, 60)}`).join('; ')}: a question tied to anything but this ticket or its goal is never cited; ask for this plan`;
+  const off = CITE_ONLY_THIS.filter((k) => has(src[k]) && asList(src[k]).flatMap((y) => String(y).split(',')).some((y) => y.trim() !== t.id));
+  if (has(src.goal) && !goals.includes(src.goal)) off.push('goal');
+  if (off.length) return `${v.id} names other work (${off.map((k) => `${k} ${JSON.stringify(src[k]).slice(0, 60)}`).join('; ')}), not only ${t.id} or a goal its feature serves: the owner's words there cover that; ask for this plan`;
+  // every word of the question, and the owner's answer itself, naming no other ticket or goal
+  const strings = (x) => (typeof x === 'string' ? [x] : Array.isArray(x) ? x.flatMap(strings) : isObj(x) ? Object.values(x).flatMap(strings) : []);
+  const text = [...CITE_WORDS.flatMap((k) => strings(src[k])), String(v.answer ?? '')].join('\n');
   const ids = [...tickets().keys(), ...logObjects('goal').map((g) => g.id)].filter((x) => x !== t.id && !goals.includes(x));
-  const named = ids.filter((x) => new RegExp(`(?<![\\w-])${escapeRe(x)}(?![\\w-])`, 'i').test(String(v.question ?? '')));
-  if (named.length) return `${v.id}'s question names ${named.slice(0, 5).join(', ')}, not ${t.id}: the owner's words there may cover that; ask for this plan`;
+  const named = ids.filter((x) => new RegExp(`(?<![\\w-])${escapeRe(x)}(?![\\w-])`, 'i').test(text));
+  if (named.length) return `${v.id}'s question or answer names ${named.slice(0, 5).join(', ')}, not ${t.id}: the owner's words there may cover that; ask for this plan`;
+  // a pick beside the words: only the recommendation or a choice marked "approves", never one that declines
+  const norm = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const label = citeLabel(v);
+  if (label) {
+    const c = (v.choices ?? []).find((x) => isObj(x) && norm(x.label) === norm(label));
+    if (DECLINING_LABEL.test(label) || c?.approves === false || (norm(label) !== norm(v.recommendation) && c?.approves !== true)) return `${v.id} was answered "${label}" with words beside it: that pick is ${DECLINING_LABEL.test(label) || c?.approves === false ? 'a no' : 'neither the recommendation nor a choice marked "approves"'}, so the words beside it approve nothing; ask for this plan`;
+  }
   const typed = citeTyped(v).replace(/\s+/g, ' ').trim();
-  if (!typed) return `${v.id} was answered with a pick${v.choice ? ` ("${v.choice}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
+  if (!typed || questionLabels(v).some((l) => norm(l) === norm(typed))) return `${v.id} was answered with a pick${label ? ` ("${label}")` : typed ? ` ("${typed}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
   if (String(cited ?? '').replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
   return null;
 }
