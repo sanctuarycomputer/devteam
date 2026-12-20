@@ -3043,6 +3043,17 @@
             "minimum": 100000,
             "x-tip": "The compact window its agent started with; empty is none (outside the trial's share)."
           },
+          "merge_hold": {
+            "description": "On a merge-hold act (devteam.mjs merge hold|release): the supervisor holding a repo's ticket merges on purpose, such as a freeze of main for a scheduled run. reason says why; until is when it ends, at most 48 h after the act. null is the hold's release. The repo's newest merge-hold act stands: while it holds and has not ended, the repo's merge line reads HELD, not STALLED, and merge refuses its tickets; once it ends the line reads as it would with no hold.",
+            "type": ["object", "null"],
+            "required": ["reason", "until"],
+            "additionalProperties": false,
+            "properties": {
+              "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "until": { "type": "string", "format": "date-time" }
+            },
+            "x-tip": "The merge hold: why and until when; empty is its release."
+          },
           "id_block": {
             "description": "On the act that made a planner: the ticket numbers (the NN of <component>-NN-<slug>, from..to inclusive) reserved for its feature, above every number on main, in a plan in flight, and in every earlier block. validate on plan/<feature> warns about a ticket of the feature outside it; merge --plan refuses an id already on main.",
             "type": "object",

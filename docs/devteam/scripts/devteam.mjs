@@ -1051,8 +1051,9 @@ const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
 // kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
 // merge-session, the supervisor's merge of a thread session's PR behind the wall; kit-1691:
-// clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done).
-const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait']);
+// clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done;
+// merge-hold, the supervisor holding a repo's merges on purpose: merge hold|release).
+const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait', 'merge-hold']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -2459,6 +2460,7 @@ const CLASS_WORDS = Object.freeze({
   'settings-edit': 'Changing one of its own settings',
   'browser-handover': 'Handing the browser to you for a login',
   'clear-wait': 'Clearing a wait that is not real',
+  'merge-hold': "Holding a repo's merges on purpose",
 });
 // A class in plain words; one the supervisor made up (decide --class, ask --class) shows as unnamed,
 // in its own words, so the gap is visible and the bare id never is. No class, no name.
@@ -2821,6 +2823,8 @@ function checkLine(o, file, { numbers = true } = {}) {
     // ask --detail's refusals, on the line itself (PR #961 H3)
     if (o.type === 'question') { const d = detailShapeProblem(o); if (d) errs.push(d); }
     if (o.type === 'act' && o.detail !== undefined && o.class !== 'carry-answer') errs.push('detail is on a carry-answer act only (detail <qid> writes it)');
+    if (o.type === 'act' && (o.class === 'merge-hold') !== ('merge_hold' in o)) errs.push('merge_hold is on a merge-hold act, and every merge-hold act carries it (merge hold|release writes it)');
+    if (o.type === 'act' && 'merge_hold' in o && o.merge_hold !== null && !(isObj(o.merge_hold) && typeof o.merge_hold.reason === 'string' && o.merge_hold.reason.trim() && o.merge_hold.reason.length <= 300 && typeof o.merge_hold.until === 'string' && Number.isFinite(Date.parse(o.merge_hold.until)) && Object.keys(o.merge_hold).length === 2)) errs.push('merge_hold is null (a release) or { reason, until }: why, 1 to 300 characters, and when it ends');
   }
   const i = integrity(o, file);
   if (i) errs.push(i);
@@ -9522,7 +9526,8 @@ function idsAwaitingReply() {
 }
 function cmdStatus() {
   const rows = deriveStatus();
-  if (flags.json) return json({ generated_at: nowIso(), tickets: rows, reviews: reviewStats() });
+  const holds = mergeHoldsNow();
+  if (flags.json) return json({ generated_at: nowIso(), tickets: rows, reviews: reviewStats(), ...(holds.length ? { merge_holds: holds } : {}) });
   const stale = loadSettings().stale_after_minutes;
   const asking = idsAwaitingReply();
   for (const r of rows) {
@@ -9552,6 +9557,8 @@ function cmdStatus() {
     const elsewhere = r.done_elsewhere ? `  [done elsewhere: ${r.done_elsewhere.commit.slice(0, 12)}${r.done_elsewhere.pr ? ` (#${r.done_elsewhere.pr})` : ''}: ${r.done_elsewhere.why}]` : '';
     out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}${r.components ? `  (${r.components.join(', ')})` : ''}`);
   }
+  // each repo whose merges the supervisor holds on purpose (merge hold), or whose hold ended unreleased
+  for (const h of holds) out(`${'merge hold'.padEnd(18)} ${h.repo}  [${mergeHoldWords(h)}]`);
   // each running goal, with its next move under it (next-move@1; moves lists every move)
   for (const m of nextMoves().filter((x) => x.subject.startsWith('goal:') && ['run', 'drain'].includes(goalMode(logGet(x.subject.slice('goal:'.length)))))) {
     out(`${'goal'.padEnd(18)} ${m.subject.slice('goal:'.length)}  ${m.title}`);
@@ -15531,8 +15538,41 @@ const mergeRoleCheck = () => {
   if (flags.turn !== undefined) die('merge --session <t> --turn <u> (a session merging its own PR on the owner\'s signed turn) is IT-3 of devteam-dev#840, not in this kit yet: the supervisor merges a session\'s PR');
   supervisorOnly('merge');
 };
+// merge hold <repo> --reason r [--until <time>|<n>h] | merge release <repo> [--reason r]: the supervisor
+// holds a repo's merges on purpose (a freeze of main for a scheduled run), or lifts it: a merge-hold
+// act (mergeHoldOf). The merge line reads HELD, not STALLED, while it is in force, and merge <ticket>
+// into that repo is refused until it is released or ends (at most MERGE_HOLD_CAP_MS after it is set).
+function cmdMergeHold(sub, name0) {
+  const usage = 'usage: merge hold <repo> --reason "<why>" [--until <ISO time>|<n>h] | merge release <repo> [--reason "<why>"]   (<repo>: home or a repo link)';
+  if (!name0) die(usage);
+  const s = loadSettings();
+  const name = name0 === 'home' || name0 === s.project ? 'home' : name0;
+  if (name !== 'home' && !LINK_KINDS[ownEntry(s.links, name)?.kind]?.hostsComponents) die(`${name0} is not home or a repo link (devteam.mjs links); ${usage}`);
+  const onR = name === 'home' ? {} : { repo: name };
+  const cur = mergeHoldOf(name);
+  const reason = flagStr('reason')?.trim() || null;
+  if (sub === 'release') {
+    if (!cur) die(`${name}'s merges are not held`);
+    appendLog({ type: 'act', decision: citing(), class: 'merge-hold', what: `released the merge hold on ${name}${reason ? `: ${reason}` : ''}`, refs: [cur.id], reversible: true, ...onR, merge_hold: null }, 'supervisor');
+    return out(`released the merge hold on ${name}`);
+  }
+  if (!reason) die(`merge hold needs --reason "<why>"; ${usage}`);
+  if (reason.length > 300) die('--reason is at most 300 characters');
+  const now = Date.now();
+  const raw = flagStr('until')?.trim() || null;
+  if (flags.until !== undefined && !raw) die('--until needs a time: an ISO time (2026-12-21T09:00Z) or a number of hours (6h)');
+  const hours = raw && /^(\d+(?:\.\d+)?)h$/.exec(raw);
+  const end = !raw ? now + MERGE_HOLD_CAP_MS : hours ? now + Number(hours[1]) * 3600000 : Date.parse(raw);
+  if (!Number.isFinite(end)) die(`--until ${raw} is no time: an ISO time (2026-12-21T09:00Z) or a number of hours (6h)`);
+  if (end <= now) die(`--until ${raw} has gone by`);
+  if (end > now + MERGE_HOLD_CAP_MS) die(`a merge hold lasts at most ${MERGE_HOLD_CAP_MS / 3600000} h, until ${new Date(now + MERGE_HOLD_CAP_MS).toISOString().slice(0, 16)}Z at the latest; hold it again then if it must go on`);
+  const until = new Date(end).toISOString();
+  appendLog({ type: 'act', decision: citing(), class: 'merge-hold', what: `held merges in ${name} until ${until}: ${reason}`, refs: cur ? [cur.id] : [], reversible: true, ...onR, merge_hold: { reason, until } }, 'supervisor');
+  out(`held merges in ${name} until ${until.slice(0, 16)}Z: ${reason}`);
+}
 function cmdMerge() {
   mergeRoleCheck();
+  if (['hold', 'release'].includes(positional[0])) return cmdMergeHold(positional[0], positional[1]);
   const [id] = positional;
   const plan = flagStr('plan');
   const chore = flagStr('chore') !== undefined ? choreSlug(flagStr('chore')) : undefined;
@@ -15552,6 +15592,9 @@ function cmdMerge() {
   const S = R.settings;
   const onR = R.name === 'home' ? {} : { repo: R.name };
   const inR = R.name === 'home' ? '' : ` in ${R.name}`;
+  // a ticket's merge waits while its repo's merges are held on purpose (merge hold); a dry run still runs
+  const held = id && !dry ? mergeHoldOf(R.name) : null;
+  if (held && !held.ended) die(`${R.name}'s merges are held until ${held.until.slice(0, 16)}Z: ${held.reason}. Merge once it ends, or lift it first: merge release ${R.name}`);
   const viaGit = S.forge === 'git';
   if (viaGit && !flagStr('title') && !flagStr('body-file')) {
     // The PR, with no forge: run/pr/<branch>.md in home's run/ (ticket ids are unique across
@@ -33554,8 +33597,11 @@ function collectMetrics(since, reviewsSince = 0) {
   lap('approvals');
   const gates = gateStats(logObjects('gate').filter((g) => Date.parse(g.created_at) >= since), graphGateNames());
   const round = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)]));
+  // the repos whose merges the supervisor holds on purpose (merge hold), in force or ended: only when any
+  const holds = mergeHoldsNow();
   const m = {
     since: since ? new Date(since).toISOString() : null,
+    ...(holds.length ? { merge_holds: holds.map(({ repo: r, reason, until, at, ended }) => ({ repo: r, reason, until, since: at, ended })) } : {}),
     tickets_merged: cycles.length,
     cycle_hours: { median: hours(median(cycles.map((c) => c.ms))), slowest: cycles.slice(0, 5).map((c) => ({ id: c.id, hours: hours(c.ms) })) },
     phase_hours: Object.fromEntries(Object.entries(round(phaseMs)).map(([k, v]) => [k, hours(v)])),
@@ -35041,6 +35087,7 @@ function cmdMetrics() {
   const categoryStages = Object.entries(m.reviews.by_stage).filter(([, v]) => v.top_blocking_categories?.length).sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
   out([
     `since: ${m.since ?? 'the beginning'}`,
+    ...(m.merge_holds ?? []).map((h) => `merge hold: ${h.repo}, ${mergeHoldWords(h)}`),
     `tickets merged: ${m.tickets_merged}; median cycle ${m.cycle_hours.median ?? '-'}h; slowest ${m.cycle_hours.slowest.map((c) => `${c.id} ${c.hours}h`).join(', ') || '-'}`,
     `time by phase (h): ${kv(m.phase_hours)}`,
     `efficiency: waiting ${m.efficiency.wait_hours_pct ?? '-'}% of ticket hours, ${m.efficiency.wait_usd_pct ?? '-'}% of ticket dollars; ${m.efficiency.hours_per_point ?? '-'}h and $${m.efficiency.usd_per_point ?? '-'} per point; mis-rated ${m.efficiency.mis_rated.length}`,
@@ -35926,7 +35973,8 @@ function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
   // (a cached merge line is stopped 3 h after its clock: a supervisor that runs no metrics lands nothing)
-  if (m.flag === 'waiting') return m.move === 'merge-line' && Date.now() - Date.parse(m.since) > MERGE_LINE_STOPPED_MS ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 };
+  // (a cached merge hold likewise once past MERGE_HOLD_CAP_MS from its start, the longest any lasts)
+  if (m.flag === 'waiting') return (m.move === 'merge-line' && Date.now() - Date.parse(m.since) > MERGE_LINE_STOPPED_MS) || (m.move === 'merge-held' && Date.now() - Date.parse(m.since) > MERGE_HOLD_CAP_MS) ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 };
   // stalled at once (T9b, T9c, a line behind a stuck root) stays stalled when read back from the cache
   if (m.flag === 'stalled') return { flag: 'stalled', rung: 2 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
@@ -36346,14 +36394,38 @@ function openAsksBy() {
 // A ticket's merge line (mergeLines' entry) in status's flag. Its confirm asked for: CONFIRMING, a valid
 // wait in a stopped line too. Alone,
 // or a fixed one at its turn: owed to the supervisor, said once its worker is silent past stale.
-// Otherwise its place, STALLED once the line stops.
+// Otherwise its place, STALLED once the line stops. While its repo's merges are held on purpose
+// (mergeHoldOf, in force) it reads HELD with the hold's reason and end instead, alone in line too;
+// a hold that has ended changes nothing but the words: STALLED as before, naming the ended hold.
 function mergeLineStatus(q, silent) {
   const merge = q.fixed ? 'CONFIRM AND MERGE' : 'MERGE';
-  const stalled = q.stopped ? ', STALLED' : '';
+  const hold = q.hold && !q.hold.ended ? q.hold : null;
+  const stalled = q.stopped ? `, STALLED${q.hold?.ended ? ` (${mergeHoldWords(q.hold)})` : ''}` : '';
   if (q.confirming) return ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}`;
+  const place = `${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}`;
+  if (hold) return ` WAITING TO ${merge}: ${place}, ${mergeHoldWords(hold)}`;
   if (q.of === 1 || (q.fixed && q.n === 1 && !q.stopped)) return silent ? ` WAITING ON SUPERVISOR TO ${merge}` : '';
-  return ` WAITING TO ${merge}: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${stalled}`;
+  return ` WAITING TO ${merge}: ${place}${stalled}`;
 }
+// A repo's merge hold (merge hold <repo>): the supervisor holding its merges on purpose, such as a
+// freeze of main for a scheduled run. Its newest merge-hold act, by repo (home's names none): its
+// merge_hold, or null once released. A hold lasts until its until, at most MERGE_HOLD_CAP_MS after it
+// was set; past that it has ended, and its line reads as it would with no hold, so a forgotten hold
+// never hides a stuck line. { repo, reason, until, at, id, ended } or null.
+const MERGE_HOLD_CAP_MS = 48 * 3600000;
+const mergeHoldActs = () => memo('merge-holds', () => {
+  const m = new Map();
+  for (const a of logObjects('act').filter((x) => x.class === 'merge-hold' && x.created_by === 'supervisor' && !correctionOf(x)).sort(byTime)) m.set(a.repo ?? 'home', a);
+  return m;
+});
+function mergeHoldOf(name, now = Date.now()) {
+  const a = mergeHoldActs().get(name);
+  if (!a?.merge_hold) return null;
+  return { repo: name, reason: a.merge_hold.reason, until: a.merge_hold.until, at: a.created_at, id: a.id, ended: now > Date.parse(a.merge_hold.until) };
+}
+// Every repo's hold, in force or ended and not released, for status and metrics.
+const mergeHoldsNow = () => [...mergeHoldActs().keys()].map((n) => mergeHoldOf(n)).filter(Boolean);
+const mergeHoldWords = (h) => (h.ended ? `its merge hold ended at ${h.until.slice(0, 16)}Z (${h.reason}): merge release ${h.repo}` : `HELD: ${h.reason} (until ${h.until.slice(0, 16)}Z)`);
 const MERGE_LINE_STOPPED_MS = 3 * 3600000;
 function mergeLines() {
   return memo('merge-lines', () => {
@@ -36382,7 +36454,8 @@ function mergeLines() {
       ms.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
       const landed = Math.max(0, ...[...tickets().values()].filter((t) => repoOfTicketLink(t) === name).map((t) => mainCommitOf(repo(name), mergeShaFor(t.id))?.at ?? 0));
       const clock = Math.max(landed, ms[0].at);
-      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: (ms.find((x) => !x.confirming) ?? ms[0]).id, fixed: m.fixed, confirming: m.confirming }));
+      const hold = mergeHoldOf(name, now);
+      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: (ms.find((x) => !x.confirming) ?? ms[0]).id, fixed: m.fixed, confirming: m.confirming, hold }));
     }
     return res;
   });
@@ -36603,6 +36676,10 @@ function ticketMoves() {
         // the confirm asked for (a ruling since the answer): its worker's to run, a valid wait, in a stopped
         // line too (the line's lead is then the first not confirming, mergeLines)
         if (line.confirming) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs ${pass} (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
+        // its repo's merges held on purpose (merge hold): a valid wait until the hold ends, never stalled
+        const hold = line.hold && !line.hold.ended ? line.hold : null;
+        if (hold) return at({ ...o, move: 'merge-held', since: hold.at, command: null, words: `Held from merging in ${line.repo}: ${hold.reason}, until ${hold.until.slice(0, 16)}Z (${line.n} of ${line.of} approved)${confirm}${fix}`, waiting: true }); // T4b, held
+        const ended = line.hold?.ended ? `; ${mergeHoldWords(line.hold)}` : '';
         if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', ...turn }); // T4b, alone in line or its turn
         // a fixed one isn't merged as it stands: behind others, nothing to run yet; leading a stopped line, its confirm
         const cmd = !line.fixed ? o.command : line.stopped ? turn.command : null;
@@ -36610,7 +36687,7 @@ function ticketMoves() {
         if (line.lead !== id) edge(id, line.lead);
         const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
         if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
-        return at({ ...o, command: cmd, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
+        return at({ ...o, command: cmd, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}${ended}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
       }
       // fixed since its finals (finalsHold), its request unanswered: an info answer to it puts it in line (§5)
       const answer = msg && finalsHold(t)?.fixed !== undefined ? 'info' : 'ruling';
@@ -71343,6 +71420,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
+  merge hold <repo> --reason r [--until <ISO time>|<n>h] | merge release <repo> [--reason r]   supervisor: hold a repo's ticket merges on purpose (a freeze of main for a scheduled run), at most 48 h (the default); its merge line reads HELD with the reason, not STALLED, and merge <ticket-id> there is refused until release or the end, after which a stuck line reads STALLED again. <repo>: home or a repo link
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's
   package pin <tag> | install [--version v] [--into dir] | status [--json]   the kit as an npm package, pinned on main
                                   pin <tag>: write the pin pair for that release (docs/devteam/package.json and package-lock.json) into this checkout, one of home's; it is main's pin once it lands

@@ -561,3 +561,55 @@ test('a linked repo has its own line and clock; records in home count there, and
     assert.equal(mv().move, 'give-word', 'its records changed since the review');
   } finally { L.done(); }
 });
+
+// A merge hold (merge hold <repo>): the supervisor holds a repo's merges on purpose, such as a freeze
+// of main for a scheduled run. Its line reads HELD with the reason and end, not STALLED, raises
+// nothing, and merge waits; released or ended, a stuck line reads STALLED again. Only the supervisor holds.
+test('a merge hold reads HELD, not STALLED, and raises nothing; merge waits; released or ended it is STALLED again; only the supervisor holds', () => {
+  const three = SEVEN.slice(0, 3);
+  world(three, 15 * H);
+  assert.match(statusOf('ch-02-b'), /WAITING TO MERGE: 2 of 3, last landing 15 h ago, STALLED\]/);
+  assert.match(sup(['merge', 'hold', 'merge-line', '--reason', 'main frozen for the nightly run', '--until', '6h']), /^held merges in home until .*Z: main frozen for the nightly run$/);
+  const line = statusOf('ch-02-b');
+  assert.match(line, /WAITING TO MERGE: 2 of 3, last landing 15 h ago, HELD: main frozen for the nightly run \(until \d{4}-\d\d-\d\dT\d\d:\d\dZ\)\]/);
+  assert.doesNotMatch(line, /STALLED/);
+  assert.match(ok(old, ['status'], SUP), /^merge hold\s+home\s+\[HELD: main frozen for the nightly run/m);
+  const ms = movesNow();
+  assert.deepEqual(three.map((t) => [move(t.id, ms).move, move(t.id, ms).flag]), three.map(() => ['merge-held', 'waiting']));
+  assert.match(move('ch-01-a', ms).words, /^Held from merging in merge-line: main frozen for the nightly run, until /);
+  assert.equal(ms.get(`goal:${G}`).flag, 'waiting');
+  const m = metrics();
+  assert.deepEqual(said(m), [], 'no move-stalled while held');
+  assert.deepEqual(m.merge_holds.map((h) => [h.repo, h.reason, h.ended]), [['home', 'main frozen for the nightly run', false]]);
+  const r = F.run(old, ['merge', 'ch-01-a'], SUP);
+  assert.notEqual(r.status, 0);
+  assert.match(r.err, /home's merges are held until .*: main frozen for the nightly run\. Merge once it ends, or lift it first: merge release home/);
+  // only the supervisor holds or releases
+  for (const role of [{ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-01-a' }, { DEVTEAM_ROLE: 'operator' }]) {
+    for (const args of [['merge', 'hold', 'home', '--reason', 'mine'], ['merge', 'release', 'home']]) {
+      const x = F.run(old, args, role);
+      assert.notEqual(x.status, 0, `${role.DEVTEAM_ROLE}: ${args.join(' ')}`);
+      assert.match(x.err, role.DEVTEAM_ROLE === 'worker' ? /the supervisor does this/ : /the operator only reads/);
+    }
+  }
+  // refusals: no reason, past the 48 h cap, an end gone by, no such repo
+  assert.match(F.run(old, ['merge', 'hold', 'home'], SUP).err, /merge hold needs --reason/);
+  assert.match(F.run(old, ['merge', 'hold', 'home', '--reason', 'x', '--until', '49h'], SUP).err, /a merge hold lasts at most 48 h/);
+  assert.match(F.run(old, ['merge', 'hold', 'home', '--reason', 'x', '--until', '2020-01-01T00:00Z'], SUP).err, /has gone by/);
+  assert.match(F.run(old, ['merge', 'hold', 'nowhere', '--reason', 'x'], SUP).err, /nowhere is not home or a repo link/);
+  // released: the stuck line reads STALLED again
+  assert.match(sup(['merge', 'release', 'home', '--reason', 'the run is done']), /^released the merge hold on home$/);
+  assert.match(statusOf('ch-02-b'), /, STALLED\]/);
+  assert.deepEqual(said(), ['move-stalled ticket:ch-01-a merge-line:']);
+  assert.match(F.run(old, ['merge', 'release', 'home'], SUP).err, /home's merges are not held/);
+
+  // ended: a hold whose end has gone by, never released, hides nothing
+  world(three, 15 * H);
+  add(sv, { id: `a-${stamp(Date.now() - 50 * H)}-supervisor`, type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held merges', refs: [], reversible: true, merge_hold: { reason: 'forgotten freeze', until: new Date(Date.now() - 2 * H).toISOString() } }, 50 * H);
+  assert.match(statusOf('ch-02-b'), /, STALLED \(its merge hold ended at .*Z \(forgotten freeze\): merge release home\)\]/);
+  assert.match(ok(old, ['status'], SUP), /^merge hold\s+home\s+\[its merge hold ended at/m);
+  const m2 = metrics();
+  assert.deepEqual(said(m2), ['move-stalled ticket:ch-01-a merge-line:']);
+  assert.match(m2.findings.find((x) => x.kind === 'move-stalled').detail, /its merge hold ended at .*forgotten freeze/);
+  assert.equal(m2.merge_holds[0].ended, true);
+});
