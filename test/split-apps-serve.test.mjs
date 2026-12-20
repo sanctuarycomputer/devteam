@@ -958,11 +958,13 @@ test("G3: test.yml builds the apps once in build-apps, and every kit shard place
   checkPlaced(lines, 'kit');
 });
 
-test("G4: test-stress.yml builds the apps once in build-apps on every run but a pull request's, and its release and stress jobs place the build and install each app before their first test run", { skip: skipFor('G4') }, () => {
+test("G4: test-stress.yml builds the apps once in build-apps on the runs its stress and release jobs take, and its release and stress jobs place the build and install each app before their first test run", { skip: skipFor('G4') }, () => {
   const lines = ymlLines('.github/workflows/test-stress.yml');
   checkBuild(lines);
-  // every run the stress and release jobs take (no pull request: neither runs on one)
-  assert.ok(jobOf(lines, 'build-apps').includes("    if: github.event_name != 'pull_request'"), "build-apps runs on every run but a pull request's");
+  // the runs the stress and release jobs take: no pull request, no push (the rehearsal job's only), no rehearsal dispatch
+  // unless it is also a release check
+  assert.ok(jobOf(lines, 'build-apps').includes("    if: github.event_name != 'pull_request' && github.event_name != 'push' && (inputs.release_nodes || !inputs.rehearsal)"),
+    'build-apps runs on the runs its stress and release jobs take');
   for (const name of ['release', 'stress']) checkPlaced(lines, name);
 });
 
