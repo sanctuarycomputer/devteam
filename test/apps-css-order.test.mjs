@@ -188,3 +188,18 @@ test('O5 on the built /, each file the entry imports, a component\'s own CSS inc
   }
   assert.deepEqual(wrong, [], 'the built / holds the entry\'s files in the entry\'s order');
 });
+
+test('O7 the built page leaves out only the app\'s vendored /fonts/ stylesheets', () => {
+  const skipped = ['/fonts/lucide.css', '/fonts/geist.css', '/next/fonts/lucide.css', '/next/fonts/geist.css'];
+  const kept = ['/_next/static/chunks/0a1b.css', '/_next/static/fonts/a.css', '/next/_next/static/chunks/0a1b.css', '/fonts/sub/a.css',
+    '/fonts-x/a.css', '/a/b/fonts/a.css', '/fonts/a.css.map', '/fonts/a.cssx', 'https://cdn.jsdelivr.net/fonts/a.css', '//fonts.example/fonts/a.css'];
+  assert.deepEqual(skipped.filter((h) => !vendoredFonts(h)), [], 'each vendored sheet\'s href, at the root and under a base, is left out');
+  assert.deepEqual(kept.filter((h) => vendoredFonts(h)), [], 'no other href is');
+  if (!builtAt) return;
+  // on the built /: the hrefs left out are the vendored sheets, files of the export's fonts/; the rest are the build's own
+  const html = read(path.join(builtAt, 'index.html'));
+  const all = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)].map((m) => m[1]);
+  const out = all.filter((h) => vendoredFonts(h));
+  assert.ok(out.every((h) => fs.existsSync(path.join(builtAt, 'fonts', path.basename(h)))), `every sheet left out is a file of the export's fonts/: ${out.join(', ')}`);
+  assert.deepEqual(all.filter((h) => !vendoredFonts(h) && !/\/_next\/static\//.test(h)), [], 'every sheet kept is the build\'s own, under _next/static/');
+});
