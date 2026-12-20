@@ -1,7 +1,7 @@
 diff --git a/test/planner-asks-owner.fix-28.test.mjs b/test/planner-asks-owner.fix-28.test.mjs
 --- a/test/planner-asks-owner.fix-28.test.mjs
 +++ b/test/planner-asks-owner.fix-28.test.mjs
-@@ -8,10 +8,26 @@
+@@ -8,10 +8,29 @@
  import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
@@ -17,6 +17,9 @@ diff --git a/test/planner-asks-owner.fix-28.test.mjs b/test/planner-asks-owner.f
 +const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
 +const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
 +const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 +const appState = (ctx) => Object.assign(ctx, {
 +  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
 +  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
@@ -28,11 +31,13 @@ diff --git a/test/planner-asks-owner.fix-28.test.mjs b/test/planner-asks-owner.f
  
  const planRef = `planner:${FEAT}`;
  const DAY = 86400000;
-@@ -175,7 +191,7 @@
+@@ -174,8 +193,8 @@ test("planner-asks-1 round 28 (final AF F1): /api/threads gives the page the Ans
+   });
  });
  
- test("planner-asks-1 round 28 (final AF N1): the feed row's last line says a turn in this question's thread was recorded for another question, in the page and the alpha app alike", async (t) => {
+-test("planner-asks-1 round 28 (final AF N1): the feed row's last line says a turn in this question's thread was recorded for another question, in the page and the alpha app alike", async (t) => {
 -  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
++test("planner-asks-1 round 28 (final AF N1): the feed row's last line says a turn in this question's thread was recorded for another question, in the page and the alpha app alike", { skip: NO_STRIP }, async (t) => {
 +  const src = appText(...PENDING_FILES);
    const ctx = vm.createContext({});
    vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingWords', 'pendingPlace', 'pendingLast'].map((n) => dashLine(src, n)).join('')}\n;globalThis.api = { pendingLast };`, ctx);
