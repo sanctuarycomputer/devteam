@@ -1,0 +1,14 @@
+diff --git a/test/dashboard-thread-links.test.mjs b/test/dashboard-thread-links.test.mjs
+index a17eb1e..75a0ba7 100644
+--- a/test/dashboard-thread-links.test.mjs
++++ b/test/dashboard-thread-links.test.mjs
+@@ -230,7 +230,8 @@ check('C38 u: a u naming a turn whose question is answered since marks that turn
+ check('C39 u: a second talk/<t>?u=<another turn> on the open card marks that turn without leaving the card (final-1 F3)', async (visit) => {
+   const p = await visit(`#talk/${W.G}?u=${W.uG[0]}`);
+   await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[0])}`, 'the first turn is marked');
+-  await p.ev('(() => { window.__leaves = 0; const f = window.tlLeave; window.tlLeave = function (...a) { window.__leaves++; return f.apply(this, a); }; return true; })()');
++  // kit-1773: the app calls its own tlLeave, not window's: a leave closes the card, TL.open set to null
++  await p.ev('(() => { window.__leaves = 0; let at = TL.open; Object.defineProperty(TL, "open", { configurable: true, enumerable: true, get: () => at, set: (v) => { if (v === null && at !== null) window.__leaves++; at = v; } }); return true; })()');
+   await p.ev(`(location.hash = ${JSON.stringify(`#talk/${W.G}?u=${W.uG[1]}`)}, true)`);
+   await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[1])}`, 'the other turn is marked');
+   assert.equal(await p.ev('window.__leaves'), 0, 'the card was not left');

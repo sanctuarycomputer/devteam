@@ -181,7 +181,7 @@ async function browser(who) {
   browsers[who] = X;
   return X;
 }
-async function page(who, url, { polls = true, hold = false, width = 1440, height = 900 } = {}) {
+async function page(who, url, { polls = true, hold = false, cover = false, width = 1440, height = 900 } = {}) {
   const X = await browser(who);
   const p = await X.chrome.newPage();
   X.pages.add(p);
@@ -192,6 +192,7 @@ async function page(who, url, { polls = true, hold = false, width = 1440, height
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
   if (!polls) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: NOPOLL });
   if (hold) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: HOLD });
+  if (cover) { await p.send('Profiler.enable'); await p.send('Profiler.startPreciseCoverage', { callCount: false, detailed: false }); }
   await p.send('Page.navigate', { url });
   return p;
 }
@@ -300,25 +301,68 @@ test("presence A31: Bo's pin shows on Ann's open viewer within 2 s, his turn in 
 
 // ---- A32 ----
 
-// What counts as presence code in a profile: in a dashboard document, a function whose source lies in one of the
-// shell's presence sections, each found by its first and last line in the served document:
-//   the presence client (its header to the line before the pages section: presenceHash, presenceAt, presenceFaces,
-//   presence), the small faces (presenceSmallFaces), the dashboard's live hooks (PRES, presHere, presChanged,
-//   presVisibility, presStart), the viewer's artifact cursors (presenceArtCursors) and the arrivals (presenceLive);
-// in the artifact's frame, a function the lens defines in its pointer and place sections.
-function presenceLines(html) {
-  const L = html.split('\n');
-  const at = (re, from = 0) => { for (let n = from; n < L.length; n++) if (re.test(L[n])) return n; return -1; };
-  const range = (what, first, last) => { const a = at(first), b = a < 0 ? -1 : at(last, a + 1); assert.ok(a >= 0 && b > a, `${what} found in the document: ${J([a, b])}`); return [a, b]; };
-  const r = [
-    range('the presence client', /^\/\/ ---- the presence client /, /^\/\/ ---- pages /),
-    range('the small faces', /^const presenceSmallFaces = \(\(\) => \{$/, /^\}\)\(\);$/),
-    range("the dashboard's live hooks", /^\/\/ ---- live: the dashboard's hooks /, /^function tlClose\(\) \{$/),
-    range("the viewer's artifact cursors", /^\/\/ ---- others' cursors inside an artifact /, /^\/\/ ---- /),
-    range('the arrivals', /^\/\* presenceLive start \*\/$/, /^\/\* presenceLive end \*\/$/),
-  ];
-  // the last line of each is the next section's first, or the end marker
-  return r.map(([a, b]) => [a, b - 1]);
+// What counts as presence code in a profile: in a dashboard page, a function that lies in one of the parts below; in the
+// artifact's frame, a function the lens defines in its pointer and place sections. Each part is a declaration of the
+// kit's page, and is found in the scripts the page runs, whether they are the page's own or the app's minified chunks
+// (no comments, other names, a small function put inside its caller): it is the innermost function that holds all its
+// marks, text a minifier keeps (properties and strings). At the source, where the names are still there, the function
+// found must be the one declared by the part's name. What else the kit's presence has adds nothing of its own:
+// presenceHash, presenceAt, presenceWords, presenceGo, presenceFaces and liveOwn are called only by these parts;
+// presVisibility calls the client, liveFlashSoon sets liveFlash's timer, and presStart and PRESENCE_TABS run once, at load.
+const PARTS = {
+  presence: [/\bonPeople\(/, /\bonDraw\(/, /hub-base/],
+  presenceSmallFaces: [/data-presence-sm/, /goals-pane/, /\bMutationObserver\(/],
+  presHere: [/\.setAt\(/, /\btree:/, /\bpeek: ?null/],
+  presChanged: [/\.dataTimer\b/, /\.dataAt\b/, /\bPromise\.resolve\(/, /\bsetTimeout\(/],
+  presenceArtCursors: [/av-cursors/, /\bmouseleave\b/, /\bplaced\b/],
+  liveStart: [/\.upto\b/, /\.flatMap\(/, /\.onDrop\(/],
+  liveSettle: [/\.upto\b/, /\.fresh\b/, /\.created_at\b/],
+  liveIs: [/\.arrived\.get\(/],
+  liveFlash: [/0 0 0 4px var\(--blue\)/, /\.flashed\b/],
+  liveExpire: [/\.liveAge\b/, /\.arrived\b/, /\bclearTimeout\(/],
+};
+const NAMED = fs.existsSync(path.join(repo, 'docs/devteam/dashboard/index.html'));
+// scripts: [{ id, text, fns: [[start, end]] }]; each part's { name, id, start, end }
+function presenceParts(scripts) {
+  return Object.entries(PARTS).map(([name, marks]) => {
+    const all = scripts.filter((s) => marks.every((m) => m.test(s.text))).flatMap((s) => s.fns
+      .filter(([x, y]) => { const own = s.text.slice(x, y); return marks.every((m) => m.test(own)); }).map(([start, end]) => ({ name, id: s.id, start, end, text: s.text })));
+    const held = all.filter((f) => !all.some((g) => g !== f && g.id === f.id && g.start >= f.start && g.end <= f.end));
+    assert.equal(held.length, 1, `${name} found once in the page's scripts, not ${held.length} times`);
+    const [{ text, ...f }] = held;
+    const line = text.slice(text.lastIndexOf('\n', f.start) + 1).split('\n', 1)[0];
+    if (NAMED) assert.match(line, new RegExp(`^(?:const|function) ${name}\\b`), `${name} is what its marks find`);
+    return f;
+  });
+}
+// whether a profile's frame on p (a page opened with cover) is presence code. The page's functions are V8's own list,
+// kept from its load and no longer once read, so nothing is counted while the page is measured
+async function presenceOn(p) {
+  const { result } = await p.send('Profiler.takePreciseCoverage');
+  await p.send('Profiler.stopPreciseCoverage');
+  await p.send('Debugger.enable');
+  const scripts = [];
+  for (const s of result) {
+    if (!s.url.startsWith(`${site()}/`)) continue;
+    const { scriptSource: text } = await p.send('Debugger.getScriptSource', { scriptId: s.scriptId });
+    const fns = new Map(s.functions.map(({ ranges: [r] }) => [`${r.startOffset}-${r.endOffset}`, [r.startOffset, r.endOffset]]));
+    // a script's own top level is no function
+    fns.delete(`0-${text.length}`);
+    scripts.push({ id: s.scriptId, url: s.url, text, fns: [...fns.values()] });
+  }
+  await p.send('Debugger.disable');
+  const parts = presenceParts(scripts);
+  assert.throws(() => presenceParts(scripts.map((s) => ({ ...s, fns: s.fns.filter(([x, y]) => !parts.some((f) => f.name === 'presence' && f.id === s.id && x <= f.start && y >= f.end)) }))), /^AssertionError.*: presence found once in the page's scripts, not 0 times/, 'a page without the presence client is no pass');
+  // a frame's line and column: the document's for a script written in it, else the script's
+  const html = await p.ev('fetch(location.pathname).then((r) => r.text())');
+  const spans = parts.map((f) => {
+    const { text } = scripts.find((s) => s.id === f.id);
+    const at = Math.max(0, html.indexOf(text)), whole = html.includes(text) ? html : text;
+    const pos = (n) => { const before = whole.slice(0, at + n); return [before.split('\n').length - 1, before.length - before.lastIndexOf('\n') - 1]; };
+    return { id: f.id, from: pos(f.start), to: pos(f.end) };
+  });
+  const le = ([l, c], [m, d]) => l < m || (l === m && c <= d);
+  return (cf) => spans.some((r) => r.id === cf.scriptId && le(r.from, [cf.lineNumber, cf.columnNumber]) && le([cf.lineNumber, cf.columnNumber], r.to));
 }
 const LENS_FNS = (() => {
   const src = fs.readFileSync(path.join(repo, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
@@ -567,15 +611,16 @@ test('presence A32: five people moving at 15 a second for 10 s, on Board and in 
   // Bo's page on Board too: a page that reads /api/data on changed, as any page does
   const b = await page('bo', `${site()}/#board`);
   await live(b, 'Bo');
-  const a = await page('ann', `${site()}/#board`);
+  const a = await page('ann', `${site()}/#board`, { cover: true });
   await live(a, 'Ann');
   await BOARD(a);
-  const lines = presenceLines(await a.ev('fetch(location.pathname).then((r) => r.text())'));
-  const own = (url) => (cf) => cf.url.split('#')[0] === url && lines.some(([x, y]) => cf.lineNumber >= x && cf.lineNumber <= y);
+  // a call of the page's own scripts, wherever they were served from
+  const mine = (d) => (d.url ?? '').startsWith(`${site()}/`);
+  const onBoard = await presenceOn(a);
   const cs = await five(await a.ev('presence.spot()'));
   await until(() => a.ev("['p-f1', 'p-f2', 'p-f3', 'p-f4', 'p-f5'].every((id) => presence.people().some((x) => x.id === id))"), "the five on Ann's page");
   const card = await centre(a, CARD(ids.ticket));
-  const m1 = await tenSeconds(a, cs, (i) => `ticket:${i % 2 ? ids.ticket : ids.ticket2}`, card, [{ s: a, isPres: own(`${site()}/`), mine: (d) => (d.url ?? '').split('#')[0] === `${site()}/`, what: 'the Board page' }]);
+  const m1 = await tenSeconds(a, cs, (i) => `ticket:${i % 2 ? ids.ticket : ids.ticket2}`, card, [{ s: a, isPres: onBoard, mine, what: 'the Board page' }]);
   t.diagnostic(`Board: ${J(m1)}`);
   judge('Board', m1);
   assert.ok(await a.ev("document.querySelectorAll('.pres-layer [data-cursor]').length") >= 5, 'the five drawn as cursors on the Board');
@@ -583,9 +628,10 @@ test('presence A32: five people moving at 15 a second for 10 s, on Board and in 
   // the artifact, open in the viewer: the five on its spot, their anchor the artifact's #box
   await a.shut();
   const vurl = `${site()}/view/artifact/${SLUG}`;
-  const v = await page('ann', vurl);
+  const v = await page('ann', vurl, { cover: true });
   await until(() => v.ev("typeof TS === 'object' && TS.ready && TS.kind === 'artifact'"), 'the viewer open, its lens ready', 60000);
   await live(v, "Ann's viewer");
+  const onViewer = await presenceOn(v);
   const vat = await v.ev('presence.spot()');
   assert.equal(vat.art, `${SLUG}@main`, "the viewer's spot names the artifact");
   for (const c of cs) c.say(vat);
@@ -593,7 +639,7 @@ test('presence A32: five people moving at 15 a second for 10 s, on Board and in 
   t.after(() => lens.close());
   const f = await v.ev("(() => { const r = document.getElementById('av-frame').getBoundingClientRect(); return { x: r.left, y: r.top }; })()");
   const m2 = await tenSeconds(v, cs, () => '#box', { x: f.x + 100, y: f.y + 100, w: 300, h: 200 }, [
-    { s: v, isPres: own(vurl), mine: (d) => (d.url ?? '').split('#')[0] === vurl, what: 'the viewer page' },
+    { s: v, isPres: onViewer, mine, what: 'the viewer page' },
     { s: lens, isPres: (cf) => LENS_FNS.has(cf.functionName), mine: (d) => LENS_FNS.has(d.functionName), what: "the artifact's frame (the lens)" },
   ]);
   t.diagnostic(`artifact: ${J(m2)}`);

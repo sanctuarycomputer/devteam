@@ -4,6 +4,7 @@ import { fmtDay } from '../peeks';
 import { peeksState } from '../peeks/state';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
+import { flash, unflash } from '../../shared/flash/flash';
 import { cardHead } from '../words';
 import { effSection } from './efficiency';
 import { bindPageTables, pageTable } from './pages';
@@ -48,10 +49,16 @@ export function governanceRows(files: Loose, group: Loose) {
 }
 // The page, written into #governance only when its HTML changed, so a redraw keeps focus and a pin's element
 export function renderGovernance() {
-  // a failed read's error, above the last listing when there is one (its paragraphs stay pinnable)
-  const err = autonomyState.GOV.error ? `<p class="err">The governance files didn't load: ${esc(autonomyState.GOV.error)}</p>` : '';
-  const body = err + (autonomyState.GOV.files ? GOV_GROUPS.map(([g, l]: Loose) => effSection(l, pageTable(`gov:${g}`, ['File', 'Path', 'Last change'], governanceRows(autonomyState.GOV.files, g)))).join('')
-    : err ? '' : '<p class="loading">Loading…</p>');
+  // a failed read is an error flash with Retry (kit-733, flash@1), flashed when its error changes and cleared by a
+  // good read; the last listing stays below, and with none the page is left blank
+  const said = autonomyState.GOV.error ?? '';
+  if (said !== (renderGovernance as Loose).said) {
+    (renderGovernance as Loose).said = said;
+    if (said) flash({ key: 'governance', tone: 'error', clears: 'fix', text: "The governance files didn't load:", detail: said, action: { label: 'Retry', run: () => loadGovernance(true) } });
+    else unflash('governance');
+  }
+  const body = autonomyState.GOV.files ? GOV_GROUPS.map(([g, l]: Loose) => effSection(l, pageTable(`gov:${g}`, ['File', 'Path', 'Last change'], governanceRows(autonomyState.GOV.files, g)))).join('')
+    : said ? '' : '<p class="loading">Loading…</p>';
   const html = `<div class="card flush gov-card">${cardHead('scale', 'Files')}${body}</div>`;
   const el = $('governance');
   if (!el || (el as Loose).__html === html) return;

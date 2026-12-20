@@ -1,7 +1,9 @@
 // kit-1002: the Library page (index.html's library lines after the peek-artifacts block, up to library-thumbs):
 // renderLibrary, which draws #lib-top and the grid card by card.
 import { LIB_PV_BADGE, canPublish, libArchBadge, libForRefs, libGo, libLinkLoc, libPubBadge, libPubWords, libThumb, libWtLink, libraryItems, libraryKeep, previewHere, previewState, previewUrl, publicHere, publicLinks, publicState } from '../../lib/library-items';
+import { flash, unflash } from '../../shared/flash/flash';
 import { filtersNow } from '../board';
+import { peekFor } from '../peeks';
 import { empty, esc, subj } from '../shell';
 import { $ } from '../shell/page';
 import { shell } from '../shell/state';
@@ -68,6 +70,16 @@ export function renderLibrary(lib: Loose) {
   const items = libraryItems({ ...(shell.DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref }).map(canvasItem);
   // one per artifact and preview card the grid shows with no filter: an archived one isn't counted
   $('n-library')!.textContent = (items.filter((x: Loose) => (x.art || x.preview) && !x.archived).length || '' as Loose);
+  // a broken artifact is an error flash (kit-733, flash@1), keyed library:<slug>, Open its Library peek: flashed
+  // when its error changes, cleared once the row is fine or gone; its card keeps the broken badge
+  const bad: Map<string, Loose> = ((renderLibrary as Loose).bad ??= new Map());
+  const nowBad: Map<string, Loose> = new Map(items.filter((x: Loose) => x.error && x.art && !x.archived).map((x: Loose) => [x.art.slug, x]));
+  for (const s of [...bad.keys()]) if (!nowBad.has(s)) { bad.delete(s); unflash(`library:${s}`); }
+  for (const [s, x] of nowBad) {
+    if (bad.get(s) === x.error) continue;
+    bad.set(s, x.error);
+    flash({ key: `library:${s}`, tone: 'error', clears: 'fix', text: `${s} is broken:`, detail: String(x.error), action: { label: 'Open', run: () => { location.hash = peekFor('lib', x.id); } } });
+  }
   const pvHere = previewHere(location, shell.PREVIEWS);
   const onBoxWithout = !shell.PREVIEWS && /^\d{1,5}\.[a-z]/i.test(location.host);
   const me = shell.PUBLIC ? publicHere(location, lib) : null;
@@ -137,7 +149,7 @@ export function renderLibrary(lib: Loose) {
     // publish details (libPubWords) and the span a refused Forget writes to; Make public (a restore) is in ⋯ (kit-751)
     const pub = !ps?.rec ? '' : `<div class="lib-pub small">${libPubWords(ps).filter(Boolean).join(' · ')}<span class="err" id="e-pub-${esc(x.landed.slug)}"></span></div>`;
     const p = x.preview;
-    const details = x.error ? `<div class="err">${esc(x.error)}</div>`
+    const details = x.error ? ''
       : p ? `<div class="lib-meta small muted">${[`<code>${esc(p.name)}</code>`, esc(p.project), linkify(p.session), p.at ? `offered ${esc(when(p.at))}` : '', x.pstate.since ? `down since ${esc(when(x.pstate.since))}` : ''].filter(Boolean).join(' · ')}</div>`
       : x.link ? (() => { const l = x.link, loc = libLinkLoc(l);
         return `<div class="lib-meta small muted"><span class="badge">${esc(l.kind)}</span><code>${esc(l.id)}</code>${loc ? ` · <span class="loc">${esc(loc)}</span>` : ''}${l.for?.length ? ` · ${forOf(l.for)}` : ''}</div>`; })()

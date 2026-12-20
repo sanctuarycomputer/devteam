@@ -2,14 +2,18 @@
 // drawerFor.
 import { PEEK_FAIL, fetchPeek, peekKey } from '../../lib/peeks-cache';
 import { openClass, openSensor } from '../autonomy';
+import { openChore } from '../board/chore-work';
 import { goHead, typingIn } from '../data';
 import { dataState } from '../data/state';
 import { openLib } from '../library';
 import { openAct, openBuiltin, openDecision, openFeature, openFile, openGoal, openJob, openLearning, openLesson, openMilestone, openObservation, openPlanner, openProblem, openQuestion, openRelease, openRetro, openSignal, openStory, openThread, openTicket, openWave, refetchFile } from '../peek-kinds';
+import { openFile as fileDraw, renderMermaid } from '../peek-kinds/files';
+import { openThread as threadDraw } from '../peek-kinds/messages';
 import { flash, flashState } from '../../shared/flash/flash';
 import { peekKindsState } from '../peek-kinds/state';
 import { closeTarget, esc, ttPeekPlace } from '../shell';
 import { $ } from '../shell/page';
+import { attrs } from './props';
 import { peeksState } from './state';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A4). Many are there because another view's stub returns `never`: the compiler reads the code
@@ -31,7 +35,7 @@ export function refreshDrawer() {
 export let lastFocus: Loose = null;
 // The hash that opens a record's peek: #<kind>/<encoded id>; a file's is #file?path=<encoded path>.
 export const peekFor = (kind: Loose, id: Loose) => (kind === 'file' ? `#file?path=${encodeURIComponent(id)}` : `#${kind}/${encodeURIComponent(id)}`);
-export const OPENERS = () => ({ ticket: openTicket, goal: openGoal, feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, planner: openPlanner, q: openQuestion, file: openFile, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin });
+export const OPENERS = () => ({ ticket: openTicket, goal: openGoal, feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, planner: openPlanner, q: openQuestion, file: openFile, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin, chore: openChore });
 // Not under someone mid-action: typing or choosing in the drawer, a confirm step showing, a request
 // in flight. The next refresh draws it.
 export function busyDrawer() {
@@ -109,6 +113,9 @@ export function peekHide({ now = false }: Loose = {}) {
   body.classList.remove('peek-open');
   // the peek's messages the owner hasn't dismissed move to the page zone, so none is lost with it (flash@1, kit-738)
   for (const e of flashState().list()) if (e.at === 'peek') flash({ ...e, at: 'page' });
+  // and what the peek's draws said is forgotten, so the same failure opened again is raised under the peek's head
+  // (kit-739); each is its module's own function, which holds its said, never the view's index.tsx wrapper
+  for (const f of [attrs, threadDraw, fileDraw, renderMermaid] as Loose[]) f.said?.clear();
   // the viewer, a preview or a review it was under keeps the scrim (and the page's scroll held)
   const hide = () => { if (PEEK_HIDE) PEEK_HIDE.cancel(); d!.hidden = true; if (!body.classList.contains('overlay-open')) { $('scrim')!.hidden = true; body.style.overflow = ''; } };
   const cs = getComputedStyle(document.documentElement).getPropertyValue('--dur').trim();

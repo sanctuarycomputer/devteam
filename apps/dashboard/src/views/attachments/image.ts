@@ -1,6 +1,7 @@
 // kit-1001: a dropped image on the artifact viewer's stage, and the page it covers (index.html's attachments
 // lines), as index.html has them, with types and exports. The viewer's state is viewer's (viewerState: AV, avFocus,
 // TS), read and written through its object.
+import { flash, unflash } from '../../shared/flash/flash';
 import { avKindDraw, avPopsClose, avPubDraw, avRunDraw, avRunErr } from '../library';
 import { $ } from '../shell/page';
 import { tsPins } from '../threads-panel';
@@ -88,6 +89,7 @@ export function showUpload(url: Loose, name: Loose) {
   (document.querySelector('.av-pub-wrap') as Loose).hidden = true;
   ($('av-note') as Loose).hidden = true;
   ($('av-note') as Loose).textContent = '';
+  unflash(`viewer:${name}`);
   ($('av-tab') as Loose).href = url;
   // a covered page's frame only hidden, never emptied (it is shown again as it was); over nothing, both let go of
   if (AV_UNDER) { ($('av-frame') as Loose).hidden = true; ($('pv-frame') as Loose).hidden = true; } else { (avFreshFrame('av-frame') as Loose).hidden = true; (avFreshFrame('pv-frame') as Loose).hidden = true; }
@@ -101,8 +103,7 @@ export function showUpload(url: Loose, name: Loose) {
     if ($('av-img') !== img) return;
     // a copy the page kept is not shown as if the file were there
     img.hidden = true;
-    ($('av-note') as Loose).hidden = false;
-    ($('av-note') as Loose).textContent = 'This file is gone: dropped files are kept 7 days';
+    flash({ key: `viewer:${name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: 'This file is gone: dropped files are kept 7 days' });
   };
   img.addEventListener('error', gone);
   fetch(url, { method: 'HEAD' }).then((r) => { if (r.status === 404) gone(); }, () => {});

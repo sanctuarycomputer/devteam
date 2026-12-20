@@ -1,0 +1,19 @@
+{
+  "file": "test/split-load-time.test.mjs",
+  "source_sha256": "80e0c0c2db7fbea515b2a77f37accd2648de505a540f06e5f03ff851b9e2365c",
+  "authors": [
+    "kit-1776-split-tests-apps-and-image-on-the-package"
+  ],
+  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "L11: a rule reading through the view gets what git show gives: null for a missing path, the listing for a folder",
+      "tree": "skipped",
+      "why": "It checks that a split rule reading through the split's view of a commit gets what git show gives, by running split.mjs --out with a probe rule. At a split tree's commit split.mjs applies no overlay (it hands the commit back), so the probe never runs. Retired with the supervisor's yes, d-20261217-233833965.",
+      "split_tool": {
+        "ships_nothing": "It reads only the split tool's view of a commit, through a probe rule the test writes; nothing it reads ships.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

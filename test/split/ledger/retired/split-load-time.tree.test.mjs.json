@@ -1,0 +1,28 @@
+{
+  "file": "test/split-load-time.tree.test.mjs",
+  "source_sha256": "195f138fd11e3f0643167bb434a79437446a7af6df5cb193c29bc7336fad9ee8",
+  "authors": [
+    "kit-1776-split-tests-apps-and-image-on-the-package"
+  ],
+  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "T2: the tree is written with the load-time area applied, nothing stale, and its checks refuse nothing in it",
+      "tree": "skipped",
+      "why": "It judges only the split's report: that HEAD's split applied exactly the load-time area's rules, checks and file, with nothing stale. A split tree, like the package, is not split again (split.mjs hands a layout-2 commit back unchanged), so there is no report to read. Retired with the supervisor's yes, d-20261217-233833965.",
+      "split_tool": {
+        "ships_nothing": "It opens no shipped file, only the split's JSON report. What the load-time rules do ships in lib/ and cli.mjs and is judged in the tree by this file's T1, T3, T4, T5, T7, T7b and T8.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "T9: kit-978's reader in the single file (R-1) reads it and the tree as literal data and finds no owner-settings change: the sync into the tree is not refused for governance-edit",
+      "tree": "skipped",
+      "why": "It runs kit-978's reader over a sync from the single file into the tree. A split tree's instance starts on the tree, so there is no such sync: the files it would copy are the ones already there, and the reader is never reached. Retired with the supervisor's yes, d-20261217-233833965.",
+      "covered_by": {
+        "file": "test/split-load-time.tree.test.mjs",
+        "name": "T10: once main is the tree, a tree-to-tree sync is read the same way and not refused for governance-edit"
+      }
+    }
+  ]
+}

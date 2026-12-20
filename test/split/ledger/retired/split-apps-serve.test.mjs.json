@@ -1,0 +1,28 @@
+{
+  "file": "test/split-apps-serve.test.mjs",
+  "source_sha256": "e8d2e82c41ee0c608464031f4879c54bac8d48afdff7c58fbff7ebf63059228e",
+  "authors": [
+    "kit-1776-split-tests-apps-and-image-on-the-package"
+  ],
+  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "K1: the tree changes only the kit-watch lines the spec names, and each test has its ledger entry",
+      "tree": "skipped",
+      "why": "It judges kit-984's two apps-tests patches of the kit-watch tests: that the split's copy of each changes only the lines the spec names, against HEAD's copy of the same file. In a split tree the tree's copy is HEAD's copy, so there are no changes to judge.",
+      "split_tool": {
+        "ships_nothing": "It reads only test files, which the package does not ship, and their ledger entries.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "B0: the override's browser base is browser.html's meta policy, its hashes aside",
+      "tree": "skipped",
+      "why": "It holds the servePage override's browser base to the meta policy of docs/devteam/dashboard/browser.html, the old page, which a split tree and the package do not have.",
+      "covered_by": {
+        "file": "test/split-apps-serve.test.mjs",
+        "name": "B1: browserViewServer serves the build's browser/index.html at / under browser.html's policy with script-src 'self' and its hash, style-src 'self'"
+      }
+    }
+  ]
+}

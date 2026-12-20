@@ -9,7 +9,7 @@ type Loose = any;
 // (kit-242) keeps it at this_week with no score object, while autonomy.decisions (kit-98), efficiency
 // (kit-173) and awareness (kit-242) keep it at score.this_week (autonomy.decisions' own this_week is a
 // week record). Uses nothing but its arguments.
-export const SCORE_TILES = [['autonomy score', 'autonomy_score', 'this_week'], ['trust score', 'autonomy.decisions', 'score.this_week'], ['efficiency score', 'efficiency', 'score.this_week'], ['awareness score', 'awareness', 'score.this_week']];
+export const SCORE_TILES = [['autonomy score', 'autonomy_score', 'this_week'], ['trust score', 'autonomy.decisions', 'score.this_week'], ['efficiency score', 'efficiency', 'score.this_week'], ['orientation score', 'orientation', 'score.this_week']];
 // A dotted path's value, through own properties only; undefined where any step is missing.
 export function scoreAt(o: Loose, dotted: Loose) {
   let v = o;

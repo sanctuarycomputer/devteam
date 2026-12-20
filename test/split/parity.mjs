@@ -103,11 +103,17 @@ export function firstError(yaml, file) {
   const error_at = line ? `${file}:${line}` : null;
   return error === null && error_at === null ? null : { error, error_at };
 }
+// a file's failing tests by name: no parent of one that failed, and not node's entry named after the file
+const failedNames = (tests, file) => {
+  const names = [...new Set(tests.filter((t) => t.file === file && t.status === 'fail' && t.name !== file).map((t) => t.name))];
+  return names.filter((n) => !names.some((m) => m.startsWith(`${n} > `)));
+};
 export function parseTap(text) {
   let tests = [];
   const files = new Set();
   const rows = new Map();
   const secs = new Map(); // a file's seconds, from its last summary row
+  const firstFailed = new Map(); // a retried file's tests that failed in its first run, by name
   let file = null, stack = [], inSummary = false;
   // yaml: the failing test whose YAML block is being read, the block's indent, its lines so far
   let yaml = null;
@@ -121,7 +127,7 @@ export function parseTap(text) {
     }
     // runPart joins run.mjs outputs (rest 1/5: alone, then the shard): a file header ends a summary
     const h = FILE_HEAD.exec(line);
-    if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; if (h[2]) tests = tests.filter((t) => t.file !== file); continue; }
+    if (h) { inSummary = false; file = h[1]; files.add(file); stack = []; if (h[2]) { firstFailed.set(file, failedNames(tests, file)); tests = tests.filter((t) => t.file !== file); } continue; }
     if (/^summary: \d+ files?, concurrency \d+$/.test(line)) { inSummary = true; file = null; continue; }
     if (inSummary) { const m = ROW.exec(line); if (m) { rows.set(m[1], m[3]); secs.set(m[1], Number(m[2])); files.add(m[1]); } continue; }
     if (!file) continue;
@@ -158,7 +164,13 @@ export function parseTap(text) {
   // and has none either
   const timedOutRow = (result) => !/^ok(?:,|$)/.test(result) && result.includes('timed out');
   const seconds = Object.fromEntries([...secs].filter(([f]) => !timedOutRow(rows.get(f))).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  return { files: [...files].sort(), tests, timed_out, crashed, seconds };
+  // retried: the files that passed only on their retry (kit-1953): how the first run ended, the tests that failed in
+  // it, and whether test/flaky.json lists them (an unlisted one still fails, above). Information only
+  const retried = [...rows].flatMap(([file, result]) => {
+    const listed = /^ok, FLAKY \(first run (.*)\)(?:, near timeout)?$/.exec(result), unlisted = /^(.*), then passed on its retry: flaky, not listed in test\/flaky\.json(?:, near timeout)?$/.exec(result);
+    return listed || unlisted ? [{ file, first: (listed ?? unlisted)[1], tests: firstFailed.get(file) ?? [], listed: !!listed }] : [];
+  }).sort((a, b) => (a.file < b.file ? -1 : 1));
+  return { files: [...files].sort(), tests, timed_out, crashed, seconds, retried };
 }
 
 // ---- the comparison: failing tests ----
@@ -521,7 +533,29 @@ export function readsOldPage(text) {
   }
   return false;
 }
-export function unportedVm({ source, tree }) {
+// retired: the run's retired tests (readRetired's, so a stale entry gives none); ran: every test either side
+// ran. The tree's text is read without the calls of the retired tests, so a file is listed while anything
+// else in it reads an old page: a live test, or a helper outside the retired test's own call. A call is left
+// out only when it is sure to be the retired test: at the file's top level, its name written out, no subtest
+// of it in the run (one has its own result, and may be live), and as many calls of that name as the run
+// retired (kit-1950).
+export function unportedVm({ source, tree, retired = [], ran = [] }) {
+  const withoutRetired = (text, names) => {
+    const masked = stripComments(text, { mask: true });
+    let code = stripComments(text);
+    const depth = (end) => { let n = 0; for (const c of masked.slice(0, end)) n += '([{'.includes(c) ? 1 : ')]}'.includes(c) ? -1 : 0; return n; };
+    const calls = [];
+    for (const m of masked.matchAll(/(?<![\w$.])(?:test|nodeTest)\s*\(/g)) {
+      const open = m.index + m[0].length - 1, end = open + 1 + callArgs(masked, open).length;
+      const name = /^\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*,/.exec(code.slice(open + 1, end));
+      if (name && masked[end] === ')' && depth(m.index) === 0) calls.push({ name: name[2].replace(/\\(.)/g, '$1'), open, end });
+    }
+    for (const c of calls) {
+      if (calls.filter((x) => x.name === c.name).length !== names.filter((x) => x === c.name).length) continue;
+      code = code.slice(0, c.open + 1) + code.slice(c.open + 1, c.end).replace(/[^\n]/g, ' ') + code.slice(c.end);
+    }
+    return code;
+  };
   const dir = path.join(source, 'test');
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`).filter((f) => {
@@ -530,7 +564,8 @@ export function unportedVm({ source, tree }) {
     const b = path.join(tree, f);
     if (!fs.existsSync(b)) return false;
     const c = fs.readFileSync(b, 'utf8');
-    return /\bnode:vm\b/.test(c) && readsOldPage(c);
+    const names = retired.filter((r) => r.file === f && !ran.some((t) => t.file === f && t.name?.startsWith(r.name + ' > '))).map((r) => r.name);
+    return /\bnode:vm\b/.test(c) && readsOldPage(names.length ? withoutRetired(c, names) : c);
   });
 }
 
@@ -811,6 +846,9 @@ export function summary(r) {
   if (cacheLine) L.push(cacheLine);
   const slow = r.slow ?? [];
   L.push(`- Slower in the tree (over ${SLOW_RATIO} times and over ${SLOW_MORE_S} s more; information only): ${slow.length}`);
+  // each side's files that passed only on a retry; a report made before kit-1953 has none
+  const retried = ['tree', 'source'].flatMap((side) => (r.retried?.[side] ?? []).map((x) => ({ side, ...x })));
+  L.push(`- Passed only on a retry (information only): ${retried.filter((x) => x.side === 'tree').length} in the tree, ${retried.filter((x) => x.side === 'source').length} at the source`);
   if (r.pages === 'no apps yet') L.push('- Pages: no apps yet');
   else for (const p of r.pages) L.push(`- Page ${p.page}: ${p.weight ? `own ${kb(p.weight.own)} vs today ${kb(p.weight.today)} (${pct(p.weight.own_ratio)}), runtime ${kb(p.weight.runtime)}, whole ${pct(p.weight.whole_ratio)}; first data ${typeof p.time === 'object' ? `${p.time.app_ms.toFixed(0)} ms vs today ${p.time.today_ms.toFixed(0)} ms (${pct(p.time.ratio)})` : p.time}` : p.why} (reported, never failing)`);
   const pc = r.page_commits;
@@ -827,6 +865,7 @@ export function summary(r) {
   const where = (s) => (s === 'source' ? 'at the source' : 'in the tree');
   sec('Not compared', late, (x) => `- \`${x.file}\` (${[['ran out of time', x.sides.filter((s) => !x.crashed?.includes(s))], ['crashed', x.crashed ?? []]].filter(([, on]) => on.length).map(([what, on]) => `${what} ${on.map(where).join(' and ')}`).join(', ')})`);
   sec('Slower in the tree, information only', slow, (x) => `- \`${x.file}\`: ${x.tree_s.toFixed(1)} s in the tree, ${x.source_s.toFixed(1)} s at the source${x.ratio == null ? '' : ` (${pct(x.ratio)})`}`);
+  sec('Passed only on a retry, information only', retried, (x) => `- \`${x.file}\` ${where(x.side)}: first run ${x.first}${x.tests.length ? `: ${x.tests.join('; ')}` : ''}${x.listed ? '' : ' (not listed for it in test/flaky.json)'}`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
   sec('Unported node:vm tests', r.unported_vm, (f) => `- \`${f}\``);
   if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
@@ -936,13 +975,13 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   if (b.sha !== sha) throw new Refusal(`the work folder is for ${b.sha}, not ${sha}`);
   const source = path.join(work, 'source'), tree = path.join(work, 'tree');
   const want = b.files ? [FILES_PART] : PARTS;
-  const all = { source: { files: [], tests: [], timed_out: [], crashed: [], seconds: {} }, tree: { files: [], tests: [], timed_out: [], crashed: [], seconds: {} } };
+  const all = { source: { files: [], tests: [], timed_out: [], crashed: [], seconds: {}, retried: [] }, tree: { files: [], tests: [], timed_out: [], crashed: [], seconds: {}, retried: [] } };
   const missing = [];
   for (const p of want) {
     const f = path.join(work, 'parts', `${p.key}.json`);
     if (!fs.existsSync(f)) { missing.push(p.part); continue; }
     const j = readJson(f);
-    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); all[side].timed_out.push(...(j[side].timed_out ?? [])); all[side].crashed.push(...(j[side].crashed ?? [])); Object.assign(all[side].seconds, j[side].seconds ?? {}); }
+    for (const side of ['source', 'tree']) { all[side].files.push(...j[side].files); all[side].tests.push(...j[side].tests); all[side].timed_out.push(...(j[side].timed_out ?? [])); all[side].crashed.push(...(j[side].crashed ?? [])); Object.assign(all[side].seconds, j[side].seconds ?? {}); all[side].retried.push(...(j[side].retried ?? [])); }
   }
   const git = gitOf(repo);
   const mainline = mainlineOf(git, sha, mainRef);
@@ -966,11 +1005,13 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   // the split's helpers differing leaves out (kit-1783): listed apart, never passed or failed
   r.left_out = diff.leftOut ?? [];
   r.differing = diff.map((d) => ({ file: d.file, change: d.change, ...judgeTest({ file: d.file, treeText: d.treeText, sourceText: d.sourceText, read, hist }) }));
-  r.unported_vm = b.split.ok ? unportedVm({ source, tree }) : [];
+  r.unported_vm = b.split.ok ? unportedVm({ source, tree, retired: r.retired, ran: [...all.source.tests, ...all.tree.tests] }) : [];
   r.startup = b.startup ?? null;
   // each file's seconds on each side, and those slower in the tree: information only, never in isClean (kit-1874)
   r.seconds = { source: all.source.seconds, tree: all.tree.seconds };
   r.slow = slowFiles(r.seconds);
+  // the files that passed only on a retry, per side: information only, never in isClean or failing (kit-1953)
+  r.retried = { source: all.source.retried, tree: all.tree.retried };
   r.apps = b.apps ?? 'no apps yet';
   r.pages = b.pages ?? 'no apps yet';
   r.page_commits = pageCommits({ git, mainline, read, hist });

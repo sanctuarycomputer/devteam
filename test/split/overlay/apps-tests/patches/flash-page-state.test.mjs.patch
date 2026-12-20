@@ -1,0 +1,32 @@
+diff --git a/test/flash-page-state.test.mjs b/test/flash-page-state.test.mjs
+index 736f9c94727dedc6574961bcafea2bb22bfbb912..7dc3e9a934caea1e3058e664d5645f0c2b7c327d 100644
+--- a/test/flash-page-state.test.mjs
++++ b/test/flash-page-state.test.mjs
+@@ -18,8 +18,9 @@ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+ import { soonIn } from './lib/dashboard-page.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+-const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
+-const src = () => cliRead(fs.readFileSync, fs, INDEX, 'utf8');
++// Ported (kit-1771, the tests overlay): the tree has no index.html, so A1 and A2 read the app's files that hold what it held:
++// Overview's markup, the shell's CSS, and the views that write these lines (apps/dashboard/src/views/).
++const src = (...files) => files.map((f) => cliRead(fs.readFileSync, fs, fileURLToPath(new URL(`../apps/dashboard/src/views/${f}`, import.meta.url)), 'utf8')).join('\n');
+ 
+ // /api/governance answers 503 while window.__fx.gov is 'fail'; /api/data's metrics.cost.unpriced_models is
+ // window.__fx.unpriced while it is set, and its main rows of the slugs in window.__fx.archive carry an archived
+@@ -53,13 +54,13 @@ const bar = (key) => `#flashes [data-key="${key}"]`;
+ const READ = 'load({ force: true }).then(() => true)';
+ 
+ test('flash state A1: index.html drops the down banner: its element, its rules and its writer', () => {
+-  const s = src();
++  const s = src('overview/index.tsx', 'shell/misc.css', 'autonomy/sensors.ts');
+   // the lines that still name it, not the whole file, in the failure
+   assert.deepEqual(s.split('\n').filter((l) => l.includes('down-banner')).map((l) => l.trim().slice(0, 80)), [], '.down-banner is gone from index.html: element, rules and renderMonitoring\'s writes');
+ });
+ 
+ test('flash state A2: index.html draws no red line for governance, unpriced models or a Library row\'s error', () => {
+-  const s = src();
++  const s = src('autonomy/governance.ts', 'autonomy/efficiency.ts', 'library/render.ts');
+   // all three at once, so one still there never hides another
+   const left = [
+     [/class="err">The governance files didn't load/, 'renderGovernance\'s .err line'],

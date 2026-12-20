@@ -375,7 +375,7 @@ avStep.looks = () => document.body.classList.contains('view-only');
 // only groups by them: one row, one card and one count per round, and its pins numbered within it. Each note keeps its
 // own thread: a reply, a Resolve or Show acts on that note alone.
 // NR: the round whose card is up (open; shown once the viewer has shown it), the round last in focus, the card's HTML.
-// retry: the last Send refused, { id, text, client }, whose id the same words on the same note carry again (tlSend's TL.retry);
+// retry: the last Send refused, { id, text, files, client }, whose id the same words and files on the same note carry again (tlSend's TL.retry);
 // err: the card's refusal line, drawn with it so a redraw keeps it
 export const NR = { open: null, shown: false, focus: null, html: '', pressed: null, retry: null, err: '' } as Loose;
 export const NR_ORDER = { ready: 0, you: 1, wait: 2, with: 3 } as Loose;
@@ -661,6 +661,14 @@ export function bootNoteRounds() {
     const fk = JSON.stringify(files.map((f: Loose) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
     const client = NR.retry && NR.retry.id === id && NR.retry.text === text && NR.retry.files === fk ? NR.retry.client : tClientId();
     nrAct(t.status === 'resolved' ? 'thread-reopen' : 'thread-say', { id, text, ...(files.length ? { files } : {}), ...tShown(t), client });
+  });
+  // Ctrl+Enter (Cmd+Enter on a Mac) in a note's reply box presses that note's Send, as th-keys does for every other box;
+  // not through th-keys' submitOf, which is the threads layer's, and the layer holds none of the card's controls
+  document.addEventListener('keydown', (e: Loose) => {
+    const box = e.target.closest?.('#nr-card textarea[data-nr-text]');
+    if (!box || !sendKey(e)) return;
+    e.preventDefault();
+    if (!e.repeat) document.querySelector<HTMLElement>(`#nr-card [data-nr-send="${CSS.escape(box.dataset.nrText)}"]`)?.click();
   });
 }
 /* note-rounds end */

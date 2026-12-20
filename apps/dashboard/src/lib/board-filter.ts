@@ -18,6 +18,11 @@ export function needsAttention(x: Loose) {
 // ctx.goalFeatures is the goal's features (a Set), or null when no goal applies (none, or unknown).
 // A planner is always home's, and is kept by its own goals, not its feature's.
 export function boardKeep(x: Loose, f: Loose, ctx: Loose) {
+  // a chore move (next-move@1, subject chore:<slug>): on the unfiltered view, and under a goal it was started --for
+  if (typeof x?.subject === 'string' && x.subject.startsWith('chore:')) {
+    if (f.feat || f.repo || f.att) return false;
+    return !f.goal || (Array.isArray(x.chore?.for) ? x.chore.for : []).some((r: Loose) => r === f.goal || r === `goal:${f.goal}`);
+  }
   const gf = f.goal && ctx && ctx.goalFeatures ? ctx.goalFeatures : null;
   if (f.feat && x.feature !== f.feat) return false;
   if (f.att && !needsAttention(x)) return false;

@@ -1,0 +1,15 @@
+diff --git a/test/permalinks-e2e.ids.test.mjs b/test/permalinks-e2e.ids.test.mjs
+index c8a88e9..9a416fb 100644
+--- a/test/permalinks-e2e.ids.test.mjs
++++ b/test/permalinks-e2e.ids.test.mjs
+@@ -12,8 +12,8 @@ import { cliRead } from './lib/cli-source.mjs';
+ 
+ // the five files' pages are the dashboard's own, each once: a page added to the dashboard, or dropped from a file, fails
+ test('the five ids files walk every page of index.html\'s SHELL_ROUTES_PAGES, each once', () => {
+-  const html = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+-  const m = html.match(/const SHELL_ROUTES_PAGES = (\[[^\]]*\]);/);
++  const html = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/lib/shell-routes.ts', import.meta.url), 'utf8'); // kit-1773: in the tree the table is the app's
++  const m = html.match(/const SHELL_ROUTES_PAGES: string\[\] = (\[[^\]]*\]);/);
+   assert.ok(m, 'SHELL_ROUTES_PAGES in index.html');
+   const shell = JSON.parse(m[1].replace(/'/g, '"'));
+   const walked = Object.values(IDS_SPLIT).flat();

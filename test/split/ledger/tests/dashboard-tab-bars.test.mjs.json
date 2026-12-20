@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-tab-bars.test.mjs",
+  "ticket": "kit-1772-apps-port-tab-bars-peek-heads-chores",
+  "sha256": "61a73eb3581dc9f4a7dc66c2013b7696afd188a374b82a91ab8567ba70226bff",
+  "source_sha256": "ab88cfe42b0d57cc0d2ea2c960f0b8ba988a00307edfbdfa975350b55f51584a",
+  "note": "kit-1772-apps-port-tab-bars-peek-heads-chores: A15 reads the app's sources where it read index.html, and the old-form entry's stamp is compared without the two fields Next adds to the state it finds at load (kit-1565 spec-1 F4)."
+}
