@@ -20,7 +20,7 @@
 //   C1 (8) to (10), in Chrome: the hub that posts at the frame's load alone hears hub-route from the page; after a
 //       bad hub-base it hears none; and it hears none from a framed /view/ page.
 // The build is the tree's (docs/devteam/apps/dashboard), else apps/dashboard/out/, else EARLY_BOOT_OUT; with none
-// C1 skips, saying why, and in a tree with CI set it fails rather than skip when it can't drive Chrome.
+// C1 skips, saying why, and in a tree with CI set it fails rather than skip when there is no Chrome (before Node 22, no WebSocket: it skips).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -169,8 +169,12 @@ const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsS
 const OUT = (process.env.EARLY_BOOT_OUT ? [path.resolve(process.env.EARLY_BOOT_OUT)] : [path.join(KIT, 'apps', 'dashboard'), path.join(DASH, 'out')]).find((d) => fs.existsSync(path.join(d, 'index.html')));
 const RUNS = Number(process.env.EARLY_BOOT_RUNS) || 5;
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !OUT ? 'no dashboard build: run npm run build in apps/dashboard, or node test/split/apps-try.mjs test/apps-terminal-early-boot.test.mjs'
+  : noSocket ? noSocket
   : cantDrive && !(process.env.CI && inTree) ? cantDrive
   : false;
 
