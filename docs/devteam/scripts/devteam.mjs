@@ -4820,6 +4820,17 @@ const laterSet = (q, k) => writerClass(q.created_by) !== 'planner' || (q.updates
 const rebindTaken = (q, u) => typeof u.rebind === 'string' && (q.updates ?? []).slice((q.updates ?? []).indexOf(u) + 1).some((x) => x.rebind_void === u.turn && writerClass(x.by) === 'owner');
 // (round 20: and one the owner's own later answer to the question replaced: the turn is no longer its answer)
 const rebindSuperseded = (q, u) => typeof u.rebind === 'string' && (q.updates ?? []).slice((q.updates ?? []).indexOf(u) + 1).some((x) => x.answer !== undefined && writerClass(x.by) === 'owner');
+// Whether cite is 1 to 600 characters of text as whole words (spaces collapsed): what a supervisor's
+// quote of the owner's words must be, for answer --read and for approve-plan --cite.
+function citeWholeWords(cite, text) {
+  const collapse = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+  const wordChar = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+  const c = collapse(cite);
+  const t = collapse(text);
+  if (!c || [...c].length > 600) return false;
+  for (let i = t.indexOf(c); i >= 0; i = t.indexOf(c, i + 1)) if (!wordChar(t.slice(0, i).match(/.$/su)?.[0]) && !wordChar(t.slice(i + c.length).match(/^./su)?.[0])) return true;
+  return false;
+}
 const ownerAnswerOf = (q) => q.updates.filter((u) => u.answer !== undefined && writerClass(u.by) === 'owner' && !rebindTaken(q, u)).pop();
 function questionView(q) {
   const hash = questionHash(q);
@@ -4848,15 +4859,7 @@ function questionView(q) {
   // rather than trusted: of this answer, in the question's class, of a label in the set, resting on
   // the owner's own words, and not voided by the owner or withdrawn by the supervisor. Only the
   // question's own lines are read (this runs inside the fold), so a void takes effect from its time on.
-  const collapse = (x) => String(x).replace(/\s+/g, ' ').trim();
-  const wordChar = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
-  const wholeWords = (cite, text) => {
-    const c = collapse(cite);
-    const t = collapse(text);
-    if (!c || [...c].length > 600) return false;
-    for (let i = t.indexOf(c); i >= 0; i = t.indexOf(c, i + 1)) if (!wordChar(t.slice(0, i).match(/.$/su)?.[0]) && !wordChar(t.slice(i + c.length).match(/^./su)?.[0])) return true;
-    return false;
-  };
+  const wholeWords = citeWholeWords;
   const cancelled = (act) => q.updates.some((u) => (writerClass(u.by) === 'owner' && u.reading_void === act) || (writerClass(u.by) === 'supervisor' && u.reading_withdrawn === act));
   const counts = (r) => isObj(r) && ['choice', 'cite', 'class', 'of', 'act'].every((k) => typeof r[k] === 'string') && r.of === ans.at && !!inLabels(r.choice) && wholeWords(r.cite, ans.answer) && r.class === (q.class ?? q.kind) && !cancelled(r.act);
   const reading = keyed && choice === null ? q.updates.filter((u) => writerClass(u.by) === 'supervisor').map((u) => u.reading).find(counts) ?? null : null;
@@ -10056,6 +10059,8 @@ function parseReview(file, text) {
   const dateRaw = text.match(/^-[ \t]*Date:[ \t]*(\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+Z?)?)[ \t]*$/m)?.[1] ?? null;
   const dateMs = dateRaw ? Date.parse(dateRaw.length === 10 ? `${dateRaw}T00:00:00Z` : dateRaw.replace(' ', 'T').replace(/(\d)$/, '$1Z')) : NaN;
   const doors = [...text.matchAll(/^-[ \t]*Goal-level door:[ \t]*(q-\S+)[ \t]+covers this plan\.?[ \t]*$/gm)].map((d) => d[1]);
+  // and one approved on the owner's words in another answer (approve-plan --cite): "- Owner's words: <qid> cover this plan"
+  const ownerWords = [...text.matchAll(/^-[ \t]*Owner['’]s words:[ \t]*(q-\S+)[ \t]+covers? this plan\.?[ \t]*$/gm)].map((d) => d[1]);
   // and one built on the owner's pick of a door's marked alternative names it, as the plan does: "- One-way door <qid>: <choice>"
   const doorPicks = [...text.matchAll(DOOR_PICK_LINE)].map((d) => ({ id: d[1], pick: d[2].trim() }));
   // A final review that cites a test proof instead of rerunning the suite names it by file and the
@@ -10089,7 +10094,7 @@ function parseReview(file, text) {
   const record = {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
-    reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, doorPicks,
+    reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, ownerWords, doorPicks,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
@@ -26389,6 +26394,13 @@ function authorise(cls, scope, approved, refs, verb) {
   // approve-plan may cite the owner's answer to a one-way door asked at goal level (constitution.md §4);
   // the act checks it against the ticket's goals and its plan review, not as an approve-plan answer.
   const doorCited = cls === 'approve-plan' && isDoorQuestion(approval);
+  // approve-plan --cite: the owner's own words in an answer to another question, quoted whole, that
+  // the supervisor reads as covering this plan (its doors included); cmdAct checks the quote, the work
+  // the question was about and the plan review's "- Owner's words: <qid> cover this plan". Like a
+  // goal-level door, it is never used up by the plans it covers.
+  const wordsCited = cls === 'approve-plan' && flags.cite !== undefined && !!approval;
+  if (wordsCited && isDoorQuestion(approval)) die(`${approved} is a one-way-door question: cite it with --approved alone (or read its words with answer ${approved} --read), not --cite`);
+  if (wordsCited && approval.status !== 'answered') die(`${approved} was not answered by the owner (${approval.status}): --cite quotes the owner's own words, never a default`);
   // a chore-idle question approves one thing, in another class: the drop of the chore it asked about,
   // through chore drop --approved, which checks the PR and writes the words (kit-177)
   const idleCited = approval?.class === choreIdle.CLASS;
@@ -26397,7 +26409,7 @@ function authorise(cls, scope, approved, refs, verb) {
     if (why) die(why);
     if (verb !== 'chore drop') die(`${approved} is carried out by chore drop ${refs[0].slice('chore-'.length)} --approved ${approved}, never ${verb}`);
   }
-  if (approval && !doorCited) {
+  if (approval && !doorCited && !wordsCited) {
     if (approval.class !== cls && !idleCited) die(`${approved} was asked in class ${approval.class ?? '(none)'}, not ${cls}`);
     const declared = approval.approves ?? [];
     if (declared.length) {
@@ -26432,7 +26444,7 @@ function authorise(cls, scope, approved, refs, verb) {
     if (rule) authority = 'standing-rule';
     else if (approval) authority = approval.status === 'defaulted' ? 'default' : 'answer';
   }
-  return { rung, ceiling: def?.ceiling, authority, approval, doorCited };
+  return { rung, ceiling: def?.ceiling, authority, approval, doorCited, wordsCited };
 }
 // A decision an act may carry out: the supervisor's, and not corrected (decide again after a correction).
 // A decision made on the class's own trust (its rung, or a default) lapses when the class drops after
@@ -26663,6 +26675,7 @@ function cmdAct() {
   const scope = decision ? decision.scope ?? null : flagStr('scope') ?? null;
   const approved = decision ? decision.approved_by ?? null : flagStr('approved') ?? null;
   const refs = flags.refs !== undefined ? asList(flags.refs) : decision?.refs ?? [];
+  if (flags.cite !== undefined && (cls !== 'approve-plan' || decision || !approved || typeof flags.cite !== 'string')) die('usage: act --class approve-plan --refs <ticket> --approved <qid> --cite "<the owner\'s words in that answer that cover this plan>" -- "<what you did>"   (no --decision)');
   if (cls === 'improvement-trial') reviewDepthNeedsYes(what, approved, refs, 'act');
   // An act carries out what its decision covered, nothing else.
   if (decision) {
@@ -26677,7 +26690,9 @@ function cmdAct() {
     const approval = q?.type === 'question' ? questionView(q) : null;
     auth = { rung: undefined, approval, doorCited: cls === 'approve-plan' && isDoorQuestion(approval) };
   } else auth = authorise(cls, scope, approved, refs, 'act');
-  const { approval, doorCited } = auth;
+  const { approval, doorCited, wordsCited } = auth;
+  const cited = wordsCited ? flagStr('cite').replace(/\s+/g, ' ').trim() : null;
+  if (flags.cite !== undefined && !wordsCited) die(`--cite quotes the owner's words in an answered question; ${approved} is not one`);
   // Classes that are about one ticket name it first in refs; checkTicket finds approvals by it.
   if (['approve-spec', 'approve-plan'].includes(cls) && !tickets().has(refs[0])) die(`${cls} names the ticket first: --refs <ticket-id> [other ids]`);
   // one ticket per approval: the checks below (the self-check, the one-way doors, the TL;DR) read the first
@@ -26692,7 +26707,15 @@ function cmdAct() {
     let goalDoor = null;
     // door questions answered with a marked alternative: any one named in the plan and its review approves
     let picks = [];
-    if (doorCited) {
+    if (wordsCited) {
+      // the owner's own answer, quoted whole, about this ticket, a goal its feature serves, or nothing in particular
+      if (approval.answered_by !== 'owner') die(`${approved} was not answered by the owner: --cite quotes the owner's own words`);
+      if (approval.kind === 'review' || approval.detail || (approval.secrets ?? []).length) die(`${approved} is a ${approval.kind === 'review' ? 'review' : approval.detail ? 'detail question' : 'request for a secret'}: its answer is no words to cite for a plan`);
+      if (!citeWholeWords(cited, approval.answer)) die(`--cite "${cited.slice(0, 80)}" is not the owner's words on ${approved} as whole words: quote 1 to 600 characters of their answer exactly (questions --id ${approved})`);
+      const goals = features().get(t.feature)?.goals ?? [];
+      const about = approval.ticket ? approval.ticket === t.id || (approval.approves ?? []).includes(t.id) : approval.goal ? goals.includes(approval.goal) : true;
+      if (!about) die(`${approved} was asked about ${approval.ticket ?? approval.goal}, not ${t.id} or a goal its feature serves: the owner's words there cover other work; ask for this plan`);
+    } else if (doorCited) {
       if (!doors.length) die(`${t.id} lists no one-way doors; ${approved} has nothing to cover`);
       if (approval.status !== 'answered') die(`${approved} was not answered by the owner; a one-way door needs the owner's answer, never a default`);
       if (!doorAgreed(approval)) {
@@ -26708,7 +26731,7 @@ function cmdAct() {
         if (!goals.includes(approval.goal)) die(`${approved} answered a one-way door for goal ${approval.goal}, but ${t.id}'s feature ${t.feature} serves ${goals.join(', ') || 'no goal'}; an answer for another goal never covers this plan`);
         goalDoor = approved;
       }
-    } else if (doors.length && !questions().some((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q))) {
+    } else if (!wordsCited && doors.length && !questions().some((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q))) {
       // the owner picked a marked alternative: that answer approves the plan built on it, once the
       // plan and its approving review name it (below); any one named pick approves, as any one agreed door does
       const qs = questions();
@@ -26735,6 +26758,11 @@ function cmdAct() {
     if (goalDoor) {
       const latest = latestPerTrack(ticketReviews(t.id, R.name === 'home' ? { ref } : { ref, repo: R }), 'plan').filter((r) => r.verdict === 'APPROVE');
       if (!latest.some((r) => r.doors.includes(goalDoor))) die(`${goalDoor} is a goal-level answer; the latest approving plan review (reviews/plan-<n>.md on ticket/${t.id}) must say "- Goal-level door: ${goalDoor} covers this plan" (quality.md §3)`);
+    }
+    // the owner's words cover the plan only when its reviewer says the plan stays inside them, doors and all
+    if (wordsCited) {
+      const latest = latestPerTrack(ticketReviews(t.id, R.name === 'home' ? { ref } : { ref, repo: R }), 'plan').filter((r) => r.verdict === 'APPROVE');
+      if (!latest.some((r) => (r.ownerWords ?? []).includes(approved))) die(`${approved}'s words are cited for this plan; the latest approving plan review (reviews/plan-<n>.md on ticket/${t.id}) must say "- Owner's words: ${approved} cover this plan" (quality.md §3)`);
     }
   }
   // A spec or plan is approved as the draft a passing self-check read (worker.md §4); --no-selfcheck
@@ -26765,7 +26793,7 @@ function cmdAct() {
   // the throttle on acts naming a signal, and on acts on a judged target (throttleFails): it only refuses
   const held = throttleFails({ kind: 'act', cls, refs, signals });
   if (held.length) die(`act refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}${signals?.length ? '\nThe signal stays owed: signal explain <key> --deferred records the deferral' : ''}`);
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what: cited ? `${what} (on the owner's words in ${approved}: "${cited}")` : what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).

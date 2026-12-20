@@ -27,7 +27,7 @@ export function doorFixture(name) {
     return id;
   };
   // the plan and its approving review as committed now, with the goal-level door and the pick they name
-  const bind = (id, { goal: gd, pick } = {}) => {
+  const bind = (id, { goal: gd, pick, words } = {}) => {
     const w = path.join(old, '.worktrees', id);
     const tdir = path.join(w, 'docs/devteam/project/tickets', id);
     const picked = pick ? `- One-way door ${pick[0]}: ${pick[1]}\n` : '';
@@ -35,12 +35,12 @@ export function doorFixture(name) {
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan`], w);
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w, encoding: 'utf8' }).trim();
-    write(path.join(tdir, 'reviews/plan-1.md'), `# plan review\n\n- Reviewer: reviewer-a\n${picked}${gd ? `- Goal-level door: ${gd} covers this plan\n` : ''}\nVerdict: APPROVE ${sha}\n`);
+    write(path.join(tdir, 'reviews/plan-1.md'), `# plan review\n\n- Reviewer: reviewer-a\n${picked}${gd ? `- Goal-level door: ${gd} covers this plan\n` : ''}${words ? `- Owner's words: ${words} cover this plan\n` : ''}\nVerdict: APPROVE ${sha}\n`);
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan review`], w);
   };
   // act --class approve-plan, citing q, or bare
-  const plan = (id, q) => F.run(old, ['act', '--class', 'approve-plan', ...(q ? ['--approved', q] : []), '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
+  const plan = (id, q, cite) => F.run(old, ['act', '--class', 'approve-plan', ...(q ? ['--approved', q] : []), ...(cite !== undefined ? ['--cite', cite] : []), '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
   // a line as the kit would have written it agoMs ago
   const hand = (by, o, agoMs) => {
     const d = new Date(Date.now() - agoMs);
