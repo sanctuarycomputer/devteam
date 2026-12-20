@@ -26459,6 +26459,9 @@ const CITE_ONLY_THIS = ['ticket', 'blocks', 'approves'];
 const CITE_WORDS = ['question', 'context', 'recommendation', 'options', 'choices', 'default', 'note', 'evidence', 'owner_said', 'new_because', 'settles_if', 'from', 'reason'];
 const CITE_KIT = ['v', 'id', 'type', 'op', 'at', 'by', 'created_at', 'created_by', 'updates', 'channel', 'kind', 'class', 'goal', 'confidence', 'deadline', 'stake', 'urgency', 'settles', 'why_asked', 'status', 'no_default', 'question_hash', 'reasons', 'rule_scope'];
 const CITE_ANSWER = ['answer', 'choice', 'said', 'turn', 'said_at', 'answer_seen', 'seen', 'autonomy', 'standing_rule', 'files', 'person', 'reading', 'reading_void', 'reading_withdrawn', 'corrected', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole', 'owner_said_turn', 'owner_said_at', 'signals'];
+// A negation or a hold anywhere in the owner's words: refused, since refusing too much only means asking
+// them, and a qualified yes ("yes, but not the table") is not plain enough to approve a plan on.
+const CITE_NEGATION = /\b(?:not|no|nope|nah|never|none|nothing|neither|nor|cannot|without|except|unless|rather|hold|holding|wait|later|stop|cancel|pause|postpone|defer|delay|skip|decline|reject|abort|revert|undo|park|parked|instead|hmm+)\b|n['’]t\b/i;
 function citeTyped(v) {
   if (v.in_words === true) return String(v.answer ?? '');
   if (v.in_words === false) return String(v.words ?? '');
@@ -26467,11 +26470,14 @@ function citeTyped(v) {
 const citeLabel = (v) => (v.in_words === false ? v.choice : v.in_words === null ? doorAnswerParts(v).label : null);
 function citeWordsGap(v, q, t, cited) {
   if (v.status !== 'answered' || v.answered_by !== 'owner') return `${v.id} was not answered by the owner (${v.status}): --cite quotes the owner's own words, never a default`;
+  // on a box anything run as the hub's user can post a dashboard answer, and the gateway signs none yet
+  // (it signs owner thread turns only): there only the owner's terminal answers are cited
+  if (v.channel === 'dashboard' && threadsNeedGateway()) return `${v.id} was answered on a box's dashboard, which the gateway does not sign yet: --cite takes only the owner's terminal answers there; ask for this plan`;
   if (!['cli', 'dashboard'].includes(v.channel)) return `${v.id}'s answer came ${v.channel === 'chat' ? 'from chat' : v.channel === 'thread' ? 'from a thread' : `on channel ${JSON.stringify(v.channel ?? null)}`}: --cite takes only words the owner typed themselves on the card or in their own terminal; ask for this plan`;
   // a box's people answer on the dashboard as the owner's writer; the line names them (person), and the
-  // kit can't tell the owner's row from a member's, so an answer with a person on it is never cited
+  // person is unsigned attribution, so an answer with a person or computer on it is never cited
   const line = q ? ownerAnswerOf(q) : null;
-  if (v.answered_person || line?.person !== undefined || line?.via !== undefined || line?.owner_act !== undefined) return `${v.id} was answered on the box by ${v.answered_person ? `${v.answered_person.name} (${v.answered_person.id})` : 'a person or a computer'}: --cite takes only answers with no person or computer on them (the owner's own terminal, or a dashboard with no box people); ask for this plan`;
+  if (v.answered_person || line?.person !== undefined || line?.via !== undefined || line?.owner_act !== undefined) return `${v.id} was answered on the box by ${v.answered_person ? `${v.answered_person.name} (${v.answered_person.id})` : 'a person or a computer'}: --cite takes only answers with no person or computer on them (the owner's own terminal); ask for this plan`;
   if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; ask for this plan`;
   // an owner decision as ask writes one (kind owner-decision, no class: ask refuses --class owner-decision), or one in class approve-plan
   const decision = (v.kind === 'owner-decision' && (v.class == null || v.class === 'approve-plan')) || (v.class === 'approve-plan' && !isDoorQuestion(v));
@@ -26503,7 +26509,7 @@ function citeWordsGap(v, q, t, cited) {
   }
   const typed = citeTyped(v).replace(/\s+/g, ' ').trim();
   if (!typed || questionLabels(v).some((l) => bare(l) === bare(typed))) return `${v.id} was answered with a pick${label ? ` ("${label}")` : typed ? ` ("${typed}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
-  if (DECLINING_LABEL.test(typed) || doorPlainNo({ label: null, words: typed })) return `${v.id} was answered "${typed.slice(0, 80)}": that reads as a no, which approves nothing; ask for this plan if their words leave room`;
+  if (DECLINING_LABEL.test(typed) || doorPlainNo({ label: null, words: typed }) || CITE_NEGATION.test(typed)) return `${v.id} was answered "${typed.slice(0, 80)}": that reads as a no, which approves nothing; ask for this plan if their words leave room`;
   if (String(cited ?? '').replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
   return null;
 }

@@ -37,9 +37,9 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     // 1: whole typed answer only
     expect(words, 'Turn off the old email before anything is filed.', /not the whole of what the owner typed/, 'one sentence of it');
     const but = q({ goal: G }, { answer: BUT, choice: null });
-    expect(but, 'Go ahead and file the clear old leads.', /not the whole of what the owner typed/, 'a sentence before a later "but not"');
+    expect(but, 'Go ahead and file the clear old leads.', /reads as a no/, 'a sentence before a later "but not"');
     const list = q({ goal: G }, { answer: LIST, choice: null });
-    expect(list, '- file the clear old leads - turn off the email', /not the whole of what the owner typed/, 'part of a newline list');
+    expect(list, '- file the clear old leads - turn off the email', /reads as a no/, 'part of a newline list');
     const pick = q({ goal: G }, 'Mint a new token');
     expect(pick, 'Mint a new token', /answered with a pick/, 'a bare pick');
     const labelTyped = q({ goal: G }, { answer: 'Mint a new token — read-only, and only hourly.', choice: 'Mint a new token' });
@@ -55,6 +55,11 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     expect(q({ goal: G }, { answer: 'No.', choice: null }), 'No.', /answered with a pick/, '"No." is the No label');
     expect(q({ goal: G }, { answer: 'No, do not file anything.', choice: null }), 'No, do not file anything.', /reads as a no/, 'a declining answer in words');
     expect(q({ goal: G }, { answer: "Don't. Leave it as it is.", choice: null }), "Don't. Leave it as it is.", /reads as a no/, 'a plain no in sentences');
+    // a negation or a hold anywhere in the words
+    for (const no of ["Please don't.", 'Absolutely not.', "I'd rather not do that.", "Let's hold off on that for now.", 'Hmm no.', 'Definitely do not file anything.', 'Sure, but wait until Monday.', 'Do it later.', 'Never mind, cancel it.', 'Yes, except the table.']) expect(q({ goal: G }, { answer: no, choice: null }), no, /reads as a no/, `declining: ${no}`);
+    // the whole typed answer, with no negation, still needs quoting whole
+    const plainYes = q({ goal: G }, { answer: 'Go ahead and file the clear old leads. Turn off the email first.', choice: null });
+    expect(plainYes, 'Go ahead and file the clear old leads.', /not the whole of what the owner typed/, 'a sentence of a plain yes');
     // every string field is read: why_asked, settles, reasons, the answer's standing_rule
     expect(q({ goal: G, why_asked: { rung: 1, note: `for ${U}` } }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'why_asked');
     expect(q({ goal: G, settles: [U] }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'settles');
@@ -100,6 +105,10 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     for (const b of bad) refused(plan(T, b.id, b.cite), b.re, b.why);
     refused(F.run(old, ['act', '--class', 'approve-spec', '--refs', T, '--approved', words, '--cite', 'x', '--', 'no'], { DEVTEAM_ROLE: 'supervisor' }), /usage: act --class approve-plan/, 'approve-plan only');
 
+    // on a box, a dashboard answer with no person on it (an agent can post one) is never cited
+    const dash = q({ goal: G }, { answer: SAID, choice: null, channel: 'dashboard' });
+    bind(T, { words: [words, dash, ...bad.map((b) => b.id)] });
+    refused(F.run(old, ['act', '--class', 'approve-plan', '--approved', dash, '--cite', SAID, '--refs', T, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], { DEVTEAM_ROLE: 'supervisor', DEVTEAM_PUBLIC_URL: 'https://box.example' }), /answered on a box's dashboard/, 'a dashboard answer on a box');
     // the owner's whole typed answer, reviewed: approved, the quote recorded
     const id = ok(plan(T, words, `  ${SAID.replace('. ', '.\n')} `), 'the whole answer, whitespace aside');
     const dir = path.join(old, 'docs/devteam/run/log');
