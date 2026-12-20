@@ -16,9 +16,11 @@ import { fileURLToPath } from 'node:url';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
-const src = () => fs.readFileSync(INDEX, 'utf8');
+// Ported (kit-1771, the tests overlay): the tree has no index.html, so A1 and A2 read the app's files that hold what it held:
+// Overview's markup, the shell's CSS, and the views that write these lines (apps/dashboard/src/views/).
+const src = (...files) => files.map((f) => cliRead(fs.readFileSync, fs, fileURLToPath(new URL(`../apps/dashboard/src/views/${f}`, import.meta.url)), 'utf8')).join('\n');
 
 // /api/governance answers 503 while window.__fx.gov is 'fail'; /api/data's metrics.cost.unpriced_models is
 // window.__fx.unpriced while it is set, and its main rows of the slugs in window.__fx.archive carry an archived
@@ -52,13 +54,13 @@ const bar = (key) => `#flashes [data-key="${key}"]`;
 const READ = 'load({ force: true }).then(() => true)';
 
 test('flash state A1: index.html drops the down banner: its element, its rules and its writer', () => {
-  const s = src();
+  const s = src('overview/index.tsx', 'shell/misc.css', 'autonomy/sensors.ts');
   // the lines that still name it, not the whole file, in the failure
   assert.deepEqual(s.split('\n').filter((l) => l.includes('down-banner')).map((l) => l.trim().slice(0, 80)), [], '.down-banner is gone from index.html: element, rules and renderMonitoring\'s writes');
 });
 
 test('flash state A2: index.html draws no red line for governance, unpriced models or a Library row\'s error', () => {
-  const s = src();
+  const s = src('autonomy/governance.ts', 'autonomy/efficiency.ts', 'library/render.ts');
   // all three at once, so one still there never hides another
   const left = [
     [/class="err">The governance files didn't load/, 'renderGovernance\'s .err line'],
@@ -81,7 +83,7 @@ test('flash state: a sensor down, governance, unpriced models and Library row er
   const root = bareProject(base, 'flash-state');
   // the project's sensor, web, an http one; its state file says down, with its last error
   const sf = path.join(root, 'docs/devteam/project/settings.md');
-  const text = fs.readFileSync(sf, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   const j = JSON.parse(m[1]);
   j.sensors = { web: { kind: 'http', url: 'https://app.example.test/up' } };

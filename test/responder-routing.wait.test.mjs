@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { MIN, SUP, RESPONDER, NO_TMUX, sleep, fixture, helpers } from './lib/responder-routing.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('responder routing: wait (kit-104)', { skip: NO_TMUX, timeout: 280000 }, async (t) => {
   const F = fixture('responder-routing-wait');
@@ -34,7 +35,7 @@ test('responder routing: wait (kit-104)', { skip: NO_TMUX, timeout: 280000 }, as
     let out = '';
     let ended = false;
     c.stdout.on('data', (d) => { out += d; });
-    const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); } catch { return []; } };
+    const lines = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)); } catch { return []; } };
     const stop = () => { clearInterval(look); clearTimeout(timer); try { process.kill(-c.pid, 'SIGKILL'); } catch {} };
     const look = setInterval(() => {
       if (ended) return;

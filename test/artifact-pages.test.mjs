@@ -18,11 +18,12 @@ import { fileURLToPath } from 'node:url';
 import { kit, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup } from './lib/chrome.mjs';
 import { harness, J, FRAMES, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(kit, '..', '..');
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const LENS = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(SRC)[1];
 const ANCESTOR = 'http://127.0.0.1:4321';
 
@@ -298,7 +299,7 @@ test('C8: a path with a #hash is a subject this kit and earlier releases accept;
 });
 
 test('C9: supervisor.md §9 Artifacts asks for a file or a #hash per view', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process/supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process/supervisor.md'), 'utf8');
   const sec = /\n### Artifacts: pages that show an idea\n([\s\S]*?)\n## /.exec(doc)?.[1] ?? '';
   assert.ok(sec, 'the section found');
   assert.ok(sec.includes('A page with more than one view gives each its own file or `#hash`, so pins follow it.'), 'the line on views');

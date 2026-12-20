@@ -8,14 +8,21 @@
 // reads them. The lens's arrow keys are checked in vm. Skipped where Chrome can't be driven, as the kit's
 // other Chrome tests are.
 // kit-1209: split from test/artifact-notes-viewer.test.mjs (A3-A6)
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { J, FRAMES } from './fixtures/artifact-viewer/harness.mjs';
 import { ADDR, ROW, withFrame } from './fixtures/artifact-notes-viewer/kit.mjs';
 import { viewerWorld } from './lib/kit-1209-artifact-notes-viewer.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
+// kit-1005: the page's script runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's views;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const WORLD = oneWorld(async (t) => { const w1 = await viewerWorld(t); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
 // --- the viewer, in Chrome ---------------------------------------------------------------------------

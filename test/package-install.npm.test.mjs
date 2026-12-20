@@ -16,6 +16,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { FIXTURES, NAME } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { kids, g, integrityOf, folderOf, L1, L2, F1, F2, REPO, UP, instance, current, listing, record, seed, seedCurrent, verifiedInstall } = await setup();
 
@@ -28,7 +29,7 @@ test('I1 package install installs main\'s pin through npmRun into .kit/<version>
   const rec = record(dir);
   assert.deepEqual(Object.keys(rec), ['v', 'name', 'version', 'layout', 'integrity', 'integrity_ok', 'provenance_ok', 'provenance', 'at'], 'I1 verified.json holds its fields in order');
   assert.deepEqual({ ...rec, at: null }, { v: 1, name: NAME, version: L1, layout: 1, integrity: integrityOf(L1), integrity_ok: true, provenance_ok: true, provenance: { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${L1}`, commit: UP.commits[L1] }, at: null }, 'I1 verified.json says both checks passed, with the provenance');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I1 the package is installed');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I1 the package is installed');
   // through npmRun: ci and audit, each in the step's own folder beside the destination, each kept the rules
   const calls = t.reg.calls().filter((c) => c.argv[0] === 'ci' || c.argv[0] === 'audit');
   assert.deepEqual(calls.map((c) => [c.argv[0], c.status]), [['ci', 0], ['audit', 0]], 'I1 npm ci then npm audit signatures, each once, each passing the fake npm\'s calling rules');

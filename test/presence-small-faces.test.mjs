@@ -22,16 +22,17 @@ import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
 import { dashboardOnFreePort, PORTS, threadsFixture } from './lib/kit.mjs';
 import { landArtifact } from './lib/dashboard-page.mjs';
 import { GOALS_READY, SIZES, measureAt } from './lib/measure.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ---- the shell block in vm ----
-const DASH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'dashboard');
-const INDEX = fs.readFileSync(path.join(DASH, 'index.html'), 'utf8');
-const block = (src, name) => {
-  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
-  assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
-  return src.slice(a, b + `/* ${name} end */`.length);
-};
-const JS = block(INDEX, 'devteam-shell-js');
+// kit-1764: the page is the apps' now. Its devteam-shell-js block is the app's shell (lib-dist/shared/shell/shell.js)
+// and its presence client (lib-dist/shared/presence/index.js), wired as the app's views wire it: APP_BLOCK
+// joins them into one script whose top level declares the block's presence names, so it runs in vm as the block did
+const LIB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'dashboard', 'lib-dist');
+const lib = (...p) => fs.readFileSync(path.join(LIB, ...p), 'utf8').replace(/^export /gm, '');
+const PRES_NAMES = ['PRESENCE_TABS', 'presenceHash', 'presenceAt', 'presenceWords', 'presenceGo', 'presenceFaces', 'presence'];
+const APP_BLOCK = () => `${lib('shared', 'shell', 'shell.js')}\nconst SHELL_WIRED = { escHtml, parseHead, headFor, shellPages };\nconst { ${PRES_NAMES.join(', ')} } = (() => {\n${lib('shared', 'presence', 'index.js')}\nwirePresence(SHELL_WIRED);\nreturn { ${PRES_NAMES.join(', ')} };\n})();`;
+const JS = APP_BLOCK();
 const plain = (x) => JSON.parse(JSON.stringify(x ?? null));
 const load = (ctx = {}) => {
   const c = vm.createContext({ URLSearchParams, ...ctx });
@@ -114,8 +115,12 @@ const NAMES = ['escHtml', 'shellText', 'TAB_PANEL', 'TAB_ID', 'goodPanel', 'good
 
 test("presence A29: the block runs in an empty vm and declares no top-level name beyond @6's", () => {
   assert.doesNotThrow(() => vm.runInContext(JS, vm.createContext({})), 'the block runs in an empty context');
-  const names = [...JS.matchAll(/^(?:const|let|function|class) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
-  assert.deepEqual(names, NAMES, 'the same top-level names as at main');
+  // kit-1764: the block is two files: the shell's names (all of main's but the presence client's) and the
+  // presence client's, after the port's wiring
+  const top = (src) => [...src.matchAll(/^(?:const|let|function|class) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
+  assert.deepEqual(top(lib('shared', 'shell', 'shell.js')), NAMES.filter((n) => !PRES_NAMES.includes(n)), 'the same top-level names as at main');
+  assert.deepEqual(top(lib('shared', 'presence', 'index.js')), ['UNFILLED', 'escHtml', 'WIRED', 'wirePresence', ...PRES_NAMES], 'the same top-level presence names as at main, after the wiring');
+  assert.deepEqual(NAMES.filter((n) => PRES_NAMES.includes(n)), PRES_NAMES);
 });
 
 // ---- A40: the small faces in Chrome, against the fake relay ----
@@ -265,6 +270,9 @@ async function front(target, fakePort = null) {
 // ---- a page, and the people beside it ----
 async function page(chrome, url, { width = 1200, height = 800, init = [] } = {}) {
   const p = await chrome.newPage();
+  // kit-1764: an artifact lets the dashboard behind the front frame it, not the front, so Chrome refuses it here, as it
+  // does on the old page; the tree's harness fails a test on any refusal, so this one is taken
+  p.spare((v) => v.directive === 'frame-ancestors' && v.blocked === `${new URL(url).origin}/`);
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -603,7 +611,8 @@ test('presence A40: (l) a redraw keeps the faces', { skip: canDrive ? false : 'n
 // Goals' own page holds no prose wider than the measure, so a paragraph of the page's own is added to each load: the prose
 // check then judges the layout block's p rule with the faces live (a stack's width can't turn this check red: every stack sits
 // in a clipping ancestor, which the overflow check skips)
-const PROSE = `document.addEventListener('DOMContentLoaded', () => { const p = document.createElement('p'); p.id = 'small-prose'; p.textContent = 'Who is here shows on the links, the tabs and the rows. '.repeat(12); document.getElementById('goals').appendChild(p); });`;
+// kit-1773: added once Goals has drawn its tabs: React, as it hydrates, drops a paragraph added before it
+const PROSE = `document.addEventListener('DOMContentLoaded', () => { const up = setInterval(() => { if (!document.querySelector('#goals .tabbar [aria-selected="true"]')) return; clearInterval(up); const p = document.createElement('p'); p.id = 'small-prose'; p.textContent = 'Who is here shows on the links, the tabs and the rows. '.repeat(12); document.getElementById('goals').appendChild(p); }, 20); });`;
 
 test('presence A42: the measure with small faces', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
   const { t1 } = await fleet();

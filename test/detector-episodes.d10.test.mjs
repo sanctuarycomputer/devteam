@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { H, DAY, iso, midnight, HIGH, detectorFixture, fleetFixture } from './fixtures/detector/fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('D10 a time kept from a clock that was ahead, or has moved back, holds back no close, no alert and no question to the gate', () => {
   const F = fleetFixture('detector-clock');
@@ -53,8 +54,8 @@ test('D10 a time kept from a clock that was ahead, or has moved back, holds back
     // follows it on the right clock to this month's, dated before it
     const nextMonth = (name) => {
       const [open] = s.lines(name, 'hot'), logs = path.join(F.old, 'docs/devteam/run/log');
-      const from = fs.readdirSync(logs).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(logs, f)).find((f) => fs.readFileSync(f, 'utf8').includes(`"${open.id}"`));
-      const rows = fs.readFileSync(from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${open.id}"`));
+      const from = fs.readdirSync(logs).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(logs, f)).find((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"${open.id}"`));
+      const rows = cliRead(fs.readFileSync, fs, from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${open.id}"`));
       const at = iso(Date.now() + 40 * DAY);
       fs.writeFileSync(from, rows.filter((l) => l !== row).join('\n'));
       fs.appendFileSync(path.join(logs, `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ ...JSON.parse(row), at })}\n`);

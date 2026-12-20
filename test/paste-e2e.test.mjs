@@ -22,6 +22,8 @@ import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort, startDashboard, until, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { termFixture } from './lib/terminal-server-fixture.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 };
 const J = JSON.stringify;
@@ -124,7 +126,7 @@ function promptLoop(T) {
   const run = path.join(T.root, 'docs/devteam/run');
   write(path.join(run, 'supervisor-pane'), `${pane}\n`);
   write(path.join(run, 'supervisor-pane-role'), `${pane}\n`);
-  const lines = () => { try { return fs.readFileSync(path.join(dir, 'lines'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const lines = () => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'lines'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   return { pane, dir, lines };
 }
 // a pane's screen, wrapped lines joined, trailing spaces cut
@@ -259,7 +261,7 @@ const theBox = () => (shared ??= (async () => {
   const owner = v.headers['set-cookie'].find((c) => c.startsWith('devteam_session=')).split(';')[0].slice('devteam_session='.length);
   // a View person and a session of theirs, written as the gateway writes them (people@1)
   const file = path.join(dir, 'state.json');
-  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const pid = `p-${'a'.repeat(12)}`;
   const tok = crypto.randomBytes(32);
   const next = { ...st, people: [...(st.people ?? []), { id: pid, name: 'Ana', role: 'member', level: 'view', methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }], peopleSessions: [...(st.peopleSessions ?? []), { hash: u64(sha(tok)), person: pid, method: null, at: Date.now(), expires: Date.now() + 3600e3 }] };
@@ -446,7 +448,7 @@ function judge(name, k, o) {
     names: o.names.length === k.names.length && o.names.every((n, i) => k.names[i].test(n)) ? k.names.map(String) : o.names,
     typed: o.typed,
     note: o.note,
-    png: !!k.png && o.files.length === 1 && fs.readFileSync(o.files[0]).subarray(0, 8).toString('hex') === PNG_HEAD,
+    png: !!k.png && o.files.length === 1 && cliRead(fs.readFileSync, fs, o.files[0]).subarray(0, 8).toString('hex') === PNG_HEAD,
   };
   return J(got) === J(want) ? null : `${name}, ${k.row} ${k.what}: got ${J(got)}, the table says ${J(want)}`;
 }
@@ -481,7 +483,7 @@ test('paste e2e terminal page: on the gateway\'s real Terminal page, as a signed
   const added = stored(B.uploads).filter((f) => !before.includes(f));
   assert.equal(added.length, 1, `one file stored: ${J(added)}`);
   assert.match(path.basename(added[0]), STAMPED, 'named pasted-<YYYYMMDD>-<HHMMSS>.png');
-  assert.deepEqual(fs.readFileSync(added[0]), PNG, 'the bytes pasted are the bytes stored');
+  assert.deepEqual(cliRead(fs.readFileSync, fs, added[0]), PNG, 'the bytes pasted are the bytes stored');
   assert.deepEqual(sent, [added[0]], 'the socket was sent exactly the stored path: no space, no Enter');
   assert.ok(!sent.join('').includes('\r'), 'no Enter');
 });
@@ -497,7 +499,7 @@ test('paste e2e supervisor tab: through the gateway a PNG pasted into the Superv
   assert.equal(await p.ev(PASTE({ files: [SHOT] })), true, 'Supervisor: taken from the browser');
   let file = await newFile(B.uploads, before, 'Supervisor');
   assert.match(path.basename(file), STAMPED);
-  assert.deepEqual(fs.readFileSync(file), PNG, 'Supervisor: the bytes pasted are the bytes stored');
+  assert.deepEqual(cliRead(fs.readFileSync, fs, file), PNG, 'Supervisor: the bytes pasted are the bytes stored');
   await until(() => atPrompt(B.T, B.s.pane, `> ${file}`), "Supervisor: the stored path at the loop's prompt").catch(() => {});
   assert.ok(atPrompt(B.T, B.s.pane, `> ${file}`), `Supervisor: the path at the loop's prompt: ${J(screenOf(B.T, B.s.pane).filter(Boolean).slice(-3))}`);
   await sleep(1500);
@@ -530,7 +532,7 @@ test('paste e2e supervisor tab: through the gateway a PNG pasted into the Superv
   const gw = stored(B.uploads);
   assert.equal(await p.ev(PASTE({ files: [SHOT] })), true, 'laptop: taken from the browser');
   const lap = await newFile(laptopDir, [], 'laptop');
-  assert.deepEqual(fs.readFileSync(lap), PNG, 'laptop: the bytes pasted are the bytes stored');
+  assert.deepEqual(cliRead(fs.readFileSync, fs, lap), PNG, 'laptop: the bytes pasted are the bytes stored');
   await until(() => atPrompt(L, ls.pane, `> ${lap}`), "laptop: the stored path at the loop's prompt").catch(() => {});
   assert.ok(atPrompt(L, ls.pane, `> ${lap}`), `laptop: the path at the loop's prompt: ${J(screenOf(L, ls.pane).filter(Boolean).slice(-3))}`);
   await sleep(1000);
@@ -601,7 +603,7 @@ test('paste e2e reply: a PNG pasted into a thread reply and sent with Reply reco
   await p.ev(`(() => { const f = document.getElementById('tl-c-text'); f.value = ${J(words)}; f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await p.click('[data-tl-send]');
   const t0 = Date.now();
-  const lines = () => fs.readdirSync(path.join(B.T.root, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(B.T.root, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.thread === B.thread);
+  const lines = () => fs.readdirSync(path.join(B.T.root, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(B.T.root, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.thread === B.thread);
   const turns = () => lines().filter((l) => l.type === 'turn' && l.text === words);
   while (turns().length !== 1 && Date.now() - t0 < SEND_WAIT_MS) await sleep(100);
   const waited = Date.now() - t0;
@@ -613,7 +615,7 @@ test('paste e2e reply: a PNG pasted into a thread reply and sent with Reply reco
   assert.equal(added.length, 1, `one file stored: ${J(added)}`);
   assert.equal(turn.files?.[0]?.path, added[0], `the turn's files[0].path is the stored file: ${J(turn.files)}`);
   assert.match(turn.files[0].name, STAMPED);
-  assert.deepEqual(fs.readFileSync(added[0]), PNG, 'the bytes pasted are the bytes stored');
+  assert.deepEqual(cliRead(fs.readFileSync, fs, added[0]), PNG, 'the bytes pasted are the bytes stored');
   const [folder, name] = path.relative(B.uploads, added[0]).split(path.sep);
   const r = await B.at(B.alpha, 'GET', `/upload/${folder}/${name}`, { cookie: `devteam_session=${B.owner}`, headers: { 'sec-fetch-site': 'same-origin' } });
   assert.equal(r.status, 200, r.text);
@@ -675,7 +677,7 @@ test('paste e2e page gone: an owner\'s post whose page has gone before the box a
 });
 
 test('paste e2e page gone: every pipeline in the gateway goes through its guard (pipeQuiet), none on its own', () => {
-  const src = fs.readFileSync(path.join(here, '..', 'cloud', 'gateway.mjs'), 'utf8');
+  const src = gatewaySource();
   const calls = src.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /\bpipeline\(/.test(l) && !/^\s*\/\//.test(l));
   assert.equal(calls.length, 1, `one pipeline call, in pipeQuiet: ${J(calls)}`);
   const body = src.slice(src.indexOf('function pipeQuiet(src, dest) {'), src.indexOf('\n}\n', src.indexOf('function pipeQuiet(src, dest) {')));

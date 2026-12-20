@@ -15,6 +15,7 @@ import { until } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { validate } from './fixtures/browser/check.mjs';
 import { site, q, cli, ok, alive, readState, startCli, started, statusJson, stopped, deadPid, plantState, carries, leftoverOn, startLock, plantStartLock, profilesFile } from './lib/kit-1207-browser-profiles.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -108,7 +109,7 @@ test('L2 a live owner\'s lock, or a garbage token, is not taken', opts, async ()
       const r = await startCli(q, { DEVTEAM_TEST_BROWSER_LOCK_WAIT_MS: '2000' });
       assert.equal(r.status, 1, `start with owner ${token} exited ${r.status}`);
       assert.match(r.err, /timed out waiting/);
-      assert.equal(fs.readFileSync(path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
       fs.rmSync(startLock(q), { recursive: true, force: true });
     }
   } finally {

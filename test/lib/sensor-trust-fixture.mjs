@@ -11,6 +11,7 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { bareProject } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 let tmp = null;
 const servers = [];
@@ -67,7 +68,7 @@ s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}
   servers.push(s);
   for (let i = 0; i < 200 && !fs.existsSync(up); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(up), 'the test server is listening');
-  const port = Number(fs.readFileSync(up, 'utf8'));
+  const port = Number(cliRead(fs.readFileSync, fs, up, 'utf8'));
   return { port, url: `http://127.0.0.1:${port}${own}`, set: (m) => { fs.rmSync(hung, { force: true }); fs.writeFileSync(mode, m); } };
 }
 
@@ -91,7 +92,7 @@ s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}
   servers.push(s);
   for (let i = 0; i < 200 && !fs.existsSync(up); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(up), 'the test proxy is listening');
-  return { url: `http://127.0.0.1:${Number(fs.readFileSync(up, 'utf8'))}` };
+  return { url: `http://127.0.0.1:${Number(cliRead(fs.readFileSync, fs, up, 'utf8'))}` };
 }
 
 // The check hash a mark pins, computed here from the spec's rule, not read from the kit: sha256 of the
@@ -117,7 +118,7 @@ export function fixture(name, settings, files = {}) {
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin]);
   const f = path.join(root, 'docs/devteam/project/settings.md');
-  const original = fs.readFileSync(f, 'utf8');
+  const original = cliRead(fs.readFileSync, fs, f, 'utf8');
   const block = original.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const kit = JSON.parse(block[1]);
   const set = (s, more = {}) => {
@@ -153,10 +154,10 @@ export function fixture(name, settings, files = {}) {
     return JSON.parse(r.stdout);
   };
   const dir = (n) => path.join(root, 'docs/devteam/run/sensors', n);
-  const samples = (n) => fs.readFileSync(path.join(dir(n), 'samples.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  const state = (n) => JSON.parse(fs.readFileSync(path.join(dir(n), 'state.json'), 'utf8'));
+  const samples = (n) => cliRead(fs.readFileSync, fs, path.join(dir(n), 'samples.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const state = (n) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir(n), 'state.json'), 'utf8'));
   const logDir = path.join(root, 'docs/devteam/run/log');
-  const lines = (n) => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((x) => x.endsWith('.jsonl')).flatMap((x) => fs.readFileSync(path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation' && (n == null ? String(o.subject ?? '').startsWith('sensor:') : o.subject === `sensor:${n}`));
+  const lines = (n) => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((x) => x.endsWith('.jsonl')).flatMap((x) => cliRead(fs.readFileSync, fs, path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation' && (n == null ? String(o.subject ?? '').startsWith('sensor:') : o.subject === `sensor:${n}`));
   const kinds = (n, kind) => lines(n).filter((o) => o.kind === kind);
   const status = async () => { const r = await dt(['sensor', 'status', '--json']); assert.equal(r.status, 0, `sensor status: ${r.stderr}`); return Object.fromEntries(JSON.parse(r.stdout).map((x) => [x.name, x])); };
   return { root, dt, poll, dir, samples, state, lines, kinds, status, set };

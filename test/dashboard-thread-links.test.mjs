@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import { PORTS, dashboardOnFreePort, inboxFixture, peekFixture, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { soonIn } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const W = {};
 // long words, so a turn is taller than the turns' box and the panel must scroll to show the third (a turn is at most 2,000 bytes)
@@ -55,7 +56,7 @@ before(async () => {
   // dashboard serves its own hub on DEVTEAM_HUB_PORT as soon as it listens; a fake started after it on that port
   // lost the race now and then and waited for a listen that never called back (kit-1253). This port is the OS's pick
   // and held before any command or the dashboard learns it, so no block port is needed (test/lib/ports.mjs).
-  const fake = fs.readFileSync(new URL('./fixtures/hub-frame-fake.html', import.meta.url));
+  const fake = cliRead(fs.readFileSync, fs, new URL('./fixtures/hub-frame-fake.html', import.meta.url));
   W.hub = http.createServer((req, res) => { if (req.url.startsWith('/hub-frame-fake.html')) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(fake); } else { res.writeHead(404); res.end(); } });
   W.hubPort = await step('the hub fake listens', 10000, new Promise((ok, no) => { W.hub.once('error', (e) => no(new Error(`the hub fake could not listen: ${e.message}`))); W.hub.listen(0, '127.0.0.1', () => ok(W.hub.address().port)); }));
   W.hubBase = `http://127.0.0.1:${W.hubPort}/hub-frame-fake.html#proj/`;
@@ -229,7 +230,8 @@ check('C38 u: a u naming a turn whose question is answered since marks that turn
 check('C39 u: a second talk/<t>?u=<another turn> on the open card marks that turn without leaving the card (final-1 F3)', async (visit) => {
   const p = await visit(`#talk/${W.G}?u=${W.uG[0]}`);
   await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[0])}`, 'the first turn is marked');
-  await p.ev('(() => { window.__leaves = 0; const f = window.tlLeave; window.tlLeave = function (...a) { window.__leaves++; return f.apply(this, a); }; return true; })()');
+  // kit-1773: the app calls its own tlLeave, not window's: a leave closes the card, TL.open set to null
+  await p.ev('(() => { window.__leaves = 0; let at = TL.open; Object.defineProperty(TL, "open", { configurable: true, enumerable: true, get: () => at, set: (v) => { if (v === null && at !== null) window.__leaves++; at = v; } }); return true; })()');
   await p.ev(`(location.hash = ${JSON.stringify(`#talk/${W.G}?u=${W.uG[1]}`)}, true)`);
   await p.soon(`${MARKED_TURNS}.join() === ${JSON.stringify(W.uG[1])}`, 'the other turn is marked');
   assert.equal(await p.ev('window.__leaves'), 0, 'the card was not left');

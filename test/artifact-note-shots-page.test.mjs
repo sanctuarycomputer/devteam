@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromePath } from './lib/chrome.mjs';
 import { HOSTS, MIDDLE, OTHER, SRC, TMP, body, count, cut, each, fake, openers, lit, near, reached, region, ringAt, said, seenFile, sha256, shotKit, tcp, udp } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 // The network checks' captures, taken together: what the hook said of each.
@@ -32,7 +33,7 @@ const wall = (what) => (walls ??= (async () => {
 // page holds WebRTC open (its fonts are ready only once it has told), the local-network UDP sockets that
 // Chrome's group holds (kit-912: on 5353, mDNS; on 1900, SSDP; or bound or connected to a multicast
 // address); what reaches this file's listeners; and what the page was given.
-const procNet = (f) => { try { return fs.readFileSync(`/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
+const procNet = (f) => { try { return cliRead(fs.readFileSync, fs, `/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
 // /proc/net's hex address, each 32-bit word in host order (little-endian on CI and the box), so a word's
 // first byte is its last two digits: IPv4 224-239, IPv6 ff, or IPv4 inside ::ffff:0:0/96
 const multicast = (hex) => { const v4 = hex.length === 8 ? hex : /^0{16}FFFF0000/.test(hex) ? hex.slice(24) : null; return v4 ? /^[0-9A-F]{6}E/.test(v4) : /^[0-9A-F]{6}FF/.test(hex); };
@@ -43,7 +44,7 @@ function groupSockets(leader) {
   const held = new Set();
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
     try {
-      const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
+      const st = cliRead(fs.readFileSync, fs, `/proc/${d}/stat`, 'utf8');
       if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) !== leader) continue;
       for (const fd of fs.readdirSync(`/proc/${d}/fd`)) { const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${d}/fd/${fd}`)); if (m) held.add(m[1]); }
     } catch {}
@@ -86,7 +87,12 @@ test('C7a C7b C7c requests go to the capture and the allowed hosts alone', async
 test('C7d one list of hosts, one set of headers', () => {
   const csp = /const artifactCsp = [\s\S]*?\n};/.exec(SRC)[0];
   assert.ok(csp.includes('ARTIFACT_FONT_HOSTS') && !csp.includes('https://fonts.'));
-  for (const h of ['https://fonts.googleapis.com', 'https://fonts.gstatic.com']) assert.equal(count(SRC.slice(SRC.indexOf('const ARTIFACT_CDNS')), `'${h}'`) , 1, `${h} written once`);
+  // kit-1783 (apps@1 Serving): the tree's CLI text also holds the two page-policy builders (servePage's and
+  // servePageAsset's), which name the shell's font hosts (kit-1033); they are cut out first, and are two
+  const builders = SRC.match(/\/\/ policy builder start\n[\s\S]*?\/\/ policy builder end\n/g) ?? [];
+  assert.equal(builders.length, 2, 'the two policy builders');
+  const rest = builders.reduce((s, b) => s.replace(b, ''), SRC);
+  for (const h of ['https://fonts.googleapis.com', 'https://fonts.gstatic.com']) assert.equal(count(rest.slice(rest.indexOf('const ARTIFACT_CDNS')), `'${h}'`) , 1, `${h} written once`);
   const allowed = body('shotRequestAllowed');
   assert.ok(allowed.includes('ARTIFACT_CDNS') && allowed.includes('ARTIFACT_FONT_HOSTS'));
   assert.ok(body('shotServe').includes('artifactHeaders('), 'the capture server');
@@ -247,7 +253,7 @@ test('K1 a page\'s WebRTC joins no mDNS group and sends nothing round the dead p
   const watch = (async () => {
     while (!over) {
       // no /proc (macOS): no count, the rest is still checked
-      for (const p of linux && fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8').trim().split('\n').map(Number) : []) { const g = groupSockets(p); for (const s of g.lan) held.lan.add(s); held.read ||= g.tcp > 0; }
+      for (const p of linux && fs.existsSync(pids) ? cliRead(fs.readFileSync, fs, pids, 'utf8').trim().split('\n').map(Number) : []) { const g = groupSockets(p); for (const s of g.lan) held.lan.add(s); held.read ||= g.tcp > 0; }
       await new Promise((r) => setTimeout(r, 100));
     }
   })();

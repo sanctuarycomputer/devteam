@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { pruneFixture, linux, key, age, pause, alive, waitGone, waitChild, of, where, sid, yarn as yarnName } from './lib/prune-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const hasTmux = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0;
@@ -159,10 +160,10 @@ test('the survey\'s files: scratch, temp, caches, toolchains, transcripts, logs,
     for (const f of a.findings) assert.equal(f.done === undefined, !f.safe, `${f.class}: ${f.done}`);
     for (const p of [yarn, profile, scoped, ghOld, npx, litter, litter2]) assert.ok(!fs.existsSync(p), `${p} set aside`);
     for (const p of [sOld, loose, looseFile, oldSession, mut, mk, ...audits, sFresh, path.join(sFresh, 'f.txt'), botScratch, opTmp, tsx, withGit, kept, ghNew, tools, backup, path.join(mise, '12.19.0'), orphanT, bigT, memsnap, clone, liveClone, keptClone, lock, core, elsewhere, path.join(idleWt, 'node_modules'), tmpJson, path.join(home, '.claude', 'sessions', `${deadPid}.json`)]) assert.ok(fs.existsSync(p), `${p} kept`);
-    const log = fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8');
+    const log = cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8');
     for (const p of [yarn, profile, scoped, ghOld, npx, litter, litter2]) assert.ok(log.includes(`${fs.realpathSync(path.dirname(p))}/${path.basename(p)} (`), `${p} is in the log`);
     // the state keeps the sizes growth is measured against
-    const st = JSON.parse(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8'));
+    const st = JSON.parse(cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8'));
     assert.equal(st.disk_free, 20e9);
     fs.rmSync(lock);
   } finally { F.done(); }
@@ -267,7 +268,7 @@ esac`);
     const a = F.prune(['--apply'], knobs);
     for (const f of a.findings) assert.equal(f.done === undefined, !f.safe, `${f.class}: ${f.done}`);
     for (const p of [springGone, tailOrphan, portGone, springIdle, tailFile, zParent, testRun, portUsed, portLocal, pg, wm1, wm2, watcher, sensor, ...waits]) assert.ok(alive(p), `pid ${p} still running`);
-    assert.deepEqual(fs.readFileSync(wmLog, 'utf8').trim().split('\n').sort(), [goneRoot].map((p) => `--no-spawn --no-pretty watch-del ${p}`).sort());
+    assert.deepEqual(cliRead(fs.readFileSync, fs, wmLog, 'utf8').trim().split('\n').sort(), [goneRoot].map((p) => `--no-spawn --no-pretty watch-del ${p}`).sort());
   } finally { F.done(); }
 });
 

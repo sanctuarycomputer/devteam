@@ -12,6 +12,7 @@ import path from 'node:path';
 import { here, loadMoveFindings, move, MOVE_KINDS, project } from './lib/kit-1202-next-moves-findings.mjs';
 import { json } from './lib/kit.mjs';
 import { familyText } from './lib/kit-1202-shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('next-moves A8: quiet moves: holds, drains, the queue for a slot, never raise a finding', async (t) => {
   // owed and stalled at once: every move that isn't quiet raises one
@@ -110,7 +111,7 @@ test('next-moves: idle-capacity reads the rows: a ticket its component\'s cap ho
 });
 
 test('next-moves: the tick reads the moves: supervisor.md §3 step 9 and planning.md\'s "Met is the owner\'s word"', () => {
-  const doc = (p) => fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'process', p), 'utf8');
+  const doc = (p) => cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'process', p), 'utf8');
   const tick = doc('supervisor.md').split(/^## /m).find((s) => s.startsWith('3. The tick'));
   assert.ok(tick, 'supervisor.md has §3');
   const step9 = tick.split('\n').find((l) => /^9\. /.test(l));
@@ -130,6 +131,6 @@ test('next-moves: each check this file names is a real test of its own, and no f
   const fix = path.join(here, 'fixtures', 'next-moves-findings');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

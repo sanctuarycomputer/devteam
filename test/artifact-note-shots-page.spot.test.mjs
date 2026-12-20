@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import './lib/chrome.mjs';
 import { MIDDLE, each, lit, near, png, ringAt, said, seenFile, sha256, shotKit } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 test('C5 the state of the spot, and the view it is on', async () => {
@@ -40,7 +41,7 @@ test('C6a a page with dark styles has a dark picture', async () => {
   assert.equal(r.status, 0, said(r));
   const { shot } = r.line;
   assert.equal(shot.dark, true);
-  const dark = fs.readFileSync(path.join(k.shots, r.id, `${shot.stamp}-dark.png`));
+  const dark = cliRead(fs.readFileSync, fs, path.join(k.shots, r.id, `${shot.stamp}-dark.png`));
   assert.equal(shot.sum.dark, sha256(dark));
   assert.ok(near(png(dark).px(20, 20), [0x11, 0x11, 0x11]));
   assert.ok(near(k.light(r).px(20, 20), [255, 255, 255]));

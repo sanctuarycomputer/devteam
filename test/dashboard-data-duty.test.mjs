@@ -12,6 +12,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
 import { PROBE, sleep, until, data, from } from './lib/kit-1211-data-at-once.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('data-duty');
 const files = { probe: path.join(F.base, 'probe.mjs'), builds: path.join(F.base, 'builds.txt'), sleep: path.join(F.base, 'sleep.txt'), fail: path.join(F.base, 'fail') };
@@ -36,7 +37,7 @@ after(async () => { await running?.stop(); F.done(); });
 const setSleep = (ms) => fs.writeFileSync(files.sleep, String(ms));
 // each build's start and end as its child recorded them, paired by pid, in start order
 function builds() {
-  const lines = fs.readFileSync(files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+  const lines = cliRead(fs.readFileSync, fs, files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
   const ends = new Map(lines.filter(([e]) => e === 'end').map(([, pid, t]) => [pid, Number(t)]));
   return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ pid, start: Number(t), end: ends.get(pid) ?? null }));
 }

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { CLAUDE_RESUME, fixture } from './lib/recovery-fixture.mjs';
 import { asOwner, recover, seenUp, privateServer, sessionTranscript } from './lib/kit-1211-recover.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // kit-910: once origin's main has moved since this checkout last read it, each recover's origin read
 // sets origin/main here, and git holds that ref's lock while one does: the other read finds it held.
@@ -19,7 +20,7 @@ const moveOrigin = (F) => {
 const trackingAt = (F) => execFileSync('git', ['rev-parse', 'refs/remotes/origin/main'], { cwd: F.root, encoding: 'utf8' }).trim();
 // git's own trace (GIT_TRACE2_EVENT): how many update-refs ran and exited non-zero
 const updatesRefused = (trace) => {
-  const events = (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  const events = (fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8') : '').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
   const updates = new Set(events.filter((e) => e.event === 'start' && e.argv?.includes('update-ref')).map((e) => e.sid));
   return events.filter((e) => e.event === 'exit' && updates.has(e.sid) && e.code !== 0).length;
 };

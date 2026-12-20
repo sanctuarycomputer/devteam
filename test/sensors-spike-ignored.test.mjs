@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const iso = (ms) => new Date(ms).toISOString();
@@ -27,12 +28,12 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
 `);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const entry = { kind: 'probe', probe: 'project/sensors/fake.mjs', every_minutes: 5, params: { mode } };
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": ${JSON.stringify(entry)} }, "gates": {}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": ${JSON.stringify(entry)} }, "gates": {}`));
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'a sensor'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const dir = path.join(F.old, 'docs/devteam/run/sensors/fake');
-  const read = (f) => json(fs.readFileSync(path.join(dir, f), 'utf8'));
+  const read = (f) => json(cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'));
   const put = (f, v) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, f), JSON.stringify(v)); };
   put('listened.json', Object.fromEntries([...Array(40 * 24)].map((_, i) => [iso(Date.now() - i * 3600000).slice(0, 13), true])));
   // one poll: n events of S1 and, when m, m of S2; its output as --json gives it: { polled, alerts }

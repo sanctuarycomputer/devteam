@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import { threadsFixture } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const H = 3600000;
 const fixtures = [];
@@ -70,22 +71,22 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     // a committed settings change on main, as the owner's settings file holds it
     settings: (extra) => {
       const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-      const text = fs.readFileSync(sf, 'utf8');
+      const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
       const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
       fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...extra }, null, 2)));
       F.g(['commit', '-qm', 'settings', '--', 'docs/devteam/project/settings.md'], F.old);
       F.g(['push', '-q', 'origin', 'main'], F.old);
     },
     // the live log's bytes, to show a command wrote nothing
-    logBytes: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).sort().map((f) => `${f}\n${fs.readFileSync(path.join(d, f), 'utf8')}`).join('\n'); },
-    lines: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); },
+    logBytes: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).sort().map((f) => `${f}\n${cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8')}`).join('\n'); },
+    lines: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); },
   };
   return P;
 }
 // What auto-start would start from a ready --json read (its own decision code, the auto-start region of
 // devteam.mjs under node:vm, as auto-start.rules runs it), with the read's caps, memory and load under
 // them, and every ticket ready long enough: so it reads the same rows ready does.
-const kitSrc = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const kitSrc = cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const AS = vm.runInContext(`${kitSrc.slice(kitSrc.indexOf('/* auto-start start */'), kitSrc.indexOf('/* auto-start end */'))}\n;({ autoStartDecide, autoStartRefusal })`, vm.createContext({}));
 export function autoStart(r, now = Date.now()) {
   const G = 1024 ** 3;

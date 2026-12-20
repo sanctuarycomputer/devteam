@@ -6,13 +6,14 @@ import path from 'node:path';
 import { after, cg, changed, changedKit, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
 import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
 import { editKit, editKitAll, kitEntry } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // an edit to the kit's code, by text, in the script that holds it: the one script at the source, a module in the
 // package (onBranch's repo given)
 const KD = (r) => path.join(r, 'docs/devteam');
 const kitAfter = (anchor, add) => (r) => { editKit(KD(r), anchor, `${anchor}${add}`); };
 // a line added to the kit's entry, which every command runs (devteam.mjs at the source, cli.mjs in the package)
-const entryAfter = (anchor, add) => (r) => { const e = kitEntry(KD(r)); fs.writeFileSync(e, after(anchor, add)(fs.readFileSync(e, 'utf8'))); };
+const entryAfter = (anchor, add) => (r) => { const e = kitEntry(KD(r)); fs.writeFileSync(e, after(anchor, add)(cliRead(fs.readFileSync, fs, e, 'utf8'))); };
 // a load-time value: its own part in the single file; in the package set in init(), which box-pins counts as the
 // rest, a minor still (kit-1746 A9)
 const packaged = kitEntry(path.join(REPO, 'docs/devteam')) !== path.join(REPO, 'docs/devteam/scripts/devteam.mjs');
@@ -105,7 +106,7 @@ test('box-pins changed exits 2, saying why on stderr and nothing on stdout, when
 });
 
 test('box-pins changed --json has the shape of image-changes@1\'s fixtures, and the text renders it', () => {
-  const fixture = (f) => JSON.parse(fs.readFileSync(path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
+  const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
   const since = (changedKit(), cg(['rev-parse', 'v9.1.0^{commit}']).trim());
   const cases = [
     ['json-patch', { 'docs/devteam/dashboard/index.html': append('<!-- x -->\n') }, 'patch.json', 0],

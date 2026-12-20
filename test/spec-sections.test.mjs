@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { kit, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const read = (f) => fs.readFileSync(path.join(kit, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(kit, f), 'utf8');
 // a doc's `## <n>.` section, up to the next `## `
 const section = (md, head) => {
   const i = md.indexOf(`\n${head}`);

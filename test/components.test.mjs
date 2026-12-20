@@ -12,6 +12,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, line, write, json, fleetFixture, G1_DIR, g1Outputs, coverageFns, coverageClean, monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // g1Outputs runs metrics and dashboard-data 3 minutes on (kit.mjs late, kit-808), and dashboard-data
 // counts this week and last from Monday 00:00 UTC. Begun in the last minutes before a Monday, the
@@ -42,7 +43,7 @@ test('G1: a single-repo project with no new settings prints what it printed befo
     for (const [name, text] of Object.entries(outs)) {
       const file = path.join(G1_DIR, `${name}.txt`);
       if (process.env.DEVTEAM_G1_RECORD) { write(file, text); continue; }
-      assert.equal(text, fs.readFileSync(file, 'utf8'), `${name} changed for a single-repo project (G1); the golden is ${file}`);
+      assert.equal(text, cliRead(fs.readFileSync, fs, file, 'utf8'), `${name} changed for a single-repo project (G1); the golden is ${file}`);
     }
   } finally { F.done(); }
 });
@@ -123,7 +124,7 @@ test('every path init writes is in the devteam line or one of the project files 
     const touched = execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: r, encoding: 'utf8' }).split('\n').filter(Boolean).map((l) => l.slice(3));
     assert.ok(touched.length, 'init wrote something');
     const outside = [...new Set(touched.filter((p) => !p.startsWith('docs/devteam/')))].sort();
-    const readme = fs.readFileSync(path.join(path.dirname(kit), '..', 'README.md'), 'utf8');
+    const readme = cliRead(fs.readFileSync, fs, path.join(path.dirname(kit), '..', 'README.md'), 'utf8');
     const named = /`init` writes into these files outside `docs\/devteam\/`, and they stay the project's:([^\n]*)/.exec(readme);
     assert.ok(named, 'the README names the project files init writes into');
     for (const p of outside) assert.ok(named[1].includes(`\`${p}\``), `${p}: init writes it outside the devteam line, so the README names it as the project's`);
@@ -172,7 +173,7 @@ test('the registry and component lines are validated; labels-only components and
     // a ticket a project wrote before the names were reserved: one error, and the prescribed fix clears it
     const logDir = path.join(old, 'docs/devteam/run/log');
     const file = path.join(logDir, fs.readdirSync(logDir).find((f) => f.startsWith('supervisor-')));
-    const mine = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.type === 'ticket' && o.id === 'api-02-y' && o.op === 'new');
+    const mine = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.type === 'ticket' && o.id === 'api-02-y' && o.op === 'new');
     fs.appendFileSync(file, `${JSON.stringify({ ...mine, id: 'home-01-x', component: 'home', at: new Date().toISOString() })}\n`);
     assert.match(v(), /tickets home-01-x: component "home" is reserved/);
     ok(old, ['ticket', 'add', 'api-03-x', '--json', tj('api')], SUP);
@@ -290,7 +291,7 @@ test('components check reads a commit\'s tree: dotfiles, gitlinks, symlinks, spa
 // Only their shape is held here: each ticket that claims a region changes its lines, and adds regions
 // of its own, without touching this file.
 function partsFns() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   assert.ok(a >= 0 && b > a, 'devteam.mjs has a /* parts */ region');
   return vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({}));
@@ -305,42 +306,99 @@ const INDEX_REGIONS = [
   'html-viewer-bar', 'html-tl', 'html-threads', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-trust',
   'ooda-decide', 'ooda-act',
 ];
+// kit-987: in the tree the page is the dashboard app (kit-package-apps), and index.html's regions moved with their
+// views, so each is read where it is now. A css- region is one region of its view's stylesheet, at column 0 (in
+// place of inside <style>). An ooda- region is one region of the Loop's ooda.ts, indented, in renderOoda after
+// renderGoals(), in order. An html- region's markup is its view's index.tsx, which the shell mounts (in place of in
+// the markup), found there by the region's first element, from its line to that element's closing tag at the same
+// indent; html-side and html-pagebar keep their markers, as JSX comments, in the shell (kit-988). html-health held
+// no markup at the base, so there is nothing of it to find.
+const APP_SRC = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
+const HTML_AT = {
+  'html-overview': ['overview', 'overview'], 'html-goals': ['goals', 'goals'], 'html-progress': ['board', 'progress'], 'html-board': ['board', 'board'],
+  'html-library': ['library', 'library'], 'html-loop': ['loop', 'loop'], 'html-trust': ['autonomy', 'trust'], 'html-efficiency': ['autonomy', 'efficiency'],
+  'html-retros': ['settings', 'retros'], 'html-sensors': ['autonomy', 'monitoring'], 'html-settings': ['settings', 'settings'], 'html-review': ['review', 'review-view'],
+  'html-drawer': ['peeks', 'drawer'], 'html-viewer': ['viewer', 'artifact-view'], 'html-viewer-bar': ['viewer', 'av-title'], 'html-tl': ['threads-panel', 'tl'],
+  'html-threads': ['threads-panel', 'threads'],
+};
+const JSX_MARKED = ['html-side', 'html-pagebar'];
+// the 1-based lines of the element whose opening tag holds id="<id>": to its closing tag at the opening line's
+// indent, or that line alone when the tag closes itself there
+function elementLines(lines, id) {
+  const from = lines.findIndex((l) => l.includes(`id="${id}"`));
+  if (from === -1) return null;
+  const m = /^(\s*)<([A-Za-z][\w.]*)/.exec(lines[from]);
+  if (!m) return null;
+  if (/\/>\s*$/.test(lines[from]) || lines[from].includes(`</${m[2]}>`)) return { from: from + 1, to: from + 1 };
+  const to = lines.findIndex((l, i) => i > from && l === `${m[1]}</${m[2]}>`);
+  return to === -1 ? null : { from: from + 1, to: to + 1 };
+}
 test("index.html's regions (kit-315): each is one region, in its form and its place", () => {
   const { fileParts } = partsFns();
-  const P = fileParts(fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8'), 'index.html');
-  const L = P.lines;
-  const at = (s, from = 0) => { const i = L.findIndex((l, k) => k >= from && l === s); assert.ok(i >= 0, `index.html has the line ${s}`); return i + 1; };
-  const styleEnd = at('</style>'), style = at('<style>'), script = at('<script>', styleEnd), mainEnd = at('</main>');
+  const walk = (dir) => fs.readdirSync(path.join(APP_SRC, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name).split(path.sep).join('/')]));
+  const files = walk('').filter((f) => /\.(?:css|tsx?)$/.test(f)).sort();
+  const text = new Map(files.map((f) => [f, cliRead(fs.readFileSync, fs, path.join(APP_SRC, f), 'utf8')]));
+  const parts = new Map(files.map((f) => [f, fileParts(text.get(f), path.basename(f))]));
   const R = new Map();
-  for (const name of INDEX_REGIONS) {
-    const pl = P.places.get(name);
-    assert.equal(pl?.length, 1, `${name}: one region`);
-    const { from, to } = pl[0];
-    R.set(name, { from, to });
-    const mark = name.startsWith('html-') ? (w) => `<!-- ${name} ${w} -->` : name.startsWith('ooda-') ? (w) => `  /* ${name} ${w} */` : (w) => `/* ${name} ${w} */`;
+  for (const name of INDEX_REGIONS.filter((n) => n.startsWith('css-') || n.startsWith('ooda-'))) {
+    const pl = files.flatMap((f) => (parts.get(f).places.get(name) ?? []).map((p) => ({ file: f, ...p })));
+    assert.equal(pl.length, 1, `${name}: one region (${pl.map((p) => p.file).join(', ')})`);
+    const { file, from, to } = pl[0], L = parts.get(file).lines;
+    R.set(name, { file, from, to });
+    const mark = name.startsWith('ooda-') ? (w) => `  /* ${name} ${w} */` : (w) => `/* ${name} ${w} */`;
     assert.equal(L[from - 1], mark('start'), `${name}: its start marker, in its form and column`);
     assert.equal(L[to - 1], mark('end'), `${name}: its end marker, in its form and column`);
-    if (name.startsWith('css-')) assert.ok(style < from && to < styleEnd, `${name}: inside <style>`);
-    if (name.startsWith('html-')) assert.ok(styleEnd < from && to < script, `${name}: in the markup`);
+    if (name.startsWith('css-')) assert.ok(file.endsWith('.css'), `${name}: in a stylesheet (${file})`);
+    if (name.startsWith('ooda-')) assert.equal(file, 'views/loop/ooda.ts', `${name}: in the Loop's ooda.ts`);
   }
-  // the viewer bars sit inside their viewers; no other two of these overlap
-  const inside = (x, y) => R.get(y).from < R.get(x).from && R.get(x).to < R.get(y).to;
+  // the html- regions: each first element in one file, its view's index.tsx, which the shell imports
+  const SHELL = 'views/shell/index.tsx', shell = text.get(SHELL);
+  assert.ok(shell, `the shell is ${SHELL}`);
+  for (const name of INDEX_REGIONS.filter((n) => n.startsWith('html-') && n !== 'html-health')) {
+    if (JSX_MARKED.includes(name)) {
+      const L = parts.get(SHELL).lines;
+      const from = L.findIndex((l) => l.trim() === `{/* ${name} start */}`) + 1, to = L.findIndex((l) => l.trim() === `{/* ${name} end */}`) + 1;
+      assert.ok(from > 0 && to > from, `${name}: its markers, as JSX comments, in the shell`);
+      assert.equal(L.filter((l) => l.includes(`${name} start`)).length, 1, `${name}: one region`);
+      R.set(name, { file: SHELL, from, to });
+      continue;
+    }
+    const [view, id] = HTML_AT[name] ?? [];
+    assert.ok(view, `${name}: where it is now`);
+    const holders = files.filter((f) => f.endsWith('.tsx') && !f.endsWith('.specimens.tsx') && text.get(f).includes(`id="${id}"`));
+    assert.deepEqual(holders, [`views/${view}/index.tsx`], `${name}: its first element, id="${id}", in its view's markup`);
+    assert.match(shell, new RegExp(`^import \\w+ from '\\.\\./${view}';$`, 'm'), `${name}: the shell mounts ${view}`);
+    const el = elementLines(parts.get(holders[0]).lines, id);
+    assert.ok(el, `${name}: id="${id}" opens an element that closes`);
+    R.set(name, { file: holders[0], ...el });
+  }
+  // the viewer bars sit inside their viewers; no other two of these, in one file, overlap
+  const inside = (x, y) => R.get(x).file === R.get(y).file && R.get(y).from < R.get(x).from && R.get(x).to < R.get(y).to;
   assert.ok(inside('css-viewer-bar', 'css-viewer') && inside('html-viewer-bar', 'html-viewer'), 'the viewer bars sit inside their viewers');
   const nested = new Set(['css-viewer-bar|css-viewer', 'html-viewer-bar|html-viewer']);
-  for (const x of INDEX_REGIONS) for (const y of INDEX_REGIONS) {
-    if (x >= y || nested.has(`${x}|${y}`) || nested.has(`${y}|${x}`)) continue;
+  const spans = INDEX_REGIONS.filter((n) => R.has(n));
+  for (const x of spans) for (const y of spans) {
+    if (x >= y || nested.has(`${x}|${y}`) || nested.has(`${y}|${x}`) || R.get(x).file !== R.get(y).file) continue;
     assert.ok(R.get(x).to < R.get(y).from || R.get(y).to < R.get(x).from, `${x} and ${y} don't overlap`);
   }
-  assert.ok(R.get('html-review').to < mainEnd, 'html-review ends before </main>');
-  // renderOoda's sub-regions, after renderGoals(), in order. renderOoda's own place ends above them, at the
-  // line before its first column-0 </div>; the indented markers (held above) keep it so
-  const fn = L.findIndex((l) => l.startsWith('function renderOoda(')) + 1;
-  const goals = at('  renderGoals();', fn);
+  assert.ok(R.get('html-side').to < R.get('html-pagebar').from, 'html-side comes before html-pagebar');
+  const mainEnd = shell.indexOf('</main>');
+  assert.ok(mainEnd > 0 && shell.indexOf('<Review />') > 0 && shell.indexOf('<Review />') < mainEnd, 'html-review (the review view) ends before </main>');
+  // renderOoda's sub-regions, after renderGoals(), in order. kit-1007: index.html's renderOoda place ended at its first
+  // column-0 </div>, the HTML region reader's limit; ooda.ts is read as TypeScript, so the place is the whole function
+  const O = parts.get('views/loop/ooda.ts'), L = O.lines;
+  const fn = L.findIndex((l) => /^export function renderOoda\(/.test(l)) + 1;
+  assert.ok(fn > 0, 'ooda.ts declares renderOoda');
+  const goals = L.findIndex((l, k) => k >= fn && l === '  renderGoals();') + 1;
+  assert.ok(goals > 0, 'renderOoda calls renderGoals()');
   const ooda = ['learning', 'observe', 'orient', 'trust', 'decide', 'act'].map((n) => R.get(`ooda-${n}`));
   assert.ok(goals < ooda[0].from, 'the ooda regions follow renderGoals()');
   for (let i = 1; i < ooda.length; i++) assert.ok(ooda[i - 1].to < ooda[i].from, 'the ooda regions in order');
-  const div = L.findIndex((l, k) => k >= fn && l.startsWith('</div>')) + 1;
-  assert.deepEqual(JSON.parse(JSON.stringify(P.places.get('renderOoda'))), [{ from: fn, to: div - 1 }], "renderOoda's place ends above its sub-regions");
+  const own = O.places.get('renderOoda');
+  assert.equal(own?.length, 1, 'renderOoda: one place');
+  const close = L.findIndex((l, k) => k >= fn && l === '}') + 1;
+  assert.ok(close > fn, 'renderOoda closes at column 0');
+  assert.ok(own[0].from === fn && own[0].to >= close && ooda.every((r) => own[0].from < r.from && r.to <= own[0].to), `renderOoda's place is the whole function, its sub-regions inside it (${own[0].from}-${own[0].to})`);
 });
 
 // kit-315: the measure test's pages, one top-level list per page ticket, spread into PAGES, so
@@ -349,7 +407,7 @@ test("index.html's regions (kit-315): each is one region, in its form and its pl
 // (kit-1131: the lists are in test/lib/measure.mjs, which both halves of the page loop import)
 test("dashboard-measure's per-ticket page lists (kit-315)", () => {
   const { fileParts } = partsFns();
-  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'measure.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'measure.mjs'), 'utf8');
   const P = fileParts(src, 'test/lib/measure.mjs');
   const LISTS = ['LIBRARY_PAGES', 'AUTONOMY_PAGES', 'LOOP_PAGES', 'THREAD_PAGES', 'TRUST_SUGG_PAGES', 'ATTACH_PAGES'];
   for (const name of LISTS) assert.ok(P.places.has(name), `${name} is a part of its own`);

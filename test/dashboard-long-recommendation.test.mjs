@@ -9,13 +9,14 @@ import path from 'node:path';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
 import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the owner presses a recommendation of 400+ characters on the dashboard, and the answer records that pick', async (t) => {
   const F = threadsFixture('long-rec');
   // last registered, first run: the dashboard is stopped before the fixture it writes into is removed
   const later = cleanup(t);
   later(() => F.done());
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
 
@@ -73,7 +74,7 @@ test('any recommendation ask takes can be picked with a note: the bound, in ASCI
   // last registered, first run: the dashboard is stopped before the fixture it writes into is removed
   const later = cleanup(t);
   later(() => F.done());
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
   let n = 3;

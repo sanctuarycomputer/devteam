@@ -15,6 +15,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { OLD_PAGES, PAGES } from './split/parity.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'carry-over-'));
@@ -206,7 +207,7 @@ test('L3: every carry-over entry names old pages and full ticket ids', () => {
 });
 test("L4: the old pages' scripts still parse without their comments, so nothing but comments was dropped", () => {
   for (const page of OLD_PAGES.filter((p) => fs.existsSync(path.join(root, p)))) {
-    const text = fs.readFileSync(path.join(root, page), 'utf8');
+    const text = cliRead(fs.readFileSync, fs, path.join(root, page), 'utf8');
     const scripts = page.endsWith('.js') ? [jsNoComments(text)] : [...htmlNoComments(text).matchAll(/(<script\b[^>]*>)([\s\S]*?)<\/script/gi)].filter((m) => isJs(m[1]) && !/\smodule\b|["'=]module\b/i.test(m[1])).map((m) => m[2]);
     for (const [i, s] of scripts.entries()) assert.doesNotThrow(() => new vm.Script(s, { filename: `${page} script ${i + 1}` }));
   }

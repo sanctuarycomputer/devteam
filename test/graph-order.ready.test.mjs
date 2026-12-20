@@ -10,9 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { orderProject, autoStart } from './lib/graph-order.mjs';
 import { addTicket, goalMove, phase, project, readyGoal, ticketMove } from './lib/kit-1202-next-moves-ticket-rows.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HR = 3600000;
-const pool = (P) => JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready;
+const pool = (P) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.F.old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready;
 const idle = (P, hours) => { const m = P.metrics(hours); const f = m.findings.find((x) => x.kind === 'idle-capacity' && /ready$/.test(x.subject)); assert.ok(f, `idle-capacity is raised: ${m.findings.map((x) => x.kind).join(', ')}`); return f; };
 // an open incident and its fix ticket, as the kit would have written them
 const incidentFix = (P, id, touches) => {

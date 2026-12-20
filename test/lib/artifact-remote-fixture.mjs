@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write, dashboardOnFreePort, fleetFixture, REAL_GIT } from './kit.mjs';
 import { cleanup } from './chrome.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const J = JSON.stringify;
 const ARTS = 'docs/devteam/project/artifacts';
@@ -41,7 +42,7 @@ fi
 exec "${REAL_GIT}" "$@"
 `);
   fs.chmodSync(path.join(dir, 'git'), 0o755);
-  const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  const lines = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean) : []);
   const fetches = () => {
     const res = [];
     for (const l of lines()) {
@@ -62,7 +63,7 @@ exec "${REAL_GIT}" "$@"
 // alive: the pid answers signal 0 and, where /proc says, isn't a zombie (one exited, its parent gone, not yet reaped)
 const alive = (pid) => {
   try { process.kill(pid, 0); } catch { return false; }
-  try { return !/^\d+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; }
+  try { return !/^\d+ \(.*\) Z /.test(cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8')); } catch { return true; }
 };
 // the design's fetch, word for word: its flags before origin, and exactly its two refspecs after
 function fetchArgvOk(argv) {

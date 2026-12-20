@@ -22,9 +22,10 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { PORTS, kit, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SCRIPT = path.join(kit, 'scripts', 'devteam.mjs');
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const HUB = PORTS + 50;
 const scratch = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `request-path-${name}-`));
 
@@ -70,7 +71,8 @@ async function dashboard(t, { drop = [] } = {}) {
     try { await dash?.stop(); } finally { for (const d of [base, home]) fs.rmSync(d, { recursive: true, force: true }); }
   });
   const root = bareProject(base, 'guard');
-  for (const f of drop) fs.rmSync(path.join(root, 'docs', 'devteam', 'dashboard', f));
+  // kit-1782 (apps@1 Serving): in the tree the helpers are the dashboard build's review/ files
+  for (const f of drop) fs.rmSync(path.join(root, 'docs', 'devteam', 'apps', 'dashboard', 'review', f));
   const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(HUB), DEVTEAM_DATA_WAIT_MS: '0' };
   for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_DATA_WAIT_MS', 'DEVTEAM_PORT_BASE', 'DEVTEAM_TEST_SHARED_TMP'].includes(k)) delete env[k];
   let port;
@@ -122,9 +124,11 @@ test('R2 servePageAsset: with the helper gone the dashboard gets a 500 and nothi
   try {
     const i = src.indexOf('\nfunction servePageAsset(');
     assert.ok(i >= 0, 'devteam.mjs declares servePageAsset');
-    const code = src.slice(i + 1, src.indexOf('\n}\n', i + 1) + 3);
+    const j = src.indexOf('\nfunction serveAppFiles(');
+    assert.ok(j >= 0, 'devteam.mjs declares serveAppFiles');
+    const code = [i, j].map((x) => src.slice(x + 1, src.indexOf('\n}\n', x + 1) + 3)).join('\n');
     const NEXT = Symbol('next');
-    const servePageAsset = vm.runInContext(`${code}\n;servePageAsset`, vm.createContext({ fs, path, URL, kitDir: K, DASH_NEXT: NEXT }));
+    const servePageAsset = vm.runInContext(`${code}\n;servePageAsset`, vm.createContext({ fs, path, URL, Buffer, kitDir: K, DASH_NEXT: NEXT, PORT_RANGE: [HUB + 1], HUB_PORT: HUB }));
     const res = () => { const o = { code: null, headers: null, body: null, writeHead(c, h) { o.code = c; o.headers = h; }, end(b) { o.body = b; } }; return o; };
     for (const f of ['devteam-ui.js', 'devteam-ui.css']) {
       const r = res();
@@ -134,11 +138,15 @@ test('R2 servePageAsset: with the helper gone the dashboard gets a 500 and nothi
       assert.equal(r.code, 500, `R2 servePageAsset dashboard ${f} gone: a 500`);
       assert.deepEqual({ ...r.headers }, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, `R2 servePageAsset dashboard ${f} gone: the 500's headers, as servePage's`);
       assert.equal(r.body, 'this file could not be read\n', `R2 servePageAsset dashboard ${f} gone: the 500 says why, and nothing of the path`);
-      for (const server of ['hub', 'browser']) {
-        const h = res();
-        assert.equal(servePageAsset({ method: 'GET', url: `/review/preview/${f}` }, h, server), NEXT, `R2 servePageAsset ${server} ${f}: not its (DASH_NEXT)`);
-        assert.equal(h.code, null, `R2 servePageAsset ${server} ${f}: writes nothing`);
-      }
+      const h = res();
+      assert.equal(servePageAsset({ method: 'GET', url: `/review/preview/${f}` }, h, 'browser'), NEXT, `R2 servePageAsset browser ${f}: not its (DASH_NEXT)`);
+      assert.equal(h.code, null, `R2 servePageAsset browser ${f}: writes nothing`);
+      // kit-1782 (apps@1 Serving): the tree's hub answers every GET from its build, so a helper is a 404 it
+      // sends, never DASH_NEXT
+      const hub = res();
+      assert.notEqual(servePageAsset({ method: 'GET', url: `/review/preview/${f}` }, hub, 'hub'), NEXT, `R2 servePageAsset hub ${f}: answered`);
+      assert.equal(hub.code, 404, `R2 servePageAsset hub ${f}: a 404 sent`);
+      assert.equal(hub.body, 'not found\n', `R2 servePageAsset hub ${f}: the 404's words`);
     }
   } finally { fs.rmSync(K, { recursive: true, force: true }); }
 });
@@ -171,7 +179,7 @@ test('R4 a route that throws on a request is answered (400 or 500), logged witho
   assert.equal(dash.p.exitCode, null, 'R4 the dashboard process is still running');
   // the dashboard's log names each failure by method, path (the query cut) and the error's class and code
   let logText = '';
-  try { logText = fs.readFileSync(path.join(root, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8'); } catch {}
+  try { logText = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8'); } catch {}
   const lines = logText.split('\n').filter((l) => / request failed: /.test(l));
   assert.equal(lines.length, 2, `R4 the log has a request failed line for each (${lines.length})`);
   assert.ok(!logText.includes(MARK), `R4 the query's value is nowhere in the dashboard's log: ${logText.split('\n').filter((l) => l.includes(MARK)).map((l) => l.slice(0, 200)).join(' | ')}`);

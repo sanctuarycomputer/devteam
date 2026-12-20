@@ -13,6 +13,7 @@ import { freePort, hasTmux, until } from './lib/kit.mjs';
 import { box, cleanup, KIT, machine, OP, prompt, seat, shown, signedPress, tmp } from './lib/operator-threads-fixture.mjs';
 import { newFolderName, R, request, rulesFromKit } from './lib/attachments-fixture.mjs';
 import { kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const G = await import('../cloud/gateway.mjs');
 const servedAt = (stored) => `/upload/${path.basename(path.dirname(stored))}/${path.basename(stored)}`;
@@ -57,7 +58,7 @@ test('hub files laptop: a dropped file is stored under the hub\'s machine folder
   assert.equal(path.basename(r.json.path), 'My-Shot-id.png', 'safeUploadName\'s name');
   assert.equal(path.basename(r.json.path), G.safeUploadName('../../My Shot; $(id).PNG'));
   assert.equal(r.json.size, bytes.length);
-  assert.deepEqual(fs.readFileSync(r.json.path), bytes);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, r.json.path), bytes);
   assert.deepEqual([H.root, path.dirname(r.json.path), r.json.path].map((f) => fs.statSync(f).mode & 0o777), [0o700, 0o700, 0o600]);
   assert.deepEqual(H.uploads(), [r.json.path], 'nothing else under ~/.devteam/uploads: no project\'s folder');
   assert.deepEqual(filesUnder(H.base).filter((f) => /[\\/](run|project)[\\/]/.test(f)), [], 'no run folder or log');
@@ -232,7 +233,7 @@ const sourceOf = (n) => `${kitDecl(KD, n).text.split('\n').filter((l) => !/^\s*\
 function uploadCode() {
   const { file } = kitDecl(KD, 'receiveLaptopUpload');
   assert.equal(kitDecl(KD, 'UPLOAD_MAX').file, file, 'the upload rules and the route that receives a file are in one script');
-  const lines = fs.readFileSync(path.join(KD, file), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, path.join(KD, file), 'utf8').split('\n');
   const at = (n) => lines.findIndex((l) => DECL.exec(l)?.[1] === n);
   const from = at('UPLOAD_MAX'), to = at('receiveLaptopUpload');
   assert.ok(from !== -1 && to > from, file);
@@ -278,7 +279,7 @@ test('hub files: a fix to any one of them is a minor, named', T, (t) => {
   // each name's first line, in the copy's script that declares it (the package's module, the single file at the source)
   const kitDir = path.dirname(path.dirname(kit));
   const holders = new Map([...decls.keys()].map((n) => [n, kitDecl(kitDir, n).file]));
-  const base = new Map([...new Set(holders.values())].map((f) => [f, fs.readFileSync(path.join(kitDir, f), 'utf8')]));
+  const base = new Map([...new Set(holders.values())].map((f) => [f, cliRead(fs.readFileSync, fs, path.join(kitDir, f), 'utf8')]));
   const probed = (text, names) => text.split('\n').map((l) => { const m = /^(?:export )?(?:async )?(?:function|const) (\w+)/.exec(l); return m && names.has(m[1]) ? `${l} // kit-810 probe` : l; }).join('\n');
   const changed = (names) => {
     for (const [f, text] of base) fs.writeFileSync(path.join(kitDir, f), probed(text, new Set([...names].filter((n) => holders.get(n) === f))));
@@ -360,7 +361,7 @@ test('hub files box: POST /upload on the hub\'s name is an ordinary top-level up
   assert.equal(path.dirname(path.dirname(r.json.path)), B.uploadsDir, 'at the top of the uploads root');
   assert.match(path.basename(path.dirname(r.json.path)), G.UPLOAD_RULES.folder);
   assert.equal(path.basename(r.json.path), 'Shot-1.png');
-  assert.deepEqual(fs.readFileSync(r.json.path), bytes);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, r.json.path), bytes);
 });
 
 test('hub files box: GET /upload/<folder>/<name> serves it to the hub\'s own page only', T, async (t) => {
@@ -374,7 +375,7 @@ test('hub files box: GET /upload/<folder>/<name> serves it to the hub\'s own pag
   for (const site of ['cross-site', 'same-site', 'none', null]) assert.equal((await B.get(at, { 'sec-fetch-site': site })).status, 403, `Sec-Fetch-Site ${site}`);
   // a View person reads, and uploads nothing (the View rule, before every route)
   const file = path.join(B.dir, 'state.json');
-  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const tok = crypto.randomBytes(32);
   const now = Date.now();
   const method = { id: 'm-view1', type: 'passkey', key: u(crypto.randomBytes(16)), label: 'passkey', added_at: new Date(now).toISOString(), last_used: null, data: { userId: u(crypto.randomBytes(16)), jwk: {}, alg: -7, signCount: 0, rp: 'box.localhost' } };
@@ -476,7 +477,7 @@ test('operator thread files: a claim link in a name is not kept, and a line writ
   const M = machine({ starts: false });
   const f = drop(M.home, M.hub);
   const id = M.ok(['new', J({ ...f, name: 'https://box.example.com/auth/claim#SECRETTOKENabcdefghijklmnopqrstuvwxyz0123456' }), '--', 'x']).split('\n')[0];
-  assert.doesNotMatch(fs.readFileSync(path.join(M.dir, 'threads.jsonl'), 'utf8'), /SECRETTOKEN/);
+  assert.doesNotMatch(cliRead(fs.readFileSync, fs, path.join(M.dir, 'threads.jsonl'), 'utf8'), /SECRETTOKEN/);
   const good = { name: 'a', path: '/a', bytes: 1 };
   const line = (n, by, files) => fs.appendFileSync(path.join(M.dir, 'threads.jsonl'), `${JSON.stringify({ v: 1, at: new Date().toISOString(), id: `ou-20260101-000000000-${n}`, type: 'turn', op: 'new', by, thread: id, text: 'by hand', files })}\n`);
   line('aaaaaa', 'owner', [null, { name: 1, path: '/a', bytes: 1 }, { ...good, more: 'x' }, { name: 'a', bytes: 1 }]);
@@ -577,7 +578,7 @@ test('operator thread files: on a box they are the gateway\'s folder, kept as si
   no({ text: 'x', files: [home] }, [J(home), '--', 'x'], /not a dropped file/, 'the laptop hub\'s folder is not the box\'s');
   // anything on the box can write the store: a signed turn's files changed, dropped or added, read unsigned
   const store = path.join(M.dir, 'threads.jsonl');
-  const kept = fs.readFileSync(store, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const kept = cliRead(fs.readFileSync, fs, store, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   for (const [what, files] of [['another path', [{ ...f, path: '/etc/passwd' }]], ['another name', [{ ...f, name: 'b.png' }]], ['another size', [{ ...f, bytes: 9 }]], ['none', undefined], ['one more', [f, f]], ['malformed', 'x']]) {
     fs.writeFileSync(store, `${kept.map((o, i) => JSON.stringify(i === 2 ? { ...o, files } : o)).join('\n')}\n`);
     assert.deepEqual(M.list()[0].turns.map((x) => x.signed), [true, false], what);

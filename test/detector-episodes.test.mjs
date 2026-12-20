@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { kit, testDir } from './lib/kit.mjs';
 import { SUP, H, DAY, iso, midnight, STALE, HIGH, detectorFixture, quietOrders, fleetFixture, json } from './fixtures/detector/fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('D1 a firing rule opens one metric-anomaly episode, a second firing that day writes nothing, the next day one update', () => {
   const F = fleetFixture('detector-open');
@@ -29,7 +30,7 @@ test('D1 a firing rule opens one metric-anomaly episode, a second firing that da
     assert.equal(s.lines('shop', 'no-orders').length, 1, 'D1c: a firing poll later the same UTC day writes nothing');
     assert.equal(s.rule('shop', 'no-orders').state, 'firing', 'D1c2: and the rule still shows as firing');
     s.hourly('shop', 'orders', t0 + 3 * H, t0 + DAY, () => 0);
-    const was = fs.readFileSync(s.statePath('shop'), 'utf8');
+    const was = cliRead(fs.readFileSync, fs, s.statePath('shop'), 'utf8');
     s.poll('shop', t0 + DAY, { orders: 0 });
     const all = s.lines('shop', 'no-orders');
     assert.equal(all.length, 2, 'D1d: the next UTC day writes one line');
@@ -52,7 +53,7 @@ test('D1 a firing rule opens one metric-anomaly episode, a second firing that da
     s.hourly('shop', 'orders', t0 + 2 * DAY + H, t0 + 3 * DAY, () => 0);
     s.poll('shop', t0 + 3 * DAY, { orders: 0 });
     assert.deepEqual(s.lines('shop', 'no-orders').map((o) => o.episode.count), [1, 2, 3, 4], 'D1h: state.json lost before a new UTC day\'s first poll: the day has its update');
-    const schema = json(fs.readFileSync(path.join(kit, 'schema', 'log.schema.json'), 'utf8'));
+    const schema = json(cliRead(fs.readFileSync, fs, path.join(kit, 'schema', 'log.schema.json'), 'utf8'));
     assert.equal(schema.$defs.types.observation.properties.episode.properties.count.description, 'UTC days fired so far, 1 on the open line.', 'D1i: the schema says what count counts');
     // the clock moves back across a UTC midnight (an NTP step, a restored VM, a slower machine): no new day.
     // The two finals' sequences: d 23:00, d+1 00:30, d 23:42, d+1 00:48 (final-1b); d 22:00, d+1 00:06,
@@ -142,7 +143,7 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     assert.deepEqual({ key: s.state('a').episodes.hot?.key, open_id: s.state('a').episodes.hot?.open_id }, { key: open.source_key, open_id: open.id }, 'D3b: the state carries on the log\'s episode');
     // a poll killed between the open line and the state's save: the state as it was before that poll
     s.poll('b', t0, { queue: 5 });
-    const was = fs.readFileSync(s.statePath('b'), 'utf8');
+    const was = cliRead(fs.readFileSync, fs, s.statePath('b'), 'utf8');
     s.poll('b', t0 + H, { queue: 20 });
     assert.equal(s.lines('b', 'hot').length, 1, 'D3: b opens');
     fs.writeFileSync(s.statePath('b'), was);
@@ -163,7 +164,7 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     assert.deepEqual(s.states('a', 'hot'), ['open', 'close', 'open', 'close', 'open'], 'D3f: killed after the close line, then firing: a new episode opens, and nothing follows the close');
     // the fleet away while the state's rule had begun to clear: it fired there since, so clearing starts over
     for (const n of ['away', 'zero']) { s.poll(n, t0, { queue: 20 }); s.poll(n, t0 + H, { queue: 5 }); }
-    const clearing = fs.readFileSync(s.statePath('away'), 'utf8'), clearing0 = fs.readFileSync(s.statePath('zero'), 'utf8');
+    const clearing = cliRead(fs.readFileSync, fs, s.statePath('away'), 'utf8'), clearing0 = cliRead(fs.readFileSync, fs, s.statePath('zero'), 'utf8');
     s.age(DAY);
     s.poll('away', t0 + DAY, { queue: 20 });
     assert.deepEqual(s.states('away', 'hot'), ['open', 'update'], 'D3: it fires again elsewhere');
@@ -187,7 +188,7 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     for (const n of ['calm', 'gone', 'bare']) {
       s.poll(n, t0, { queue: 5 });
       // bare's as from before it had any rule
-      const quiet = n === 'bare' ? JSON.stringify({ ...s.state(n), watch: {} }) : fs.readFileSync(s.statePath(n), 'utf8');
+      const quiet = n === 'bare' ? JSON.stringify({ ...s.state(n), watch: {} }) : cliRead(fs.readFileSync, fs, s.statePath(n), 'utf8');
       s.poll(n, t0 + H, { queue: 20 });
       fs.writeFileSync(s.statePath(n), quiet);
     }
@@ -201,7 +202,7 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     assert.deepEqual(s.lines('bare', 'hot').map((o) => o.episode.reason ?? o.episode.state), ['open', 'rule removed'], 'D3l: the same for a state that never knew a rule');
     // a state older than the log, as on a machine the fleet left and came back to
     s.poll('old', t0, { queue: 20 });
-    const left = fs.readFileSync(s.statePath('old'), 'utf8');
+    const left = cliRead(fs.readFileSync, fs, s.statePath('old'), 'utf8');
     s.poll('old', t0 + H, { queue: 5 });
     s.poll('old', t0 + 2 * H, { queue: 5 });
     s.poll('old', t0 + 3 * H, { queue: 20 });
@@ -233,7 +234,7 @@ test('D3 a lost state or a killed poll never opens an episode twice: the log is 
     // the log ahead of the state (an update written, its state not saved), and the clock moved back across
     // midnight; age keeps the update's line at d+1 00:30 as each pass's clock reads it
     s.poll('undo', n0 + 23 * H, { queue: 20 });
-    const before = fs.readFileSync(s.statePath('undo'), 'utf8');
+    const before = cliRead(fs.readFileSync, fs, s.statePath('undo'), 'utf8');
     s.poll('undo', n0 + 24.5 * H, { queue: 20 });
     fs.writeFileSync(s.statePath('undo'), before);
     s.age(-0.8 * H);
@@ -276,7 +277,7 @@ test('D4 an episode whose rule left settings closes with "rule removed", one 7 d
     // the same when the state missed the open
     s.settings({ odd: { revenue: false, watch: { bad: HIGH } }, late: { revenue: false, watch: { hot: HIGH } } });
     s.poll('late', t0, { queue: 5 });
-    const quiet = fs.readFileSync(s.statePath('late'), 'utf8');
+    const quiet = cliRead(fs.readFileSync, fs, s.statePath('late'), 'utf8');
     s.poll('late', t0 + H, { queue: 20 });
     fs.writeFileSync(s.statePath('late'), quiet);
     s.settings({ odd: { revenue: false, watch: { bad: HIGH } }, late: { revenue: false, watch: { hot: { ...HIGH, metric: 'errors' } } } });
@@ -287,9 +288,9 @@ test('D4 an episode whose rule left settings closes with "rule removed", one 7 d
     // failing here for an hour, while it fired on another machine 8 days later: the 7 days start over
     s.settings({ away: { revenue: false, watch: { hot: HIGH } } });
     s.poll('away', t0, { queue: 20 });
-    const open = fs.readFileSync(s.statePath('away'), 'utf8');
+    const open = cliRead(fs.readFileSync, fs, s.statePath('away'), 'utf8');
     s.poll('away', t0 + H, { queue: 20 }, { env: { DEVTEAM_TEST_WATCH_THROW: 'hot' } });
-    const failing = fs.readFileSync(s.statePath('away'), 'utf8');
+    const failing = cliRead(fs.readFileSync, fs, s.statePath('away'), 'utf8');
     fs.writeFileSync(s.statePath('away'), open);
     s.age(8 * DAY);
     s.poll('away', t0 + 8 * DAY, { queue: 20 });
@@ -368,7 +369,7 @@ test('D6 a severity-4 open alerts, a rule that throws writes one watch-error a d
     assert.deepEqual(s.states('tail', 'hot'), ['open'], 'D6m: a stream\'s rules are judged too');
     // the shop's open line by hand: another id and sensor, and not the sensor's own
     const log = path.join(F.old, 'docs/devteam/run/log');
-    const [file, raw] = fs.readdirSync(log).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(log, f), 'utf8').split('\n').filter((l) => l.includes(`"${open.id}"`) && l.includes('"metric-anomaly"')).map((l) => [f, l]))[0];
+    const [file, raw] = fs.readdirSync(log).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(log, f), 'utf8').split('\n').filter((l) => l.includes(`"${open.id}"`) && l.includes('"metric-anomaly"')).map((l) => [f, l]))[0];
     const { detector, ...hand } = JSON.parse(raw);
     assert.equal(detector, 'sensor', 'D6: the line copied is the sensor\'s own');
     fs.appendFileSync(path.join(log, file), `${JSON.stringify({ ...hand, id: open.id.replace(/\d{9}(?=-)/, '000000001'), source: 'posed', source_key: `watch:posed:hot:${iso(t0)}`, concerns: ['sensor:posed/queue'] })}\n`);
@@ -496,10 +497,10 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
     assert.deepEqual(s.states('err', 'hot'), ['open', 'close'], 'D9i: a close that is due is written though its rule now fails');
     // a refused close held here, while the episode fired again on another machine
     s.poll('away', e0, { queue: 20 }, gh('PRIVATE'));
-    const opened = fs.readFileSync(s.statePath('away'), 'utf8');
+    const opened = cliRead(fs.readFileSync, fs, s.statePath('away'), 'utf8');
     s.poll('away', e0 + H, { queue: 5 }, gh('PRIVATE'));
     s.poll('away', e0 + 2 * H, { queue: 5 }, gh(null));
-    const due = fs.readFileSync(s.statePath('away'), 'utf8');
+    const due = cliRead(fs.readFileSync, fs, s.statePath('away'), 'utf8');
     assert.ok(json(due).episodes.hot.closing, 'D9: the close is held');
     fs.writeFileSync(s.statePath('away'), opened);
     s.age(DAY);
@@ -512,7 +513,7 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
     s.poll('gone', e0, { queue: 20 }, gh('PRIVATE'));
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
     const unwatch = (name) => {
-      const text = fs.readFileSync(sf, 'utf8');
+      const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
       const at = text.indexOf(`"${name}":`), was = `"watch":{"hot":${JSON.stringify(hot)}}`, i = text.indexOf(was, at);
       assert.ok(at > 0 && i > at, `D9: the ${name} sensor's rule is in the settings file`);
       fs.writeFileSync(sf, text.slice(0, i) + '"watch":{}' + text.slice(i + was.length));
@@ -577,12 +578,12 @@ test('D9 a gate that refuses for a while loses no line: the update and the close
 const replacedFixture = (F, ...names) => {
   const s = detectorFixture(F, Object.fromEntries(names.map((n) => [n, { revenue: false, watch: { hot: { ...HIGH, severity: 4, clear_hours: 0 } } }])));
   const logs = path.join(F.old, 'docs/devteam/run/log');
-  const fileOf = (id) => fs.readdirSync(logs).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(logs, f)).find((f) => fs.readFileSync(f, 'utf8').includes(`"id":"${id}"`));
+  const fileOf = (id) => fs.readdirSync(logs).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(logs, f)).find((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"id":"${id}"`));
   // each poll [at, queue] → the alerts they gave
   const polls = (name, list) => list.map(([at, v]) => s.poll(name, at, { queue: v }).alerts.length).reduce((a, b) => a + b, 0);
   // a copy of the line `from` with these fields, written last in `file`, dated after its last line
   const append = (file, from, fields) => {
-    const at = iso(Date.parse(JSON.parse(fs.readFileSync(file, 'utf8').trimEnd().split('\n').pop()).at) + 1);
+    const at = iso(Date.parse(JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8').trimEnd().split('\n').pop()).at) + 1);
     fs.appendFileSync(file, `${JSON.stringify({ ...from, id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, at, ...fields })}\n`);
   };
   // B: A's open line under a key of its own, opened at openedAt, written last in `file`; the state lost
@@ -624,7 +625,7 @@ test('D12 written after is the order the lines were written, not their times: a 
     // right clock in this month's file, then B after the update: A was written first, though dated last
     let alerts = polls('chain', [[t0, 20]]);
     const [a] = s.lines('chain', 'hot');
-    const from = fileOf(a.id), rows = fs.readFileSync(from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${a.id}"`));
+    const from = fileOf(a.id), rows = cliRead(fs.readFileSync, fs, from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${a.id}"`));
     const ahead = iso(Date.now() + 40 * DAY);
     fs.writeFileSync(from, rows.filter((l) => l !== row).join('\n'));
     fs.appendFileSync(path.join(logs, `supervisor-${ahead.slice(0, 7)}.jsonl`), `${JSON.stringify({ ...JSON.parse(row), at: ahead })}\n`);
@@ -675,7 +676,7 @@ test('D14 an episode nothing orders against one opened and closed with the clock
       fs.appendFileSync(to, `${JSON.stringify({ v: a.v, type: 'observation', op: 'new', id: `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, at, by: a.by, subject: 'kit', kind: 'slow-test', detail: `another observation, ${k}`, severity: 1, valence: -1 })}\n`);
     }
     for (const [k, o] of [a, shut].entries()) {
-      const from = fileOf(o.id), rows = fs.readFileSync(from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${o.id}"`));
+      const from = fileOf(o.id), rows = cliRead(fs.readFileSync, fs, from, 'utf8').split('\n'), row = rows.find((l) => l.includes(`"id":"${o.id}"`));
       fs.writeFileSync(from, rows.filter((l) => l !== row).join('\n'));
       fs.appendFileSync(to, `${JSON.stringify({ ...JSON.parse(row), at: iso(Date.now() + 40 * DAY + k) })}\n`);
     }

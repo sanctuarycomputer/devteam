@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gitShim, json, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const made = [];
 after(() => { for (const F of made) F.done(); });
@@ -23,12 +24,12 @@ function asBefore(F, fn) {
     // the split package sets them through setters
     [/^  if \(.*\) \{ (gitReadCache = new Map\(\); reviewMemo = new Map\(\);|setGitReadCache\(\(new Map\(\)\)\); setReviewMemo\(\(new Map\(\)\)\);) \}$/m, '  if (GIT_READ_ONLY.has(command)) { $1 }'],
   ]) {
-    const hits = files.filter((f) => re.test(fs.readFileSync(f, 'utf8')));
+    const hits = files.filter((f) => re.test(cliRead(fs.readFileSync, fs, f, 'utf8')));
     assert.equal(hits.length, 1, `the kit has ${re} once`);
     const [file] = hits;
-    assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter((l) => new RegExp(re.source).test(l)).length, 1, `${re} once`);
-    if (!kept.has(file)) kept.set(file, fs.readFileSync(file, 'utf8'));
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(re, to));
+    assert.equal(cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter((l) => new RegExp(re.source).test(l)).length, 1, `${re} once`);
+    if (!kept.has(file)) kept.set(file, cliRead(fs.readFileSync, fs, file, 'utf8'));
+    fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace(re, to));
   }
   try { return fn(); } finally { for (const [f, src] of kept) fs.writeFileSync(f, src); }
 }
@@ -77,7 +78,7 @@ function landing(F, when, land, ahead = 0) {
   write(path.join(dir, 'land.sh'), land);
   write(path.join(dir, 'git'), `#!/bin/sh\ncase "$*" in ${when}) if mkdir "${flag}" 2>/dev/null; then PATH="\${PATH#*:}" sh "${dir}/land.sh" >"${dir}/out" 2>&1 && touch "${dir}/done"; fi ;; esac\nexec "${real}" "$@"\n`);
   fs.chmodSync(path.join(dir, 'git'), 0o755);
-  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}`, ...preload(`import fs from 'node:fs'; const now = Date.now; Date.now = () => now() + ${ahead * 60000} + (fs.existsSync(${JSON.stringify(flag)}) ? 240000 : 0);`) }, landed: () => assert.ok(fs.existsSync(path.join(dir, 'done')), `landed during the run: ${fs.existsSync(flag) ? fs.readFileSync(path.join(dir, 'out'), 'utf8') : 'git never asked'}`) };
+  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}`, ...preload(`import fs from 'node:fs'; const now = Date.now; Date.now = () => now() + ${ahead * 60000} + (fs.existsSync(${JSON.stringify(flag)}) ? 240000 : 0);`) }, landed: () => assert.ok(fs.existsSync(path.join(dir, 'done')), `landed during the run: ${fs.existsSync(flag) ? cliRead(fs.readFileSync, fs, path.join(dir, 'out'), 'utf8') : 'git never asked'}`) };
 }
 test('merged-without-merge: a ticket whose merge and act land while metrics runs is not raised, however old the merge commit', () => {
   const { F, T, id } = home();
@@ -88,7 +89,7 @@ test('merged-without-merge: a ticket whose merge and act land while metrics runs
   const raised = (extra) => json(metrics(F, extra).out).findings.filter((x) => x.kind === 'merged-without-merge' && !/a push to main/.test(x.detail)).map((x) => x.subject);
   const log = path.join(old, 'docs/devteam/run/log', `supervisor-${at(30).slice(0, 7)}.jsonl`);
   fs.mkdirSync(path.dirname(log), { recursive: true });
-  const unacted = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''; // the ticket's own lines among them
+  const unacted = fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8') : ''; // the ticket's own lines among them
   const row = JSON.stringify({ v: 1, id: `a-${at(30).slice(0, 10).replace(/-/g, '')}-${at(30).slice(11, 23).replace(/[:.]/g, '')}-supervisor`, type: 'act', op: 'new', at: at(30), by: 'supervisor', class: 'merge-word', what: `merged ticket/${id} at ${T.code}`, refs: [id], reversible: false });
   const land = (min, act) => `set -e\ncd "${F.console}"\ngit checkout -q trunk\ngit reset -q --hard "$1"\nGIT_COMMITTER_DATE="${at(min)}" GIT_AUTHOR_DATE="${at(min)}" git merge -q --no-ff -m "Merge pull request #1 from o/ticket/${id}" ticket/${id}\ngit push -q -f origin trunk\ngit fetch -q origin\n${act ? `printf '%s\\n' '${row}' >> "${log}"\n` : ''}`;
   const trunk = F.g(['rev-parse', 'origin/trunk'], F.console);

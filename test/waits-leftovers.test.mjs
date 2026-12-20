@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { goalMove, project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the goal update that set it met
 const metLine = (P, G) => (P.goal(G).updates ?? []).filter((u) => u.status === 'met').at(-1)?.at ?? assert.fail(`${G} has a met line`);
@@ -107,8 +108,8 @@ test('waits A21: a goal-met question\'s Yes says what is still open, in plain wo
     P.ticket('lq-06-open', 'hnd');
     const K = goalMet(P, G);
     const dir = path.join(P.F.old, 'docs/devteam/run/log');
-    const file = fs.readdirSync(dir).filter((f) => f.startsWith('supervisor-')).map((f) => path.join(dir, f)).find((f) => fs.readFileSync(f, 'utf8').includes(`"id":"${K}"`));
-    const kit = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === K && l.op === 'new');
+    const file = fs.readdirSync(dir).filter((f) => f.startsWith('supervisor-')).map((f) => path.join(dir, f)).find((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"id":"${K}"`));
+    const kit = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === K && l.op === 'new');
     P.sup(['withdraw', K, '--reason', 'asked again by hand']);
     const yes = (detail) => ({ label: 'Yes', detail });
     const one = "It is met: mark the goal met. 1 ticket is still open; I'll finish or drop it.";

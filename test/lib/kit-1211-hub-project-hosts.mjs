@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { freePort, testDir } from './kit.mjs';
 import { canDrive } from './chrome.mjs';
+import { cliRead } from './cli-source.mjs';
 
-export const FIX = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures', 'project-hosts.json'), 'utf8'));
+export const FIX = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'project-hosts.json'), 'utf8'));
 
 // A test's cleanup: the last step added runs first, every step runs, each bounded; the first error is thrown.
 const cleanups = new WeakMap();

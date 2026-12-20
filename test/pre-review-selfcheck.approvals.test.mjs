@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write, json } from './lib/kit.mjs';
 import { SPEC, PLAN, setup } from './lib/pre-review-selfcheck.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('A8: metrics counts approvals checked and skipped, and raises a worker\'s draft approved with --no-selfcheck', () => {
   const { F, add, commit, W, sc } = setup('selfcheck-skips');
@@ -146,7 +147,7 @@ test('A10: approval-unchecked spares a draft reviewed before the self-check, fol
   try {
     // the ack budget at 0: every set-aside is the owner's (as ack-budget.zero has it)
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const now = was.replace(/("forge":\s*"[^"]*")/, '$1, "ack_budget": 0');
     assert.notEqual(now, was, 'the settings carry a forge to set the budget beside');
     fs.writeFileSync(sf, now);

@@ -10,10 +10,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, threadsFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const idOf = (out) => out.split('\n')[0].trim();
-const read = (rel) => fs.readFileSync(path.join(kit, rel), 'utf8');
+const read = (rel) => cliRead(fs.readFileSync, fs, path.join(kit, rel), 'utf8');
 
 // The page's own polls every 300 ms; every POST kept in window.__posts.
 const INIT = `(() => {
@@ -57,24 +58,49 @@ const cellsOf = (tab, col) => `${rowsOf(tab)}.map((tr) => tr.children[${col}]?.t
 // The Loop's parts of index.html (its touches, the parts it adds, and the Loop's own styles), read with the kit's
 // own parts reader, as dashboard-copy.test.mjs reads them.
 const LOOP_PARTS = ['html-loop', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-decide', 'ooda-act', 'renderDecisions', 'decideRows', 'DEC_KIND', 'howItChanges', 'openLesson', 'openAct', 'openDecision', 'loop-tables', 'css-loop-tables'];
+// kit-987: in the tree the page is the dashboard app (kit-package-apps): each of LOOP_PARTS is read where the same
+// reader finds it, in whichever file; html-loop, index.html's Loop markup, is the Loop view's <section id="loop">
+// … </section> lines (kit-996's port). JSX's className reads as class, and a {/* … */} is a comment.
+const LOOP_VIEW = 'views/loop/index.tsx';
+function loopSection(lines) {
+  const from = lines.findIndex((l) => /^\s*<section id="loop"/.test(l));
+  if (from === -1) return null;
+  const indent = lines[from].match(/^\s*/)[0];
+  const to = lines.findIndex((l, i) => i > from && l === `${indent}</section>`);
+  return to === -1 ? null : { from: from + 1, to: to + 1 };
+}
+const uncommented = (lines) => {
+  let open = false;
+  return lines.map((l) => {
+    if (open) { open = !l.includes('*/'); return ''; }
+    if (!/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(l)) return l;
+    open = /^\s*\{?\/\*/.test(l) && !l.includes('*/');
+    return '';
+  });
+};
 function loopText() {
   const src = read('scripts/devteam.mjs');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const text = read('dashboard/index.html');
-  const P = fileParts(text, 'index.html');
-  const out = [], missing = [];
-  for (const name of LOOP_PARTS) {
-    const places = P.places.get(name);
-    if (!places?.length) { missing.push(name); continue; }
-    for (const { from, to } of places) out.push(P.lines.slice(from - 1, to).map((l) => (/^\s*(\/\/|\/\*|\*)/.test(l) ? '' : l)).join('\n'));
+  const root = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
+  const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name).split(path.sep).join('/')]));
+  const files = walk('').filter((r) => /\.(?:tsx?|css)$/.test(r) && !r.endsWith('.specimens.tsx')).sort();
+  const out = [], found = new Set();
+  for (const file of files) {
+    const text = cliRead(fs.readFileSync, fs, path.join(root, file), 'utf8').replace(/\bclassName=/g, 'class=');
+    const P = fileParts(text, path.basename(file));
+    for (const name of LOOP_PARTS) {
+      const at = name === 'html-loop' ? (file === LOOP_VIEW ? [loopSection(P.lines)].filter(Boolean) : []) : P.places.get(name) ?? [];
+      for (const { from, to } of at) { found.add(name); out.push(uncommented(P.lines.slice(from - 1, to)).join('\n')); }
+    }
   }
+  const missing = LOOP_PARTS.filter((name) => !found.has(name));
   // tooltips are not copy on the page
   return { text: out.join('\n').replace(/\btitle="[^"]*"/g, 'title=""').replace(/\.title = (['`])(?:(?!\1).)*\1/g, ".title = ''"), missing };
 }
 // kit-95's list and patterns, taken from its test so the two can't drift: GONE_INDEX, KEY_HINT, SUB_LINE
 function copyRules() {
-  const src = fs.readFileSync(new URL('./dashboard-copy.test.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('./dashboard-copy.test.mjs', import.meta.url), 'utf8');
   const grab = (name) => { const m = new RegExp(`^const ${name} = ([\\s\\S]*?);\\n`, 'm').exec(src); assert.ok(m, `dashboard-copy.test.mjs defines ${name}`); return vm.runInNewContext(`(${m[1]})`); };
   return { GONE: grab('GONE_INDEX'), KEY_HINT: grab('KEY_HINT'), SUB_LINE: grab('SUB_LINE') };
 }
@@ -92,7 +118,7 @@ test('the Loop\'s explanatory copy is gone (kit-95\'s list, on the Loop\'s parts
   ];
   assert.deepEqual(bad, []);
   // every part read: a renamed part can't narrow what is checked
-  assert.deepEqual(missing, [], 'index.html has each of the Loop\'s parts');
+  assert.deepEqual(missing, [], 'the dashboard has each of the Loop\'s parts');
 });
 
 test('Self Improvement: sortable record tables, Orient as knowledge, lessons you can follow, Correct as a thread', { skip: SKIP, timeout: 600000 }, async (t) => {
@@ -407,7 +433,7 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     const th = JSON.parse(F.owner(['thread', 'show', T, '--json']));
     assert.deepEqual({ kind: th.subject.kind, ref: th.subject.ref }, { kind: 'item', ref: `decision:${D1}` });
     // the thread's opening words are no correction: the log has none on D1
-    const corrections = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === D1 && l.corrected);
+    const corrections = () => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === D1 && l.corrected);
     assert.deepEqual(corrections(), [], 'no correction from the click or the thread');
     const U = th.turns[0].id;
     F.sup(['correct', D1, '--from-turn', U, '--said', words]);
@@ -473,14 +499,16 @@ test('Self Improvement: every table draws record text as text, never as markup',
 });
 
 // kit-340: the code kit-96 left unused is gone from index.html (kit-96 final-1 F3), and the rule still in use stays:
-// .feed .card lays out the sensor and incident peeks' fingerprint rows. Skipped where there is no index.html (the apps
-// split's tree deletes the old pages; the app's own copy is the port's to remove).
-const INDEX_PAGE = path.join(kit, 'dashboard', 'index.html');
-test('kit-340: the Loop\'s leftover code is gone from index.html, and the live .feed .card stays', { skip: fs.existsSync(INDEX_PAGE) ? false : 'no index.html here (the apps split\'s tree deletes the old pages)' }, () => {
-  const text = read('dashboard/index.html');
+// .feed .card lays out the sensor and incident peeks' fingerprint rows.
+// kit-1772: in the tree the page is the dashboard app: its sources, and its stylesheets where index.html had one <style>
+test('kit-340: the Loop\'s leftover code is gone from index.html, and the live .feed .card stays', () => {
+  const root = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
+  const files = fs.readdirSync(root, { recursive: true }).map(String).sort();
+  const textOf = (re) => files.filter((f) => re.test(f)).map((f) => cliRead(fs.readFileSync, fs, path.join(root, f), 'utf8')).join('\n');
+  const text = textOf(/\.tsx?$/);
   const named = ['decisionUnder', 'DECIDE_SHOWN', 'NO_ACT_CLASSES'].filter((n) => new RegExp(`\\b${n}\\b`).test(text));
-  assert.deepEqual(named, [], 'no line of index.html names decisionUnder, DECIDE_SHOWN or NO_ACT_CLASSES');
-  const style = [...text.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+  assert.deepEqual(named, [], 'no line of the app names decisionUnder, DECIDE_SHOWN or NO_ACT_CLASSES');
+  const style = textOf(/\.css$/);
   const rules = [/\.feed \.card\.corrected\b/, /(?:^|[\s,}])\.tabs[\s.{:[]/m, /\.loop-intro\b/].filter((r) => r.test(style)).map(String);
   assert.deepEqual(rules, [], 'no rule of the old Loop feed and tabs is left in the page\'s <style>');
   assert.match(style, /\.feed \.card \{ display: grid;/, '.feed .card stays: it lays out the fingerprint rows');

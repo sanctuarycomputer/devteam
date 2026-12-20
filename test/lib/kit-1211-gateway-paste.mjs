@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS } from './kit.mjs';
 import { canDrive, openChrome } from './chrome.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
@@ -147,7 +148,7 @@ export async function image(p, spec, name, { note, bytes } = {}) {
   assert.deepEqual(s.data, [s.pasted[0]], 'xterm.js gave the path alone');
   assert.deepEqual(s.sent, [s.pasted[0]], 'and the socket was sent the path alone');
   assert.ok(fs.statSync(s.pasted[0]).size > 0 && s.pasted[0].startsWith(uploads), 'the file is stored');
-  if (bytes) assert.deepEqual(fs.readFileSync(s.pasted[0]), bytes, 'the bytes pasted are the bytes stored');
+  if (bytes) assert.deepEqual(cliRead(fs.readFileSync, fs, s.pasted[0]), bytes, 'the bytes pasted are the bytes stored');
   assert.deepEqual(await p.ev('window.posts'), [`POST /upload?name=${encodeURIComponent(at[1])}`], 'one upload, by the drop\'s route');
   assert.ok(s.note.includes(note ?? 'Pasted to the focused pane.'), s.note);
   return s.pasted[0];

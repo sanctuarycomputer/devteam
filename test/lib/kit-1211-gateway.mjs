@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { ecKeys, ed25519Keys } from './jwk.mjs';
 import './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const kit = path.resolve(here, '..', '..', 'docs', 'devteam');
@@ -171,7 +172,7 @@ export function seedPublic(dir, project, slug, files, { root = '/srv/x', port = 
   const blobs = path.join(dir, 'public', 'blobs');
   fs.mkdirSync(blobs, { recursive: true });
   const f = path.join(dir, 'state.json');
-  const s = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const s = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
   const entry = {};
   for (const [rel, text] of Object.entries(files)) {
     const b = Buffer.from(text);

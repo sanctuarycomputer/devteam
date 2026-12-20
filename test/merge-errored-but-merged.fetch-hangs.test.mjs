@@ -18,6 +18,7 @@ import path from 'node:path';
 import { multiFixture, write } from './lib/kit.mjs';
 import { recordsFixture } from './lib/multirepo-home-fixture.mjs';
 import { setup } from './lib/kit-1204-merge-errored-but-merged.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { SUP, HANG_MS, WITHIN, timed, landedOn, mergeActs, recordsActs, readyOnGithub, recordsOnGithub } = await setup();
 
@@ -45,7 +46,7 @@ function fetchHangsAfterLanding(F, gh, { bare, branch, sha }) {
   return {
     env: { ...gh.env, PATH: `${bin}${path.delimiter}${gh.env.PATH}`, DEVTEAM_GIT_TIMEOUT_MS: '5000' },
     // the working directory of each fetch that hung
-    hung: () => (fs.existsSync(fetches) ? fs.readFileSync(fetches, 'utf8').split('\n').filter(Boolean) : []),
+    hung: () => (fs.existsSync(fetches) ? cliRead(fs.readFileSync, fs, fetches, 'utf8').split('\n').filter(Boolean) : []),
   };
 }
 // the checkout a warning's words name ("origin/<main> in <checkout> may not show"), as a real path
