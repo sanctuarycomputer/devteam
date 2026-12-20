@@ -134,11 +134,16 @@ test('O6 next.config.mjs sets Turbopack\'s cssChunking to graph, with a comment 
   assert.match(note, /apps-css-order\.test\.mjs O5/, 'the comment names the test that guards it');
 });
 
+// the app's vendored font and icon sheets (apps/dashboard/public/fonts/, kit-1963): <base>/fonts/<name>.css, the base
+// one segment or none. They are third-party and outside the regions' cascade, as the CDN links they replaced were, so
+// builtPage leaves them out (lucide.css restates chrome.css's [class^="icon-"] rule, which would move its anchor); O7
+// holds the skip to them
+const vendoredFonts = (href) => /^(?:\/[^/_][^/]*)?\/fonts\/[^/]+\.css$/.test(href);
 // the built / (its stylesheets, in document order, as one list of selectors), the dashboard's sources (the shell's
 // cascade: browser, canvas and design-system aside) and each source selector's count among them
 const builtPage = () => {
   const html = read(path.join(builtAt, 'index.html'));
-  const links = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)].map((m) => m[1]);
+  const links = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)].map((m) => m[1]).filter((h) => !vendoredFonts(h));
   assert.ok(links.length, 'the built / links its stylesheets');
   const built = selectors(links.map((h) => read(path.join(builtAt, h.replace(/^\//, '')))).join('\n'));
   const files = walk(SRC).filter((f) => !OWN_PAGE.test(rel(f)));

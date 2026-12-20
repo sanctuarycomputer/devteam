@@ -37,8 +37,13 @@ const FOREIGN = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 test('I1 the shell links no stylesheet from another origin, and neither does the built /', () => {
   const src = fs.readFileSync(SHELL, 'utf8');
   const links = [...src.matchAll(/<link\b[^>]*>/g)].map((m) => m[0]);
-  const foreign = links.filter((l) => { const h = /\bhref=(?:"([^"]*)"|\{`([^`]*)`\})/.exec(l); return /rel="(?:stylesheet|preconnect|preload)"/.test(l) && h && FOREIGN.test(h[1] ?? h[2]); });
-  assert.deepEqual(foreign, [], 'the shell\'s <link>s name no other origin');
+  // an href in any form JSX takes: "…", {"…"}, {'…'}, {`…`}; any other expression ({CONST}) can't be read here, so it fails too
+  const foreign = links.filter((l) => {
+    if (!/rel="(?:stylesheet|preconnect|preload)"/.test(l)) return false;
+    const h = /\bhref=(?:"([^"]*)"|\{\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*\}|(\{))/.exec(l);
+    return !h || Boolean(h[5]) || FOREIGN.test(h[1] ?? h[2] ?? h[3] ?? h[4]);
+  });
+  assert.deepEqual(foreign, [], 'the shell\'s <link>s name no other origin, each in a form this test reads');
   if (!builtAt) return;
   const html = fs.readFileSync(path.join(builtAt, 'index.html'), 'utf8');
   const hrefs = [...html.matchAll(/<link\b[^>]*rel="(?:stylesheet|preconnect|preload)"[^>]*>/g)].map((m) => /href="([^"]*)"/.exec(m[0])?.[1]).filter(Boolean);
@@ -143,7 +148,7 @@ test('I3 under alphaCsp, the built dashboard starts within the bound and shows i
   const wrong = [];
   // the startup bound apps-compat C3 holds a route to: React owns the shell within 15 s of the navigation
   if (hydratedIn === null || hydratedIn > 15000) wrong.push(`the shell did not hydrate within 15 s (${hydratedIn === null ? 'not in 20 s' : `${hydratedIn} ms`})`);
-  const cspv = seen.cspv.filter((v) => /^(style-src|font-src)/.test(v));
+  const cspv = after.cspv.filter((v) => /^(style-src|font-src)/.test(v));
   if (cspv.length) wrong.push(`style-src or font-src violations under alphaCsp: ${cspv.join(', ')}`);
   if (!seen.icon) wrong.push('the side bar has no icon');
   else {
