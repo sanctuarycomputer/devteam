@@ -190,6 +190,7 @@ const READS = {
   G1: () => driftBy('patch', 'gitignore.patch'),
   G2: () => driftBy('patch', 'box-image-yml.patch'),
   G3: () => driftBy('patch', 'test-yml.patch'),
+  G4: () => driftBy('patch', 'test-stress-yml.patch'),
   K: () => ['dashboard.kit-watch.test.mjs.patch', 'dashboard.kit-watch-pane.test.mjs.patch'].map((p) => driftBy('patch', p, 'apps-tests')).find(Boolean) ?? false,
 };
 // D, H, B, R, N, S all read the seam's three overrides and run the tree
@@ -444,7 +445,7 @@ test("A1: HEAD's split applies exactly apps-serve's items and, among apps-tests'
   assert.deepEqual(SHARED_CONFLICTS, [], "this file's split: a conflict names apps-serve or apps-tests");
   assert.equal(a1Run.status, 0, `A1's split: ${a1Run.stderr}`);
   const j = JSON.parse(a1Run.stdout);
-  assert.deepEqual(area('apps-serve', j).applied, ['file docs/devteam/.npmignore', 'override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-yml.patch']);
+  assert.deepEqual(area('apps-serve', j).applied, ['file docs/devteam/.npmignore', 'override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-stress-yml.patch', 'patch test-yml.patch']);
   // apps-tests is shared: later ports add their own items, so A1 asks only for kit-984's
   for (const p of ['patch dashboard.kit-watch-pane.test.mjs.patch', 'patch dashboard.kit-watch.test.mjs.patch']) assert.ok(area('apps-tests', j).applied.includes(p), `apps-tests applies ${p}: ${area('apps-tests', j).applied.join(', ')}`);
   assert.deepEqual([...area('apps-serve', j).stale, ...area('apps-tests', j).stale], []);
@@ -915,30 +916,54 @@ test("G2: box-image.yml's paths name the hub app and the shared code, not hub.ht
   assert.doesNotMatch(line, /hub\.html/);
 });
 
-test("G3: test.yml builds the apps once in build-apps, and every kit shard places the build before its first test run", { skip: skipFor('G3') }, () => {
-  const lines = treeText('.github/workflows/test.yml').split('\n').filter((l) => !/^\s*#/.test(l));
-  // a top-level job's lines, from its name to the next job's
-  const job = (name) => {
-    const at = lines.findIndex((l) => l === `  ${name}:`);
-    assert.ok(at !== -1, `a job ${name}`);
-    const end = lines.findIndex((l, i) => i > at && /^  [\w-]+:$/.test(l));
-    return lines.slice(at, end === -1 ? undefined : end);
-  };
-  const b = job('build-apps').join('\n');
+// a workflow's lines in the tree, comments left out, and one top-level job's lines, from its name to the next job's
+const ymlLines = (rel) => treeText(rel).split('\n').filter((l) => !/^\s*#/.test(l));
+const jobOf = (lines, name) => {
+  const at = lines.findIndex((l) => l === `  ${name}:`);
+  assert.ok(at !== -1, `a job ${name}`);
+  const end = lines.findIndex((l, i) => i > at && /^  [\w-]+:$/.test(l));
+  return lines.slice(at, end === -1 ? undefined : end);
+};
+// build-apps builds each app once on Node 24 and hands its out/ and lib-dist/ on as apps-build
+function checkBuild(lines) {
+  const b = jobOf(lines, 'build-apps').join('\n');
   assert.match(b, /node-version: 24\b/);
   assert.match(b, /for d in apps\/\*\/; do .*npm ci --ignore-scripts && DEVTEAM_BASE_PATH= npm run build/);
   assert.match(b, /uses: actions\/upload-artifact@v4\n\s+with:\n\s+name: apps-build\n\s+path: \|\n\s+apps\/\*\/out\n\s+apps\/\*\/lib-dist\n/, 'the upload holds each out/ and lib-dist/, rooted at apps/');
-  const k = job('kit');
-  assert.ok(k.some((l) => /^    needs: build-apps$/.test(l)), 'kit needs build-apps');
+}
+// a job that runs the kit's tests needs build-apps, downloads apps-build, places each out/ (none placed
+// fails) and installs each app's dependencies (kit-1956), all before the first line that runs test/run.mjs
+function checkPlaced(lines, name) {
+  const k = jobOf(lines, name);
+  assert.ok(k.some((l) => /^    needs: build-apps$/.test(l)), `${name} needs build-apps`);
   const dl = k.findIndex((l) => /uses: actions\/download-artifact@v4/.test(l));
-  assert.ok(dl !== -1 && /name: apps-build/.test(k[dl + 2]), 'kit downloads apps-build');
+  assert.ok(dl !== -1 && /name: apps-build/.test(k[dl + 2]), `${name} downloads apps-build`);
   // back at apps/<app>/{out,lib-dist}, where the place step looks: without the path they land at the root
-  assert.match(k[dl + 3] ?? '', /^\s+path: apps$/, 'the download lands at apps/');
+  assert.match(k[dl + 3] ?? '', /^\s+path: apps$/, `${name}: the download lands at apps/`);
   const place = k.findIndex((l, i) => i > dl && /mv "\$d\/out" "docs\/devteam\/apps\/\$a"/.test(l));
-  assert.ok(place !== -1, 'a step places each out/ at docs/devteam/apps/<app>/');
-  assert.match(k[place + 1] ?? '', /\[ "\$n" -gt 0 \] \|\| \{ .*exit 1; \}/, 'placing none fails the step');
-  const firstTest = k.findIndex((l) => /^\s+(- )?run: .*test\/run\.mjs/.test(l));
-  assert.ok(firstTest !== -1 && place < firstTest, 'the build is placed before the first test step');
+  assert.ok(place !== -1, `${name}: a step places each out/ at docs/devteam/apps/<app>/`);
+  assert.match(k[place + 1] ?? '', /\[ "\$n" -gt 0 \] \|\| \{ .*exit 1; \}/, `${name}: placing none fails the step`);
+  // each app's own install, with no build after it (the build is build-apps')
+  const install = k.findIndex((l) => /for d in apps\/\*\/; do \[ -f "\$d\/package\.json" \] \|\| continue; \(cd "\$d" && npm ci --ignore-scripts\) \|\| exit 1; done$/.test(l));
+  assert.ok(install !== -1, `${name}: a step installs each app's dependencies (npm ci --ignore-scripts in apps/<app>/)`);
+  const firstTest = k.findIndex((l) => /test\/run\.mjs/.test(l));
+  assert.ok(firstTest !== -1, `${name} runs test/run.mjs`);
+  assert.ok(place < firstTest, `${name}: the build is placed before the first test run`);
+  assert.ok(install < firstTest, `${name}: the apps are installed before the first test run`);
+}
+
+test("G3: test.yml builds the apps once in build-apps, and every kit shard places the build and installs each app before its first test run", { skip: skipFor('G3') }, () => {
+  const lines = ymlLines('.github/workflows/test.yml');
+  checkBuild(lines);
+  checkPlaced(lines, 'kit');
+});
+
+test("G4: test-stress.yml builds the apps once in build-apps on every run but a pull request's, and its release and stress jobs place the build and install each app before their first test run", { skip: skipFor('G4') }, () => {
+  const lines = ymlLines('.github/workflows/test-stress.yml');
+  checkBuild(lines);
+  // every run the stress and release jobs take (no pull request: neither runs on one)
+  assert.ok(jobOf(lines, 'build-apps').includes("    if: github.event_name != 'pull_request'"), "build-apps runs on every run but a pull request's");
+  for (const name of ['release', 'stress']) checkPlaced(lines, name);
 });
 
 // ---- the kit-watch tests the tree changes (apps-tests), each with its ledger entry ----
