@@ -5,17 +5,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, kit as KIT, write } from './kit.mjs';
 import { fixture, SUP } from './next-step-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const P = 'docs/devteam/project';
 export const SELF = `${P}/self.md`;
 export const STRAT = `${P}/strategy.md`;
-export const world2 = (f) => fs.readFileSync(new URL(`../fixtures/world2/${f}`, import.meta.url), 'utf8');
+export const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`../fixtures/world2/${f}`, import.meta.url), 'utf8');
 // the plain self.md (self@2) and its strategy; version 1's self.md
 export const SELF_MD = world2('self.md');
 export const STRATEGY = world2('strategy.md');
 // the paths the plain self.md's parts link (cases.json's, its docs/ the fixture's docs/devteam/), and version 1's, as files on main
 export const PARTS = Object.fromEntries(JSON.parse(world2('cases.json')).paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
-export const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+export const SRC = cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
 
 // A fixture project: main holds strategy (null: init's template), self.md (null: none) and the
 // parts' files; a gh on PATH answers `gh repo view acme/quillmark` with the visibility set (unknown, or
@@ -77,7 +78,7 @@ export function proj(name, { strategy = STRATEGY, self = SELF_MD, files = PARTS,
 }
 
 // the live log's lines (none yet: no folder)
-export const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+export const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 // Each check is a subtest of its fixture's test, so one red check leaves the next to run (and be
 // seen red on its own).
 export const withProject = (name, opts, body) => async (t) => {

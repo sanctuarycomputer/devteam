@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { check, iso, JOBS, RUN, setup, startWait } from './lib/kit-1202-recurring-checks.mjs';
 import { until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('A2: with a 1h check last run 61 minutes ago, wait starts one detached recurring run --due and keeps cycling', async () => {
   // the check runs until the test releases it, once wait has cycled three times while it ran: a fixed 15 s holds
@@ -22,7 +23,7 @@ test('A2: with a 1h check last run 61 minutes ago, wait starts one detached recu
     await until(() => cycled() >= 3 || W.child.exitCode !== null, 'three snapshots while the check runs');
     write(path.join(T.old, '.git', 'a2-release'), '');
     await until(() => T.runs('ci').length === 2 || W.child.exitCode !== null, 'the run line');
-    const kept = fs.readFileSync(said, 'utf8');
+    const kept = cliRead(fs.readFileSync, fs, said, 'utf8');
     assert.ok(kept.length <= 65536 && kept.includes('the last earlier line\n') && kept.startsWith('an earlier line\n'), `runner.log kept to its last 64 KB (${kept.length})`);
     assert.equal(W.child.exitCode, null, `wait kept running: ${W.out()}`);
     const starts = W.starts();

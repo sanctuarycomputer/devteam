@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { goalMove, here, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { hasTmux, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 
-const SRC = fs.readFileSync(DT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
 test('next-moves A7: readings: a repo goal all merged is read, then re-planned when the measure fell short', async (t) => {
   const P = project('a7');
   P.onMain('gaps.txt', '3\n');

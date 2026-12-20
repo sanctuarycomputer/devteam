@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, monoFixture, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const HOUR = 3600000;
@@ -223,7 +224,7 @@ test('D3: deriving the moves never asks GitHub for the releases, however old the
   fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(rel, JSON.stringify([{ tag_name: 'v1.1.0', published_at: P.published, draft: false, prerelease: false }]));
   const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_GH_LOG: log, FAKE_GH_RELEASES: rel };
-  const asks = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((l) => l.includes('/releases?')).length : 0);
+  const asks = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter((l) => l.includes('/releases?')).length : 0);
   assert.match(P.sup(['moves', '--json'], env), /"duty:kit-sync"/);
   assert.equal(asks(), 0, 'moves asked for no releases');
   P.sup(['duties', '--json'], env);

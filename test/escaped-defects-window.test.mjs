@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const DAY = 864e5;
@@ -143,7 +144,7 @@ test('escaped-defects: the owner\'s Yes outlives an age-out and a retro; a new d
   // the defect ages: its line moves to agoDays ago (every log file is read, whatever its month)
   const age = (o, agoDays) => {
     const to = new Date(Date.now() - agoDays * DAY).toISOString();
-    const text = fs.readFileSync(o.file, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, o.file, 'utf8');
     const from = `"at":"${new Date(o.at).toISOString()}"`;
     assert.ok(text.includes(from), 'the defect line is found');
     fs.writeFileSync(o.file, text.replace(from, `"at":"${to}"`));

@@ -14,8 +14,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { kit, threadsFixture } from './lib/kit.mjs';
 import { regionOf } from './fixtures/box-health/contract/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 // a top-level declaration's text: a function to its closing brace at the margin, a const to its line's
 // end (a const among others on one line: that line)
 function decl(name) {
@@ -83,7 +84,7 @@ test('the cleaner reads a running kit cli.mjs as the kit\'s own, and another pro
   t.after(() => { for (const c of Object.values(kids)) c.kill('SIGKILL'); });
   await Promise.all(Object.values(kids).map((c) => new Promise((res, rej) => { c.once('spawn', res); c.once('error', rej); })));
   // a started child execs node: wait until each one's command line names its file, at most 10 s
-  const named = () => Object.entries(kids).every(([k, c]) => { try { return fs.readFileSync(`/proc/${c.pid}/cmdline`, 'utf8').includes(files[k]); } catch { return false; } });
+  const named = () => Object.entries(kids).every(([k, c]) => { try { return cliRead(fs.readFileSync, fs, `/proc/${c.pid}/cmdline`, 'utf8').includes(files[k]); } catch { return false; } });
   for (let i = 0; i < 200 && !named(); i++) await new Promise((res) => setTimeout(res, 50));
   const procs = pruneProcs(0);
   assert.ok(procs, 'pruneProcs reads /proc here');
@@ -142,7 +143,7 @@ test('a change to the kit file that holds the thread parse is never served the o
   const id = F.owner(['thread', 'new', '--', 'The words as written']).split('\n')[0].trim();
   const words = () => JSON.parse(F.owner(['thread', 'show', id, '--json'])).turns.map((u) => u.text);
   assert.deepEqual(words(), ['The words as written']);
-  const kept = JSON.parse(fs.readFileSync(store, 'utf8'));
+  const kept = JSON.parse(cliRead(fs.readFileSync, fs, store, 'utf8'));
   // the kept parse, changed as an older kit's parse could differ: while the kit is the same it is served
   const turn = Object.values(kept.files).flatMap((e) => e.lines).find((l) => l.text === 'The words as written');
   assert.ok(turn, 'the turn is in the kept parse');
@@ -152,9 +153,9 @@ test('a change to the kit file that holds the thread parse is never served the o
   // a kit update to the file holding the thread parse: devteam.mjs at the source, a lib/ module in the package
   const scripts = path.join(F.old, 'docs/devteam/scripts');
   const files = fs.readdirSync(scripts, { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => path.join(scripts, f));
-  const parser = files.filter((f) => /^(?:export )?function threadParsed\(/m.test(fs.readFileSync(f, 'utf8')));
+  const parser = files.filter((f) => /^(?:export )?function threadParsed\(/m.test(cliRead(fs.readFileSync, fs, f, 'utf8')));
   assert.equal(parser.length, 1, `one kit file holds the thread parse: ${parser.join(', ')}`);
   fs.appendFileSync(parser[0], '\n// a kit update\n');
   assert.deepEqual(words(), ['The words as written'], `after a change to ${path.relative(scripts, parser[0])}, the thread is read again`);
-  assert.notEqual(JSON.parse(fs.readFileSync(store, 'utf8')).kit, kept.kit, 'the kept parse is keyed anew');
+  assert.notEqual(JSON.parse(cliRead(fs.readFileSync, fs, store, 'utf8')).kit, kept.kit, 'the kept parse is keyed anew');
 });

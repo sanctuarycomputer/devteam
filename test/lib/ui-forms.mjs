@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cliRead } from './cli-source.mjs';
 
 const TSC_MS = 45000;
 
@@ -56,7 +57,7 @@ export async function uiForms(dash) {
       if (!fs.existsSync(path.join(out, f))) throw new Error(`ui-forms: tsc emitted no ${path.relative(dir, path.join(out, f))} (status ${r.status}): ${r.said.trim().split('\n').slice(-15).join('\n')}`);
     }
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.js') ? [path.join(d, e.name)] : []));
-    for (const f of walk(dir)) fs.writeFileSync(f, rewrite(fs.readFileSync(f, 'utf8')));
+    for (const f of walk(dir)) fs.writeFileSync(f, rewrite(cliRead(fs.readFileSync, fs, f, 'utf8')));
     const forms = {}, components = {}, specimens = {};
     for (const n of names) {
       const mod = await import(pathToFileURL(path.join(out, `${n}.js`)).href);

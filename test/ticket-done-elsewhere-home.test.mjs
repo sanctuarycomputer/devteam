@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ID = 'console-10-spike';
 const FOLDER = `docs/devteam/project/tickets/${ID}/`;
@@ -203,7 +204,7 @@ test('records-pr: what a records-only close refuses, each with its reason, and n
     const h34 = spike('console-34-squash');
     g(['checkout', '-q', h34, '--', folder('console-34-squash')], old);
     const f34 = path.join(old, folder('console-34-squash'), 'reviews', 'final-1.md');
-    write(f34, fs.readFileSync(f34, 'utf8').replace('Verdict: APPROVE', 'Verdict: CHANGES'));
+    write(f34, cliRead(fs.readFileSync, fs, f34, 'utf8').replace('Verdict: APPROVE', 'Verdict: CHANGES'));
     g(['add', '-A'], old);
     g(['-c', 'committer.name=GitHub', '-c', 'committer.email=noreply@github.com', 'commit', '-qm', 'console-34-squash (#34)'], old);
     g(['push', '-q', 'origin', 'main'], old);

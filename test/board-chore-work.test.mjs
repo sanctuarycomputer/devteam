@@ -10,10 +10,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
 import { PORTS, bareProject, boardFixture, dashboardOnFreePort, dataPatchInit } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+const read = (rel) => cliRead(fs.readFileSync, fs, new URL(`../${rel}`, import.meta.url), 'utf8');
 const MOVES = JSON.parse(read('test/fixtures/next-moves/moves.json')).moves;
 const move = (subject) => { const m = MOVES.find((x) => x.subject === subject); assert.ok(m, `the fixture has ${subject}`); return structuredClone(m); };
 const NOW = Date.parse('2026-11-19T12:00:00.000Z');
@@ -23,14 +25,20 @@ function page() {
   const src = read('docs/devteam/scripts/devteam.mjs');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const P = fileParts(read('docs/devteam/dashboard/index.html'), 'index.html');
+  // kit-1772: in the tree the page is the dashboard app: each part is read where the app keeps it, its types and
+  // exports taken off (esc and empty are shell-page.ts's functions); index.html's DATA is the app's shell.DATA
+  const app = (f) => stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '');
+  const SHELL_PAGE = app('lib/shell-page.ts');
+  const WHERE = { 'next-move-line': 'lib/next-move-line.ts', 'board-filter': 'lib/board-filter.ts', 'chore-work': 'views/board/chore-work.ts' };
   const code = PARTS.map((name) => {
+    const P = fileParts(WHERE[name] ? app(WHERE[name]) : SHELL_PAGE, `${name}.js`);
     const places = P.places.get(name);
-    assert.ok(places?.length, `index.html has the part ${name}`);
+    assert.ok(places?.length, `the app has the part ${name}`);
     return places.map(({ from, to }) => P.lines.slice(from - 1, to).join('\n')).join('\n');
   }).join('\n');
   const shown = { html: null, drawer: null };
-  const ctx = vm.createContext({ DATA: { next_moves: [] }, shown });
+  const DATA = { next_moves: [] };
+  const ctx = vm.createContext({ DATA, shell: { DATA }, shown });
   vm.runInContext(`Date.now = () => ${NOW};
 const drawerFor = (kind, id) => { shown.drawer = [kind, id]; };
 const showDrawer = (html) => { shown.html = html; };

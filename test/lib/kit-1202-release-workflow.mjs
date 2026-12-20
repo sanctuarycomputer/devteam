@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { KNOWN } from '../release/package-check.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const FROM = new URL('../release-workflow.test.mjs', import.meta.url).href;
 
@@ -17,7 +18,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-release-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 
 // ---- a YAML reader for the subset release.yml is written in ------------------------------------
 // Block maps and lists, a list item that is a map, `|` block text, plain and quoted scalars, [] / {} and

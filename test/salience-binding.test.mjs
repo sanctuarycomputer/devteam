@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const SETTINGS = 'docs/devteam/project/settings.md';
@@ -19,7 +20,7 @@ const SENSORS = { site: { url: 'https://site.example.test/' }, api: { url: 'http
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -80,16 +81,16 @@ const carried = (F, key, from, to, ago, extra = {}) => {
 // the owner's thread about a Settings row, and a turn in it
 const settingsThread = (F, key, ago) => hand(F, 'owner', { type: 'thread', title: `Setting · ${key}`, subject: { kind: 'page', view: `#settings?key=${key}`, quote: key } }, ago);
 const turn = (F, by, thread, ago) => hand(F, by, { type: 'turn', thread, text: 'Lower the act bar a little.' }, ago);
-const liveLog = (F) => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); };
+const liveLog = (F) => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); };
 // a sensor's check hash as the kit computes it (sensor status --json, sensorTrust)
 const checkOf = (F, name) => JSON.parse(F.ok(F.old, ['sensor', 'status', '--json'], SUP).replace(/^[^[]*/, '')).find((s) => s.name === name).check;
 
 test("salience B1: signal-tuning is the supervisor's own class: in constitution.md's constitutional list and words, decided without a warning, and named in CLASS_WORDS", () => {
-  const block = JSON.parse(fs.readFileSync(path.join(KIT, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+  const block = JSON.parse(cliRead(fs.readFileSync, fs, path.join(KIT, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
   assert.ok(block.constitutional.includes('signal-tuning'), 'signal-tuning is constitutional');
   assert.ok(!Object.hasOwn(block.classes, 'signal-tuning') && !block.owner_only.includes('signal-tuning'), 'and nothing else');
-  assert.match(fs.readFileSync(path.join(KIT, 'governance/constitution.md'), 'utf8'), /`signal-tuning` \(a change to the supervisor's own salience settings, `production_sensors` and `salience`, inside the kit's ranges\) is constitutional/);
-  assert.match(fs.readFileSync(path.join(KIT, 'scripts/devteam.mjs'), 'utf8'), /\n {2}'signal-tuning': '[^'\n]+',\n/, 'a CLASS_WORDS row');
+  assert.match(cliRead(fs.readFileSync, fs, path.join(KIT, 'governance/constitution.md'), 'utf8'), /`signal-tuning` \(a change to the supervisor's own salience settings, `production_sensors` and `salience`, inside the kit's ranges\) is constitutional/);
+  assert.match(cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts/devteam.mjs'), 'utf8'), /\n {2}'signal-tuning': '[^'\n]+',\n/, 'a CLASS_WORDS row');
   const F = fleetFixture('sb-class');
   try {
     const r = F.run(F.old, ['decide', '--class', 'signal-tuning', '--', 'lower the act bar'], SUP);

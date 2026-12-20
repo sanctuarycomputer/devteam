@@ -17,10 +17,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS } from './lib/kit.mjs';
 import { openCanvas, startCanvasFake, ROUTES } from './lib/canvas-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const DOC = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/canvas/doc-minimal.json'), 'utf8'));
+const DOC = JSON.parse(cliRead(fs.readFileSync, fs, path.join(here, 'fixtures/canvas/doc-minimal.json'), 'utf8'));
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 // imported after lib/kit.mjs has set the ports the gateway reads at load
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
@@ -112,14 +113,14 @@ async function box(t, opts = {}) {
   fs.mkdirSync(uploadsDir, { mode: 0o750 });
   const ttydPage = path.join(dir, 'ttyd.html');
   fs.writeFileSync(ttydPage, 'ttyd');
-  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort, ttydPage, uploadsDir, hubPage: path.join(repo, 'docs/devteam/dashboard/hub.html'), log: () => {}, ...opts });
+  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort, ttydPage, uploadsDir, hubApp: path.join(repo, 'docs/devteam/apps/hub'), log: () => {}, ...opts });
   const held = new Set();
   g.server.on('connection', (c) => { held.add(c); c.on('close', () => held.delete(c)); });
   await listen(g.server, port);
   closers.push(() => { for (const c of held) c.destroy(); return new Promise((r) => g.server.close(r)); });
   const host = `box.localhost:${port}`;
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { fs.writeFileSync(`${file}.t`, JSON.stringify(s)); fs.renameSync(`${file}.t`, file); };
   const named = (name) => (name ? `${name}.${host}` : host);
   // a handshake on a name of the box, through the contract's own client

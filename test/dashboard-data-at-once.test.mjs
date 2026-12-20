@@ -14,6 +14,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
 import { PROBE, sleep, until, data, generated, from, keptHead } from './lib/kit-1211-data-at-once.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('data-at-once');
 const files = { probe: path.join(F.base, 'probe.mjs'), builds: path.join(F.base, 'builds.txt'), sleep: path.join(F.base, 'sleep.txt'), fail: path.join(F.base, 'fail') };
@@ -46,7 +47,7 @@ const setSleep = (ms) => fs.writeFileSync(files.sleep, String(ms));
 const gone = new Map(); // pid -> when its dashboard's stop ended it
 function builds() {
   // paired by pid
-  const lines = fs.readFileSync(files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+  const lines = cliRead(fs.readFileSync, fs, files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
   const ends = new Map(lines.filter(([e]) => e === 'end').map(([, pid, t]) => [pid, Number(t)]));
   return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ pid, start: Number(t), end: ends.get(pid) ?? gone.get(pid) ?? null }));
 }
@@ -149,7 +150,7 @@ test('a read has the last good build at once while a newer one runs; after an ow
     // build was in time and its read should have had it (kit-1245 final-1 F4). Read at once after the
     // answer; a copy written after it is no evidence either way
     const waitEnd = after1.at - after1.took + Number(env.DEVTEAM_DATA_WAIT_MS);
-    const keptNow = fs.readFileSync(kept, 'utf8');
+    const keptNow = cliRead(fs.readFileSync, fs, kept, 'utf8');
     const landed = from({ body: keptNow.slice(keptNow.indexOf('\n') + 1) }, b) ? fs.statSync(kept).mtimeMs : null;
     assert.ok(landed === null || landed > waitEnd - 200, `its build's output reached the dashboard after the wait ran out (it was kept ${landed === null ? '-' : Math.round(waitEnd - landed)} ms before)`);
     await until(() => builds()[before].end !== null, 'the build after the action to end');
@@ -165,7 +166,7 @@ test('a read has the last good build at once while a newer one runs; after an ow
 
 test('a dashboard that has just started answers from the kept build, marked stale; a copy from another kit or cut short is never read', { timeout: 240000 }, async () => {
   assert.ok(fs.existsSync(kept), 'the first test left a kept build');
-  const keptBody = fs.readFileSync(kept, 'utf8');
+  const keptBody = cliRead(fs.readFileSync, fs, kept, 'utf8');
   // A restarted dashboard marks the kept copy stale once it is out of date and ended a build's length
   // plus DATA_WAIT_MS ago: past asOf + took (its end) + took + DATA_WAIT_MS, by the copy's own header.
   // A fixed 9 s was short when its build took over 4 s on a loaded box (kit-1245 final-1 F1)

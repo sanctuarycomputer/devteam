@@ -13,6 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { chromePath } from './lib/chrome.mjs';
 import { kit, threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture's end stops its own tmux server with the parent's environment: never inside another's
 if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
@@ -65,7 +66,7 @@ const cli = (args, role = {}) => F.run(F.old, args, { ...SHOT, ...role, ...('DEV
 const said = (r) => `${r.status}: ${r.err}\n${r.out}`;
 const ok = (r) => { assert.equal(r.status, 0, said(r)); return r.out; };
 const refused = (r, re) => { assert.equal(r.status, 1, said(r)); assert.match(r.err, re); };
-const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const bytes = () => JSON.stringify([...F.snapLog()].map(([f, b]) => [f, String(b)]).sort());
 // a case on its own log: what it wrote is taken out again, and the lines held for a window of its name
 const fresh = (fn) => async (t) => { const snap = F.snapLog(); try { await fn(t); } finally { F.restoreLog(snap); for (const f of ['undelivered-turns.json', 'held']) fs.rmSync(path.join(F.old, 'docs/devteam/run', f), { recursive: true, force: true }); } };
@@ -140,7 +141,7 @@ test('C7a a turn\'s dropped files are printed under it: the name and path quoted
 test("C7b notes --json is the contract's shape", fresh(() => {
   const id = note('plan-pricing'); handed(id, 'plan-pricing');
   F.hand('supervisor', { type: 'turn', thread: id, text: 'On it.' }, MIN);
-  const blocks = [...fs.readFileSync(path.join(kit, 'process/supervisor.md'), 'utf8').split('### Artifact notes')[1].matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((m) => JSON.parse(m[1]));
+  const blocks = [...cliRead(fs.readFileSync, fs, path.join(kit, 'process/supervisor.md'), 'utf8').split('### Artifact notes')[1].matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((m) => JSON.parse(m[1]));
   const want = blocks.find((b) => Array.isArray(b))[0];
   const got = JSON.parse(ok(cli(['artifact', 'notes', 'pricing', '--at', 'plan-pricing', '--json'])));
   assert.equal(got.length, 1);

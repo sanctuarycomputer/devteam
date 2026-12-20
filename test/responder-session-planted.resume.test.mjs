@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_TMUX, SUP, plantedStart, sleep } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -41,7 +42,7 @@ test('R12: what the responder plants does not run at its next start: 1b F1, 1b F
     assert.notEqual(g0(['check-ignore', '-q', 'seeded.env'], F.wt).status, 0, 'git does not ignore it');
     honestStart();
     honestStart();
-    assert.equal(fs.readFileSync(path.join(F.wt, 'seeded.env'), 'utf8'), 'A=1\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.wt, 'seeded.env'), 'utf8'), 'A=1\n');
     // a link planted at that path is no seeded file: refused, and what it points at is not written
     const target = path.join(F.base, 'link-target.txt');
     fs.writeFileSync(target, 'kept\n');
@@ -50,7 +51,7 @@ test('R12: what the responder plants does not run at its next start: 1b F1, 1b F
     const r = F.run(F.old, ['responder'], SUP);
     assert.notEqual(r.status, 0, 'refused');
     assert.match(r.err, /can't check seeded\.env/);
-    assert.equal(fs.readFileSync(target, 'utf8'), 'kept\n');
+    assert.equal(cliRead(fs.readFileSync, fs, target, 'utf8'), 'kept\n');
     fs.rmSync(path.join(F.wt, 'seeded.env'));
     fs.rmSync(path.join(F.old, 'seeded.env'));
     F.onMain({ worktree_files: [] });

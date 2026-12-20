@@ -1,8 +1,15 @@
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, PEEK_ON, SEEN, STEADY, TAB, open, paneMenu, showCard, soonIn } from './lib/dashboard-inbox-panel-fixture.mjs';
 
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
 test('the Inbox in the panel (part 7 of 9: every control: q1 to q3)', { skip: SKIP, timeout: 600000 }, async (t) => {

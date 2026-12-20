@@ -11,6 +11,7 @@ import { PLANNER, FEAT, fixture } from './lib/planner-asks-fixture.mjs';
 import { multiFixture } from './lib/kit.mjs';
 import { asked } from './lib/detail-round15.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('detail questions, round 24 (AT F2): "Yearly first" sent with q1\'s chip is kept for q1, then free; one decision a turn', () => {
   const F = fixture('detail-round24-turns');
@@ -66,8 +67,8 @@ test('detail questions, round 24 (AT F1): a new answer recorded from a thread tu
     assert.deepEqual(unbound(), [], 'a valid new answer from a thread');
     // the same words recorded again, by hand (the kit refuses it): metrics names the overlap
     const dir = path.join(F.old, 'docs/devteam/run/log');
-    const file = fs.readdirSync(dir).find((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').some((l) => l.includes(`"turn":"${u}"`) && l.includes('"corrected"')));
-    const line = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8').split('\n').find((l) => l.includes(`"turn":"${u}"`) && l.includes('"corrected"')));
+    const file = fs.readdirSync(dir).find((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').some((l) => l.includes(`"turn":"${u}"`) && l.includes('"corrected"')));
+    const line = JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, file), 'utf8').split('\n').find((l) => l.includes(`"turn":"${u}"`) && l.includes('"corrected"')));
     fs.appendFileSync(path.join(dir, file), `${JSON.stringify({ ...line, at: new Date(Date.parse(line.at) + 1000).toISOString() })}\n`);
     const f = unbound();
     assert.equal(f.length, 1, JSON.stringify(f));

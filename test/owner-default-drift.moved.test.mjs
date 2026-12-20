@@ -6,12 +6,13 @@ import { fleetFixture, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
 import { editKit, kitFileOf } from './lib/kit-line.mjs';
 import { SCRIPT, SUP, ask, chore, kitEdit, kitOf, merge, upstream } from './lib/kit-1205-owner-default-drift.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // SETTINGS_DEFAULTS moved out of the script that has it into a module of its own as `export const`, as the
 // cutover's modules hold their declarations (cli-modules@1), then this edit
 const toModule = (edit = () => {}) => (w) => {
   const f = kitFileOf(kitOf(w), 'const SETTINGS_DEFAULTS = {\n');
-  const s = fs.readFileSync(f, 'utf8');
+  const s = cliRead(fs.readFileSync, fs, f, 'utf8');
   const at = s.search(/^(export )?const SETTINGS_DEFAULTS = \{$/m);
   const end = s.indexOf('\n};\n', at);
   assert.ok(at > 0 && end > at, 'the kit declares SETTINGS_DEFAULTS');

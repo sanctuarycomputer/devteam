@@ -9,8 +9,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { FEAT, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
+// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
+// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
+// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
+const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
+const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
+const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
+const appState = (ctx) => Object.assign(ctx, {
+  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
+  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
+  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
+  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
+  threadState: { get TH() { return ctx.TH; } },
+  viewerState: { get TS() { return ctx.TS; } },
+});
 
 const planRef = `planner:${FEAT}`;
 const DAY = 86400000;
@@ -118,7 +135,7 @@ test("planner-asks-1 round 25 (final Y N2, final Z N1): withdraw names the unrec
     const U1 = F.say(T, 'What would yearly cost?', {}, { answering: q1 });
     const out = F.sup(['withdraw', q1, '--reason', 'the plan changed']);
     assert.match(out, new RegExp(`^withdrew ${q1} over what the owner wrote with its chip, never recorded: ${C} \\(${U0}, ${q1}'s own thread\\) and in ${T} \\(${U1}\\)\\. Each now shows "not used for ${q1}"; read each \\(thread show ${C}, thread show ${T}\\) and tell them there`));
-    const act = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
+    const act = fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
     // (round 26, final AB N1: the act is the owner's to read: their words and where, never an id; the ids stay in refs)
     assert.equal(act.what, `withdrew ${q1}: the plan changed; it closed over what you wrote with it picked, never recorded: “${ANS}” in its own thread, and “What would yearly cost?” in the planner's thread`);
     assert.deepEqual(act.refs, [q1, U0, U1]);
@@ -147,7 +164,7 @@ test("planner-asks-1 round 25 (final Y N2, final Z N1): withdraw names the unrec
 
 test("planner-asks-1 round 25, page and alpha app (final Z N1, N2, N3): another question's thread by its words or its title, never its id; the default line the same in both", async (t) => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = appText(...PENDING_FILES);
   const A = { id: 'u-1', thread: 't-card', own_thread: true, at: '2026-12-07T15:00:00.000Z', text: 'Yearly' };
   const B = { id: 'u-2', thread: 't-plan', at: '2026-12-07T15:05:00.000Z', text: 'How long is the trial?' };
   const QW = { id: 'u-3', thread: 't-q2', in_question: 'q-20261207-150000000-plan-pricing', in_question_words: 'Per  seat\nor <b>flat</b>?', thread_title: 'About seats', at: '2026-12-07T15:10:00.000Z', text: 'Yearly.' };
@@ -185,7 +202,7 @@ test("planner-asks-1 round 25, page and alpha app (final Z N1, N2, N3): another 
   }
   for (const p of [A, B, QW, QT, QN]) assert.equal(D.pendingPlace(p), api.pendingPlace(p));
   // qAnswer's default line is qDefaultHtml's (Z's mutant M-A went to the inline copy)
-  const wsrc = fs.readFileSync(new URL('../apps/dashboard/src/lib/words-plain.ts', import.meta.url), 'utf8');
+  const wsrc = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/lib/words-plain.ts', import.meta.url), 'utf8');
   assert.match(wsrc, /\n {2}const def = qDefaultHtml\(q\);\n/);
   assert.equal(wsrc.split('not before it has read what you wrote in').length, 2, 'one copy of the default line in words-plain.ts');
 });

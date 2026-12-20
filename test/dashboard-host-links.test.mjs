@@ -1,20 +1,52 @@
 // kit-280: the dashboard's dev and public links on a project's host (project-hosts@1), and the
 // laptop's and today's <port>.<box> links beside them.
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
+import module from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, testDir, json, dashboardOnFreePort, statusWithHost, threadsFixture } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
 
-const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-const block = (name) => html.slice(html.indexOf(`/* ${name} start */`), html.indexOf(`/* ${name} end */`));
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
+const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
+const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
+  const L = POOL.shift();
+  if (!L) throw new Error('the pool of fresh library-items imports is spent');
+  L.wireLibrary({ shell, overviewState, libraryState: L.libraryState, ...seams });
+  return L;
+};
+const APP_SRC = path.join(ROOT, 'apps', 'dashboard', 'src');
+const tsFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  .flatMap((e) => (e.isDirectory() ? tsFiles(path.join(d, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.d.ts') ? [path.join(d, e.name)] : []));
+const stripped = (f) => module.stripTypeScriptTypes(fs.readFileSync(f, 'utf8')).replace(/ +(?=[),])/g, '');
+const appTs = () => tsFiles(APP_SRC).map(stripped).join('\n');
+const html = appTs();
+// overview's hello-pulse block is lib-dist/lib/overview-hello.js (kit-991), imported fresh for each use as the vm
+// context was fresh, and wired with what the context gave it
+let helloN = 0;
+const helloLib = async () => import(`${libUrl('lib', 'overview-hello.js')}?n=${++helloN}`);
+// `globals` (`let HELLO = …; let DATA = …;`) read as the page's own: each one declared becomes the state the lib reads
+const pageGlobals = (globals) => new Function(`${globals}\nreturn { HELLO: typeof HELLO === 'undefined' ? undefined : HELLO, DATA: typeof DATA === 'undefined' ? undefined : DATA, PREVIEWS: typeof PREVIEWS === 'undefined' ? undefined : PREVIEWS };`)();
+const declared = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 const fixture = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures/project-hosts.json'), 'utf8'));
 // The two blocks alone, as the page's script holds them; `globals` stands in for the page's own.
 const load = (globals = '') => {
-  const ctx = vm.createContext({});
-  vm.runInContext(`${globals}\n${block('preview-cards')}\n${block('public-states')}\n;globalThis.api = { previewHere, previewUrl, publicHere, publicState, publicLinks, canPublish: typeof canPublish === 'undefined' ? null : canPublish };`, ctx);
+  const { HELLO, DATA, PREVIEWS } = pageGlobals(globals);
+  const L = libraryLib({ shell: declared({ DATA, PREVIEWS }), overviewState: declared({ HELLO }) });
+  const ctx = { api: { previewHere: L.previewHere, previewUrl: L.previewUrl, publicHere: L.publicHere, publicState: L.publicState, publicLinks: L.publicLinks, canPublish: typeof L.canPublish === 'undefined' ? null : L.canPublish } };
   return ctx.api;
 };
 const lib = { public: { project: 'alpha', root: '/srv/alpha' } };
@@ -143,8 +175,10 @@ test('A11b Restore all is offered wherever a link can name the project', () => {
 
 test('A13 the Library redraws when hello first names the project or its port changes, and not on other news', async () => {
   let answer = { name: 'alpha', port: 4321, pulse: 1 };
-  const ctx = vm.createContext({ AbortSignal, fetch: async () => ({ ok: true, json: async () => answer }), drawn: 0 });
-  vm.runInContext(`const DATA = { library: {} }; const PAGE_NOW = 'library'; const esc = String; const renderOverview = () => {}; const renderLibrary = () => { drawn++; };\n${block('hello-pulse')}\n;globalThis.load = helloLoad;`, ctx);
+  const ctx = { AbortSignal, fetch: async () => ({ ok: true, json: async () => answer }), drawn: 0 };
+  const H = await helloLib();
+  H.wireHello({ shell: { DATA: { library: {} }, PAGE_NOW: 'library' }, overviewState: { HELLO: null }, fetch: ctx.fetch, AbortSignal: ctx.AbortSignal, esc: String, renderOverview: () => {}, renderLibrary: () => { ctx.drawn++; } });
+  ctx.load = H.helloLoad;
   await ctx.load();
   assert.equal(ctx.drawn, 1, 'hello named the project');
   answer = { ...answer, pulse: 2 };
@@ -174,8 +208,13 @@ test('RF2 a slug is encoded in every link on a project host', () => {
 
 test('RF3 a hello that fails after a good one redraws the Library, whose links then come from its project', async () => {
   let fail = false;
-  const ctx = vm.createContext({ AbortSignal, fetch: async () => { if (fail) throw new Error('down'); return { ok: true, json: async () => ({ name: 'alpha', port: 4321 }) }; }, drawn: 0 });
-  vm.runInContext(`const DATA = { library: { public: { project: 'alpha' } } }; const PAGE_NOW = 'library'; const esc = String; const renderOverview = () => {}; const renderLibrary = () => { drawn++; };\n${block('hello-pulse')}\n${block('preview-cards')}\n;globalThis.load = helloLoad; globalThis.here = (l) => previewHere(l, true);`, ctx);
+  const ctx = { AbortSignal, fetch: async () => { if (fail) throw new Error('down'); return { ok: true, json: async () => ({ name: 'alpha', port: 4321 }) }; }, drawn: 0 };
+  // one page: the hello block and the preview-cards block read the same DATA and HELLO
+  const shell = { DATA: { library: { public: { project: 'alpha' } } }, PAGE_NOW: 'library' }, overviewState = { HELLO: null };
+  const H = await helloLib();
+  H.wireHello({ shell, overviewState, fetch: ctx.fetch, AbortSignal: ctx.AbortSignal, esc: String, renderOverview: () => {}, renderLibrary: () => { ctx.drawn++; } });
+  const L = libraryLib({ shell, overviewState, esc: String });
+  ctx.load = H.helloLoad; ctx.here = (l) => L.previewHere(l, true);
   await ctx.load();
   fail = true;
   await ctx.load();

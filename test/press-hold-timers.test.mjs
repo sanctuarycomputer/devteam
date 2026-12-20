@@ -4,13 +4,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const PAGE = 'docs/devteam/dashboard/index.html', HUB = 'docs/devteam/dashboard/hub.html';
 const here = (file) => fs.existsSync(new URL(`../${file}`, import.meta.url));
 
 // The pointerdown line to the release line, with the block and the `let` just round them; the port's types dropped.
 function source(file, name) {
-  const lines = fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, new URL(`../${file}`, import.meta.url), 'utf8').split('\n');
   const one = (start, has) => {
     const at = lines.flatMap((l, i) => (l.trim().startsWith(start) && l.includes(has) ? [i] : []));
     assert.equal(at.length, 1, `setup: ${file} has one line with ${start} and ${has}`);
