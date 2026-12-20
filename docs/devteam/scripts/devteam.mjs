@@ -1054,6 +1054,8 @@ const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done;
 // merge-hold, the supervisor holding a repo's merges on purpose: merge hold|release).
 const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait', 'merge-hold']);
+// The longest a merge hold lasts from its act (merge hold), checked on write, on the line and on read.
+const MERGE_HOLD_CAP_MS = 48 * 3600000;
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -2825,6 +2827,7 @@ function checkLine(o, file, { numbers = true } = {}) {
     if (o.type === 'act' && o.detail !== undefined && o.class !== 'carry-answer') errs.push('detail is on a carry-answer act only (detail <qid> writes it)');
     if (o.type === 'act' && (o.class === 'merge-hold') !== ('merge_hold' in o)) errs.push('merge_hold is on a merge-hold act, and every merge-hold act carries it (merge hold|release writes it)');
     if (o.type === 'act' && 'merge_hold' in o && o.merge_hold !== null && !(isObj(o.merge_hold) && typeof o.merge_hold.reason === 'string' && o.merge_hold.reason.trim() && o.merge_hold.reason.length <= 300 && typeof o.merge_hold.until === 'string' && Number.isFinite(Date.parse(o.merge_hold.until)) && Object.keys(o.merge_hold).length === 2)) errs.push('merge_hold is null (a release) or { reason, until }: why, 1 to 300 characters, and when it ends');
+    else if (o.type === 'act' && isObj(o.merge_hold) && Date.parse(o.merge_hold.until) > Date.parse(o.at) + MERGE_HOLD_CAP_MS) errs.push(`merge_hold.until is at most ${MERGE_HOLD_CAP_MS / 3600000} h after the act`);
   }
   const i = integrity(o, file);
   if (i) errs.push(i);
@@ -15543,7 +15546,7 @@ const mergeRoleCheck = () => {
 // act (mergeHoldOf). The merge line reads HELD, not STALLED, while it is in force, and merge <ticket>
 // into that repo is refused until it is released or ends (at most MERGE_HOLD_CAP_MS after it is set).
 function cmdMergeHold(sub, name0) {
-  const usage = 'usage: merge hold <repo> --reason "<why>" [--until <ISO time>|<n>h] | merge release <repo> [--reason "<why>"]   (<repo>: home or a repo link)';
+  const usage = 'usage: merge hold <repo> --reason "<why>" [--until <ISO time with Z or an offset>|<n>h] | merge release <repo> [--reason "<why>"]   (<repo>: home or a repo link)';
   if (!name0) die(usage);
   const s = loadSettings();
   const name = name0 === 'home' || name0 === s.project ? 'home' : name0;
@@ -15562,6 +15565,8 @@ function cmdMergeHold(sub, name0) {
   const raw = flagStr('until')?.trim() || null;
   if (flags.until !== undefined && !raw) die('--until needs a time: an ISO time (2026-12-21T09:00Z) or a number of hours (6h)');
   const hours = raw && /^(\d+(?:\.\d+)?)h$/.exec(raw);
+  // a time with no zone would be read in this machine's own: refused, so the end is never a guess
+  if (raw && !hours && !/(Z|[+-]\d\d:?\d\d)$/i.test(raw)) die(`--until ${raw} names no zone: end it with Z or an offset (2026-12-21T09:00Z, 2026-12-21T09:00+01:00), or give hours (6h)`);
   const end = !raw ? now + MERGE_HOLD_CAP_MS : hours ? now + Number(hours[1]) * 3600000 : Date.parse(raw);
   if (!Number.isFinite(end)) die(`--until ${raw} is no time: an ISO time (2026-12-21T09:00Z) or a number of hours (6h)`);
   if (end <= now) die(`--until ${raw} has gone by`);
@@ -33601,7 +33606,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const holds = mergeHoldsNow();
   const m = {
     since: since ? new Date(since).toISOString() : null,
-    ...(holds.length ? { merge_holds: holds.map(({ repo: r, reason, until, at, ended }) => ({ repo: r, reason, until, since: at, ended })) } : {}),
+    ...(holds.length ? { merge_holds: holds.map(({ repo: r, reason, until, at, held_since, ended }) => ({ repo: r, reason, until, since: at, held_since, ended })) } : {}),
     tickets_merged: cycles.length,
     cycle_hours: { median: hours(median(cycles.map((c) => c.ms))), slowest: cycles.slice(0, 5).map((c) => ({ id: c.id, hours: hours(c.ms) })) },
     phase_hours: Object.fromEntries(Object.entries(round(phaseMs)).map(([k, v]) => [k, hours(v)])),
@@ -34451,6 +34456,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // Time efficiency, from phase hours and review records, so a fleet whose spend is only reported
   // (or not known) gets them too: tickets spending most of their clock waiting, stages whose first
   // passes are mostly rejected, and tickets rated small that weren't.
+  // a repo held on purpose for over MERGE_HOLD_CAP_MS in one unbroken run of renewed holds: each hold
+  // is capped, but renewing it back to back could freeze merges for good, unseen
+  for (const h of m.merge_holds ?? []) if (!h.ended && Date.now() - Date.parse(h.held_since) > MERGE_HOLD_CAP_MS) add('medium', 'merge-hold-long', h.repo, `${h.repo}'s merges have been held since ${h.held_since.slice(0, 16)}Z (${moveAgeWords(h.held_since)}), renewed back to back; now: ${h.reason}`, `merge release ${h.repo} and merge what waits, or ask the owner whether the freeze should go on`);
   const eff = m.efficiency;
   if (eff?.wait_hours_pct !== null && eff?.wait_hours_pct > 50 && m.tickets_merged >= EFF_MIN_MERGED()) add('medium', 'waiting-heavy', 'tickets', `${eff.wait_hours_pct}% of ticket hours were spent waiting (awaiting-word, blocked, parked, starting)`, 'answer review and merge requests the tick they arrive, give owner questions a default where one is allowed, and look at whether small tickets need every review stage (a trial, kept only while quality holds)');
   for (const x of m.mis_rated ?? []) add('low', 'mis-rated', x.id, `rated ${x.rated}, but: ${x.why.join('; ')}`, 'at the retro, fold what it teaches into how planners rate (a lesson), which tasks go to a fast model, or the review depth');
@@ -36411,21 +36419,31 @@ function mergeLineStatus(q, silent) {
 // freeze of main for a scheduled run. Its newest merge-hold act, by repo (home's names none): its
 // merge_hold, or null once released. A hold lasts until its until, at most MERGE_HOLD_CAP_MS after it
 // was set; past that it has ended, and its line reads as it would with no hold, so a forgotten hold
-// never hides a stuck line. { repo, reason, until, at, id, ended } or null.
-const MERGE_HOLD_CAP_MS = 48 * 3600000;
+// never hides a stuck line. { repo, reason, until (the capped end), at, held_since, id, ended } or null.
+// A hold's end: its until, never past MERGE_HOLD_CAP_MS after its act, whatever the line says.
+const mergeHoldEnd = (a) => Math.min(Date.parse(a.merge_hold.until), Date.parse(a.created_at) + MERGE_HOLD_CAP_MS);
+// By repo: its newest merge-hold act, and run, when the unbroken run of holds it belongs to began
+// (each hold set before the one before it ended or was released carries the run on), so renewals
+// can't hide how long the repo has been held.
 const mergeHoldActs = () => memo('merge-holds', () => {
   const m = new Map();
-  for (const a of logObjects('act').filter((x) => x.class === 'merge-hold' && x.created_by === 'supervisor' && !correctionOf(x)).sort(byTime)) m.set(a.repo ?? 'home', a);
+  for (const a of logObjects('act').filter((x) => x.class === 'merge-hold' && x.created_by === 'supervisor' && !correctionOf(x)).sort(byTime)) {
+    const name = a.repo ?? 'home', prev = m.get(name);
+    const carried = a.merge_hold && prev?.act.merge_hold && Date.parse(a.created_at) <= mergeHoldEnd(prev.act);
+    m.set(name, { act: a, run: carried ? prev.run : a.created_at });
+  }
   return m;
 });
 function mergeHoldOf(name, now = Date.now()) {
-  const a = mergeHoldActs().get(name);
+  const e = mergeHoldActs().get(name);
+  const a = e?.act;
   if (!a?.merge_hold) return null;
-  return { repo: name, reason: a.merge_hold.reason, until: a.merge_hold.until, at: a.created_at, id: a.id, ended: now > Date.parse(a.merge_hold.until) };
+  const end = mergeHoldEnd(a);
+  return { repo: name, reason: a.merge_hold.reason, until: new Date(end).toISOString(), at: a.created_at, held_since: e.run, id: a.id, ended: now > end };
 }
 // Every repo's hold, in force or ended and not released, for status and metrics.
 const mergeHoldsNow = () => [...mergeHoldActs().keys()].map((n) => mergeHoldOf(n)).filter(Boolean);
-const mergeHoldWords = (h) => (h.ended ? `its merge hold ended at ${h.until.slice(0, 16)}Z (${h.reason}): merge release ${h.repo}` : `HELD: ${h.reason} (until ${h.until.slice(0, 16)}Z)`);
+const mergeHoldWords = (h) => (h.ended ? `its merge hold ended at ${h.until.slice(0, 16)}Z (${h.reason}): merge release ${h.repo}` : `HELD: ${h.reason} (until ${h.until.slice(0, 16)}Z${h.held_since < h.at ? `; held since ${h.held_since.slice(0, 16)}Z, ${moveAgeWords(h.held_since)} in all` : ''})`);
 const MERGE_LINE_STOPPED_MS = 3 * 3600000;
 function mergeLines() {
   return memo('merge-lines', () => {
@@ -36438,7 +36456,10 @@ function mergeLines() {
       if (!isActive(t) || isHeld(t) || !['awaiting-word', 'final-review'].includes(workerState(id)?.phase) || landedSha(id) || ['park', 'let-go'].includes(ticketMode(t))) continue;
       if (openQs.some((q) => questionWaitsOn(q, id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
       const ok = finalsHold(t);
-      if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
+      // aged out past next_move_stall_hours, unless its repo's merges are held on purpose (merge hold):
+      // then it waits for the hold, however long ago its finals approved it
+      const inForce = mergeHoldOf(repoOfTicketLink(t), now);
+      if (!ok || (now - ok.first > moveSetting('next_move_stall_hours') * 3600000 && !(inForce && !inForce.ended))) continue;
       const { at, confirming } = linePlace(id, ok, told);
       // confirming: the confirm's ruling is a sign of life for stale_after_minutes. Past that, a worker
       // silent past it too is stuck and out of line, whatever it logged since and in either phase (no
@@ -71420,7 +71441,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
-  merge hold <repo> --reason r [--until <ISO time>|<n>h] | merge release <repo> [--reason r]   supervisor: hold a repo's ticket merges on purpose (a freeze of main for a scheduled run), at most 48 h (the default); its merge line reads HELD with the reason, not STALLED, and merge <ticket-id> there is refused until release or the end, after which a stuck line reads STALLED again. <repo>: home or a repo link
+  merge hold <repo> --reason r [--until <ISO time with Z or an offset>|<n>h] | merge release <repo> [--reason r]   supervisor: hold a repo's ticket merges on purpose (a freeze of main for a scheduled run), at most 48 h (the default); holds renewed back to back count as one run, and metrics raises merge-hold-long once a run passes 48 h; its merge line reads HELD with the reason, not STALLED, and merge <ticket-id> there is refused until release or the end, after which a stuck line reads STALLED again. <repo>: home or a repo link
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's
   package pin <tag> | install [--version v] [--into dir] | status [--json]   the kit as an npm package, pinned on main
                                   pin <tag>: write the pin pair for that release (docs/devteam/package.json and package-lock.json) into this checkout, one of home's; it is main's pin once it lands

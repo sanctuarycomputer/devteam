@@ -613,3 +613,45 @@ test('a merge hold reads HELD, not STALLED, and raises nothing; merge waits; rel
   assert.match(m2.findings.find((x) => x.kind === 'move-stalled').detail, /its merge hold ended at .*forgotten freeze/);
   assert.equal(m2.merge_holds[0].ended, true);
 });
+
+// PR #1537 review: a hold keeps tickets aged past next_move_stall_hours in line; the 48 h cap holds on
+// read; an --until with no zone is refused; renewals back to back are one run, raised past 48 h.
+test('a merge hold keeps old approvals in line, caps itself on read, wants a zone, and counts renewals as one run', () => {
+  const old3 = SEVEN.slice(0, 3).map((t, i) => ({ ...t, ago: (30 + i) * H }));
+  world(old3, 40 * H);
+  assert.equal(move('ch-01-a').move, 'give-word', 'aged out of line with no hold');
+  sup(['merge', 'hold', 'home', '--reason', 'frozen', '--until', '40h']);
+  const ms = movesNow();
+  assert.deepEqual(old3.map((t) => [move(t.id, ms).move, move(t.id, ms).flag]), old3.map(() => ['merge-held', 'waiting']));
+  assert.deepEqual(said(), [], 'no move-stalled, no waiting-on-supervisor');
+  assert.match(statusOf('ch-02-b'), /HELD: frozen \(until /);
+  assert.doesNotMatch(statusOf('ch-02-b'), /WAITING ON SUPERVISOR|STALLED/);
+
+  assert.match(F.run(old, ['merge', 'hold', 'home', '--reason', 'x', '--until', '2099-01-01T09:00'], SUP).err, /names no zone/);
+
+  // a line whose until is past the cap still ends 48 h after its act (once ended, aged tickets leave the line)
+  world(SEVEN.slice(0, 3), 15 * H);
+  const actAt = (ago) => `a-${stamp(Date.now() - ago)}-supervisor`;
+  add(sv, { id: actAt(50 * H), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'too long', until: new Date(Date.now() + 10 * H).toISOString() } }, 50 * H);
+  assert.match(statusOf('ch-02-b'), /STALLED \(its merge hold ended at .*too long/);
+  assert.equal(metrics().merge_holds[0].ended, true);
+  const lc = F.run(old, ['log-check'], SUP);
+  assert.match(`${lc.out}\n${lc.err}`, /merge_hold\.until is at most 48 h after the act/);
+
+  // renewed back to back: one run since the first, raised past 48 h
+  world(old3, 40 * H);
+  add(sv, { id: actAt(50 * H), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'first', until: new Date(Date.now() - 3 * H).toISOString() } }, 50 * H);
+  add(sv, { id: actAt(4 * H), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'renewed', until: new Date(Date.now() + 6 * H).toISOString() } }, 4 * H);
+  assert.match(statusOf('ch-02-b'), /HELD: renewed \(until .*Z; held since .*Z, 2 d in all\)/);
+  const m = metrics();
+  assert.equal(m.merge_holds[0].held_since.slice(0, 13), new Date(Date.now() - 50 * H).toISOString().slice(0, 13));
+  const f = m.findings.find((x) => x.kind === 'merge-hold-long');
+  assert.ok(f, 'merge-hold-long raised');
+  assert.equal(f.subject, 'home');
+  // a gap between holds starts a new run
+  world(old3, 40 * H);
+  add(sv, { id: actAt(50 * H), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'first', until: new Date(Date.now() - 10 * H).toISOString() } }, 50 * H);
+  add(sv, { id: actAt(4 * H), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'later', until: new Date(Date.now() + 6 * H).toISOString() } }, 4 * H);
+  assert.doesNotMatch(statusOf('ch-02-b'), /held since/);
+  assert.ok(!metrics().findings.some((x) => x.kind === 'merge-hold-long'));
+});
