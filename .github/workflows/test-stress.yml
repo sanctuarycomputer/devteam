@@ -778,7 +778,15 @@ jobs:
             FAILED="no case failed, but the run did not finish; its last line: $(tail -n 1 "$LOG")"
           fi
           { echo '## The rehearsal failed'; echo; echo '~~~'; printf '%s\n' "$FAILED"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+          # GitHub shows at most 10 error annotations a step: 9 lines, then how many more the summary holds
+          n=$(printf '%s\n' "$FAILED" | wc -l)
+          k=0
           while IFS= read -r line; do
+            k=$((k + 1))
+            if [ "$k" -eq 10 ] && [ "$n" -gt 10 ]; then
+              printf '::error title=rehearsal::and %s more failed lines: see the job summary\n' "$((n - 9))"
+              break
+            fi
             line=${line//%/%25}
             printf '::error title=rehearsal::%s\n' "$line"
           done <<< "$FAILED"
