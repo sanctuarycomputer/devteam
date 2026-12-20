@@ -26461,9 +26461,9 @@ const CITE_KIT = ['v', 'id', 'type', 'op', 'at', 'by', 'created_at', 'created_by
 const CITE_ANSWER = ['answer', 'choice', 'said', 'turn', 'said_at', 'answer_seen', 'seen', 'autonomy', 'standing_rule', 'files', 'person', 'reading', 'reading_void', 'reading_withdrawn', 'corrected', 'rebind', 'rebind_void', 'not_answer', 'words_part', 'words_whole', 'owner_said_turn', 'owner_said_at', 'signals'];
 // A negation or a hold anywhere in the owner's words: refused, since refusing too much only means asking
 // them, and a qualified yes ("yes, but not the table") is not plain enough to approve a plan on.
-const CITE_NEGATION = /\b(?:not|no|nope|nah|never|none|nothing|neither|nor|cannot|without|except|unless|rather|hold|holding|wait|later|stop|cancel|pause|postpone|defer|delay|skip|decline|reject|abort|revert|undo|park|parked|instead|hmm+|forget|scrap|veto|vetoed|negative|nix|halt|abandon|nein|nyet|kidding|but|stay|stays|keep|keeps|kept|leave|remain|remains)\b|\bonly\s+(?:after|once|when|if)\b|n['’]t\b/i;
+const CITE_NEGATION = /\b(?:not|no|nope|nah|never|none|nothing|neither|nor|cannot|without|except|unless|rather|hold|holding|wait|later|stop|cancel|pause|postpone|defer|delay|skip|decline|reject|abort|revert|undo|park|parked|instead|hmm+|forget|scrap|veto|vetoed|negative|nix|halt|abandon|nein|nyet|kidding|but|stay|stays|keep|keeps|kept|leave|remain|remains)\b|\bonly\s+(?:after|once|when|if)\b|\b(?:don|won|can|isn|aren|didn|doesn|shouldn|wouldn|couldn|haven|hasn|wasn|weren|mustn)t\b|n['’]t\b/i;
 // zero-width and other format characters, taken out before the owner's words are matched
-const stripCf = (x) => String(x ?? '').replace(/\p{Cf}/gu, '');
+const stripCf = (x) => String(x ?? '').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '');
 function citeTyped(v) {
   if (v.in_words === true) return String(v.answer ?? '');
   if (v.in_words === false) return String(v.words ?? '');
