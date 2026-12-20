@@ -26447,38 +26447,39 @@ function authorise(cls, scope, approved, refs, verb) {
   return { rung, ceiling: def?.ceiling, authority, approval, doorCited, wordsCited };
 }
 // approve-plan --cite (supervisor.md §6, constitution.md §4): why the owner's words in answer v (q its
-// folded line) can't be cited for ticket t's plan, or null. Only a decision the owner answered
-// themselves, on the card or in their own terminal (never words the supervisor recorded from chat or a
-// thread), not answered again since, about this ticket, a goal its feature serves or no work at all,
-// quoted as their whole answer or whole sentences of it (a part of a sentence can drop its "don't").
-const CITE_KINDS = ['owner-decision'];
-const CITE_NEVER = new Set(['goal-met', 'registry-attest', 'stuck-work', 'recurring-edit', 'production-remediation', 'incident-fix']);
+// folded line) can't be cited for ticket t's plan, or null. Only the whole of what the owner typed, on
+// the card or in their own terminal, answering an owner-decision or approve-plan question about this
+// ticket, a goal its feature serves, or no work at all, and not answered again since. Never a part of
+// it (a part can drop what qualifies the rest), a picked label, a default, or words recorded for them.
+const CITE_WORK = ['ticket', 'goal', 'blocks', 'approves', 're', 'sensor', 'thread', 'change', 'secrets', 'about_turn', 'scope', 'links'];
+function citeTyped(v) {
+  if (v.in_words === true) return String(v.answer ?? '');
+  if (v.in_words === false) return String(v.words ?? '');
+  return doorAnswerParts(v).words;
+}
 function citeWordsGap(v, q, t, cited) {
   if (v.status !== 'answered' || v.answered_by !== 'owner') return `${v.id} was not answered by the owner (${v.status}): --cite quotes the owner's own words, never a default`;
-  if (['chat', 'thread'].includes(v.channel)) return `${v.id}'s answer was recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'} by the supervisor: --cite takes only words the owner gave on the card or in their own terminal; ask for this plan`;
-  if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; cite their new answer once it is on a question of its own, or ask`;
-  const citable = !KIT_WORDED(v.class, v.kind) && !CITE_NEVER.has(v.class) && v.class !== choreIdle.CLASS && (CITE_KINDS.includes(v.kind) || settlesClass(v, 'approve-plan', null)) && !isDoorQuestion(v);
-  if (!citable || v.detail || (v.secrets ?? []).length || acksList(v.acks).length) return `${v.id} is a ${v.kind ?? 'question'}${v.class ? ` in class ${v.class}` : ''}: --cite takes the owner's answer to a decision (an owner-decision, or an approve-plan question), not this`;
-  const has = (x) => (Array.isArray(x) ? x.length > 0 : isObj(x) ? Object.keys(x).length > 0 : x != null && x !== '');
-  const named = [v.ticket, ...asList(v.approves ?? []), ...asList(v.blocks ?? [])].filter(Boolean);
-  if (named.length) { if (!named.includes(t.id)) return `${v.id} was asked about ${[...new Set(named)].join(', ')}, not ${t.id}: the owner's words there cover other work; ask for this plan`; }
-  else if (v.goal) { if (!(features().get(t.feature)?.goals ?? []).includes(v.goal)) return `${v.id} was asked about ${v.goal}, not ${t.id} or a goal its feature serves: the owner's words there cover other work; ask for this plan`; }
-  else {
-    const other = ['re', 'sensor', 'thread', 'change', 'remediation', 'follows'].filter((k) => has(q?.[k] ?? v[k]));
-    if (other.length) return `${v.id} was asked about other work (${other.join(', ')}), not ${t.id}: the owner's words there cover that; ask for this plan`;
-  }
-  if (!citeSentences(cited, v.answer)) return `--cite "${String(cited).slice(0, 80)}" is not the owner's whole answer on ${v.id} nor whole sentences of it: quote whole sentences exactly (a part of one can drop what qualifies it), from questions --id ${v.id}`;
+  if (!['cli', 'dashboard'].includes(v.channel)) return `${v.id}'s answer came ${v.channel === 'chat' ? 'from chat' : v.channel === 'thread' ? 'from a thread' : `on channel ${JSON.stringify(v.channel ?? null)}`}: --cite takes only words the owner typed themselves on the card or in their own terminal; ask for this plan`;
+  if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; ask for this plan`;
+  if (!['owner-decision', 'approve-plan'].includes(v.class) || isDoorQuestion(v) || ['review', 'goal-approval', 'trust'].includes(v.kind) || v.detail) return `${v.id} is a ${v.kind ?? 'question'} in class ${v.class ?? '(none)'}: --cite takes the owner's answer to a question in class owner-decision or approve-plan only`;
+  const has = (x) => (Array.isArray(x) ? x.length > 0 : isObj(x) ? Object.keys(x).length > 0 : x != null && x !== '' && x !== false);
+  const field = (k) => (q && q[k] !== undefined ? q[k] : v[k]);
+  const goals = features().get(t.feature)?.goals ?? [];
+  const off = CITE_WORK.filter((k) => has(field(k))).filter((k) => {
+    const x = field(k);
+    if (k === 'ticket') return x !== t.id;
+    if (k === 'goal') return !goals.includes(x);
+    if (k === 'blocks' || k === 'approves') return !asList(x).flatMap((y) => String(y).split(',')).includes(t.id);
+    return true;
+  });
+  if (off.length) return `${v.id} names other work (${off.map((k) => `${k} ${JSON.stringify(field(k)).slice(0, 60)}`).join('; ')}), not ${t.id} or a goal its feature serves: the owner's words there cover that; ask for this plan`;
+  const ids = [...tickets().keys(), ...logObjects('goal').map((g) => g.id)].filter((x) => x !== t.id && !goals.includes(x));
+  const named = ids.filter((x) => new RegExp(`(?<![\\w-])${escapeRe(x)}(?![\\w-])`, 'i').test(String(v.question ?? '')));
+  if (named.length) return `${v.id}'s question names ${named.slice(0, 5).join(', ')}, not ${t.id}: the owner's words there may cover that; ask for this plan`;
+  const typed = citeTyped(v).replace(/\s+/g, ' ').trim();
+  if (!typed) return `${v.id} was answered with a pick${v.choice ? ` ("${v.choice}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
+  if (String(cited ?? '').replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
   return null;
-}
-// Whether cite is text whole, or one or more of its sentences in a row (a pick's " — " ends one too).
-function citeSentences(cite, text) {
-  const collapse = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
-  const c = collapse(cite);
-  if (!c) return false;
-  if (c === collapse(text)) return true;
-  const segs = String(text ?? '').split(/(?<=[.!?;…])\s+|\s+—\s+|\r?\n+/).map(collapse).filter(Boolean);
-  for (let i = 0; i < segs.length; i++) for (let j = i; j < segs.length; j++) if (segs.slice(i, j + 1).join(' ') === c) return true;
-  return false;
 }
 // The owner's whole answer as an act citing part of it records it: whole up to 2000 bytes, else its sha256.
 const citedWhole = (v) => { const a = String(v.answer ?? ''); return Buffer.byteLength(a) <= 2000 ? `their whole answer: "${a}"` : `their whole answer is ${Buffer.byteLength(a)} bytes, sha256 ${sha256(a)}, in questions --id ${v.id}`; };
