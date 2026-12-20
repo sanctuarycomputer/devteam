@@ -35389,7 +35389,8 @@ function holdCauseWords(ref) {
 //   chain       on a wait on tickets only (T9's waits-for-ticket, and a goal's copy of it), absent on
 //               every other: { "ahead": the tickets in line before it, "depth": its longest line,
 //               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
-//               end that wait on no other, each its own move, stuck by rootStuck()
+//               end that wait on no other, each its own move, stuck by rootStuck(); a merge-held root
+//               also carries its "until", and read back from a cache past it the wait is stalled
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
 //               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ],
 //               goal: the first goal its --for refs name (goal:<id> or a bare goal id), else "upkeep";
@@ -35399,7 +35400,7 @@ function holdCauseWords(ref) {
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
 //               (waitCause()); until the hold's held_until. A page shows what the hold waits on from it
 //               without a second read
-//   until       on a merge-held move only (a repo's merge hold, merge hold), absent on every other: the ISO
+//   until       on a merge-held move only (a repo's merge hold, merge hold; a copy as another move drops it), absent on every other: the ISO
 //               time the hold ends (its until, capped at 48 h after it was set); read back from a cache
 //               past that time the move is stalled, not waiting
 // Every field but chore, wait, chain and until is always present; ref, command, quiet, via and flag carry null,
@@ -35987,7 +35988,9 @@ function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
   // (a cached merge line is stopped 3 h after its clock: a supervisor that runs no metrics lands nothing)
-  // (a cached merge hold likewise once past its until, else MERGE_HOLD_CAP_MS from its start)
+  // (a cached merge hold likewise once past its until, else MERGE_HOLD_CAP_MS from its start; and a
+  // cached wait on tickets once a root's merge hold, its chain's until, has ended: the root's own state)
+  if (m.flag === 'waiting' && (m.chain?.roots ?? []).some((r) => r?.move === 'merge-held' && Date.now() > Date.parse(r.until ?? ''))) return { flag: 'stalled', rung: 2 };
   if (m.flag === 'waiting') return (m.move === 'merge-line' && Date.now() - Date.parse(m.since) > MERGE_LINE_STOPPED_MS) || (m.move === 'merge-held' && Date.now() > (Date.parse(m.until ?? '') || Date.parse(m.since) + MERGE_HOLD_CAP_MS)) ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 };
   // stalled at once (T9b, T9c, a line behind a stuck root) stays stalled when read back from the cache
   if (m.flag === 'stalled') return { flag: 'stalled', rung: 2 };
@@ -36059,8 +36062,9 @@ function moveAcked(m) {
 }
 // A copied move: its source's holder, since, flag and rung (and what it is, unless the row says),
 // on this subject, via the source. Never its wait: that is the held ticket's own (next-move@1).
+// A copy that changes what the move is drops until (a merge-held move's own).
 // A copy of a move set aside by an ack keeps what it was raised as (setAside), so it reads as its source does wherever stuck work is judged. A chore's copy (G16) drops its chore, as every copy drops wait.
-const copiedMove = (subject, title, src, o = {}) => { const { wait, chore, ...rest } = src; const c = { ...rest, ...o, subject, title, via: src.subject }; if (src.setAside) Object.defineProperty(c, 'setAside', { value: src.setAside, enumerable: false, configurable: true }); return c; };
+const copiedMove = (subject, title, src, o = {}) => { const { wait, chore, ...rest } = src; const c = { ...rest, ...o, subject, title, via: src.subject }; if (c.move !== 'merge-held') delete c.until; if (src.setAside) Object.defineProperty(c, 'setAside', { value: src.setAside, enumerable: false, configurable: true }); return c; };
 // Waiting or stalled (one rule, wherever a wait shows). A move that waits on tickets is resolved down
 // to its roots: the tickets in its line that wait on no other (in flight, held, asking the owner,
 // ready, or stuck). It is waiting while every root is healthy, and stalled only when one is stuck:
@@ -36091,7 +36095,7 @@ function waitMove(subject, title, ch, o) {
   const ahead = `${n} ticket${n === 1 ? '' : 's'} ahead`;
   const words = stuck.length ? `Stalled behind ${one(stuck[0])}${stuck.length > 1 ? ` and ${stuck.length - 1} more stuck` : ''}: ${ahead}`
     : `Waiting behind ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}: ${ahead}`;
-  const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck })) };
+  const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck, ...(r.m.move === 'merge-held' && r.m.until ? { until: r.m.until } : {}) })) };
   return { ...copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain }), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
 }
 // The cycles in a dependency graph (Map id -> [ids it depends on]): every id in a strongly connected
@@ -36434,25 +36438,29 @@ const mergeHoldEnd = (a) => Math.min(Date.parse(a.merge_hold.until), Date.parse(
 // ticket merge landed in the repo since: a release and a new hold, or an end and a new hold, is no
 // break; only a real gap, or a landing, starts a new run.
 const mergeHoldActs = () => memo('merge-holds', () => {
-  const m = new Map();
+  const m = new Map(), force = new Map();
   const landings = logObjects('act').filter((x) => x.class === 'merge-word' && x.created_by === 'supervisor' && String(x.what ?? '').startsWith('merged ticket/'));
-  // a corrected hold still held the repo while it stood: it counts towards the run (so correcting an
-  // old one never resets it), though never as the hold in force (shown below)
+  // the run counts every act, corrected ones too (a corrected hold still held the repo while it stood,
+  // so correcting an old one never resets it); what is in force is the newest uncorrected act (force):
+  // a corrected release brings the hold before it back, a corrected renewal leaves the one before it
   for (const a of logObjects('act').filter((x) => x.class === 'merge-hold' && x.created_by === 'supervisor').sort(byTime)) {
     const name = a.repo ?? 'home', prev = m.get(name), t = Date.parse(a.created_at);
     // when the previous state stopped holding: a hold's end, a release's own stop
     const stop = !prev ? null : prev.act.merge_hold ? mergeHoldEnd(prev.act) : prev.stop;
-    if (!a.merge_hold) { m.set(name, { act: a, run: prev?.run ?? null, stop: stop === null ? t : Math.min(stop, t) }); continue; }
-    const landed = stop !== null && landings.some((l) => (l.repo ?? 'home') === name && Date.parse(l.created_at) > stop && Date.parse(l.created_at) <= t);
-    const carried = prev?.run && stop !== null && (t <= stop || (t - stop <= MERGE_LINE_STOPPED_MS && !landed));
-    m.set(name, { act: a, run: carried ? prev.run : a.created_at, stop: null });
+    if (!a.merge_hold) m.set(name, { act: a, run: prev?.run ?? null, stop: stop === null ? t : Math.min(stop, t) });
+    else {
+      const landed = stop !== null && landings.some((l) => (l.repo ?? 'home') === name && Date.parse(l.created_at) > stop && Date.parse(l.created_at) <= t);
+      const carried = prev?.run && stop !== null && (t <= stop || (t - stop <= MERGE_LINE_STOPPED_MS && !landed));
+      m.set(name, { act: a, run: carried ? prev.run : a.created_at, stop: null });
+    }
+    if (!correctionOf(a)) force.set(name, m.get(name));
   }
-  return m;
+  return force;
 });
 function mergeHoldOf(name, now = Date.now()) {
   const e = mergeHoldActs().get(name);
   const a = e?.act;
-  if (!a?.merge_hold || correctionOf(a)) return null;
+  if (!a?.merge_hold) return null;
   const end = mergeHoldEnd(a);
   return { repo: name, reason: a.merge_hold.reason, until: new Date(end).toISOString(), at: a.created_at, held_since: e.run, id: a.id, ended: now > end };
 }

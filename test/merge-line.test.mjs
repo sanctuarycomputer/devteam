@@ -720,3 +720,49 @@ test('a cached merge-held move stalls at its until; a corrected hold still count
   assert.equal(m.merge_holds[0].held_since.slice(0, 13), new Date(Date.now() - 50 * H).toISOString().slice(0, 13));
   assert.ok(m.findings.some((x) => x.kind === 'merge-hold-long'), 'merge-hold-long still raised');
 });
+
+// PR #1537 review 4: the hold in force is the newest uncorrected act; a copy as another move drops
+// until, and a wait behind a held root stalls when that root's hold ends, cached or not.
+test('a corrected release or renewal leaves the hold before it; dependents and goals behind a held ticket stall when the hold ends', () => {
+  const three = SEVEN.slice(0, 3);
+  const lastAct = () => fs.readFileSync(path.join(LOG, sv), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'act' && l.class === 'merge-hold').at(-1).id;
+  world(three, 15 * H);
+  sup(['merge', 'hold', 'home', '--reason', 'first', '--until', '6h']);
+  sup(['merge', 'release', 'home']);
+  assert.match(statusOf('ch-02-b'), /, STALLED\]/);
+  ok(old, ['correct', lastAct(), '--retro', '--reason', 'released by mistake'], SUP);
+  assert.match(statusOf('ch-02-b'), /HELD: first/, 'a corrected release brings the hold back');
+  world(three, 15 * H);
+  sup(['merge', 'hold', 'home', '--reason', 'first', '--until', '6h']);
+  sup(['merge', 'hold', 'home', '--reason', 'renewed', '--until', '8h']);
+  ok(old, ['correct', lastAct(), '--retro', '--reason', 'renewed by mistake'], SUP);
+  assert.match(statusOf('ch-02-b'), /HELD: first/, 'a corrected renewal keeps the earlier hold');
+
+  // a dependent and the goal behind a held ticket
+  const { moveFlag } = kitFns(path.join(old, 'docs/devteam'), ['moveFlag'], { Date }, ['MERGE_LINE_STOPPED_MS', 'MERGE_HOLD_CAP_MS']);
+  const dep = { id: 'ch-09-dep', ago: 2 * H, final: false, phase: 'blocked', ticket: { depends_on: ['ch-01-a'] } };
+  world([...three, dep], 15 * H);
+  sup(['merge', 'hold', 'home', '--reason', 'an hour', '--until', '1h']);
+  const d = move('ch-09-dep');
+  assert.equal(d.move, 'waits-for-ticket', JSON.stringify(d));
+  assert.equal(d.flag, 'waiting');
+  assert.ok(!('until' in d), 'a copy as another move has no until');
+  const root = d.chain.roots.find((r) => r.id === 'ch-01-a');
+  assert.equal(root.move, 'merge-held');
+  assert.ok(Date.parse(root.until) > Date.now(), 'its held root carries its until');
+  assert.equal(moveFlag(d).flag, 'waiting');
+  const past = (m) => ({ ...m, chain: { ...m.chain, roots: m.chain.roots.map((r) => (r.until ? { ...r, until: new Date(Date.now() - MIN).toISOString() } : r)) } });
+  assert.equal(moveFlag(past(d)).flag, 'stalled', 'read back past the root\'s hold, the wait is stalled');
+  metrics();
+  for (const g of json(fs.readFileSync(path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves) {
+    if (g.move !== 'merge-held') assert.ok(!('until' in g), `${g.subject} ${g.move}: no until`);
+    else assert.equal(moveFlag({ ...g, until: new Date(Date.now() - MIN).toISOString() }).flag, 'stalled');
+    if (g.chain) assert.equal(moveFlag(past(g)).flag, 'stalled', `${g.subject}: stalled past the root's hold`);
+  }
+  // the hold ended, never released: the dependent is stalled behind the stuck line
+  world([...three, dep], 15 * H);
+  add(sv, { id: `a-${stamp(Date.now() - 10 * H)}-supervisor`, type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason: 'gone', until: new Date(Date.now() - H).toISOString() } }, 10 * H);
+  const ms = movesNow();
+  assert.equal(move('ch-09-dep', ms).flag, 'stalled', JSON.stringify(move('ch-09-dep', ms)));
+  assert.equal(ms.get(`goal:${G}`).flag, 'stalled');
+});
