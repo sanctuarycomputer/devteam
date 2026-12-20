@@ -44,11 +44,14 @@ const ONE = (home) => path.join(home, '.cache', 'devteam', 'one');
 const joined = (home) => (fs.existsSync(ONE(home)) ? fs.readdirSync(ONE(home)).filter((f) => /^[0-9a-f]{64}\.mjs$/.test(f)).sort() : []);
 // a start, and the path it took (the entry's globalThis[Symbol.for('devteam.start')], told to $TOLD at exit)
 const TOLD = "process.on('exit', () => require('node:fs').writeFileSync(process.env.TOLD, String(globalThis[Symbol.for('devteam.start')])));";
+// the entry's temp folder: where a refused folder's why note goes; inside tmp, so it goes with it
+const sysTmp = path.join(tmp, 'sys-tmp');
+fs.mkdirSync(sysTmp);
 let n = 0;
 const start = (dir, home, { command = ['whoami'], env = {}, preload = '' } = {}) => {
   const told = path.join(tmp, `told-${n++}`), f = path.join(tmp, `preload-${n++}.cjs`);
   fs.writeFileSync(f, TOLD + preload);
-  const r = run(['--require', f, path.join(dir, SCRIPTS, 'cli.mjs'), ...command], { cwd: dir, env: { PATH: env0.PATH, HOME: home, DEVTEAM_HUB_PORT: '4399', TOLD: told, ...env } });
+  const r = run(['--require', f, path.join(dir, SCRIPTS, 'cli.mjs'), ...command], { cwd: dir, env: { PATH: env0.PATH, HOME: home, TMPDIR: sysTmp, DEVTEAM_HUB_PORT: '4399', TOLD: told, ...env } });
   return { ...r, took: fs.existsSync(told) ? fs.readFileSync(told, 'utf8') : 'not told' };
 };
 const OFF = { DEVTEAM_ONE_FILE: 'off' };
@@ -273,9 +276,12 @@ test('J6: a link is never followed, as the joined file or as its folder: the mod
     fs.chmodSync(path.join(home, '.cache'), 0o700);
     fs.mkdirSync(real, { mode: 0o700 });
     fs.symlinkSync(real, ONE(home));
-    const a = start(dir, home);
+    const a = start(dir, home), b = start(dir, home);
     assert.equal(a.took, 'modules', a.stderr);
     assert.equal(whyLines(a.stderr).length, 1, a.stderr);
+    assert.match(whyLines(a.stderr)[0], /is a link/, a.stderr);
+    assert.equal(b.took, 'modules', b.stderr);
+    assert.equal(whyLines(b.stderr).length, 0, b.stderr);
     assert.deepEqual(fs.readdirSync(real).filter((x) => x.endsWith('.mjs')), [], 'nothing written through the link');
   }
   { // not a file: a folder where the joined file goes
@@ -387,6 +393,9 @@ test('J10: past 8 joined files the ones used longest ago go, and day-old temp fi
   fs.writeFileSync(tmpFile, 'x'); fs.utimesSync(tmpFile, now - 2 * DAY, now - 2 * DAY);
   const freshTmp = path.join(ONE(home), `.${'b'.repeat(64)}.2.tmp`); // another start, writing now
   fs.writeFileSync(freshTmp, 'x');
+  // notes (said-, fails-, kit-) of no kit here: 31 days old go at a write, 29 days old stay
+  const notes = (days, c) => ['said', 'fails', 'kit'].map((k) => { const f = path.join(ONE(home), `${k}-${c.repeat(16)}`); fs.writeFileSync(f, '', { mode: 0o600 }); fs.utimesSync(f, now - days * DAY, now - days * DAY); return f; });
+  const monthOld = notes(31, 'c'), younger = notes(29, 'd');
   const r = start(dir, home);
   assert.equal(r.took, 'one', r.stderr);
   const left = joined(home);
@@ -394,6 +403,8 @@ test('J10: past 8 joined files the ones used longest ago go, and day-old temp fi
   for (const f of old.slice(0, 7)) assert.ok(left.includes(f), `${f} (newer) kept`);
   assert.equal(fs.existsSync(tmpFile), false, 'the day-old temp file went');
   assert.equal(fs.existsSync(freshTmp), true, 'a temp file being written stays');
+  for (const f of monthOld) assert.equal(fs.existsSync(f), false, `${path.basename(f)} (31 days) went`);
+  for (const f of younger) assert.equal(fs.existsSync(f), true, `${path.basename(f)} (29 days) stays`);
   const mine = left.find((f) => !old.includes(f)), p = path.join(ONE(home), mine);
   fs.utimesSync(p, now - 2 * DAY, now - 2 * DAY);
   start(dir, home);
@@ -411,7 +422,7 @@ test('J10: past 8 joined files the ones used longest ago go, and day-old temp fi
 test('J11: four first starts at once all work, and leave one joined file and no temp file', { skip }, async () => {
   const home = newHome(), dir = kit();
   const one = () => new Promise((ok) => {
-    const c = spawn(process.execPath, [path.join(dir, SCRIPTS, 'cli.mjs'), 'whoami'], { cwd: dir, env: { PATH: env0.PATH, HOME: home, DEVTEAM_HUB_PORT: '4399' } });
+    const c = spawn(process.execPath, [path.join(dir, SCRIPTS, 'cli.mjs'), 'whoami'], { cwd: dir, env: { PATH: env0.PATH, HOME: home, TMPDIR: sysTmp, DEVTEAM_HUB_PORT: '4399' } });
     let err = ''; c.stderr.on('data', (d) => { err += d; }); c.on('close', (code) => ok({ code, err }));
   });
   const rs = await Promise.all([one(), one(), one(), one()]);
@@ -440,6 +451,14 @@ test('J12: a joined start loads no undici where Node has getBuiltinModule, and h
   const r = start(kit({ 'dispatch.mjs': HTTP_USE }), newHome());
   assert.equal(r.took, 'one', r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), { got: [201, 'GETtrue', true], isAgent: true, isServer: true, codes: 'Not Found', has: true, set: true, standIn: late });
+  if (late) { // one HOME shared with a Node without getBuiltinModule: its start makes and runs its own file, http the real one
+    const home = newHome(), dir = kit({ 'dispatch.mjs': HTTP_USE });
+    const a = start(dir, home), b = start(dir, home, { preload: 'process.getBuiltinModule = undefined;' });
+    assert.equal(a.took, 'one', a.stderr);
+    assert.equal(b.took, 'one', b.stderr);
+    assert.equal(joined(home).length, 2, 'a file for each');
+    assert.equal(JSON.parse(b.stdout).standIn, false, b.stdout);
+  }
 });
 
 test('J13: every folder the join made is 0700, and the joined file 0600', { skip }, () => {
