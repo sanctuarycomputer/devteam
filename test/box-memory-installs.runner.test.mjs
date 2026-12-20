@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { alive, clock, deadlineIn, hold, pgrep, sleepMs, slotFleet, startOf, until } from './lib/box-memory-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const pgidOf = (pid) => Number((spawnSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '').trim()) || null;
 test('4a: the setup leads its own process group under a node runner, and a long stdout leaves the report whole', async () => {
@@ -14,7 +15,7 @@ test('4a: the setup leads its own process group under a node runner, and a long 
     const r = await S.startAsync('one');
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.stdout.length > 200000, 'the setup\'s stdout comes through');
-    const [sh, pgid, ppid, gp, comm] = fs.readFileSync(path.join(S.F.base, '4a.txt'), 'utf8').trim().split(/\s+/);
+    const [sh, pgid, ppid, gp, comm] = cliRead(fs.readFileSync, fs, path.join(S.F.base, '4a.txt'), 'utf8').trim().split(/\s+/);
     assert.equal(pgid, sh, 'the setup\'s shell leads its own group');
     // the parent's program, from its command line: node 24 names its main thread MainThread, so comm no longer says node
     assert.match(comm, /^node/);
@@ -31,8 +32,8 @@ test('4b: at the deadline the setup\'s whole group is killed and chore start exi
     assert.equal(r.status, 124, r.err);
     assert.ok(Date.now() - t0 < 6000, `exited after ${Date.now() - t0} ms`);
     assert.match(r.err, /worktree_setup ran past its deadline in /);
-    const sh = Number(fs.readFileSync(path.join(S.wt('one'), 'sh.pid'), 'utf8'));
-    const gc = Number(fs.readFileSync(path.join(S.wt('one'), 'gc.pid'), 'utf8'));
+    const sh = Number(cliRead(fs.readFileSync, fs, path.join(S.wt('one'), 'sh.pid'), 'utf8'));
+    const gc = Number(cliRead(fs.readFileSync, fs, path.join(S.wt('one'), 'gc.pid'), 'utf8'));
     const ours = () => pgrep('sleep 61').filter((p) => p === gc || pgidOf(p) === sh);
     await until(() => !alive(sh) && ours().length === 0, 2000, 'the setup\'s shell and sleeps to be gone').catch((e) => { for (const p of ours()) try { process.kill(p, 'SIGKILL'); } catch {} throw e; });
   } catch (e) { S.failed = e; throw e; } finally { S.finish(); }
@@ -45,7 +46,7 @@ test('4c: with one slot, two chore starts run their setups one after the other',
     const [a, b] = await Promise.all([S.startAsync('a', env), S.startAsync('b', env)]);
     assert.equal(a.status, 0, a.stderr);
     assert.equal(b.status, 0, b.stderr);
-    const iv = (s) => { const t = Object.fromEntries(fs.readFileSync(path.join(S.F.base, `4c-chore-${s}.txt`), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, v]) => [k, Number(v)])); return [t.start, t.end]; };
+    const iv = (s) => { const t = Object.fromEntries(cliRead(fs.readFileSync, fs, path.join(S.F.base, `4c-chore-${s}.txt`), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, v]) => [k, Number(v)])); return [t.start, t.end]; };
     const [[s1, e1], [s2, e2]] = [iv('a'), iv('b')];
     assert.ok(e1 <= s2 || e2 <= s1, `the setups overlap: a ${s1}-${e1}, b ${s2}-${e2}`);
   } catch (e) { S.failed = e; throw e; } finally { S.finish(); }
@@ -81,8 +82,8 @@ test('4d\': a slot that comes free only after a wait, its setup then killed at t
     const r = await run;
     const shf = path.join(S.wt('one'), 'sh.pid');
     assert.ok(fs.existsSync(shf), `the setup got the slot and started before the deadline: ${r.stderr}`);
-    sh = Number(fs.readFileSync(shf, 'utf8'));
-    gc = Number(fs.readFileSync(path.join(S.wt('one'), 'gc.pid'), 'utf8'));
+    sh = Number(cliRead(fs.readFileSync, fs, shf, 'utf8'));
+    gc = Number(cliRead(fs.readFileSync, fs, path.join(S.wt('one'), 'gc.pid'), 'utf8'));
     assert.equal(r.status, 75, r.stderr);
     assert.match(r.stderr, /setup-slot-wait/);
     await until(() => !alive(sh) && ours().length === 0, 2000, 'the setup\'s shell and sleeps to be gone').catch((e) => { for (const q of ours()) try { process.kill(q, 'SIGKILL'); } catch {} throw e; });
@@ -92,7 +93,7 @@ test('4d\': a slot that comes free only after a wait, its setup then killed at t
 
 test('a chore start cut short at the deadline leaves no marker, so the next chore start in that worktree runs the setup', () => {
   const S = slotFleet('installs-retry', (F) => `echo run >> ${F.base}/retry.log; test -f ${F.base}/retry.fast || sleep 65`);
-  const runs = () => { const f = path.join(S.F.base, 'retry.log'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').length : 0; };
+  const runs = () => { const f = path.join(S.F.base, 'retry.log'); return fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').trim().split('\n').length : 0; };
   try {
     let r = S.start('one', deadlineIn(2000));
     assert.equal(r.status, 124, r.err);
@@ -115,7 +116,7 @@ test('4e: SIGTERM to the runner ends the setup\'s whole group', async () => {
   try {
     const run = S.startAsync('one', deadlineIn(20000));
     const pids = path.join(S.F.base, '4e.pids');
-    const ppid = await until(() => { const t = fs.existsSync(pids) && fs.readFileSync(pids, 'utf8').trim().split(' ').map(Number); if (t?.length === 2) sh = t[0]; return t?.length === 2 && ours().some((p) => p !== sh) && t[1]; }, 10000, 'the setup to start');
+    const ppid = await until(() => { const t = fs.existsSync(pids) && cliRead(fs.readFileSync, fs, pids, 'utf8').trim().split(' ').map(Number); if (t?.length === 2) sh = t[0]; return t?.length === 2 && ours().some((p) => p !== sh) && t[1]; }, 10000, 'the setup to start');
     process.kill(ppid, 'SIGTERM');
     await until(() => ours().length === 0, 3000, 'the setup\'s group (sleep 62) to be gone').catch((e) => { for (const p of ours()) try { process.kill(p, 'SIGKILL'); } catch {} throw e; });
     const r = await run;

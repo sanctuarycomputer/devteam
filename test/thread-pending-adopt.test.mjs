@@ -6,6 +6,9 @@
 // goes into the server's thread, before or after the read named it; /api/threads names client on owner's turns only.
 // One scratch dashboard in headless Chrome. The page's POSTs and its threads reads go through a hook (RF below) that
 // holds a read before it goes, or a thread-new's answer after the server gave it, until the test lets it go.
+// Ported to the apps (kit-1804): only the page hook (RF) changes. The poll is stopped by its function (f === window.load)
+// and the Send's ticker is known by its words, since the build renames functions; lsGet and tlDraftKey, which the app
+// has but not as globals, are defined there as index.html has them. Every assert is main's, word for word.
 // Ports: none of its own (a free port for the dashboard; lib/kit.mjs's block for the rest)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,15 +18,18 @@ import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const J = JSON.stringify;
 const RF = `(() => {
+  window.lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
+  window.tlDraftKey = (key) => 'devteam.thread.draft.' + key;
   const si = window.setInterval;
   window.setInterval = function (f, ms, ...a) {
-    if (f && f.name === 'load' && ms === 10000) return 0;
+    if (f && f === window.load && ms === 10000) return 0;
     const id = si.call(this, f, ms, ...a);
     // the Send's "Still sending" ticker (tlSend's tick): its live intervals, counted
-    if (f && f.name === 'tick' && ms === 1000) window.__ticks.add(id);
+    if (f && ms === 1000 && String(f).includes("The server hasn't answered yet.")) window.__ticks.add(id);
     return id;
   };
   const ci = window.clearInterval;
@@ -272,7 +278,7 @@ test('a new thread the server shows before its Send is answered: taken by its Se
     // the second, and no supervisor's turn with a client
     const logDir = path.join(root, 'docs/devteam/run/log');
     const own = fs.readdirSync(logDir).find((f) => f.startsWith('owner-'));
-    const line = fs.readFileSync(path.join(logDir, own), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === 'turn' && l.client === client);
+    const line = cliRead(fs.readFileSync, fs, path.join(logDir, own), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === 'turn' && l.client === client);
     const sup = (n, more) => ({ v: 1, id: `u-${line.id.slice(2, 19)}${n}-supervisor`, type: 'turn', op: line.op, at: new Date().toISOString(), by: 'supervisor', thread: T, ...more });
     // and a set line of the supervisor's giving its own turn a client (the reader refuses it too: only the owner sets a
     // turn's fields); then a last turn, to know the read has them all

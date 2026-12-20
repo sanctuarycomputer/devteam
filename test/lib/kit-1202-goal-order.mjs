@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -19,7 +20,7 @@ const prios = (F, ids) => ids.map((id) => prio(F, id));
 // every line of the log, from its live files
 const lines = (F) => {
   const dir = path.join(F.old, 'docs/devteam/run/log');
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
 };
 const supLog = (F) => path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
 const firstId = (s) => s.split('\n')[0].trim();

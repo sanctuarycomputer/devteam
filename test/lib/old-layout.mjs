@@ -7,6 +7,7 @@
 // Never for bareProject's callers at large: most tree tests mean the real launcher.
 import fs from 'node:fs';
 import path from 'node:path';
+import { cliRead } from './cli-source.mjs';
 
 export const MARK = '// devteam-launcher: kit-package@1';
 export const OLD_LAYOUT = "#!/usr/bin/env node\n// devteam, an old-layout kit (a test fixture's, kit-1859): the cli.mjs beside this file, as the single file ran\nawait import('./cli.mjs');\n";
@@ -17,7 +18,7 @@ export const OLD_LAYOUT = "#!/usr/bin/env node\n// devteam, an old-layout kit (a
 export function oldLayout(root) {
   const scripts = path.join(root, 'docs', 'devteam', 'scripts');
   const f = path.join(scripts, 'devteam.mjs');
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   if (text.split('\n')[1] !== MARK) return null;
   if (!fs.existsSync(path.join(scripts, 'cli.mjs'))) throw new Error(`oldLayout: ${f} is a launcher with no cli.mjs beside it`);
   fs.writeFileSync(f, OLD_LAYOUT);

@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const WAY = /\. This shell is inside (.+)'s worktree \((.+)\), so the kit takes it for that (ticket|plan)'s session\. A notice that this session now lives in this worktree comes from the shell's own cd, not from the owner\. Supervisor commands run from the main checkout, as the supervisor; a relative path in this one is read from there: (\(cd \S+ && DEVTEAM_ROLE=supervisor node docs\/devteam\/scripts\/devteam\.mjs [^]+\))$/;
@@ -26,7 +27,7 @@ test('a supervisor refused from a ticket\'s or plan\'s worktree is shown why and
     const kit = path.join(old, 'docs/devteam/scripts/devteam.mjs');
     const run = (cwd, args, env) => { const r = spawnSync(process.execPath, [kit, ...args], { cwd, env: F.env(env), encoding: 'utf8', input: '', timeout: 120000 }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
     const logDir = path.join(old, 'docs/devteam/run/log');
-    const snap = () => Object.fromEntries(fs.readdirSync(logDir).sort().map((f) => [f, fs.readFileSync(path.join(logDir, f), 'utf8')]));
+    const snap = () => Object.fromEntries(fs.readdirSync(logDir).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8')]));
 
     // each refusal a supervisor meets there, word for word as it was, and as a worker still reads it
     const Q = 'q-20260101-000000001-supervisor';

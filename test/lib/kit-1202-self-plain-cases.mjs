@@ -5,13 +5,14 @@ import path from 'node:path';
 import { checkSelf as refCheckSelf } from '../fixtures/world2/check.mjs';
 import { json, write } from './kit.mjs';
 import { fixture, SUP } from './next-step-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const FROM = new URL('../self-plain-cases.test.mjs', import.meta.url).href;
 
 const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, FROM), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, FROM), 'utf8');
 const W2 = JSON.parse(world2('cases.json'));
 const CASES = W2.cases.filter((c) => c.doc === 'self');
 // What the surfaces read: each case, and the two outside cases one folder further out, since the

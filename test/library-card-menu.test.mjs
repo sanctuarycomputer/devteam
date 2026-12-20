@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, dataPatchInit, libraryFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
 
@@ -32,11 +33,11 @@ const soonIn = (p, ms = 20000) => async (expr, what) => {
 async function boxPage(chrome, port, { n = 4321, header }) {
   const dir = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
   const portFile = path.join(dir, 'DevToolsActivePort');
-  for (let i = 0; !(fs.existsSync(portFile) && /^\d+\n/.test(fs.readFileSync(portFile, 'utf8'))); i++) {
+  for (let i = 0; !(fs.existsSync(portFile) && /^\d+\n/.test(cliRead(fs.readFileSync, fs, portFile, 'utf8'))); i++) {
     if (i > 200) throw new Error('no DevToolsActivePort');
     await new Promise((r) => setTimeout(r, 50));
   }
-  const dt = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+  const dt = cliRead(fs.readFileSync, fs, portFile, 'utf8').split('\n')[0];
   const list = async () => (await fetch(`http://127.0.0.1:${dt}/json/list`)).json();
   const before = new Set((await list()).map((x) => x.id));
   const p = await chrome.newPage();

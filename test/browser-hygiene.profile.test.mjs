@@ -13,6 +13,7 @@ import { canDrive, chromePath } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { validate } from './fixtures/browser/check.mjs';
 import { tmp, site, cli, testBrowserPids, alive, readState, startCli, started, statusJson, stopped, h, g, ownGroups, opened, hygieneFile } from './lib/browser-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -20,7 +21,7 @@ const skip = canDrive ? false : 'needs Chrome and Node 22+';
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));
 hygieneFile({ sweep: true });
 
-const cmdline = (pid) => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+const cmdline = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
 const hygiene = [];
 const PREFS = (P) => path.join(P.profile, 'Default', 'Preferences');
 const SESSION_NAMES = ['Current Session', 'Current Tabs', 'Last Session', 'Last Tabs'];
@@ -67,12 +68,12 @@ hygiene.push(['F1 the prefs are rewritten', async (h) => {
   fs.mkdirSync(path.dirname(PREFS(h)), { recursive: true });
   fs.writeFileSync(PREFS(h), JSON.stringify({ credentials_enable_service: true, profile: { password_manager_enabled: true, name: 'kept' }, autofill: { profile_enabled: true, credit_card_enabled: true }, session: { restore_on_startup: 4 } }));
   const check = (when) => {
-    const p = JSON.parse(fs.readFileSync(PREFS(h), 'utf8'));
+    const p = JSON.parse(cliRead(fs.readFileSync, fs, PREFS(h), 'utf8'));
     assert.deepEqual([p.credentials_enable_service, p.profile.password_manager_enabled, p.autofill.profile_enabled, p.autofill.credit_card_enabled, p.session.restore_on_startup], [false, false, false, false, 1], when);
   };
   await started(h);
   check('right after start');
-  assert.equal(JSON.parse(fs.readFileSync(PREFS(h), 'utf8')).profile.name, 'kept', 'every other key kept');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, PREFS(h), 'utf8')).profile.name, 'kept', 'every other key kept');
   await stopped(h);
   check('after stop');
 }]);
@@ -129,11 +130,11 @@ hygiene.push(['F4 stop deletes them', async (h) => {
 // kit-1434: a profile whose last Chrome was killed after its prefs were flushed reads exit_type
 // Crashed, and Chrome then saves no session at all (kit-1433's probes). The start resets it to Normal,
 // so the page opened after it reaches the session files within 15 s (6x Chrome's 2.5 s save delay).
-const sessionHas = (P, text) => { const d = path.join(P.profile, 'Default', 'Sessions'); try { return fs.readdirSync(d).some((n) => fs.readFileSync(path.join(d, n)).includes(text)); } catch { return false; } };
+const sessionHas = (P, text) => { const d = path.join(P.profile, 'Default', 'Sessions'); try { return fs.readdirSync(d).some((n) => cliRead(fs.readFileSync, fs, path.join(d, n)).includes(text)); } catch { return false; } };
 hygiene.push(['F5 a Crashed exit_type is reset at start, so the session is saved', async (h) => {
   await stopped(h);
   let p = {};
-  try { p = JSON.parse(fs.readFileSync(PREFS(h), 'utf8')); } catch {}
+  try { p = JSON.parse(cliRead(fs.readFileSync, fs, PREFS(h), 'utf8')); } catch {}
   p.profile = { ...p.profile, exit_type: 'Crashed' };
   fs.mkdirSync(path.dirname(PREFS(h)), { recursive: true });
   fs.writeFileSync(PREFS(h), JSON.stringify(p));
@@ -245,7 +246,7 @@ hygiene.push(['H2 a TERM-proof stand-in and its group go', async (h) => {
     const poll = setInterval(() => { if (!goneAt && !alive(si.pid)) goneAt = Date.now(); }, 25);
     try { await started(h); } finally { clearInterval(poll); }
     assert.ok(fs.existsSync(termFile), 'the stand-in saw SIGTERM');
-    const took = goneAt - Number(fs.readFileSync(termFile, 'utf8'));
+    const took = goneAt - Number(cliRead(fs.readFileSync, fs, termFile, 'utf8'));
     assert.ok(goneAt > 0 && took < 5000, `SIGTERM to gone took ${took} ms`);
     assert.equal(alive(si.pid), false, 'the stand-in is gone');
     assert.equal(alive(si.child), false, 'its group\'s child is gone');
@@ -324,7 +325,7 @@ hygiene.push(['I3 the last hyphen splits', async (h) => {
 
 // ----- kit-1434: browserWritePrefs cut out of devteam.mjs (with isObj) and run under node:vm on a
 // profile the test plants: no Chrome, so it runs on every Node. -----
-const kitSrc = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+const kitSrc = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
 function writePrefsFn() {
   const o = kitSrc.match(/^const isObj = .*$/m)?.[0];
   const i = kitSrc.indexOf('function browserWritePrefs('), j = kitSrc.indexOf('\n// Every start step before Chrome launches', i);
@@ -339,7 +340,7 @@ function plantPrefs(prefs) {
   if (prefs !== undefined) fs.writeFileSync(f, JSON.stringify(prefs));
   const ino = prefs === undefined ? null : fs.statSync(f).ino;
   writePrefsFn()(profile);
-  return { after: JSON.parse(fs.readFileSync(f, 'utf8')), ino, nowIno: fs.statSync(f).ino, left: fs.readdirSync(path.dirname(f)) };
+  return { after: JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')), ino, nowIno: fs.statSync(f).ino, left: fs.readdirSync(path.dirname(f)) };
 }
 test('kit-1434: the prefs written before each Chrome start read exit_type Normal where they read Crashed', async (t) => {
   const planted = { profile: { exit_type: 'Crashed', name: 'kept', nested: { a: [1, 2] } }, other: { x: 1 }, session: { restore_on_startup: 4, keep: true } };

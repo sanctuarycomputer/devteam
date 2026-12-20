@@ -13,6 +13,7 @@ import { threadsFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { measureAt } from './lib/measure.mjs';
 import { startTermFake } from './fixtures/term-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -561,6 +562,9 @@ test("terminal paste chord: a Mac's Ctrl+V still sends 0x16, and Cmd+V pastes th
 });
 
 test("terminal paste route: the page's script calls no navigator.clipboard.read or readText", () => {
-  const page = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  assert.doesNotMatch(page, /clipboard\s*(\?\.|\.)\s*(read|readText)\b|clipboard\s*(\?\.)?\s*\[\s*['"`](read|readText)['"`]\s*\]/, "index.html's script names no navigator.clipboard.read or readText");
+  // kit-1766: the page's script is the built app's: every file of its build that a page may load
+  const built = new URL('../docs/devteam/apps/dashboard/', import.meta.url), chunks = new URL('_next/static/chunks/', built);
+  const page = [new URL('index.html', built), ...fs.readdirSync(chunks).filter((f) => f.endsWith('.js')).sort().map((f) => new URL(f, chunks))].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  assert.ok(page.includes(DONE), "the terminal paste's own words are in the script read");
+  assert.doesNotMatch(page, /clipboard\s*(\?\.|\.)\s*(read|readText)\b|clipboard\s*(\?\.)?\s*\[\s*['"`](read|readText)['"`]\s*\]/, "the app's script names no navigator.clipboard.read or readText");
 });

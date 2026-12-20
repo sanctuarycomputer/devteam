@@ -34,7 +34,7 @@ const AT = `(() => {
 
 test('T5: where a toast sits among controls: its own place, the lowest free place above, or its own place when none is free', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const src = fs.readFileSync(path.join(here, '..', 'docs/devteam/dashboard/index.html'), 'utf8');
+  const src = fs.readFileSync(path.join(here, '..', 'apps/dashboard/lib-dist/shared/flash/flash.js'), 'utf8').replace(/^export /gm, '');
   const js = src.slice(src.indexOf('/* devteam-flash-js start */'), src.indexOf('/* devteam-flash-js end */'));
   const bottom = vm.runInContext(`${js}; toastBottom`, vm.createContext({}));
   // a window 800 tall; a toast 30 tall from x 560 to 720, its place 24 up: y 746 to 776

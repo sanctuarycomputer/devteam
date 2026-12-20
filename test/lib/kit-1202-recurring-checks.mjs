@@ -4,6 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { monoFixture, until, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJ = 'docs/devteam/project';
@@ -44,7 +45,7 @@ function setup(name, jobs, { files = {}, settings } = {}) {
     return { child, done: new Promise((r) => child.on('close', (code) => r({ code, out, err }))) };
   };
   const logDir = path.join(old, RUN, 'log');
-  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const runs = (name) => allLines().filter((l) => l.type === 'observation' && l.kind === 'recurring-run' && (!name || l.subject === `recurring:${name}`)).sort((a, b) => a.at.localeCompare(b.at));
   // a run line written by hand, as `by` would have written it, at a time of the test's choosing
   let n = 0;
@@ -58,7 +59,7 @@ function setup(name, jobs, { files = {}, settings } = {}) {
   const due = () => { const r = dt(['recurring', 'due', '--json']); assert.equal(r.status, 0, r.text); return JSON.parse(r.out); };
   const dueOf = (name) => due().checks.find((c) => c.name === name);
   const lockFile = path.join(old, LOCK);
-  const readLock = () => { try { return JSON.parse(fs.readFileSync(lockFile, 'utf8')); } catch { return null; } };
+  const readLock = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, lockFile, 'utf8')); } catch { return null; } };
   const putLock = (o) => { fs.mkdirSync(path.dirname(lockFile), { recursive: true }); fs.writeFileSync(lockFile, `${JSON.stringify(o)}\n`); };
   const mainSha = () => g(['rev-parse', 'origin/main']);
   const wtDir = path.join(old, '.worktrees');
@@ -102,7 +103,7 @@ function startWait(T) {
   let out = '';
   child.stdout.on('data', (b) => { out += b; });
   child.stderr.on('data', (b) => { out += b; });
-  const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const lines = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const starts = () => lines().filter((l) => l.children.some((c) => c.join(' ') === 'recurring run --due'));
   const closed = new Promise((r) => child.on('close', r));
   // wait gone, then every process still working in the fixture (the runner it started, and the kit

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const HOUR = 3600000;
@@ -47,7 +48,7 @@ function setup(name) {
   // the time of the latest line that set field on id, read from the live log
   const setAt = (id, field) => {
     const dir = path.join(old, 'docs/devteam/run/log');
-    const ls = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const ls = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     return ls.filter((l) => l.op === 'set' && l.id === id && l[field] !== undefined).map((l) => l.at).sort().at(-1) ?? assert.fail(`a line set ${field} on ${id}`);
   };
   const moves = () => JSON.parse(sup(['moves', '--json'])).moves;

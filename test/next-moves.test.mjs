@@ -10,13 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 const FIX = path.join(here, 'fixtures', 'next-moves');
 const WAITS_FIX = path.join(here, 'fixtures', 'waits', 'moves.json');
 const clone = (v) => JSON.parse(JSON.stringify(v));
-const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
+const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, f), 'utf8'));
 
 // The contract's closed lists, as the checker knows them.
 const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
@@ -136,7 +137,7 @@ function wrapperErrors(kind, o) {
 
 // The `//` lines directly above `function nextMoves(`, inside the one next-moves region.
 function contractComment() {
-  const src = fs.readFileSync(DT, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DT, 'utf8');
   const a = src.indexOf('/* next-moves start */'), b = src.indexOf('/* next-moves end */');
   assert.ok(a >= 0 && b > a, 'the next-moves region is in devteam.mjs');
   assert.equal(src.indexOf('/* next-moves start */', a + 1), -1, 'one next-moves region');
@@ -199,7 +200,7 @@ test('next-moves: every fixture move fits the shape', () => {
   assert.ok(moves.moves.length > 0 && cache.moves.length > 0);
   assert.ok(moves.moves.some((m) => isObj(m.chore) && m.chore.goal === 'upkeep') && moves.moves.some((m) => isObj(m.chore) && /^g-/.test(m.chore.goal ?? '')), 'the fixture shows chore.goal: upkeep, and a goal from --for (kit-176)');
   for (const m of [...moves.moves, ...cache.moves, pulse]) assert.deepEqual(moveErrors(m), [], `${m.subject} ${m.move}`);
-  const waits = JSON.parse(fs.readFileSync(WAITS_FIX, 'utf8'));
+  const waits = JSON.parse(cliRead(fs.readFileSync, fs, WAITS_FIX, 'utf8'));
   assert.deepEqual(wrapperErrors('moves', waits), []);
   for (const m of waits.moves) assert.deepEqual(moveErrors(m), [], `${m.subject} ${m.move}`);
   assert.equal(kindOf(pulse.subject), 'goal', "pulse.next is a goal's move");
@@ -219,7 +220,7 @@ test('next-moves: the fixtures cover every holder, kind, quiet, flag, rung and r
   assert.deepEqual(set((m) => m.holder), [...HOLDERS].sort());
   assert.deepEqual(set((m) => `${kindOf(m.subject)}:`), [...FIRST_SUBJECT_KINDS].sort());
   // with the waits goal's fixtures, every subject kind and ref kind, and a ticket move's wait
-  const all = [...moves, ...JSON.parse(fs.readFileSync(WAITS_FIX, 'utf8')).moves];
+  const all = [...moves, ...JSON.parse(cliRead(fs.readFileSync, fs, WAITS_FIX, 'utf8')).moves];
   assert.deepEqual([...new Set(all.map((m) => `${kindOf(m.subject)}:`))].sort(), [...SUBJECT_KINDS].sort());
   assert.deepEqual([...new Set(all.filter((m) => m.ref).map((m) => m.ref.kind))].sort(), [...REF_KINDS].sort());
   assert.ok(all.some((m) => m.wait), 'a ticket move with its wait');
@@ -247,7 +248,7 @@ test('next-moves: a broken copy fails the checker, one per rule', () => {
   const stalled = () => pick((m) => m.flag === 'stalled');
   const none = () => pick((m) => m.flag === 'none');
   const set = (base, f) => () => { const m = base(); f(m); return m; };
-  const waits = JSON.parse(fs.readFileSync(WAITS_FIX, 'utf8')).moves;
+  const waits = JSON.parse(cliRead(fs.readFileSync, fs, WAITS_FIX, 'utf8')).moves;
   const waiting = () => clone(waits.find((m) => m.wait) ?? assert.fail('no waits fixture move with a wait'));
   const CASES = [
     ...ALWAYS.map((f) => ['field-missing', set(goal, (m) => { delete m[f]; })]),
@@ -345,7 +346,7 @@ after(() => P?.F.done());
 const logState = (F) => {
   const dir = path.join(F.old, 'docs/devteam/run/log');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort();
-  return { files, bytes: files.map((f) => fs.readFileSync(path.join(dir, f)).toString('base64')) };
+  return { files, bytes: files.map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f)).toString('base64')) };
 };
 
 test('next-moves: moves --json prints the empty wrapper', () => {

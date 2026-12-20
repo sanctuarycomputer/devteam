@@ -16,6 +16,7 @@ import { cleanup } from './lib/dashboard-page.mjs';
 import { freePort, kit, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { kitDecl } from './lib/kit-code.mjs';
 import { kitEntry } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The owner's words, n characters: sentences with quotation marks, line breaks, an apostrophe, a backslash and
 // letters outside plain English, ending in a word found nowhere else (tail), so a reader that kept only the start
@@ -40,7 +41,7 @@ function setup(t, name) {
   const askOpen = () => firstId(F.sup(['ask', '--class', 'strategy-change', '--kind', 'clarification', '--from', from, '--links', JSON.stringify([{ title: 'The strategy', path: 'docs/devteam/project/strategy.md', ref: 'main' }]), '--question', TEXTS[n++], ...RATE]));
   const askYN = () => firstId(F.sup(['ask', '--question', TEXTS[n++], '--choices', YN, ...RATE]));
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean));
   return { F, later, askOpen, askYN, view, lines };
 }
 
@@ -149,8 +150,8 @@ test("where a limit still applies, the owner reads what to shorten and by how mu
   const P = askYN();
   const words = wordsOf(9000, 'kestrelmoor');
   F.owner(['answer', P, '--', words]);
-  const file = fs.readdirSync(F.logDir).find((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').includes('"words_part"'));
-  const kept = fs.readFileSync(path.join(F.logDir, file), 'utf8').split('\n').filter((l) => !(l.includes(`"id":"${P}"`) && l.includes('"n":2,')));
+  const file = fs.readdirSync(F.logDir).find((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').includes('"words_part"'));
+  const kept = cliRead(fs.readFileSync, fs, path.join(F.logDir, file), 'utf8').split('\n').filter((l) => !(l.includes(`"id":"${P}"`) && l.includes('"n":2,')));
   fs.writeFileSync(path.join(F.logDir, file), kept.join('\n'));
   const v = view(P);
   assert.equal(v.status, 'answered');
@@ -375,8 +376,8 @@ test('a tampered part shows the start, never its text; part lines never appear o
   assert.equal(shown.words_part, undefined, 'goal show carries no words_part');
   assert.ok(lines().some((l) => l.includes(`"id":"${Q}"`) && l.includes('"words_part"')), 'the parts are in the log');
   // one letter of the second part changed, the same bytes: its text no longer hashes to the line's sha256
-  const file = fs.readdirSync(F.logDir).find((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').includes(`"id":"${Q}"`));
-  const text = fs.readFileSync(path.join(F.logDir, file), 'utf8').split('\n');
+  const file = fs.readdirSync(F.logDir).find((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').includes(`"id":"${Q}"`));
+  const text = cliRead(fs.readFileSync, fs, path.join(F.logDir, file), 'utf8').split('\n');
   const at = text.findIndex((l) => l.includes(`"id":"${Q}"`) && l.includes('"n":2,'));
   assert.ok(at >= 0 && text[at].includes('craft'), 'the second part holds "craft"');
   text[at] = text[at].replace('craft', 'grift');
@@ -387,32 +388,40 @@ test('a tampered part shows the start, never its text; part lines never appear o
 });
 
 // The card's count counts what its press's length check counts (qSentWords, shared by both): on an owner-action,
-// "<pick> — <note>", so it can't read under the limit while Send is refused. Taken from the page's source and run
-// with a stand-in page.
-test("the answer box's count counts what the press checks: an owner-action's pick and note together", () => {
-  const SRC = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const take = (start) => { const a = SRC.indexOf(start); assert.ok(a > 0, start); const b = SRC.indexOf(start.startsWith('const') ? ';\n' : '\n}\n', a); return SRC.slice(a, b + 2); };
-  const code = ['const qApart', 'function qSentWords(', 'function qPicked(', 'function qCount('].map(take).join('\n');
-  assert.match(SRC, /const sentWords = qSentWords\(qv, note, picked, goalId\);/, "Answer's check counts with qSentWords");
+// "<pick> — <note>", so it can't read under the limit while Send is refused. Taken from the dashboard app's built lib
+// (lib/question-detail.ts, wired as words' wire wires it) and run with a stand-in page.
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+// with no lib-dist/, the case skips locally; under CI it fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+test("the answer box's count counts what the press checks: an owner-action's pick and note together", { skip: UNBUILT && !process.env.CI ? UNBUILT : false }, async () => {
+  const BOOT = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/data/boot.ts', import.meta.url), 'utf8');
+  assert.match(BOOT, /const sentWords = qSentWords\(qv, note, picked, goalId\);/, "Answer's check counts with qSentWords");
+  const { qCount, qSentWords, wireQuestionDetail } = await import(new URL('lib/question-detail.js', LIB).href);
   const radios = [];
-  const ctx = {
-    drafts: {}, picks: {}, DATA: { questions: [] }, Q_WORDS_MAX: 50000, Q_RULE_MAX: 600,
-    qNum: (n) => n.toLocaleString('en-US'), CSS: { escape: (s) => s },
-    choicesOf: (q) => (q.kind === 'owner-action' ? [{ label: 'Done' }, { label: 'Can’t right now' }] : q.choices ?? []),
-    document: { querySelectorAll: (sel) => (sel.startsWith('input[data-pick=') ? radios : []) },
-  };
-  const { qCount, qSentWords } = vm.runInNewContext(`${code}\n({ qCount, qSentWords })`, ctx);
-  ctx.DATA.questions.push({ id: 'q-oa', kind: 'owner-action' }, { id: 'q-yn', kind: 'clarification', choices: [{ label: 'Yes' }, { label: 'No' }] }, { id: 'q-g', kind: 'goal-approval', goal: 'g-1' });
-  const note = 'n'.repeat(49995);
-  for (const id of ['q-oa', 'q-yn', 'q-g']) ctx.drafts[id] = note;
-  radios.push({ value: 'Done', checked: true });
-  // Done — <49,995>: 50,002 characters, past the limit, as Send's check counts
-  assert.equal(qSentWords(ctx.DATA.questions[0], note, 'Done', '').length, 50002);
-  assert.deepEqual({ ...qCount('q-oa') }, { text: '50,002 / 50,000 characters', over: true }, "an owner-action counts its pick and note");
-  // words apart from their pick, and a goal's notes: the note alone
-  assert.equal(qCount('q-yn').over, false);
-  assert.equal(qCount('q-g').over, false);
-  // "Something else" is no pick
-  radios[0].value = '__other';
-  assert.equal(qCount('q-oa').over, false);
+  const ctx = { drafts: {}, picks: {}, DATA: { questions: [] } };
+  const was = { document: globalThis.document, CSS: globalThis.CSS };
+  globalThis.document = { querySelectorAll: (sel) => (sel.startsWith('input[data-pick=') ? radios : []) };
+  globalThis.CSS = { escape: (s) => s };
+  try {
+    wireQuestionDetail({
+      choicesOf: (q) => (q.kind === 'owner-action' ? [{ label: 'Done' }, { label: 'Can’t right now' }] : q.choices ?? []),
+      shell: { DATA: ctx.DATA, drafts: ctx.drafts }, wordsState: { picks: ctx.picks },
+    });
+    ctx.DATA.questions.push({ id: 'q-oa', kind: 'owner-action' }, { id: 'q-yn', kind: 'clarification', choices: [{ label: 'Yes' }, { label: 'No' }] }, { id: 'q-g', kind: 'goal-approval', goal: 'g-1' });
+    const note = 'n'.repeat(49995);
+    for (const id of ['q-oa', 'q-yn', 'q-g']) ctx.drafts[id] = note;
+    radios.push({ value: 'Done', checked: true });
+    // Done — <49,995>: 50,002 characters, past the limit, as Send's check counts
+    assert.equal(qSentWords(ctx.DATA.questions[0], note, 'Done', '').length, 50002);
+    assert.deepEqual({ ...qCount('q-oa') }, { text: '50,002 / 50,000 characters', over: true }, "an owner-action counts its pick and note");
+    // words apart from their pick, and a goal's notes: the note alone
+    assert.equal(qCount('q-yn').over, false);
+    assert.equal(qCount('q-g').over, false);
+    // "Something else" is no pick
+    radios[0].value = '__other';
+    assert.equal(qCount('q-oa').over, false);
+  } finally {
+    globalThis.document = was.document;
+    globalThis.CSS = was.CSS;
+  }
 });

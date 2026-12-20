@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { json, line, write } from '../../lib/kit.mjs';
 import { moveErrors, project } from '../../lib/kit-1202-next-moves-goal-rows.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -22,7 +23,7 @@ function chores(name) {
   const { F } = P;
   const { old, g } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  const settings0 = fs.readFileSync(sf, 'utf8');
+  const settings0 = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const C = {
     P, F, old, g,
     // chore-<slug> with one commit past main, made `days` days ago, here and on origin
@@ -52,7 +53,7 @@ function chores(name) {
     owner: (args) => { const r = F.run(old, args, {}); assert.equal(r.status, 0, `owner ${args.join(' ')}: ${r.err}`); return r.out; },
     log: (type) => json(C.run(['log', '--type', type, '--json']).out),
     // the log's decision, question and act lines: what a refused command must not add to
-    lines: () => { const dir = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n')).filter((l) => /"type":"(decision|question|act)"/.test(l)); },
+    lines: () => { const dir = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n')).filter((l) => /"type":"(decision|question|act)"/.test(l)); },
     q: (id) => json(C.ok(['questions', '--id', id, '--json']))[0],
     tick: (env) => C.ok(['observe-metrics'], env),
     moves: (env) => json(C.ok(['moves', '--json'], env)).moves,

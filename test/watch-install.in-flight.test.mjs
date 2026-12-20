@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { setup } from './lib/kit-1204-watch-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { sleep, within, L1, L2, F2, instance, verifiedInstall, switchCurrent, current, kitAs, dashboard } = await setup();
 
@@ -30,7 +31,7 @@ test('W6 kit files and main\'s pin moving together to layout 2 hold the restart 
   fs.mkdirSync(bin);
   const reads = path.join(bin, 'reads'), hold = path.join(bin, 'hold');
   fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nif [ "$1" = ls-tree ] && [ "$4" = docs/devteam/package.json ]; then o=$('${real}' "$@"); r=$?; echo >> '${reads}'; i=0; while [ -e '${hold}' ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done; [ -n "$o" ] && printf '%s\\n' "$o"; exit $r; fi\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  const readsSeen = () => { try { return fs.readFileSync(reads, 'utf8').length; } catch { return 0; } };
+  const readsSeen = () => { try { return cliRead(fs.readFileSync, fs, reads, 'utf8').length; } catch { return 0; } };
   const d = await dashboard(t, { PATH: `${bin}${path.delimiter}${t.env.PATH}` });
   // past its first pin read (a second has begun), so main's L1 pin is what it started on
   await within(() => readsSeen() >= 2, 'W6 the watcher\'s first pin read answered', 30000);

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 // (split by review round, to keep each file well under run.mjs's 300 s watchdog: who may ask, and review 14 here; the rest in the other
 // planner-asks-owner.*.test.mjs files, the fixture in test/lib/planner-asks-fixture.mjs)
 
@@ -178,8 +179,8 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     try {
       const q = F.pask('Delete the legacy price table and its backups?').out.split('\n')[0];
       F.owner(['answer', q, 'No, keep the backups']);
-      const file = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => f.startsWith(P) && fs.readFileSync(path.join(F.logDir, f), 'utf8').includes(`"id":"${q}"`)));
-      const raw = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"new"'));
+      const file = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => f.startsWith(P) && cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').includes(`"id":"${q}"`)));
+      const raw = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').find((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"new"'));
       assert.ok(raw, 'its line');
       fs.appendFileSync(file, `${raw}\n`);
       const v = JSON.parse(F.sup(['questions', '--id', q, '--json']))[0];
@@ -342,9 +343,9 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
   const handAfter = (by, o) => {
     const file = `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`;
     const p = path.join(F.logDir, file);
-    const last = fs.existsSync(p) ? Math.max(0, ...fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => Date.parse(JSON.parse(l).at))) : 0;
+    const last = fs.existsSync(p) ? Math.max(0, ...cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter(Boolean).map((l) => Date.parse(JSON.parse(l).at))) : 0;
     const id = F.hand(by, o, Math.min(0, Date.now() - (last + 1)), file);
-    const holders = fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter((l) => l.includes(`"id":"${id}"`)).map((l) => `${f}: ${l}`));
+    const holders = fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter((l) => l.includes(`"id":"${id}"`)).map((l) => `${f}: ${l}`));
     assert.equal(holders.length, 1, `${id}, written by hand, shares its id with another line:\n${holders.join('\n')}`);
     return id;
   };

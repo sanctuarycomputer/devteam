@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json, kit, line, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -270,7 +271,7 @@ const DECLINES = {
 };
 
 test('waits A19: the classes read are the ladder\'s and owner_only less the left-out constant; the decline labels are a constant', async (t) => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   // a frozen list in devteam.mjs: a top-level const, or a field of a frozen object (ANSWER_CARRY_LEFT_OUT.classes)
   const constant = (name) => {
     const [top, field] = name.split('.');
@@ -296,7 +297,7 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
 
   const P = project('answers-a19');
   const now = Date.now() - HOUR;
-  const L = JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+  const L = JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.F.old, 'docs/devteam/governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
   const ladderClasses = [...Object.keys(L.classes), ...L.owner_only];
 
   await t.test('each ladder or owner-only class answered as recommended is read, but the left-out ones; no class and the left-out kinds are not', () => {
@@ -382,7 +383,7 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
     readyGoal(W, 'Cut-off in the working tree', 'cwt');
     const q = hand(W, { class: 'process-edit', question: 'Read with the cut-off only in the working tree?' }, 'Yes', Date.parse('2026-12-05T12:00:00Z'));
     const sf = path.join(W.F.old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "answer_carry_since": "2026-12-01"'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', '"forge": "git", "answer_carry_since": "2026-12-01"'));
     assert.equal(answerMove(W, q), null, 'a day set only in the working tree is not read: main has the default, so an answer from 2026-12-05 raises none');
   });
 });

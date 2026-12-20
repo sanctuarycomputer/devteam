@@ -10,9 +10,10 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, monoFixture, multiFixture } from './lib/kit.mjs';
 import { setup, wchore } from './lib/kit-1202-recurring-chores.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
-const D = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const D = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const DEFAULTS = ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
 
 // deniedFor through pushDeniedWords, as the kit has them, run with nothing else

@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, json, write, dashboardOnFreePort } from './lib/kit.mjs';
 import { ownerTurnSignature, ownerSettingSignature } from '../cloud/gateway.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const RATE = ['--recommendation', 'Yes', '--stake', '1', '--urgency', '1'];
 
@@ -47,7 +48,7 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
   const T = F.ok(F.old, ['thread', 'new', '--title', 'CI rules', '--', 'about the CI'], BOX).split('\n')[0];
   const WORDS = 'Change CODEOWNERS and the CI workflow, please.';
   const SUP = { ...BOX, ...F.SUP };
-  const rawLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const rawLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const rawLine = (id) => rawLines().find((l) => l.id === id && l.op === 'new');
   // the owner's newest turn in T, which an answer from an older turn's clause has read (--seen-turn)
   const newestOwnerTurn = () => rawLines().filter((l) => l.type === 'turn' && l.thread === T && l.by === 'owner' && l.op === 'new').sort((a, b) => a.at.localeCompare(b.at)).pop().id;
@@ -190,7 +191,7 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
   // signature whole or is refused up front. Last here: it turns owner_sessions on for the rest of the file.
   await t.test('IT-2: a thread\'s own session is typed only signed owner turns; new, say and reopen keep the signature whole or are refused up front', () => {
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(sf, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), owner_sessions: true, session_max_live: 8 }, null, 2)));
     F.g(['add', '-A', 'docs'], F.old); F.g(['commit', '-qm', 'sessions on'], F.old);
@@ -229,7 +230,7 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
     assert.match(direct.out, /not delivered: this thread's agent is typed only the owner's turns the gateway signed, and this one isn't \(it carries no signature/);
     assert.ok(rawLines().some((l) => l.type === 'turn' && l.text === 'Unsigned words.'), 'kept in the thread');
     const heldBefore = heldFor(T3).flatMap((d) => fs.readdirSync(path.join(held, d)));
-    assert.ok(!heldBefore.some((f) => fs.readFileSync(path.join(held, heldFor(T3)[0], f), 'utf8').includes('Unsigned words')), 'not held for its session');
+    assert.ok(!heldBefore.some((f) => cliRead(fs.readFileSync, fs, path.join(held, heldFor(T3)[0], f), 'utf8').includes('Unsigned words')), 'not held for its session');
     // reopen with words: the gateway signs it as it signs say; unsigned, it is never delivered to the session
     const reopenAt = (T, text, proof) => F.run(F.old, ['thread', 'reopen', T, '--', text], proof ? signedEnv : BOX, proof ? JSON.stringify({ proof }) : undefined);
     const close = (T) => { const r = F.run(F.old, ['thread', 'resolve', T], BOX); assert.equal(r.status, 0, r.err); };
@@ -282,7 +283,7 @@ test('IT-2: the dashboard passes a reopen\'s signature on, and never a say\'s as
   const { dash, port } = await dashboardOnFreePort(F.old, F.env(BOX));
   dashes.push(dash);
   const B = `http://127.0.0.1:${port}`;
-  const turns = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.thread === T && l.op === 'new');
+  const turns = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.thread === T && l.op === 'new');
   const post = async (text, route) => {
     const body = JSON.stringify({ id: T, text });
     const sig = ownerTurnSignature(priv, port, Buffer.from(body), Date.now(), undefined, [`route:${route}`]);

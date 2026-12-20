@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json } from '../../lib/kit.mjs';
 import { SUP, QID, check, passes } from '../recurring-registry/shared.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export const DAY = 86400000;
 export const HOUR = 3600000;
@@ -39,7 +40,7 @@ export function backdate(T, pick, atMs) {
   let n = 0;
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
     const p = path.join(dir, f);
-    const lines = fs.readFileSync(p, 'utf8').split('\n');
+    const lines = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n');
     const out = lines.map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (!pick(o)) return l; n++; return JSON.stringify({ ...o, at: iso(atMs) }); });
     fs.writeFileSync(p, out.join('\n'));
   }

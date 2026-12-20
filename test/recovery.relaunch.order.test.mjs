@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { fixture, OFF, UNDER } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // What a worker, the supervisor and the owner say, through the kit itself (lines the log accepts).
 const dtRun = (F, args, env) => { const r = spawnSync(process.execPath, [path.join(F.root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: F.root, encoding: 'utf8', env }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
@@ -79,7 +80,7 @@ test('up to 3 a tick under the memory ceiling, each under the restart record and
     F.tick(UNDER(F));
     assert.deepEqual(F.state().relaunched, ['demo-80-a', 'demo-82-b', 'demo-83-c'], 'three, passing over the one not due');
     assert.deepEqual(F.tick(UNDER(F)).match(/relaunched [^\s:]+/g), ['relaunched demo-84-d']);
-    assert.deepEqual(json(fs.readFileSync(F.restartsFile, 'utf8'))['demo-81-notdue'], [once], 'not claimed: its one attempt only');
+    assert.deepEqual(json(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'))['demo-81-notdue'], [once], 'not claimed: its one attempt only');
     await until(() => F.relaunched().length === 4, 'four resumed');
     assert.ok(!F.relaunched().includes('demo-81-notdue'));
   } finally { F.done(); }
@@ -95,7 +96,7 @@ test('a box that counts the page cache: the cache counts toward the ceiling, rea
     const box = { ...OFF, DEVTEAM_CGROUP: cg, DEVTEAM_MEMINFO: path.join(F.base, 'no-meminfo'), DEVTEAM_MEMORY_COUNTS_CACHE: '1' };
     // each resume (its worktree_setup) takes the box to 27 GB, 84% with the cache
     const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"worktree_setup": ${JSON.stringify(`echo ${27 * G} > ${path.join(cg, 'memory.current')}`)},\n  "project":`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"worktree_setup": ${JSON.stringify(`echo ${27 * G} > ${path.join(cg, 'memory.current')}`)},\n  "project":`));
     execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm setup'], { cwd: F.root });
     for (const id of ['demo-95-a', 'demo-96-b', 'demo-97-c']) F.worker(id);
     // 27 of 32 GB: 16 GB without the cache, under the ceiling; with it, over, so nothing comes back

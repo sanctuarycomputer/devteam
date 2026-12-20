@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { SUP, acts, git, hasRef, markReal, planted, ticketJson, tmux, upstream } from './lib/kit-1205-session-start-from-origin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('home: a new ticket\'s worktree starts from origin, not from local refs (part 5 of 11: S3 to U2)', async (t) => {
   const F = fleetFixture('start-from-origin');
@@ -121,7 +122,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
     });
     const kept = (id, tag, r) => {
       assert.notEqual(r.status, 0, `${tag}: A refused: ${r.out}`);
-      assert.equal(fs.readFileSync(path.join(F.base, `other-${tag}.sh.out`), 'utf8'), '', `${tag}: the other ran`);
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(F.base, `other-${tag}.sh.out`), 'utf8'), '', `${tag}: the other ran`);
       assert.ok(fs.existsSync(path.join(wt(id), 'unsaved.txt')), `${tag}: the file stays`);
       assert.match(r.err, /while it was made, so the undo left it, and ticket\/.* at [0-9a-f]{8}: look in it before resuming it/, `${tag}: says so: ${r.err}`);
     };

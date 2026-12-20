@@ -8,21 +8,41 @@
 // reads them. The lens's arrow keys are checked in vm. Skipped where Chrome can't be driven, as the kit's
 // other Chrome tests are.
 // kit-1209: split from test/artifact-notes-viewer.test.mjs (A1, A2)
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
+import { cliSource } from './lib/cli-source.mjs';
 import { J } from './fixtures/artifact-viewer/harness.mjs';
 import { HTML, ROW } from './fixtures/artifact-notes-viewer/kit.mjs';
 import { viewerWorld } from './lib/kit-1209-artifact-notes-viewer.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliSource();
 const LENS = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(SRC)[1];
 const ANCESTOR = 'http://127.0.0.1:4321';
+
+// kit-1005: the page's script runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's views;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// a view's statement, as the built app has it (ruling m-20261128-085239616-supervisor): the text of the one
+// lib-dist/lib/ module that holds it; until that view is ported (the viewer's notes, kit-1086), none does
+const libSlice = (marker, what) => {
+  const dir = new URL('lib/', LIB);
+  const hits = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && fs.readFileSync(new URL(f, dir), 'utf8').includes(marker));
+  assert.equal(hits.length, 1, `${what}: ${marker} in exactly one apps/dashboard/lib-dist/lib/ module`);
+  return fs.readFileSync(new URL(hits[0], dir), 'utf8');
+};
+// the app's stylesheets, as its source has them (src/**/*.css, joined in path order): the build bundles and
+// minifies them, so a region's markers are only in the source
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+const APP_CSS = walk(path.join(kit, '..', '..', 'apps', 'dashboard', 'src')).filter((f) => f.endsWith('.css')).sort().map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 
 // --- the lens in vm (kit-142's stand-in page, cut to what the keys need) -----------------------------
 function lens() {
@@ -69,8 +89,9 @@ test('A7b: the lens tells ArrowLeft and ArrowRight with nothing of the page focu
 });
 
 test('A7b: tLensMessage keeps the arrows and maps any other key as today', () => {
-  const src = /\nfunction tLensMessage\(e, frameWin, minted\) \{[\s\S]*?\n\}\n/.exec(HTML)[0];
+  const src = /\nexport function tLensMessage\(e, frameWin, minted\) \{[\s\S]*?\n\}\n/.exec(libSlice('function tLensMessage(', 'tLensMessage (threads-core, kit-1003)'))[0].replace('\nexport ', '\n');
   const ctx = { T_LENS_SAYS: ['ready', 'route', 'hit-reply', 'rects', 'key', 'errors', 'nav'], T_UNSAFE: /[\u0000-\u001f\u202a-\u202e]/g, tCut: (s) => s, tUncap: (s) => s, tLine: (s) => s, tBox: () => null, tAnchor: () => null, T_CAPS: { path: 300, route: 300 }, T_ERRORS: 5, T_ERROR_MAX: 300 };
+  ctx.threadsCoreState = { T_CAPS: ctx.T_CAPS };
   vm.runInNewContext(`${src}; this.f = tLensMessage;`, ctx);
   const w = {};
   const of = (key) => ctx.f({ source: w, data: { lens: 1, type: 'key', key, shift: false } }, w, new Set())?.key;
@@ -80,7 +101,7 @@ test('A7b: tLensMessage keeps the arrows and maps any other key as today', () =>
 
 // kit-860: a note whose session's worktree is gone is with the supervisor (with differs from handed.to): open to Hand over again
 test('G4a: tNoteState reads a gone session\'s note as open, and any other handed note as with', () => {
-  const src = /function tNoteState\(t\) \{[\s\S]*?\n\}/.exec(HTML)[0];
+  const src = /function tNoteState\(t\) \{[\s\S]*?\n\}/.exec(libSlice('function tNoteState(', 'tNoteState (viewer-notes, kit-1086)'))[0];
   const tNoteState = vm.runInNewContext(`(${src})`);
   const at = '2026-11-20T10:01:00.000Z';
   assert.equal(tNoteState({ status: 'open', handed: { to: 'plan-gone', at }, with: 'supervisor', waiting: 'supervisor' }), 'open');
@@ -90,7 +111,7 @@ test('G4a: tNoteState reads a gone session\'s note as open, and any other handed
 });
 
 test('A21: --av-measure in css-viewer; no ch width in css-viewer or css-threads', () => {
-  const part = (n) => new RegExp(`/\\* ${n} start \\*/([\\s\\S]*?)/\\* ${n} end \\*/`).exec(HTML)?.[1] ?? '';
+  const part = (n) => new RegExp(`/\\* ${n} start \\*/([\\s\\S]*?)/\\* ${n} end \\*/`).exec(APP_CSS)?.[1] ?? '';
   assert.match(part('css-viewer'), /--av-measure:\s*calc\(\(var\(--page-max, 1200px\) - 2 \* var\(--page-pad, 32px\) - 11 \* var\(--gap, 16px\)\) \/ 2 \+ 5 \* var\(--gap, 16px\)\)/, '--av-measure defined in css-viewer');
   for (const n of ['css-viewer', 'css-threads']) assert.doesNotMatch(part(n), /\b\d+(\.\d+)?ch\b/, `no ch width in ${n}`);
 });

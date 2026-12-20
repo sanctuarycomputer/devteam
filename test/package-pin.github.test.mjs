@@ -11,6 +11,7 @@ import http from 'node:http';
 import { kit } from './lib/kit.mjs';
 import { startFakeRegistry, NAME, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-pin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { scratch, PAIR, GIT, packagePinPair, instance, expected, tgzOf, assetPath, ghPair, onMain, ghInstance, ghAsked, dtAsync, craft, packServer } = await setup();
 
@@ -138,7 +139,7 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
     assert.equal(o?.detail, 'package pin v0.101.0: pinned @sanctuarycomputer/devteam@0.101.0, layout 1', 'G4 the npm form\'s package-pinned detail is today\'s');
     // package_source unset on main: the default, npm, asking GitHub nothing
     const U = instance('g4-unset');
-    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
+    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
     assert.equal('package_source' in JSON.parse(block), false, 'G4 a fresh instance\'s main sets no package_source');
     asked = ghAsked(reg).length;
     r = U.dt(['package', 'pin', 'v0.101.0'], reg.env(U.clean));

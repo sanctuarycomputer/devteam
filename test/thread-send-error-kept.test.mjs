@@ -3,6 +3,8 @@
 // a Send still on its way says how long it has been sending (E2).
 // One scratch dashboard in headless Chrome. The page's POSTs go through a hook (RF below) that holds them
 // until the test lets them go, or refuses an action with a 400 and a reason, as the server does.
+// Ported to the apps (kit-1804): only the page hook (RF) changes. The poll is stopped by its function (f === window.load)
+// and the Send's ticker is known by its words, since the build renames functions. Every assert is main's, word for word.
 // Ports: +27/+28 (pinned)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,10 +19,10 @@ const J = JSON.stringify;
 const RF = `(() => {
   const si = window.setInterval;
   window.setInterval = function (f, ms, ...a) {
-    if (f && f.name === 'load' && ms === 10000) return 0;
+    if (f && f === window.load && ms === 10000) return 0;
     const id = si.call(this, f, ms, ...a);
     // the Send's "Still sending" ticker (tlSend's tick): its live intervals, counted (final-1 F2)
-    if (f && f.name === 'tick' && ms === 1000) window.__ticks.add(id);
+    if (f && ms === 1000 && String(f).includes("The server hasn't answered yet.")) window.__ticks.add(id);
     return id;
   };
   const ci = window.clearInterval;

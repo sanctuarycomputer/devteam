@@ -24,6 +24,10 @@ const NAME = (el) => `(() => { const e = ${el}; return e ? (e.getAttribute('aria
 test('C1 every bar, peek header, viewer, Inbox card and ⋯ menu has a Copy link', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async () => {
   const { ids } = fx;
   const p = await tabAt(fx, '#overview', { lib: true });
+  // kit-1773: in the tree a frame the page's policy refuses fails the case (kit-986). The Library refuses one by design, the
+  // live preview's thumbnail, framed at the preview's own port (kit-1007): that one, by its exact origin, is spared
+  const thumb = `http://127.0.0.1:${fx.previews.find((x) => x.name === ids.preview).port}`;
+  p.spare((v) => v.directive === 'frame-src' && v.blocked === thumb);
   // the page bar of every page: right after the title, named Copy link
   const pages = await p.in('SHELL_ROUTES.pages.slice()');
   assert.ok(pages.length >= 14, `the pages: ${pages}`);
