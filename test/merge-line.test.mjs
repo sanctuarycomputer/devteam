@@ -655,3 +655,37 @@ test('a merge hold keeps old approvals in line, caps itself on read, wants a zon
   assert.doesNotMatch(statusOf('ch-02-b'), /held since/);
   assert.ok(!metrics().findings.some((x) => x.kind === 'merge-hold-long'));
 });
+
+// PR #1537 review 2: a release or an end and a new hold soon after carry the run on (no landing
+// between); a real gap or a ticket landing starts a new one. --dry-run writes nothing.
+test('a merge hold run survives release-then-hold and end-then-hold, resets on a gap or a landing; --dry-run writes nothing', () => {
+  const three = SEVEN.slice(0, 3);
+  const actAt = (ago) => `a-${stamp(Date.now() - ago)}-supervisor`;
+  const iso = (ms) => new Date(Date.now() + ms).toISOString();
+  const hold = (ago, until, reason) => add(sv, { id: actAt(ago), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'held', refs: [], reversible: true, merge_hold: { reason, until: iso(until) } }, ago);
+  const release = (ago) => add(sv, { id: actAt(ago), type: 'act', by: 'supervisor', class: 'merge-hold', what: 'released', refs: [], reversible: true, merge_hold: null }, ago);
+  const cases = {
+    'released, then held an hour later': [() => { hold(50 * H, -2 * H, 'first'); release(5 * H); hold(4 * H, 6 * H, 'again'); }, true],
+    'ended, then held minutes later': [() => { hold(50 * H, -3 * H, 'first'); hold(3 * H - 10 * MIN, 6 * H, 'again'); }, true],
+    'a gap past 3 h': [() => { hold(50 * H, -10 * H, 'first'); hold(4 * H, 6 * H, 'later'); }, false],
+    'a ticket landed between': [() => { hold(50 * H, -3 * H, 'first'); add(sv, { id: actAt(150 * MIN), type: 'act', by: 'supervisor', class: 'merge-word', what: `merged ticket/ch-90-done at ${'a'.repeat(40)}`, refs: ['ch-90-done'], reversible: false }, 150 * MIN); hold(2 * H, 6 * H, 'later'); }, false],
+  };
+  for (const [why, [fn, carried]] of Object.entries(cases)) {
+    world(three, 15 * H);
+    fn();
+    const m = metrics();
+    assert.equal(m.merge_holds[0].ended, false, why);
+    assert.equal(m.merge_holds[0].held_since.slice(0, 13) === new Date(Date.now() - 50 * H).toISOString().slice(0, 13), carried, `${why}: held_since ${m.merge_holds[0].held_since}`);
+    assert.equal(m.findings.some((x) => x.kind === 'merge-hold-long'), carried, `${why}: merge-hold-long`);
+    if (carried) assert.match(statusOf('ch-02-b'), /held since .*Z, 2 d in all/, why);
+  }
+
+  // --dry-run: says what it would do, writes nothing
+  world(three, 15 * H);
+  assert.match(sup(['merge', 'hold', 'home', '--reason', 'frozen', '--until', '6h', '--dry-run']), /^dry run: would hold merges in home until .*Z: frozen; nothing written$/);
+  assert.match(statusOf('ch-02-b'), /, STALLED\]/);
+  assert.equal(metrics().merge_holds, undefined);
+  sup(['merge', 'hold', 'home', '--reason', 'frozen', '--until', '6h']);
+  assert.match(sup(['merge', 'release', 'home', '--dry-run']), /^dry run: would release the merge hold on home \(frozen\); nothing written$/);
+  assert.match(statusOf('ch-02-b'), /HELD: frozen/);
+});

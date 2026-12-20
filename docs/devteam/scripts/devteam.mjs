@@ -15554,8 +15554,10 @@ function cmdMergeHold(sub, name0) {
   const onR = name === 'home' ? {} : { repo: name };
   const cur = mergeHoldOf(name);
   const reason = flagStr('reason')?.trim() || null;
+  const dry = !!flags['dry-run'];
   if (sub === 'release') {
     if (!cur) die(`${name}'s merges are not held`);
+    if (dry) return out(`dry run: would release the merge hold on ${name} (${cur.reason}); nothing written`);
     appendLog({ type: 'act', decision: citing(), class: 'merge-hold', what: `released the merge hold on ${name}${reason ? `: ${reason}` : ''}`, refs: [cur.id], reversible: true, ...onR, merge_hold: null }, 'supervisor');
     return out(`released the merge hold on ${name}`);
   }
@@ -15572,6 +15574,7 @@ function cmdMergeHold(sub, name0) {
   if (end <= now) die(`--until ${raw} has gone by`);
   if (end > now + MERGE_HOLD_CAP_MS) die(`a merge hold lasts at most ${MERGE_HOLD_CAP_MS / 3600000} h, until ${new Date(now + MERGE_HOLD_CAP_MS).toISOString().slice(0, 16)}Z at the latest; hold it again then if it must go on`);
   const until = new Date(end).toISOString();
+  if (dry) return out(`dry run: would hold merges in ${name} until ${until.slice(0, 16)}Z: ${reason}; nothing written`);
   appendLog({ type: 'act', decision: citing(), class: 'merge-hold', what: `held merges in ${name} until ${until}: ${reason}`, refs: cur ? [cur.id] : [], reversible: true, ...onR, merge_hold: { reason, until } }, 'supervisor');
   out(`held merges in ${name} until ${until.slice(0, 16)}Z: ${reason}`);
 }
@@ -36422,15 +36425,22 @@ function mergeLineStatus(q, silent) {
 // never hides a stuck line. { repo, reason, until (the capped end), at, held_since, id, ended } or null.
 // A hold's end: its until, never past MERGE_HOLD_CAP_MS after its act, whatever the line says.
 const mergeHoldEnd = (a) => Math.min(Date.parse(a.merge_hold.until), Date.parse(a.created_at) + MERGE_HOLD_CAP_MS);
-// By repo: its newest merge-hold act, and run, when the unbroken run of holds it belongs to began
-// (each hold set before the one before it ended or was released carries the run on), so renewals
-// can't hide how long the repo has been held.
+// By repo: its newest merge-hold act, and run, when the unbroken run of holds it belongs to began, so
+// renewals can't hide how long the repo has been held. A hold carries the run on when set while the
+// one before it holds, or within MERGE_LINE_STOPPED_MS of its stop (its release, or its end) with no
+// ticket merge landed in the repo since: a release and a new hold, or an end and a new hold, is no
+// break; only a real gap, or a landing, starts a new run.
 const mergeHoldActs = () => memo('merge-holds', () => {
   const m = new Map();
+  const landings = logObjects('act').filter((x) => x.class === 'merge-word' && x.created_by === 'supervisor' && String(x.what ?? '').startsWith('merged ticket/'));
   for (const a of logObjects('act').filter((x) => x.class === 'merge-hold' && x.created_by === 'supervisor' && !correctionOf(x)).sort(byTime)) {
-    const name = a.repo ?? 'home', prev = m.get(name);
-    const carried = a.merge_hold && prev?.act.merge_hold && Date.parse(a.created_at) <= mergeHoldEnd(prev.act);
-    m.set(name, { act: a, run: carried ? prev.run : a.created_at });
+    const name = a.repo ?? 'home', prev = m.get(name), t = Date.parse(a.created_at);
+    // when the previous state stopped holding: a hold's end, a release's own stop
+    const stop = !prev ? null : prev.act.merge_hold ? mergeHoldEnd(prev.act) : prev.stop;
+    if (!a.merge_hold) { m.set(name, { act: a, run: prev?.run ?? null, stop: stop === null ? t : Math.min(stop, t) }); continue; }
+    const landed = stop !== null && landings.some((l) => (l.repo ?? 'home') === name && Date.parse(l.created_at) > stop && Date.parse(l.created_at) <= t);
+    const carried = prev?.run && stop !== null && (t <= stop || (t - stop <= MERGE_LINE_STOPPED_MS && !landed));
+    m.set(name, { act: a, run: carried ? prev.run : a.created_at, stop: null });
   }
   return m;
 });
@@ -71441,7 +71451,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
-  merge hold <repo> --reason r [--until <ISO time with Z or an offset>|<n>h] | merge release <repo> [--reason r]   supervisor: hold a repo's ticket merges on purpose (a freeze of main for a scheduled run), at most 48 h (the default); holds renewed back to back count as one run, and metrics raises merge-hold-long once a run passes 48 h; its merge line reads HELD with the reason, not STALLED, and merge <ticket-id> there is refused until release or the end, after which a stuck line reads STALLED again. <repo>: home or a repo link
+  merge hold <repo> --reason r [--until <ISO time with Z or an offset>|<n>h] | merge release <repo> [--reason r]   (--dry-run on either says what it would do and writes nothing)   supervisor: hold a repo's ticket merges on purpose (a freeze of main for a scheduled run), at most 48 h (the default); holds renewed back to back count as one run, and metrics raises merge-hold-long once a run passes 48 h; its merge line reads HELD with the reason, not STALLED, and merge <ticket-id> there is refused until release or the end, after which a stuck line reads STALLED again. <repo>: home or a repo link
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's
   package pin <tag> | install [--version v] [--into dir] | status [--json]   the kit as an npm package, pinned on main
                                   pin <tag>: write the pin pair for that release (docs/devteam/package.json and package-lock.json) into this checkout, one of home's; it is main's pin once it lands
