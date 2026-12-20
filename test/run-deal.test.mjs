@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { copyWithImports } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const R = await import('./run.mjs');
@@ -59,7 +60,7 @@ test('the estimate is the listed times\' 90th percentile, nearest rank', () => {
 });
 
 test('the estimate is named in a comment', () => {
-  const src = fs.readFileSync(path.join(testDir, 'run.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(testDir, 'run.mjs'), 'utf8');
   const at = src.indexOf('export function weightsFor');
   assert.ok(at > 0);
   const before = src.slice(0, at).split('\n').slice(-6).join('\n');
@@ -115,7 +116,7 @@ test('--carry-alone deals rest 1/n less by the alone group\'s time', (t) => {
 
 test('CI\'s rest shards pass --carry-alone, the chrome shards don\'t', () => {
   for (const wf of ['test.yml', 'test-stress.yml']) {
-    const y = fs.readFileSync(path.join(testDir, '..', '.github', 'workflows', wf), 'utf8');
+    const y = cliRead(fs.readFileSync, fs, path.join(testDir, '..', '.github', 'workflows', wf), 'utf8');
     assert.match(y, /^ {6}RUN_ARGS: .*\$\{\{ contains\(matrix\.groups, 'rest'\) && ' --carry-alone \d+' \|\| '' \}\}$/m, `${wf}: every rest shard deals with the same --carry-alone`);
   }
 });
@@ -128,7 +129,7 @@ test('CI\'s rest shards pass --carry-alone, the chrome shards don\'t', () => {
 // fewest count up to 16 that fits.
 const HEADROOM_S = 0.75 * 11 * 60;
 function restSteps(root, n, carry, atOnce) {
-  const times = R.timingsFor(JSON.parse(fs.readFileSync(path.join(root, 'test', 'timings.json'), 'utf8')), 24);
+  const times = R.timingsFor(JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'test', 'timings.json'), 'utf8')), 24);
   const weighed = fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`).filter((f) => typeof times[f] === 'number');
   return Array.from({ length: n }, (_, k) => {
     const files = R.planRun({ files: weighed, groups: ['rest'], shard: { i: k + 1, n }, carryAlone: carry }, root, 24).map((p) => p.file);
@@ -137,7 +138,7 @@ function restSteps(root, n, carry, atOnce) {
 }
 test('test.yml\'s Node 24 rest shards deal timings.json with no shard over 75% of the 11-minute step', () => {
   const kitRoot = path.join(testDir, '..');
-  const y = fs.readFileSync(path.join(kitRoot, '.github', 'workflows', 'test.yml'), 'utf8');
+  const y = cliRead(fs.readFileSync, fs, path.join(kitRoot, '.github', 'workflows', 'test.yml'), 'utf8');
   const ns = [...y.matchAll(/^\s*- \{ node: 24, part: rest (\d+)\/(\d+),/gm)].map((m) => [Number(m[1]), Number(m[2])]);
   const n = ns[0]?.[1];
   assert.ok(n >= 1, 'test.yml has Node 24 rest rows');
@@ -155,7 +156,7 @@ test('test.yml\'s Node 24 rest shards deal timings.json with no shard over 75% o
   assert.fail(`rest in ${n} shards: worst ${worst.toFixed(1)} s over ${HEADROOM_S} s (${steps.map((s) => s.toFixed(0)).join(' ')}); ${fits ? `${fits} shards fit` : 'no count up to 16 fits'}`);
 });
 test('test.yml states the shard counts\' rule: under 225 s a shard, at most 16 a group and 30 kit jobs, and this test past 75%', () => {
-  const y = fs.readFileSync(path.join(testDir, '..', '.github', 'workflows', 'test.yml'), 'utf8');
+  const y = cliRead(fs.readFileSync, fs, path.join(testDir, '..', '.github', 'workflows', 'test.yml'), 'utf8');
   const rule = 'each group has the fewest shards whose weighed time, its alone step included, is under 225 s, at most 16 a group and 30 kit jobs, and run-deal.test.mjs fails past 75% of the 11-minute test step';
   assert.ok(y.replace(/\n\s*# ?/g, ' ').includes(rule), `test.yml's kit comment says: ${rule}`);
   const jobs = [...y.matchAll(/^\s*- \{ node: 24, part: (\w+)/gm)].map((m) => m[1]);

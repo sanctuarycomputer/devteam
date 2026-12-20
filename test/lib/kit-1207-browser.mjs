@@ -14,6 +14,7 @@ import { canDrive, chromePath } from './chrome.mjs';
 import { monoFixture, dashboardOnFreePort, until, sessionOf } from './kit.mjs';
 import { startSites } from './sites.mjs';
 import { validate } from '../fixtures/browser/check.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const skip = canDrive ? false : 'needs Chrome and Node 22+';
 export let tmp;
@@ -40,7 +41,7 @@ export function project(name, home) {
 // (a client waiting on stdin), or after 20 s, or once it is gone.
 async function idle(pid) {
   const sample = () => {
-    let st; try { st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { return null; }
+    let st; try { st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); } catch { return null; }
     const f = st.slice(st.lastIndexOf(')') + 2).split(' '); // state, ppid, …; utime and stime are 11 and 12
     return f[0] === 'Z' ? null : { state: f[0], cpu: Number(f[11]) + Number(f[12]) };
   };
@@ -127,7 +128,7 @@ function testBrowserPids() {
   if (!fs.existsSync('/proc')) return [];
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    let cmd; try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
+    let cmd; try { cmd = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
     if (homes.some((h) => cmd.includes(`--user-data-dir=${path.join(h, '.devteam', 'browser')}${path.sep}`))) pids.push(Number(d));
   }
   return pids;
@@ -195,7 +196,7 @@ export let setup = Promise.resolve();
 // Alive as the spec means it: kill(pid, 0) works and the process isn't a zombie.
 export function alive(pid) {
   try { process.kill(pid, 0); } catch (err) { if (err.code !== 'EPERM') return false; }
-  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
+  try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
 }
 export const tmuxOf = (P, args, env = {}) => spawnSync('tmux', args, { encoding: 'utf8', env: { ...process.env, TMUX_TMPDIR: P.env.TMUX_TMPDIR, ...env } });
 export const sessionName = (P) => sessionOf(P.old, P.name);
@@ -207,7 +208,7 @@ export function devWindows(P) {
 }
 // Every control secret a test reads, for J2.
 export const secrets = new Set();
-export const readState = (P) => { const s = JSON.parse(fs.readFileSync(P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
+export const readState = (P) => { const s = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
 export async function statusJson(P) {
   const r = await cli(P, ['status', '--json']);
   assert.equal(r.status, 0, r.err);
@@ -238,7 +239,7 @@ export function refOf(text, role, name) {
 // The dashboard log's lines (B4 to B6: a request that reached the dashboard may add one).
 // It logs starts, signals and errors, never a request, so the stand-in's count is what bites; the
 // log is read once its start-up lines have settled, and a line added is shown (it holds no secret).
-export const dashLog = () => { try { return fs.readFileSync(path.join(a.old, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8').split('\n'); } catch { return []; } };
+export const dashLog = () => { try { return cliRead(fs.readFileSync, fs, path.join(a.old, 'docs', 'devteam', 'run', 'dashboard.log'), 'utf8').split('\n'); } catch { return []; } };
 export const dashLines = () => dashLog().length;
 export const dashSame = (before) => assert.equal(dashLines(), before, `the dashboard's log is unchanged: ${dashLog().slice(before - 1).join(' | ').slice(0, 400)}`);
 export async function dashboard() {

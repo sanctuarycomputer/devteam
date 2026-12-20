@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const NOW = '2026-06-20T00:00:00.000Z';
@@ -47,7 +48,7 @@ export function buildForecastFixture({ base, kit, hubPort, tickets: N = 660 }) {
   fs.writeFileSync(usage, `#!/bin/sh\ntouch '${path.join(marks, 'spend')}'\nprintf '%s\\n' '${charge}'\n`, { mode: 0o755 });
   // settings: no forge, no sessions, no agents' own logs
   const sf = path.join(root, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(sf, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   Object.assign(j, { forge: 'git', agent_command: 'true', resume_command: 'true', owner_sessions: false, usage_sources: [], usage_command: `sh '${usage}'` });
@@ -112,6 +113,6 @@ export function buildForecastFixture({ base, kit, hubPort, tickets: N = 660 }) {
   });
   g(['fast-import', '--quiet', '--force'], { input: fi });
   g(['reset', '-q', '--hard', 'main']);
-  const questions = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"type":"question"')).map((l) => JSON.parse(l));
+  const questions = () => fs.readdirSync(logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"type":"question"')).map((l) => JSON.parse(l));
   return { root, marks, env, questions, kit: (args, extra = {}) => spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', input: '', timeout: 120000, killSignal: 'SIGKILL' }) };
 }

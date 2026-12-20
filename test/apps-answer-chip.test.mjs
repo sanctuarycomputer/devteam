@@ -14,12 +14,13 @@ import module from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
 const test = (name, fn) => nodeTest(name, { skip: NO_TYPES }, fn);
 const DASH = 'apps/dashboard/src/';
-const read = (f) => fs.readFileSync(path.join(ROOT, DASH, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(ROOT, DASH, f), 'utf8');
 // a module's text to run in a vm: types off, its import lines gone (the context gives those names), `export ` dropped
 const js = (f) => module.stripTypeScriptTypes(read(f)).replace(/^import [^\n]*;$/gm, '').replace(/^export /gm, '');
 // (in a function: a Node without stripTypeScriptTypes skips each case, and must load the file)

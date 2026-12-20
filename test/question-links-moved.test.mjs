@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PORTS, write, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const mock = (title) => ({ 'artifact.json': JSON.stringify({ v: 1, title, summary: 'A page to ask about', by: 'supervisor', for: [] }), 'index.html': `<!doctype html><html><head><title>${title}</title></head><body><p>${title}</p></body></html>\n` });
 // Counts each read of an artifact's own folder, only in the dashboard's dashboard-data runs: the
@@ -53,7 +54,7 @@ test('an open question says when its linked page moved, once per log read', { ti
     assert.equal(r.headers.get('x-devteam-stale'), null, 'its own run, not the last one');
     const data = await r.json();
     const reads = {};
-    for (const s of fs.readFileSync(counts, 'utf8').split('\n').filter(Boolean)) reads[s] = (reads[s] ?? 0) + 1;
+    for (const s of cliRead(fs.readFileSync, fs, counts, 'utf8').split('\n').filter(Boolean)) reads[s] = (reads[s] ?? 0) + 1;
     fs.writeFileSync(counts, '');
     return { data, reads };
   };

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { keysBody, openBody, post as direct, shellWindows, termFixture } from './lib/terminal-server-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The gateway reads both once, as it loads: its hub (a stand-in, +2) and its instance block (+50..+74),
 // where the real dashboard takes the block's first port and the recorder its second. Put back after
@@ -162,7 +163,7 @@ async function box(t, name, { real = null, rec: recRow = {} } = {}) {
   const owner = v.headers['set-cookie'].find((c) => c.startsWith('devteam_session=')).split(';')[0];
   // a View person and a session of theirs, written as the gateway writes them (people@1)
   const file = path.join(dir, 'state.json');
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const s = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const pid = `p-${'a'.repeat(12)}`;
   const tok = crypto.randomBytes(32);
   const next = { ...s, people: [...(s.people ?? []), { id: pid, name: 'Ana', role: 'member', level: 'view', methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }], peopleSessions: [...(s.peopleSessions ?? []), { hash: u(sha(tok)), person: pid, method: null, at: Date.now(), expires: Date.now() + 3600e3 }] };
@@ -213,7 +214,7 @@ test("terminal A9: a signed-in owner's supervisor keys, shell open and shell key
   assert.equal(String(await s.received(2)), 'hi', 'typed into the supervisor');
   // the instance takes the gateway's key only for the route it signed: a keys body signed by that key
   // under the open domain, or for the other which, is refused, and types nothing
-  const priv = JSON.parse(fs.readFileSync(path.join(B.dir, 'state.json'), 'utf8')).threadKey.privateKey;
+  const priv = JSON.parse(cliRead(fs.readFileSync, fs, path.join(B.dir, 'state.json'), 'utf8')).threadKey.privateKey;
   for (const [what, domain, which] of [['under the open domain', OPEN, 'supervisor'], ['for the shell', KEYS, 'shell']]) {
     const body = JSON.stringify(keysBody(tok, s.pane, 2, { data: '78' }));
     const r = await direct(DASH, '/api/term/supervisor/keys', body, { ...SAME, ...G.termSignature(priv, domain, DASH, which, body) });
@@ -453,7 +454,7 @@ test('gateway IT-1: the owner\'s turns are signed under their own name with the 
   const rec = B.on('rec');
   // a full-level member and a session of theirs, written as the gateway writes them (people@1)
   const file = path.join(B.dir, 'state.json');
-  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const s = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const pid = `p-${'b'.repeat(12)}`;
   const tok = crypto.randomBytes(32);
   const next = { ...s, people: [...(s.people ?? []), { id: pid, name: 'Bea', role: 'member', level: 'full', methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }], peopleSessions: [...(s.peopleSessions ?? []), { hash: u(sha(tok)), person: pid, method: null, at: Date.now(), expires: Date.now() + 3600e3 }] };
@@ -562,7 +563,7 @@ test('gateway route compat, end to end: an old kit\'s dashboard takes the owner\
   assert.match(d.out(), /dashboard on http/, d.out().slice(-800));
   const hello = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: NEW, path: '/api/hello', headers: { host: `127.0.0.1:${NEW}` } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); }).on('error', no));
   assert.equal(hello.turn_route, 1, 'this kit\'s dashboard says it checks the route');
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const turnSaid = (text) => lines().find((l) => l.type === 'turn' && l.thread === T && l.op === 'new' && l.text === text);
   const say = (label, text) => B.at(B.on(label), 'POST', '/api/thread-say', { cookie: B.owner, body: { id: T, text }, headers: { ...SAME, ...FORGED } });
 

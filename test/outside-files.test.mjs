@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, line, write, REAL_GIT } from './lib/kit.mjs';
 import { kitProbe, kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ACME = 'outside-acme-m202612', NEXT = 'outside-acme-m202612-2', NOTES = 'outside-notes-m202612';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -118,7 +119,7 @@ const text = (...ls) => ls.map(line).join('');
 const file = (by) => `outside/${by}.jsonl`;
 // a file of at least `bytes`, its lines a writer's own
 const big = (by, bytes) => { const ls = []; for (let i = 0, n = 0; n < bytes; i++) { const l = line(obs(by, i, { detail: 'x'.repeat(3600) })); ls.push(l); n += l.length; } return ls.join(''); };
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 
 test('C1-C3 appendLog writes an outside writer\'s line in outside/, after what main has', () => {
   const F = project();

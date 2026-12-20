@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { oldLayout } from './lib/old-layout.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const GOV = 'docs/devteam/governance/quality.md';
@@ -31,7 +32,7 @@ after(() => F?.done());
 // settings.md's json block with upstream_base (or another key) set, in a checkout
 function setBase(dir, value, key = 'upstream_base') {
   const sf = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(sf, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), [key]: value }, null, 2)));
 }

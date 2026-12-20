@@ -14,6 +14,7 @@ import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { kit, testDir } from './lib/kit.mjs';
 import { scratch, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 scratch('dt-salience-findings-');
 
@@ -51,7 +52,7 @@ const one = async (F, ms, kind) => { const xs = await found(F, ms, [kind]); asse
 
 // DOMAIN_OF_KIND by itself, as test/observation-domain.test.mjs loads it: the block from its declaration to domainOf's
 const domainTable = () => {
-  const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = SRC.indexOf('\nconst DOMAIN_OF_KIND = '), j = SRC.indexOf('\nfunction domainOf(');
   assert.ok(i >= 0 && j > i, 'DOMAIN_OF_KIND … domainOf in devteam.mjs');
   return vm.runInContext(`${SRC.slice(i, j)}\n;DOMAIN_OF_KIND`, vm.createContext({}));
@@ -138,9 +139,9 @@ describe('salience findings', { concurrency: 3 }, () => {
   test('salience F2: nothing is demoted by the finding; once recorded it waits 30 days', async () => {
     const F = fixture('f2-nothing', {});
     for (let i = 0; i < 10; i++) append(F, 'kit-7-worker', 'observation', T - 20 * D + i * H, { source: 'worker', subject: 'app', kind: 'standup', detail: `standup ${i}`, source_key: 'standup:app' });
-    const settings = fs.readFileSync(path.join(F.root, 'docs/devteam/project/settings.md'), 'utf8');
+    const settings = cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/project/settings.md'), 'utf8');
     assert.equal((await found(F, T, ['kind-unused'])).length, 1, 'raised');
-    assert.equal(fs.readFileSync(path.join(F.root, 'docs/devteam/project/settings.md'), 'utf8'), settings, 'settings unchanged: telemetry_kinds is the supervisor\'s to change');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/project/settings.md'), 'utf8'), settings, 'settings unchanged: telemetry_kinds is the supervisor\'s to change');
     const sig = JSON.parse(await ok(F, ['signals', '--json', '--all'], T));
     assert.ok(sig.signals.some((k) => k.key === 'standup:app'), 'its lines are still signals, not telemetry');
     finding(F, 'kind-unused', 'kind:standup', T + H, 1); // observe-metrics recorded it

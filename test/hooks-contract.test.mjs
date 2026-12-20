@@ -14,8 +14,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { bareProject, kit, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const FIX = path.join(testDir, 'fixtures', 'hooks');
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-contract-'));
 after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -38,7 +39,7 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 // a fresh file for the trace seam, not there yet
 let traces = 0;
 const traceFile = () => path.join(base, `trace-${++traces}.jsonl`);
-const traced = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : null);
+const traced = (f) => (fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : null);
 // an fs whose every use is recorded: what the stub touched when it should touch nothing
 const spyFs = () => { const used = []; return { used, fsys: new Proxy({}, { get: (_, k) => { used.push(String(k)); return () => {}; } }) }; };
 
@@ -63,20 +64,20 @@ test('hooks C3: hookProblems accepts each hook@1 fixture under test/fixtures/hoo
   const { hookProblems } = load('hooks', HOOKS);
   const files = fs.readdirSync(path.join(FIX, 'ok')).filter((f) => f.endsWith('.json')).sort();
   assert.ok(files.length >= 8, `the ok fixtures: ${files.join(', ')}`);
-  for (const f of files) assert.deepEqual(plain(hookProblems(JSON.parse(fs.readFileSync(path.join(FIX, 'ok', f), 'utf8')))), [], `${f} is a good hook`);
+  for (const f of files) assert.deepEqual(plain(hookProblems(JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, 'ok', f), 'utf8')))), [], `${f} is a good hook`);
   // a vendored check may be a function in devteam.mjs rather than a command
   assert.deepEqual(plain(hookProblems({ name: 'phase-line-current', on: 'before-stop', do: { check: () => true }, else: 'Log a phase line.', effect: 'block', retries: null })), [], 'a check that is a function');
 });
 
 test('hooks C4: hookProblems refuses each fixture under test/fixtures/hooks/bad/ with its one named problem', () => {
   const { hookProblems } = load('hooks', HOOKS);
-  const want = JSON.parse(fs.readFileSync(path.join(FIX, 'problems.json'), 'utf8'));
+  const want = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, 'problems.json'), 'utf8'));
   const files = fs.readdirSync(path.join(FIX, 'bad')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
   assert.deepEqual(files, Object.keys(want).sort(), 'problems.json names every bad fixture, and only those');
   // the done-when's seven refusals are among them
   for (const k of ['unknown-event', 'effect-other', 'block-cannot-block', 'timeout-over-budget', 'name-not-slug', 'retries-negative', 'do-none']) assert.ok(files.includes(k), `a bad fixture ${k}`);
   for (const f of files) {
-    const p = plain(hookProblems(JSON.parse(fs.readFileSync(path.join(FIX, 'bad', `${f}.json`), 'utf8'))));
+    const p = plain(hookProblems(JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, 'bad', `${f}.json`), 'utf8'))));
     assert.equal(p.length, 1, `${f}: one problem, not ${JSON.stringify(p)}`);
     assert.ok(p[0].includes(want[f]), `${f}: "${p[0]}" names "${want[f]}"`);
   }

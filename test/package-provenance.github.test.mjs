@@ -16,6 +16,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { NAME, FORGERIES, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 import { setup as libSetup } from './lib/kit-1204-package-provenance.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { scratch, integrityOf, upstream, bundleServer, ghUrl, tgzPath, ghArgs, askedSince, refusedBy, setupRegistry: setup } = await libSetup();
 
@@ -29,7 +30,7 @@ test('G1 the GitHub form: the bundle is the .sigstore.json asset, fetched throug
     assert.equal(ok.ok, true, `G1 0.101.0 from GitHub passes (${JSON.stringify(ok)})`);
     assert.equal(ok.unpublished, false, 'G1 a pass is not unpublished');
     assert.deepEqual(ok.provenance, { repo: 'sanctuarycomputer/devteam', workflow: '.github/workflows/release.yml', ref: 'refs/tags/v0.101.0', commit: U.commits['0.101.0'] }, 'G1 the provenance verified.json records');
-    assert.equal(ok.read.digest, crypto.createHash('sha256').update(fs.readFileSync(tgzPath('0.101.0'))).digest('hex'), "G1 read.digest is the subject's sha256");
+    assert.equal(ok.read.digest, crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, tgzPath('0.101.0'))).digest('hex'), "G1 read.digest is the subject's sha256");
     const asked = askedSince(reg, n);
     const pack = packName(NAME, '0.101.0');
     assert.deepEqual(asked.map((u) => u.replace(/\?.*$/, '')), [`/${GITHUB_REPO}/releases/download/v0.101.0/${pack}`, `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}`, `/${GITHUB_REPO}/releases/download/v0.101.0/${pack}.sigstore.json`, `/-/githubusercontent/release-assets.githubusercontent.com/github-production-release-asset/0.101.0/${pack}.sigstore.json`], 'G1 the pack and its .sigstore.json, each through its redirect, and nothing else: no attestations API, no registry');

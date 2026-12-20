@@ -11,9 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { kit, testDir, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ARTIFACTS_REL = 'docs/devteam/project/artifacts';
-const HOSTS = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures', 'project-hosts.json'), 'utf8'));
+const HOSTS = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'project-hosts.json'), 'utf8'));
 // the names settings.md's project may have (devteam.mjs's PUBLIC_PROJECT); any other is refused before an address is given
 const PUBLIC_PROJECT = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const LINK_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -53,7 +54,7 @@ function project(t, slugs = ['landed-mock']) {
   let now = 'demo';
   const rename = (name) => {
     const sf = path.join(root, 'docs/devteam/project/settings.md');
-    const before = fs.readFileSync(sf, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const after = before.replace(`"project": ${JSON.stringify(now)}`, `"project": ${JSON.stringify(name)}`);
     assert.notEqual(after, before, `settings.md's project becomes ${name}`);
     fs.writeFileSync(sf, after);
@@ -125,7 +126,7 @@ test('C5 artifact manifest --json is the same with and without DEVTEAM_PROJECT_H
 });
 
 test('C6 supervisor.md\'s "Publishing is the owner\'s" rule gives https://<project>.<box>/<slug>/, and public.<box>/<project>/<slug>/ on a box image from before it', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const rule = doc.split('\n').filter((l) => l.startsWith('- **Publishing is the owner\'s.**'));
   assert.equal(rule.length, 1, 'one rule');
   assert.match(rule[0], /readable by anyone at `https:\/\/<project>\.<box>\/<slug>\/` \(`public\.<box>\/<project>\/<slug>\/` on a box image from before it\)/, rule[0]);

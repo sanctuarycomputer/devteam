@@ -8,11 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSelf, checkExterior, entries, headings, version, namesWhole, selfHeld } from './fixtures/world2/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const dir = fileURLToPath(new URL('./fixtures/world2/', import.meta.url));
-const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8');
 const { root, paths, today, package: pkg, cases } = JSON.parse(read('cases.json'));
-const S = JSON.parse(fs.readFileSync(new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
+const S = JSON.parse(cliRead(fs.readFileSync, fs, new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
 // The fixture repo: a path is there when it is a listed file or a folder above one, by exact case.
 const has = (p) => p === '' || paths.some((f) => f === p || f.startsWith(`${p}/`));
 const allowed = { names: `${read('strategy.md')}\n${Object.keys(pkg.dependencies).join('\n')}`, words: `${read('strategy.md')}\n${JSON.stringify(pkg)}` };

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { scratch, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 scratch('dt-salience-from-main-');
 
@@ -17,7 +18,7 @@ const SETTINGS = 'docs/devteam/project/settings.md';
 // the checkout's settings.md with these keys over the block main has, written and not committed
 const edit = (F, keys) => {
   const f = path.join(F.root, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), ...keys }, null, 2)));
 };
@@ -149,7 +150,7 @@ describe('salience-settings-from-main', { concurrency: 3 }, () => {
     const s = { sensors: { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } }, production_sensors: { web: { check: 'sha256:0' } } };
     const F = fixture('broken', s);
     const f = path.join(F.root, SETTINGS);
-    const good = fs.readFileSync(f, 'utf8');
+    const good = cliRead(fs.readFileSync, fs, f, 'utf8');
     // main gets a settings.md whose block isn't JSON, landed as the fixture lands settings
     const git = (args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: F.root, stdio: ['ignore', 'pipe', 'pipe'] });
     fs.writeFileSync(f, good.replace(/```json devteam\s*\n[\s\S]*?\n```/, '```json devteam\n{ not json\n```'));

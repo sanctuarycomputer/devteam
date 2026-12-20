@@ -2,24 +2,28 @@
 // draws the owner's answer now, their pick, what shipped (detail_outcome.shipped: the newest merged work and the
 // pick its record states) and where their answer stands, as detail <qid> and the finding read it. The feed line of
 // a carry-answer record names the work and the pick it records, and follows where that work stands.
-// Both copies are checked, index.html and the apps port (words-plain.ts), and must draw the same.
-// Pure functions, run in a vm with the helpers they call stubbed: no fixture.
-import { test } from 'node:test';
+// The dashboard app's copy (kit-1763): the functions come from its built lib (apps/dashboard/lib-dist: words-plain,
+// wired with the stand-ins the page's copy ran with, and thread-rules), and the source-text cases read the app's
+// files. The lib holds qlink and linkify itself: a carry-answer line's link is the app's own (qlink), and the
+// answered records the feed reads carry their question, as the page's data does.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
-const PLAIN = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'words-plain.ts'), 'utf8');
-const THREAD = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'thread', 'thread.ts'), 'utf8');
-const RULES = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'thread-rules.ts'), 'utf8');
-const FEED = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'threads-panel', 'feed.ts'), 'utf8');
+const PLAIN = cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'words-plain.ts'), 'utf8');
+const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, fn) => nodeTest(name, { skip: UNBUILT }, fn);
+const lib = (...p) => import(pathToFileURL(path.join(LIB, ...p)).href);
 
-// A top-level function's source, from "function name(" to the closing brace at column 0; the apps
-// port's "export" and its type notes (?: Loose, : Loose) taken off, so both run as plain JS.
+// A top-level function's source, from "function name(" to the closing brace at column 0, its "export" and its type
+// notes (?: Loose, : Loose) taken off, so it parses as plain JS.
 function fn(src, name) {
   const start = src.search(new RegExp(`^(export )?function ${name}\\(`, 'm'));
   assert.ok(start >= 0, `${name} is in the file`);
@@ -27,26 +31,19 @@ function fn(src, name) {
   return src.slice(start, end + 2).replace(/^export /, '').replace(/\??: Loose/g, '');
 }
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-function load(src) {
+async function load() {
+  const W = await lib('lib', 'words-plain.js');
+  const R = await lib('lib', 'thread-rules.js');
   const DATA = { ooda: { answered: [], goals: [] } };
-  const ctx = {
-    DATA, shell: { DATA }, esc, linkify: (t) => esc(t), qlink: (id) => `[${id}]`, subj: () => '', qplain: (t) => t,
-    isFilled: () => false, copyLinkButton: () => '', chipsHtml: (l) => l.map((f) => `[file ${f.name}]`).join(''), words: (x) => x, qinline: (t) => esc(t), when: (x) => x, compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
-    RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
-  };
-  vm.createContext(ctx);
-  // actView's carry-answer case, the line itself, so the feed is shown to ask detailActView first
-  const carry = src.split('\n').find((l) => l.trim().startsWith("case 'carry-answer':")).replace(/\??: Loose/g, '');
-  // tlDone (the thread's copy of a question that isn't open): index.html's, or thread.ts's for the port
-  // a one-line const (export const in the port), as plain JS: tlDone from thread.ts, round 14's qNowAnswer,
-  // qDoneWords and tlOpenWarn from thread-rules.ts
-  const line = (from, n) => from.split('\n').find((l) => new RegExp(`^(export )?const ${n} = `).test(l)).replace(/^export /, '').replace(/\??: Loose/g, '').replace(/ as Loose/g, '').replace(/: \(q\) => boolean/, '').replace(/^const /, 'var ');
-  const port = src === PLAIN;
-  const consts = [line(port ? THREAD : src, 'tlDone'), ...['qOwnPick', 'qNowAnswer', 'qDoneWords', 'tlOpenWarn'].map((n) => line(port ? RULES : src, n))];
-  vm.runInContext([...['detailAnswered', 'detailOptions', 'detailChips', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`, ...consts].join('\n'), ctx);
-  return ctx;
+  const wordsState = { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, picks: {} };
+  W.wireWords({
+    shell: { DATA, drafts: {}, PREVIEWS: false }, wordsState, attachmentsState: { REFUSED: new Map() }, dataState: { PRESSES: new Map() },
+    esc, subj: () => '', isFilled: () => false, copyLinkButton: () => '', chipsHtml: (l) => l.map((f) => `[file ${f.name}]`).join(''), compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
+  });
+  // actView's carry-answer case (detailActView first, the line itself), as the feed draws it
+  return { DATA, answeredCard: W.answeredCard, carryLine: W.actView, qDoneWords: R.qDoneWords, qNowAnswer: R.qNowAnswer };
 }
-const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
+const COPIES = UNBUILT ? {} : { 'words-plain.ts': await load() };
 const Q = { id: 'q-20261207-000000000-x', question: 'Should the save button read "Save" or "Store"?', status: 'answered', detail: true, ticket: 'console-01-copy', recommendation: 'Save', labels: ['Store'], answer: 'Store', channel: 'thread', answered_at: '2026-12-07T00:00:00Z' };
 const O = { pick: 'Store', picked: true, files: [], act: null, target: null, why: null, shipped: null, building: { name: 'console-01-copy', pick: 'Save' }, works: [], nothing: null, fresh: null, fresh_via: null, fresh_from: null, parked: false, let_go: false };
 const line = (html) => (/class="muted qv-detail">([\s\S]*?)<\/div>/.exec(html) ?? [])[1];
@@ -89,29 +86,30 @@ test('answeredCard: what shipped is the merged work and the pick its record stat
     // no OK / Not right / Confirm rows any more
     assert.doesNotMatch(said, /data-dq-(ok|no|confirm)/, name);
   }
-  assert.deepEqual(lines['words-plain.ts'], lines['index.html'], 'both copies draw the same');
+  // (the page's copy drew these same strings: they are the page's test's)
 });
 
 test('the feed line of a carry-answer record names its work and pick, and follows where the work stands', () => {
   const heads = {};
   for (const [name, c] of Object.entries(COPIES)) {
-    const at = (state) => { c.DATA.ooda.answered = [{ id: Q.id, detail_outcome: { ...O, works: state ? [{ name: 'console-02-fu', pick: 'Store', state }] : [] } }]; };
+    const at = (state) => { c.DATA.ooda.answered = [{ id: Q.id, question: Q.question, detail_outcome: { ...O, works: state ? [{ name: 'console-02-fu', pick: 'Store', state }] : [] } }]; };
     const head = (a) => c.carryLine({ class: 'carry-answer', refs: [Q.id, 'console-02-fu'], what: 'w', detail: { q: Q.id, work: 'console-02-fu', pick: 'Store', answer: 'x' }, ...a }).head;
     const got = [];
     for (const s of ['pending', 'landed', 'stopped', null]) { at(s); got.push(head({})); }
     got.push(c.carryLine({ class: 'carry-answer', refs: [Q.id], what: 'nothing changed: fine', detail: { q: Q.id, work: null, pick: 'Save', answer: 'x' } }).head);
+    // the question's link is the app's qlink: its question, as the feed draws it
+    const L = `<a class="linkish" href="#q/${Q.id}">${esc(Q.question)}</a>`;
     assert.deepEqual(got, [
-      `Will ship your answer ([${Q.id}]) in console-02-fu, with “Store”`,
-      `Shipped your answer ([${Q.id}]) in console-02-fu, with “Store”`,
-      `Won’t ship your answer ([${Q.id}]) in console-02-fu, with “Store”: it won’t land`,
-      `Named work to carry your answer ([${Q.id}]) in console-02-fu, with “Store”`,
-      `Nothing changed for your answer ([${Q.id}]), the supervisor said`,
+      `Will ship your answer (${L}) in console-02-fu, with “Store”`,
+      `Shipped your answer (${L}) in console-02-fu, with “Store”`,
+      `Won’t ship your answer (${L}) in console-02-fu, with “Store”: it won’t land`,
+      `Named work to carry your answer (${L}) in console-02-fu, with “Store”`,
+      `Nothing changed for your answer (${L}), the supervisor said`,
     ], name);
     heads[name] = got;
     // a carry-answer act of no detail question keeps its old line
     assert.match(c.carryLine({ class: 'carry-answer', refs: ['q-1'], what: 'applied your earlier answer to x y' }).head, /^Carried your earlier answer forward/, name);
   }
-  assert.deepEqual(heads['words-plain.ts'], heads['index.html']);
 });
 
 test('the thread and Inbox lines: the answer now, and "nothing changed" with its reason', () => {
@@ -124,10 +122,10 @@ test('the thread and Inbox lines: the answer now, and "nothing changed" with its
 });
 
 test('the after-answer text left qAnswer, which draws open questions only', () => {
-  for (const [name, src] of [['index.html', INDEX], ['words-plain.ts', PLAIN]]) {
+  for (const [name, src] of [['words-plain.ts', PLAIN]]) {
     const body = fn(src, 'qAnswer');
     // it still parses (round 9: a second const closes in it broke the whole page)
-    assert.doesNotThrow(() => new vm.Script(body), `${name}: qAnswer parses`);
+    assert.doesNotThrow(() => new Function(body), `${name}: qAnswer parses`);
     assert.doesNotMatch(body, /q\.detail && q\.answer != null/, `${name}: no answered branch in the open card`);
     // the open card's default line is qDefaultHtml's (main's planner-asks-1 round 25 holds the card to it), which
     // draws a detail question's line first (the merge of main into #961)
@@ -147,8 +145,8 @@ test('the after-answer text left qAnswer, which draws open questions only', () =
 });
 
 test('the closed card\'s late answer is confirmed as an answer, never "Overruled" (round 10)', () => {
-  const BOOT = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'data', 'boot.ts'), 'utf8');
-  for (const [name, src] of [['index.html', INDEX], ['boot.ts', BOOT]]) {
+  const BOOT = cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'data', 'boot.ts'), 'utf8');
+  for (const [name, src] of [['boot.ts', BOOT]]) {
     const at = src.indexOf('const id = over.dataset.overruleSend;');
     assert.ok(at > 0, `${name}: the send handler`);
     const body = src.slice(at, src.indexOf('restore:', at));

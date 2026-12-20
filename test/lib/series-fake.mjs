@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './cli-source.mjs';
 
 export const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'records');
 // series@1's grammar, as the schema's concerns pattern says it (records-contract.test.mjs pins the two equal)
@@ -25,7 +26,7 @@ export const SERIES_REF = /^(?:sensor:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/[\w.:/-]{
 const rowsOfFile = (base) => {
   const file = path.join(FIXTURES, `${base}.jsonl`);
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(base) || !fs.existsSync(file)) return [];
-  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 };
 
 export function seriesFake(samplesByRef = {}) {

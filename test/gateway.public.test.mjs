@@ -8,6 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
 import { HUB, P, tmp, authenticator, gateway, bareProject, until, seedPublic, kit } from './lib/kit-1211-gateway.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 const G = await import('../cloud/gateway.mjs');
 
 // ===== public artifacts: what the owner published, to anyone, from the gateway's own copy =====
@@ -74,7 +75,7 @@ test('<project>.<box>: anyone reads a published artifact, from the gateway\'s ow
 });
 
 test('public.<box> serves artifacts with the kit\'s own type map, CDN list and policy, kept in the gateway', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const one = (name) => { const m = new RegExp(`^const ${name} = (.+);$`, 'm').exec(src); assert.ok(m, `the kit defines ${name} on one line`); return m[1]; };
   const at = src.indexOf('const artifactCsp = ');
   assert.ok(at > 0, 'the kit defines artifactCsp');
@@ -152,7 +153,7 @@ test('the public store: content-addressed blobs, one change at a time, swept to 
   assert.deepEqual([...S.referenced(pub)], [[h('a'), 1]], 'each blob counts once');
   S.sweep(pub);
   assert.deepEqual(fs.readdirSync(S.blobs), [h('a')], 'unreferenced blobs and stray temp files go');
-  assert.equal(fs.readFileSync(S.blobPath(h('a')), 'utf8'), 'a');
+  assert.equal(cliRead(fs.readFileSync, fs, S.blobPath(h('a')), 'utf8'), 'a');
   const order = [];
   const slow = S.serial(async () => { await new Promise((r) => setTimeout(r, 50)); order.push(1); });
   const failing = S.serial(async () => { order.push(2); throw new Error('no'); });
@@ -381,7 +382,7 @@ test('public artifacts: a project stays with its checkout unless the owner moves
   const two = standIn(P + 12, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
   const twoAgain = standIn(P + 13, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
   const served = async () => (await gw.req('GET', '/a/', { on: 'beta', cookie: '' })).body;
-  const bound = () => JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).public.beta;
+  const bound = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public.beta;
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     assert.ok((await confirmAndPublish(gw, P + 11, ['a'])).results[0].ok);
@@ -430,7 +431,7 @@ test('public artifacts: a move keeps only the slug moved; the old checkout\'s ot
     assert.deepEqual([mv.results[0].ok, mv.results[0].update], [true, false], 'a move is a new binding, not an update');
     assert.equal((await pubGet('/a/')).body, '<p>two a');
     assert.equal((await pubGet('/b/')).status, 401, 'the old root\'s other slug is dropped: on its project\'s host, the signed-out page');
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).public.beta.artifacts), ['a']);
+    assert.deepEqual(Object.keys(JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public.beta.artifacts), ['a']);
     assert.deepEqual(blobsOf(gw), [crypto.createHash('sha256').update('<p>two a').digest('hex')], 'and its blobs swept');
   } finally { await one.close(); await two.close(); await gw.hub.close(); await gw.close(); }
 });
@@ -525,7 +526,7 @@ test('public artifacts: unpublish takes a page down, and records it only where t
     assert.equal(await pubStatus('/a/'), 401, 'down: on its project\'s host, the signed-out page');
     assert.equal(await pubStatus('/a'), 401, 'no redirect once it is down');
     assert.equal((await down({ project: 'beta', slug: 'a', port: P + 15 })).status, 404, 'once');
-    const pubState = () => JSON.parse(fs.readFileSync(path.join(gw.dir, 'state.json'), 'utf8')).public;
+    const pubState = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public;
     assert.deepEqual(blobsOf(gw), [...new Set(Object.values(pubState().beta.artifacts).flatMap((x) => Object.values(x.files).map((f) => f.sha256)))].sort(), 'its blobs are gone');
     // an instance that isn't beta at /srv/beta: the page comes down, the record isn't written there
     r = await down({ project: 'beta', slug: 'b', port: P + 16 });

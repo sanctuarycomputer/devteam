@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import { PORTS, dashboardOnFreePort, inboxFixture, peekFixture, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { soonIn } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const W = {};
 // long words, so a turn is taller than the turns' box and the panel must scroll to show the third (a turn is at most 2,000 bytes)
@@ -55,7 +56,7 @@ before(async () => {
   // dashboard serves its own hub on DEVTEAM_HUB_PORT as soon as it listens; a fake started after it on that port
   // lost the race now and then and waited for a listen that never called back (kit-1253). This port is the OS's pick
   // and held before any command or the dashboard learns it, so no block port is needed (test/lib/ports.mjs).
-  const fake = fs.readFileSync(new URL('./fixtures/hub-frame-fake.html', import.meta.url));
+  const fake = cliRead(fs.readFileSync, fs, new URL('./fixtures/hub-frame-fake.html', import.meta.url));
   W.hub = http.createServer((req, res) => { if (req.url.startsWith('/hub-frame-fake.html')) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(fake); } else { res.writeHead(404); res.end(); } });
   W.hubPort = await step('the hub fake listens', 10000, new Promise((ok, no) => { W.hub.once('error', (e) => no(new Error(`the hub fake could not listen: ${e.message}`))); W.hub.listen(0, '127.0.0.1', () => ok(W.hub.address().port)); }));
   W.hubBase = `http://127.0.0.1:${W.hubPort}/hub-frame-fake.html#proj/`;

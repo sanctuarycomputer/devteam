@@ -10,10 +10,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import module from 'node:module';
 import { PORTS, bareProject, boardFixture, dashboardOnFreePort, dataPatchInit } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
-const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+const read = (rel) => cliRead(fs.readFileSync, fs, new URL(`../${rel}`, import.meta.url), 'utf8');
 const MOVES = JSON.parse(read('test/fixtures/next-moves/moves.json')).moves;
 const move = (subject) => { const m = MOVES.find((x) => x.subject === subject); assert.ok(m, `the fixture has ${subject}`); return structuredClone(m); };
 const NOW = Date.parse('2026-11-19T12:00:00.000Z');
@@ -23,14 +28,20 @@ function page() {
   const src = read('docs/devteam/scripts/devteam.mjs');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const P = fileParts(read('docs/devteam/dashboard/index.html'), 'index.html');
+  // kit-1772: in the tree the page is the dashboard app: each part is read where the app keeps it, its types and
+  // exports taken off (esc and empty are shell-page.ts's functions); index.html's DATA is the app's shell.DATA
+  const app = (f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '');
+  const SHELL_PAGE = app('lib/shell-page.ts');
+  const WHERE = { 'next-move-line': 'lib/next-move-line.ts', 'board-filter': 'lib/board-filter.ts', 'chore-work': 'views/board/chore-work.ts' };
   const code = PARTS.map((name) => {
+    const P = fileParts(WHERE[name] ? app(WHERE[name]) : SHELL_PAGE, `${name}.js`);
     const places = P.places.get(name);
-    assert.ok(places?.length, `index.html has the part ${name}`);
+    assert.ok(places?.length, `the app has the part ${name}`);
     return places.map(({ from, to }) => P.lines.slice(from - 1, to).join('\n')).join('\n');
   }).join('\n');
   const shown = { html: null, drawer: null };
-  const ctx = vm.createContext({ DATA: { next_moves: [] }, shown });
+  const DATA = { next_moves: [] };
+  const ctx = vm.createContext({ DATA, shell: { DATA }, shown });
   vm.runInContext(`Date.now = () => ${NOW};
 const drawerFor = (kind, id) => { shown.drawer = [kind, id]; };
 const showDrawer = (html) => { shown.html = html; };
@@ -41,7 +52,7 @@ ${code}
 // the HTML as a tiny DOM-less reader: each card's outer HTML, by its data-chore
 const cardsOf = (html) => [...html.matchAll(/<div class="tcard chcard"[^>]*data-chore="([^"]*)"[\s\S]*?(?=<div class="tcard chcard"|<\/div>$)/g)].map((m) => ({ slug: m[1], html: m[0] }));
 
-test('next-moves A19: the Board\'s Chore work column draws each open chore move from next_moves, with its next line, and opens its drawer', async (t) => {
+test('next-moves A19: the Board\'s Chore work column draws each open chore move from next_moves, with its next line, and opens its drawer', { skip: NO_STRIP }, async (t) => {
   const api = page();
   const settings = move('chore:settings'), docs = move('chore:docs-site-redesign');
   await t.test('one card per chore move, in the kit\'s order, and nothing for any other move', () => {

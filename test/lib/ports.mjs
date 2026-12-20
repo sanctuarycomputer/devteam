@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cliRead } from './cli-source.mjs';
 
 // test/run.mjs runs each file with a TMPDIR of its own and names the real temp dir in
 // DEVTEAM_TEST_SHARED_TMP: the locks must be where every file sees them.
@@ -32,12 +33,12 @@ function claim() {
     const f = path.join(dir, `${block}.lock`);
     try { fs.writeFileSync(f, String(process.pid), { flag: 'wx' }); return { block, f }; } catch {}
     try {
-      const owner = Number(fs.readFileSync(f, 'utf8'));
+      const owner = Number(cliRead(fs.readFileSync, fs, f, 'utf8'));
       if (!alive(owner) && Date.now() - fs.statSync(f).mtimeMs > 3600000) fs.rmSync(f);
     } catch {}
   }
   throw new Error(`no free block of ports: ${dir} holds a lock for every one`);
 }
 const { block, f } = claim();
-process.on('exit', () => { try { if (fs.readFileSync(f, 'utf8') === String(process.pid)) fs.rmSync(f); } catch {} });
+process.on('exit', () => { try { if (cliRead(fs.readFileSync, fs, f, 'utf8') === String(process.pid)) fs.rmSync(f); } catch {} });
 export const PORTS = 20000 + block * 100;

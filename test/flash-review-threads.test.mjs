@@ -5,6 +5,14 @@
 // page is never asked: its bridge messages (draft, open) are handed to onBridge as the frame would send them, and a
 // proposal is set with setProposal. window.open is recorded, never opened. The page's 10 s poll is never started.
 // Ports: +27/+28 (pinned)
+//
+// Ported to the apps (kit-1539): "index.html" is the dashboard app's sources for that page: src() is the .ts and .tsx of
+// apps/dashboard/src/** but views/canvas/** and views/design-system/** (pages of their own), shared/ui/** included (the
+// design system's specimens drew the review pane's banner), joined, with JSX's className= read as class=; css() is the
+// .css of the same files; fnText() takes the lib's `export` before a function. The poll is stopped by its function
+// (f === window.load), since the build minifies its name. Every assert is main's
+// (the toasts and the #e-rv copy-back check since kit-1601, the refused first words' flashes since kit-1670), but for
+// the two kit-1539 adds and A3's report asserts, which are A3r's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -16,19 +24,22 @@ import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn } from './lib/dashboard-page.mjs';
 
-const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
-const src = () => fs.readFileSync(INDEX, 'utf8');
+const APP = fileURLToPath(new URL('../apps/dashboard/src/', import.meta.url));
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+// index.html's page: the app's sources but the canvas's and the design system's pages
+const FILES = walk(APP).filter((f) => !/[\\/]views[\\/](?:canvas|design-system)[\\/]/.test(f)).sort();
+const src = () => FILES.filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n').replace(/\bclassName=/g, 'class=');
 const J = JSON.stringify;
 // a top-level function's text in index.html, to its closing brace at column 0
-const fnText = (name) => { const s = src(); const i = s.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm')); assert.ok(i >= 0, `${name} in index.html`); return s.slice(i, s.indexOf('\n}\n', i) + 2); };
-// every <style> block of index.html, joined
-const css = () => [...src().matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+const fnText = (name) => { const s = src(); const i = s.search(new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, 'm')); assert.ok(i >= 0, `${name} in index.html`); return s.slice(i, s.indexOf('\n}\n', i) + 2); };
+// the page's CSS files, joined
+const css = () => FILES.filter((f) => /\.css$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 const RATE = ['--stake', '1', '--urgency', '1'];
 const PAGE = '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title></head><body><p>Look.</p></body></html>\n';
 
 const RF = `(() => {
   const si = window.setInterval;
-  window.setInterval = function (f, ms, ...a) { return f && f.name === 'load' && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
+  window.setInterval = function (f, ms, ...a) { return f && f === window.load && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
   const f0 = window.fetch;
   const S = window.__rf = { refuse: {}, ok: {}, hold: null, reviewFail: null, changed: [], posts: [], opened: [], reports: [] };
   window.open = (u) => { S.opened.push(String(u)); return null; };
@@ -68,6 +79,15 @@ test('flash review A4: no .banner rule or class is left in index.html', () => {
   assert.deepEqual(c.match(/(?<![\w-])\.banner\b(?!-)[^{]*\{/g) ?? [], [], 'no .banner rule');
   assert.equal(/class="(?:[^"]* )?banner(?: [^"]*)?"/.test(src()), false, 'no element drawn with class banner');
   assert.equal(/id="rv-link"/.test(src()), false, 'no #rv-link');
+  assert.deepEqual(FILES.filter((f) => /[\\/]shared[\\/]ui[\\/]banner(?:\.specimens)?\.tsx$/.test(f)), [], 'no banner component or specimens (kit-1539)');
+});
+
+// kit-1539 (spec-1 F1, F4): the link bar's click handlers and its .rv-link rules are gone too, and the pane's top is
+// under the page bar and the flash zone, as kit-735 set it (index.html's css-review)
+test('flash review A4: #rv-link\'s click handlers and .rv-link rules are gone, and the pane opens under the page bar and the flash zone (kit-1539)', () => {
+  assert.equal(/data-rv-link-(?:ok|close)/.test(src()), false, 'no data-rv-link-* handler or attribute');
+  assert.deepEqual(css().match(/(?<![\w-])\.rv-link\b[^{]*\{/g) ?? [], [], 'no .rv-link rule');
+  assert.match(css(), /#review-view:not\(\[hidden\]\) \{ position: fixed; top: calc\(var\(--bar-h, 49px\) \+ var\(--flash-h, 0px\)\);/, 'the pane\'s top is under the page bar and the flash zone');
 });
 
 test("flash review A1: the review pane's Answer writes no 'saving…'", () => {
@@ -410,6 +430,23 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     const box = await p.ev("document.getElementById('tl-c-text')?.value ?? ''");
     assert.match(box, /First words/, 'the first words put back');
     assert.match(box, /Second words/, 'the second words put back');
+  });
+
+  // kit-1706: A3's steps and main's report asserts (main :413-431), a subtest of their own since A3 was skipped until
+  // the app had kit-1614's flashes (kit-1670)
+  await t.test("failure reports A3r: a thread whose first words weren't saved, and the Send queued behind them, are each reported with nothing the owner or the server said", async () => {
+    await reset();
+    await p.ev("thGo({ th: null, t: null }); true");
+    await p.ev("document.querySelector('[data-tl-new]').click(); true");
+    await soon(`!document.getElementById('tl-card').hidden && !!document.getElementById('tl-c-text') && !TL.open`, 'a new draft');
+    await p.ev(`Object.assign(window.__rf, { refuse: { 'thread-new': 'the log is busy' }, hold: new Promise((r) => { window.__let = r; }) }); true`);
+    await type('First words');
+    await press('#tl-card [data-tl-send]');
+    await soon("String(TL.open).startsWith('pending-')", 'the pending thread');
+    await type('Second words');
+    await press('#tl-card [data-tl-send]');
+    await p.ev('window.__let(); window.__rf.hold = null; true');
+    await settled();
     // each failure is reported for the box's operator, with nothing the server or the owner said: the refused
     // thread-new by its status alone, and the second Send, refused before it went, with the first one's id as its cause
     await soon('window.__rf.reports.length >= 2', 'two failure reports');

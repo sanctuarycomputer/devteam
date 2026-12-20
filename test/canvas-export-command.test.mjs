@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ART } from './lib/canvas-saving-fixture.mjs';
 import { C, EXPORT_DOC, HOSTILE, TARGETS, exportOf, printed, filesIn, asFolder, slowDoc, marked, overDoc, setup } from './lib/canvas-export-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('canvas export: the command prints a canvas\'s export from its worktree, main or a version on main, writes it with --out into an empty folder with its images, and writes nothing else', { timeout: 280000 }, async () => {
   const S = await setup('canvas-export-cli');
@@ -138,7 +139,7 @@ test('canvas export: the command prints a canvas\'s export from its worktree, ma
         assert.match(r.text, /not an empty folder; nothing written/, `${label}: says why`);
       }
       assert.deepEqual(filesIn(full), { 'keep.txt': 'mine\n' }, 'a folder with a file in it: nothing written there');
-      assert.equal(fs.readFileSync(plain, 'utf8'), 'a file\n', 'a file: left as it was');
+      assert.equal(cliRead(fs.readFileSync, fs, plain, 'utf8'), 'a file\n', 'a file: left as it was');
       // an image the report names that the folder doesn't hold: refused before anything is written
       const lost = path.join(scratch, 'lost');
       fs.renameSync(path.join(P.dir('demo'), 'images', report.images[0]), path.join(scratch, 'aside'));

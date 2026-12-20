@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { RETRIED, canDrive, cleanup, endIfGone, firstLoad, openChrome, pageGone } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { soonIn } from './lib/dashboard-threads-sidebar-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CLOSED = "Chrome's page connection closed \\(code 1006, (hung up by Chrome's side|connection lost: (ECONNRESET|EPIPE)); ";
 const opened = async (t) => {
@@ -52,7 +53,7 @@ test('a wait on a page whose tab closed ends at once, saying Chrome still runs w
   const { chrome, p } = await opened(t);
   await p.send('Page.navigate', { url: 'data:text/html,<title>kit-1718</title>' });
   // closed from outside, as Chrome itself would: this page's own calls never asked for it
-  const base = `http://127.0.0.1:${fs.readFileSync(path.join(chrome.tmp, '../DevToolsActivePort'), 'utf8').split('\n')[0]}`;
+  const base = `http://127.0.0.1:${cliRead(fs.readFileSync, fs, path.join(chrome.tmp, '../DevToolsActivePort'), 'utf8').split('\n')[0]}`;
   const id = await until(async () => (await (await fetch(`${base}/json/list`)).json()).find((x) => x.url.startsWith('data:'))?.id, 'the tab listed at its page');
   // the first look still lists the tab, as Chrome can for a moment after it closed
   const before = await (await fetch(`${base}/json/list`)).json();
@@ -71,7 +72,7 @@ test("a wait on a page whose connection Node's own client failed ends at once, n
   let toClient = null;
   const relay = net.createServer((c) => {
     toClient = c;
-    const up = net.connect(Number(fs.readFileSync(path.join(chrome.tmp, '../DevToolsActivePort'), 'utf8').split('\n')[0]), '127.0.0.1');
+    const up = net.connect(Number(cliRead(fs.readFileSync, fs, path.join(chrome.tmp, '../DevToolsActivePort'), 'utf8').split('\n')[0]), '127.0.0.1');
     for (const [a, b] of [[c, up], [up, c]]) { a.on('data', (d) => b.write(d)); a.on('close', () => b.destroy()); a.on('error', () => {}); }
   });
   await new Promise((r) => relay.listen(0, '127.0.0.1', r));

@@ -8,6 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, write, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A wait on a condition in a page: an evaluation that throws is "not yet".
@@ -335,7 +336,7 @@ test('presence A16: place answers each selector\'s rect, once a frame and only o
 // The lens's script, run in vm against a stand-in page (as test/dashboard.test.mjs's artLensRun): its
 // window listeners, what it posts to its parent, and timers that never fire.
 function lensInVm({ doc: docOver = {}, win: winOver = {} } = {}) {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const script = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(src)[1];
   const ancestor = 'http://127.0.0.1:4321';
   const listeners = {};

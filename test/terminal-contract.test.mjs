@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const contract = () => fs.readFileSync(path.join(here, 'contracts', 'terminal.md'), 'utf8');
+const contract = () => cliRead(fs.readFileSync, fs, path.join(here, 'contracts', 'terminal.md'), 'utf8');
 const has = (text, needle) => assert.ok(text.includes(needle), `the contract says ${JSON.stringify(needle)}`);
 // The text from the `## ` heading naming `word` to the next `## ` heading (a `###` never cuts it).
 function section(md, word) {

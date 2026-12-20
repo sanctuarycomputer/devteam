@@ -11,6 +11,7 @@ import path from 'node:path';
 import { line as logLine, multiFixture } from './lib/kit.mjs';
 import { kit, ready } from './lib/detail-round11.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('detail questions, round 27: no "nothing changed" while named work is on its way; records ordered by the log', () => {
   const F = seenIn(multiFixture('detail-round27-order', { home: true }));
@@ -88,7 +89,7 @@ test('detail questions, round 27: no "nothing changed" while named work is on it
     const logDir = path.join(F.old, 'docs/devteam/run/log');
     const sent = sup(['send', OTHER, 'a note for its records']).trim();
     const file = fs.readdirSync(logDir).filter((f) => f.startsWith('supervisor-')).sort().at(-1);
-    const orig = fs.readFileSync(path.join(logDir, file), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === sent);
+    const orig = cliRead(fs.readFileSync, fs, path.join(logDir, file), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === sent);
     assert.ok(orig, `the sent line ${sent}`);
     const at = new Date(Math.max(Date.parse(k.view(qK).answered_at) + 1000, Date.parse(orig.at) + 5));
     const id = sent.replace(/\d{8}-\d{9}/, `${at.toISOString().slice(0, 10).replace(/-/g, '')}-${at.toISOString().slice(11, 23).replace(/[:.]/g, '')}`);

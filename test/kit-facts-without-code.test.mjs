@@ -12,6 +12,7 @@ import { kit, write } from './lib/kit.mjs';
 import { ask as askWith, chore, editSettings, onMain } from './lib/kit-1205-owner-default-drift.mjs';
 import { kitCode } from './lib/kit-line.mjs';
 import { SCRIPTS, LAUNCHER, LAUNCHER2, pin, project, failing, noCode, releases, copyCode, merge, MOVED, ownKit, asked, FAKE } from './lib/kit-1751-facts.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // a branch of one commit made `made` hours ago, merged by hand `landed` hours ago, with no merge act; its finding
 const byHand = (P, branch, made, landed, edit = null) => {
@@ -66,7 +67,7 @@ test('A2: a release from before the check gives no start date; the first one wit
 test('A3: a pin in main\'s first commit is read too, and an answer kept by a kit that read no pins is not reused', () => {
   const P = project('facts-kept', { rootPin: '1.0.0' });
   try {
-    const cache = () => { const d = path.join(P.old, 'docs/devteam/run/cache'); return fs.readdirSync(d, { recursive: true }).map((f) => path.join(d, f)).filter((f) => fs.statSync(f).isFile() && fs.readFileSync(f, 'utf8').includes('merged-without-merge')); };
+    const cache = () => { const d = path.join(P.old, 'docs/devteam/run/cache'); return fs.readdirSync(d, { recursive: true }).map((f) => path.join(d, f)).filter((f) => fs.statSync(f).isFile() && cliRead(fs.readFileSync, fs, f, 'utf8').includes('merged-without-merge')); };
     P.g(['config', 'log.showRoot', 'false'], P.old);
     const after = byHand(P, 'after', 6, 6);
     assert.deepEqual(found(P), [after]);
@@ -74,7 +75,7 @@ test('A3: a pin in main\'s first commit is read too, and an answer kept by a kit
     assert.ok(kept.length, 'the date is kept');
     // as that kit kept it: its key, with no date
     for (const f of kept) {
-      const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const j = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
       const old = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => (/^u\d*\0/.test(k) ? [k.split('\0').slice(0, 6).join('\0').replace(/^u\d*/, 'u'), null] : [k, v && typeof v === 'object' && !Array.isArray(v) ? old(v) : v])));
       fs.writeFileSync(f, JSON.stringify(old(j)));
     }
@@ -83,7 +84,7 @@ test('A3: a pin in main\'s first commit is read too, and an answer kept by a kit
 });
 
 test('A4: every check upgradeAt is asked about names the first release that has it', () => {
-  const code = kitCode(kit).map((f) => fs.readFileSync(path.join(kit, f), 'utf8')).join('\n');
+  const code = kitCode(kit).map((f) => cliRead(fs.readFileSync, fs, path.join(kit, f), 'utf8')).join('\n');
   const first = /const first = \{(.*)\}\[token\];/.exec(code)?.[1] ?? '';
   const asked = [...new Set([...code.matchAll(/\bupgradeAt\(('[^']+'|[A-Z][A-Z_]+)\)/g)].map((m) => m[1]))];
   assert.ok(asked.length >= 3, `found its callers: ${asked.join(', ')}`);

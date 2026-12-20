@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, bareProject } from './lib/kit.mjs';
 import { canDrive, cleanup } from './lib/chrome.mjs';
 import { openOn } from './lib/dashboard-overview-goals-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KIT = path.join(ROOT, 'docs', 'devteam');
@@ -97,7 +98,7 @@ test('A5 #1085: what it removed from the page as dead is used by nothing in the 
   const found = [];
   for (const f of walk(SRC).filter((x) => /\.tsx?$/.test(x))) {
     const rel = path.relative(SRC, f).split(path.sep).join('/');
-    const text = strip(fs.readFileSync(f, 'utf8'));
+    const text = strip(cliRead(fs.readFileSync, fs, f, 'utf8'));
     for (const [i, c] of draws(text, CLASSES)) found.push(`${rel}:${text.slice(0, i).split('\n').length} draws the class ${c}`);
     text.split('\n').forEach((line, i) => {
       const at = `${rel}:${i + 1}`;

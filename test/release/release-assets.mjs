@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from '../lib/cli-source.mjs';
 
 export const PACK_MAX = 64 * 1024 * 1024;
 export const BUNDLE_MAX = 1024 * 1024;
@@ -82,7 +83,7 @@ export function goodPair(packPath, bundlePath, { tag, repo, commit }) {
   if (fs.statSync(packPath).size > PACK_MAX) return { ok: false, why: `${pack} is over 64 MiB` };
   if (fs.statSync(bundlePath).size > BUNDLE_MAX) return { ok: false, why: `${bundle} is over 1 MiB` };
   let b;
-  try { b = JSON.parse(fs.readFileSync(bundlePath, 'utf8')); } catch { b = undefined; }
+  try { b = JSON.parse(cliRead(fs.readFileSync, fs, bundlePath, 'utf8')); } catch { b = undefined; }
   if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.mediaType !== 'string' || !b.mediaType.startsWith('application/vnd.dev.sigstore.bundle')) {
     return { ok: false, why: `${bundle} isn't one bundle (one JSON object whose mediaType is a Sigstore bundle's)` };
   }
@@ -124,7 +125,7 @@ function args(argv) {
 
 function names(root, tag) {
   let name;
-  try { name = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name; } catch (e) { refuse(`can't read package.json (${e.message})`); }
+  try { name = JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'package.json'), 'utf8')).name; } catch (e) { refuse(`can't read package.json (${e.message})`); }
   if (typeof name !== 'string' || name.length > 214 || !NAME.test(name)) refuse(`package.json's name ${JSON.stringify(name)} isn't an npm package name`);
   const pack = packName(name, tag.slice(1));
   return { name, pack, bundle: `${pack}.sigstore.json` };
@@ -171,7 +172,7 @@ export function upload(o, root = process.cwd(), print = (l) => console.log(l)) {
       if (r.code !== 0) refuse(`can't upload ${path.basename(f)} to the release ${tag} (${r.how}): ${lastLine(r.err)}`, RECOVER_RERUN);
       print(`uploaded: ${path.basename(f)}`);
     };
-    const same = (a, b) => fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b));
+    const same = (a, b) => fs.statSync(a).size === fs.statSync(b).size && cliRead(fs.readFileSync, fs, a).equals(cliRead(fs.readFileSync, fs, b));
     // 2. and 3.
     const there = list();
     if (there.size === 2) {
@@ -258,7 +259,7 @@ export function npmPublish(o, root = process.cwd(), print = (l) => console.log(l
     const ok = goodPair(got[pack], got[bundle], id);
     if (!ok.ok) refuse(`the release's pair doesn't verify for ${commit}: ${ok.why}`, ok.rerun ? RECOVER_RERUN : recover);
     // 3. what npm has
-    const integrity = integrityOf(fs.readFileSync(got[pack]));
+    const integrity = integrityOf(cliRead(fs.readFileSync, fs, got[pack]));
     const view = npm(['view', `${name}@${version}`, 'dist.integrity', '--json', REGISTRY]);
     let answer;
     const text = view.out.trim();
