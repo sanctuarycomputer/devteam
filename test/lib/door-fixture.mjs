@@ -35,7 +35,7 @@ export function doorFixture(name) {
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan`], w);
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w, encoding: 'utf8' }).trim();
-    write(path.join(tdir, 'reviews/plan-1.md'), `# plan review\n\n- Reviewer: reviewer-a\n${picked}${gd ? `- Goal-level door: ${gd} covers this plan\n` : ''}${words ? `- Owner's words: ${words} cover this plan\n` : ''}\nVerdict: APPROVE ${sha}\n`);
+    write(path.join(tdir, 'reviews/plan-1.md'), `# plan review\n\n- Reviewer: reviewer-a\n${picked}${gd ? `- Goal-level door: ${gd} covers this plan\n` : ''}${words ? [words].flat().map((w) => `- Owner's words: ${w} cover this plan\n`).join('') : ''}\nVerdict: APPROVE ${sha}\n`);
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan review`], w);
   };
@@ -72,5 +72,5 @@ export function doorFixture(name) {
   };
   const refused = (r, re, why) => { assert.notEqual(r.status, 0, `${why}: ${r.out}`); assert.match(r.err, re, `${why}: ${r.err}`); };
   const ok = (r, why) => { assert.equal(r.status, 0, `${why}: ${r.err}`); return firstId(r.out); };
-  return { F, old, goal, feature, ticket, bind, plan, door, ask, view, pointsAt, pasteable, paste, refused, ok };
+  return { F, old, goal, feature, ticket, bind, plan, door, hand, ask, view, pointsAt, pasteable, paste, refused, ok };
 }

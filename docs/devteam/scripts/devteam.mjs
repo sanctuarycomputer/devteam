@@ -26446,6 +26446,42 @@ function authorise(cls, scope, approved, refs, verb) {
   }
   return { rung, ceiling: def?.ceiling, authority, approval, doorCited, wordsCited };
 }
+// approve-plan --cite (supervisor.md §6, constitution.md §4): why the owner's words in answer v (q its
+// folded line) can't be cited for ticket t's plan, or null. Only a decision the owner answered
+// themselves, on the card or in their own terminal (never words the supervisor recorded from chat or a
+// thread), not answered again since, about this ticket, a goal its feature serves or no work at all,
+// quoted as their whole answer or whole sentences of it (a part of a sentence can drop its "don't").
+const CITE_KINDS = ['owner-decision'];
+const CITE_NEVER = new Set(['goal-met', 'registry-attest', 'stuck-work', 'recurring-edit', 'production-remediation', 'incident-fix']);
+function citeWordsGap(v, q, t, cited) {
+  if (v.status !== 'answered' || v.answered_by !== 'owner') return `${v.id} was not answered by the owner (${v.status}): --cite quotes the owner's own words, never a default`;
+  if (['chat', 'thread'].includes(v.channel)) return `${v.id}'s answer was recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'} by the supervisor: --cite takes only words the owner gave on the card or in their own terminal; ask for this plan`;
+  if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; cite their new answer once it is on a question of its own, or ask`;
+  const citable = !KIT_WORDED(v.class, v.kind) && !CITE_NEVER.has(v.class) && v.class !== choreIdle.CLASS && (CITE_KINDS.includes(v.kind) || settlesClass(v, 'approve-plan', null)) && !isDoorQuestion(v);
+  if (!citable || v.detail || (v.secrets ?? []).length || acksList(v.acks).length) return `${v.id} is a ${v.kind ?? 'question'}${v.class ? ` in class ${v.class}` : ''}: --cite takes the owner's answer to a decision (an owner-decision, or an approve-plan question), not this`;
+  const has = (x) => (Array.isArray(x) ? x.length > 0 : isObj(x) ? Object.keys(x).length > 0 : x != null && x !== '');
+  const named = [v.ticket, ...asList(v.approves ?? []), ...asList(v.blocks ?? [])].filter(Boolean);
+  if (named.length) { if (!named.includes(t.id)) return `${v.id} was asked about ${[...new Set(named)].join(', ')}, not ${t.id}: the owner's words there cover other work; ask for this plan`; }
+  else if (v.goal) { if (!(features().get(t.feature)?.goals ?? []).includes(v.goal)) return `${v.id} was asked about ${v.goal}, not ${t.id} or a goal its feature serves: the owner's words there cover other work; ask for this plan`; }
+  else {
+    const other = ['re', 'sensor', 'thread', 'change', 'remediation', 'follows'].filter((k) => has(q?.[k] ?? v[k]));
+    if (other.length) return `${v.id} was asked about other work (${other.join(', ')}), not ${t.id}: the owner's words there cover that; ask for this plan`;
+  }
+  if (!citeSentences(cited, v.answer)) return `--cite "${String(cited).slice(0, 80)}" is not the owner's whole answer on ${v.id} nor whole sentences of it: quote whole sentences exactly (a part of one can drop what qualifies it), from questions --id ${v.id}`;
+  return null;
+}
+// Whether cite is text whole, or one or more of its sentences in a row (a pick's " — " ends one too).
+function citeSentences(cite, text) {
+  const collapse = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+  const c = collapse(cite);
+  if (!c) return false;
+  if (c === collapse(text)) return true;
+  const segs = String(text ?? '').split(/(?<=[.!?;…])\s+|\s+—\s+|\r?\n+/).map(collapse).filter(Boolean);
+  for (let i = 0; i < segs.length; i++) for (let j = i; j < segs.length; j++) if (segs.slice(i, j + 1).join(' ') === c) return true;
+  return false;
+}
+// The owner's whole answer as an act citing part of it records it: whole up to 2000 bytes, else its sha256.
+const citedWhole = (v) => { const a = String(v.answer ?? ''); return Buffer.byteLength(a) <= 2000 ? `their whole answer: "${a}"` : `their whole answer is ${Buffer.byteLength(a)} bytes, sha256 ${sha256(a)}, in questions --id ${v.id}`; };
 // A decision an act may carry out: the supervisor's, and not corrected (decide again after a correction).
 // A decision made on the class's own trust (its rung, or a default) lapses when the class drops after
 // it: a stockpiled call can't outlive the correction that took the trust back.
@@ -26708,13 +26744,8 @@ function cmdAct() {
     // door questions answered with a marked alternative: any one named in the plan and its review approves
     let picks = [];
     if (wordsCited) {
-      // the owner's own answer, quoted whole, about this ticket, a goal its feature serves, or nothing in particular
-      if (approval.answered_by !== 'owner') die(`${approved} was not answered by the owner: --cite quotes the owner's own words`);
-      if (approval.kind === 'review' || approval.detail || (approval.secrets ?? []).length) die(`${approved} is a ${approval.kind === 'review' ? 'review' : approval.detail ? 'detail question' : 'request for a secret'}: its answer is no words to cite for a plan`);
-      if (!citeWholeWords(cited, approval.answer)) die(`--cite "${cited.slice(0, 80)}" is not the owner's words on ${approved} as whole words: quote 1 to 600 characters of their answer exactly (questions --id ${approved})`);
-      const goals = features().get(t.feature)?.goals ?? [];
-      const about = approval.ticket ? approval.ticket === t.id || (approval.approves ?? []).includes(t.id) : approval.goal ? goals.includes(approval.goal) : true;
-      if (!about) die(`${approved} was asked about ${approval.ticket ?? approval.goal}, not ${t.id} or a goal its feature serves: the owner's words there cover other work; ask for this plan`);
+      const why = citeWordsGap(approval, logGet(approved), t, cited);
+      if (why) die(why);
     } else if (doorCited) {
       if (!doors.length) die(`${t.id} lists no one-way doors; ${approved} has nothing to cover`);
       if (approval.status !== 'answered') die(`${approved} was not answered by the owner; a one-way door needs the owner's answer, never a default`);
@@ -26793,7 +26824,7 @@ function cmdAct() {
   // the throttle on acts naming a signal, and on acts on a judged target (throttleFails): it only refuses
   const held = throttleFails({ kind: 'act', cls, refs, signals });
   if (held.length) die(`act refused by the throttle (salience.throttle):\n  - ${held.join('\n  - ')}${signals?.length ? '\nThe signal stays owed: signal explain <key> --deferred records the deferral' : ''}`);
-  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what: cited ? `${what} (on the owner's words in ${approved}: "${cited}")` : what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
+  const line = appendLog({ type: 'act', class: cls, scope: scope ?? undefined, what: cited ? `${what} (on the owner's words in ${approved}: "${cited}"; ${citedWhole(approval)})` : what, rung: auth.rung, refs, reversible: decision ? decision.reversible !== false && !flags.irreversible : !flags.irreversible, approved_by: decision ? undefined : approved ?? undefined, decision: decision?.id, repo: rid && rid !== 'home' ? rid : undefined, selfcheck, signals }, 'supervisor');
   out(line.id);
 }
 // A plan or design opens with '## TL;DR' and a few bullets: the approach, skimmable (quality.md §6).
