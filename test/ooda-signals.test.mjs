@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -72,7 +73,7 @@ test('provenance and stage are computed for every writer; observe --source keeps
     const seen = new Map(d.ooda.observations.map((o) => [o.id, o]));
     assert.deepEqual(seen.get(cases[0].id).provenance, { from: 'sensor', ref: 'web' });
     assert.equal(seen.get(cases[0].id).stage, 'observe');
-    const S = json(fs.readFileSync(path.join(old, 'docs/devteam/schema/log.schema.json'), 'utf8'));
+    const S = json(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/schema/log.schema.json'), 'utf8'));
     assert.equal(S['x-ooda'].stages.act, 'act');
     assert.ok(S['x-ooda'].sources.includes('owner-chat'));
     // a peek of an observation carries them as well
@@ -93,7 +94,7 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
   fs.mkdirSync(path.join(F.old, 'docs/devteam/project/sensors'), { recursive: true });
   fs.writeFileSync(path.join(F.old, 'docs/devteam/project/sensors/fake.mjs'), probe);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": { "kind": "probe", "probe": "project/sensors/fake.mjs", "every_minutes": 5, "params": { "mode": ${JSON.stringify(mode)} } } }, "gates": {}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": { "kind": "probe", "probe": "project/sensors/fake.mjs", "every_minutes": 5, "params": { "mode": ${JSON.stringify(mode)} } } }, "gates": {}`));
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'a sensor'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -101,7 +102,7 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
   const emit = (...events) => fs.writeFileSync(mode, events.map((e) => JSON.stringify(e)).join('\n'));
   const poll = () => F.ok(F.old, ['sensor', 'poll', '--name', 'fake'], SUP);
   const file = (f) => path.join(dir, f);
-  const read = (f, d = {}) => (fs.existsSync(file(f)) ? json(fs.readFileSync(file(f), 'utf8')) : d);
+  const read = (f, d = {}) => (fs.existsSync(file(f)) ? json(cliRead(fs.readFileSync, fs, file(f), 'utf8')) : d);
   const put = (f, v) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file(f), JSON.stringify(v)); };
   return { mode, dir, emit, poll, read, put };
 }

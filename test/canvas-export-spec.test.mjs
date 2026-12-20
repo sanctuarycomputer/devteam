@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as canvas from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'canvas');
-const readFix = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
+const readFix = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8'));
 const TREE = '0123456789abcdef0123456789abcdef01234567';
 const exported = (doc, opts = { slug: 'checkout', tree: TREE }) => {
   const r = canvas.exportSpec(doc, opts);
@@ -71,7 +72,7 @@ test('canvas export spec: spec.md of doc-export.json is the golden, the same eve
   assert.deepEqual(a.files.map((f) => f.name), ['spec.md']);
   assert.deepEqual(exported(doc), a);
   assert.equal(JSON.stringify(doc), before, 'the document is unchanged');
-  assert.equal(a.files[0].text, fs.readFileSync(path.join(FIX, 'golden-spec-export.md'), 'utf8'));
+  assert.equal(a.files[0].text, cliRead(fs.readFileSync, fs, path.join(FIX, 'golden-spec-export.md'), 'utf8'));
   const { head, sections } = read(a.files[0].text);
   assert.deepEqual(head, ['# checkout', '', `Cite a node as \`canvas:checkout@tree:${TREE}#<node id>\``, '']);
   assert.deepEqual(Object.keys(sections), ['Pages', 'Components', 'Tokens', 'Loose layers', 'Cut layers']);

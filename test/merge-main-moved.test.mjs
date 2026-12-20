@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { multiFixture, write, json, review, kit, REAL_GIT } from './lib/kit.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const MOVED = /main moved since the checks \([0-9a-f]{12} to [0-9a-f]{12}\); run merge again/;
@@ -80,7 +81,7 @@ test('a linked repo\'s ticket, forge git: main moves after the checks, so the me
     assert.equal(mergeActs(F, id).length, 1);
     // C7: the code's landing is cmdMerge's own (landCode, inside it); the records' landing is
     // landRecords, a part of its own outside cmdMerge, as the ticket's touches name them
-    const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
     const start = src.indexOf('\nfunction cmdMerge() {');
     assert.ok(start >= 0, 'cmdMerge is a top-level function');
     const end = src.indexOf('\nfunction ', start + 1);
@@ -104,7 +105,7 @@ test('a linked repo\'s ticket, forge github: main moves after the checks, so the
     fs.chmodSync(path.join(bin, 'gh'), 0o755);
     write(prFile, JSON.stringify({ number: 7, headRefOid: sha, title: `${id}: work`, body: '## One-way doors\n\nNone.\n', isDraft: false, mergeStateStatus: 'CLEAN', url: 'https://example.test/pr/7', statusCheckRollup: [] }));
     const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
-    const prMerges = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('pr merge ')) : []);
+    const prMerges = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter((c) => c.startsWith('pr merge ')) : []);
     const checked = tipOf(F, F.console, 'trunk');
     const adv = park(F, F.consoleOrigin, 'trunk', 'package.json');
     const r = F.runIn(F.old, ['merge', id], SUP, env);
@@ -209,7 +210,7 @@ function recordsOnGithub(F, id, gate) {
   write(prFile, JSON.stringify({ number: 9, headRefOid: r0.head, isDraft: false, mergeStateStatus: 'CLEAN', state: 'OPEN', statusCheckRollup: [] }));
   write(path.join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${log}"\n[ "$1 $2" = "pr list" ] && { echo '[]'; exit 0; }\n[ "$1 $2" = "pr view" ] && exec cat "${prFile}"\n[ "$1 $2" = "pr merge" ] && exit 0\nexit 1\n`);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
-  const prMerges = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((c) => c.startsWith('pr merge ')) : []);
+  const prMerges = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter((c) => c.startsWith('pr merge ')) : []);
   return { r0, bin, prMerges };
 }
 

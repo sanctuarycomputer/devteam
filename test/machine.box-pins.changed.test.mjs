@@ -9,6 +9,7 @@ import { after, cg, changed, onBranch, REPO, SCRIPT } from './lib/machine-fixtur
 import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
 import { kitDecl, kitDecls, kitFns, kitInner } from './lib/kit-code.mjs';
 import { editKit, kitCode, kitEntry, kitFileOf } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // IMAGE_RUNS and the kit's parts and glob readers, taken by name from this checkout's kit: the one script at the
 // source; in the package its modules, where load-time values are set in init() (lib/state.mjs)
@@ -22,23 +23,23 @@ const globsLib = kitFns(KD, ['pathMatches'], {}, ['escRe', 'hasWild', 'unbalance
 // the list, and the source above it (its comment) in the script that declares it
 function imageRunsFromSource() {
   const { file, text } = kitDecl(KD, 'IMAGE_RUNS');
-  const src = fs.readFileSync(path.join(KD, file), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(KD, file), 'utf8');
   const at = src.search(/^(?:export )?const IMAGE_RUNS = \{/m);
   return { list: new Function(`return ${text.replace(/^const IMAGE_RUNS = /, '')}`)(), above: src.slice(0, at).replace(/\n$/, '') };
 }
 // each script's parts, by its path as the image names it; in the package not the launcher's, which holds none (a read
 // of the checkout's devteam.mjs there answers with the single file's text)
 // the scripts whose parts box-pins reads: the one script at the source; every module and the entry in the package
-const kitParts = () => kitCode(KD).filter((f) => (packaged ? f !== 'scripts/devteam.mjs' : f === 'scripts/devteam.mjs')).map((f) => partsLib.fileParts(fs.readFileSync(path.join(KD, f), 'utf8'), `docs/devteam/${f}`));
+const kitParts = () => kitCode(KD).filter((f) => (packaged ? f !== 'scripts/devteam.mjs' : f === 'scripts/devteam.mjs')).map((f) => partsLib.fileParts(cliRead(fs.readFileSync, fs, path.join(KD, f), 'utf8'), `docs/devteam/${f}`));
 // the script that holds this text
-const partsOf = (text) => { const f = kitFileOf(KD, text); return partsLib.fileParts(fs.readFileSync(f, 'utf8'), `docs/devteam/${path.relative(KD, f)}`); };
+const partsOf = (text) => { const f = kitFileOf(KD, text); return partsLib.fileParts(cliRead(fs.readFileSync, fs, f, 'utf8'), `docs/devteam/${path.relative(KD, f)}`); };
 // the COMMANDS table and its groups
 const commandTable = () => kitDecls(KD, [/^COMMANDS(?:_[A-Z]+)?$/]);
 
 // an edit to the kit's code, by text, in the script that holds it (onBranch's repo given)
 const kitAfter = (anchor, add) => (r) => { editKit(path.join(r, 'docs/devteam'), anchor, `${anchor}${add}`); };
 // files by path, then the kit's code
-const withKit = (files, kit) => (r) => { for (const [f, fn] of Object.entries(files)) { const p = path.join(r, f); fs.writeFileSync(p, fn(fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '')); } kit(r); };
+const withKit = (files, kit) => (r) => { for (const [f, fn] of Object.entries(files)) { const p = path.join(r, f); fs.writeFileSync(p, fn(fs.existsSync(p) ? cliRead(fs.readFileSync, fs, p, 'utf8') : '')); } kit(r); };
 // a load-time value: its own part in the single file; in the package set in init(), which box-pins counts as the
 // rest, a minor still (kit-1746 A9). The same for an edit to the COMMANDS table (kit-1746's false minors)
 const atLoad = (name) => (packaged ? '(rest)' : name);
@@ -76,7 +77,7 @@ test('box-pins changed names each change to what the image runs, alone, and exit
     ['operator', { 'docs/devteam/process/operator.md': append('\nkit-671 probe.\n') }, ['docs/devteam/process/operator.md']],
     ['cmd-hub', kitAfter('function cmdHub() {\n', '  // kit-671 probe\n'), [`${SCRIPT}#cmdHub`]],
     // an import in the kit's entry, which every command runs: the single file's rest; the package's cli.mjs
-    ['import', (r) => { const e = kitEntry(path.join(r, 'docs/devteam')); fs.writeFileSync(e, after("import fs from 'node:fs';\n", "import util from 'node:util';\n")(fs.readFileSync(e, 'utf8'))); }, [`${SCRIPT}#(rest)`]],
+    ['import', (r) => { const e = kitEntry(path.join(r, 'docs/devteam')); fs.writeFileSync(e, after("import fs from 'node:fs';\n", "import util from 'node:util';\n")(cliRead(fs.readFileSync, fs, e, 'utf8'))); }, [`${SCRIPT}#(rest)`]],
     ['home-at', kitAfter('homeAt = (() => {\n', '  // kit-671 probe\n'), [`${SCRIPT}#${atLoad('homeAt')}`]],
     ['proof', kitAfter('function dashboardProofProblem(proof, signed, now = Date.now()) {\n', '  // kit-671 probe\n'), [`${SCRIPT}#dashboardProofProblem`]],
     ['reads', kitAfter("'sensor series', 'peek'", ", 'kit-671-probe'"), [`${SCRIPT}#OPERATOR_READS`]],
@@ -154,7 +155,7 @@ test('box-pins changed reads a change to each part the image relies on as a mino
 });
 
 test('every devteam.mjs command cloud/Dockerfile runs is a command of the kit (kit-306)', () => {
-  const dockerfile = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
+  const dockerfile = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const lines = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l));
   const ran = new Set();
   // the kit's script, or in the package the image's link to its entry (/opt/devteam/cli.mjs), its command on the same line
@@ -212,7 +213,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
 
 test('IMAGE_RUNS: the three kinds under the rule, with the parts the design names; usage names changed', () => {
   const { list, above } = imageRunsFromSource();
-  assert.deepEqual(list.files, ['cloud/**', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/operator.md']);
+  // kit-987: in the tree the hub is the hub app, and the image serves it and the code it shares (apps@1 Serving)
+  assert.deepEqual(list.files, ['cloud/**', 'apps/hub/**', 'apps/dashboard/src/shared/**', 'docs/devteam/process/operator.md']);
   const named = ['gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     'homeAt', 'realPathMade', 'startHub', 'HUB_ACTIONS', 'probeHello', 'recoverMachine', 'projectKit', 'box', 'box-memory', 'readPins', 'imageHub',
     'dispatch', 'factsSaveAtExit', 'usageCache', 'cmdPrompt', 'cmdSettings', 'tmuxSession', 'supervisorPaneFile', 'supervisorPaneMark', 'recordSupervisorPane', 'SUPERVISOR_UP_FILE', 'writeSupervisorUp',

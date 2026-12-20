@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_TMUX, SUP, plantedStart } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -67,7 +68,7 @@ test('R12: what the responder plants does not run at its next start: F1, F3 and 
     assert.equal(g0(['config', '--file', path.join(evil, 'config'), 'core.bare', 'false']).status, 0);
     assert.equal(g0(['config', '--file', path.join(evil, 'config'), 'core.fsmonitor', script('fsm.sh', mark)]).status, 0);
     const dotgit = path.join(F.wt, '.git');
-    const keep = fs.readFileSync(dotgit);
+    const keep = cliRead(fs.readFileSync, fs, dotgit);
     fs.writeFileSync(dotgit, `gitdir: ${evil}\n`);
     const r = F.run(F.old, ['responder'], SUP);
     fs.writeFileSync(dotgit, keep);

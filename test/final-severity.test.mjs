@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/final-severity');
 const F = fleetFixture('fsev');
@@ -26,7 +27,7 @@ const wt = (id) => path.join(old, '.worktrees', id);
 const put = (id, rel, text) => { const p = path.join(wt(id), 'docs/devteam/project/tickets', id, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
 const commit = (id, msg) => { g(['add', '-A'], wt(id)); g(['commit', '-qm', msg], wt(id)); g(['push', '-q', 'origin', `ticket/${id}`], wt(id)); return g(['rev-parse', 'HEAD'], wt(id)); };
 // a fixture record, its verdict at sha
-const fixture = (name, sha) => fs.readFileSync(path.join(FIX, name), 'utf8').replaceAll('{{SHA}}', sha);
+const fixture = (name, sha) => cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8').replaceAll('{{SHA}}', sha);
 
 // a ticket in its own worktree whose code, records and approvals pass check-ticket but for its
 // finals: finals maps a record's file name to its fixture, each with its verdict at the code's commit
@@ -122,7 +123,7 @@ test('K4b: an APPROVE final\'s rows whose severity is "none", a dash or empty re
 
 // recordGaps itself, in process: cut from devteam.mjs with the two names it reads (tableCells,
 // FINDING_ID), as #1182's plan-cap-table tests cut capTable
-const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../docs/devteam/scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '../docs/devteam/scripts/devteam.mjs'), 'utf8');
 const cut = (re, what) => { const m = SRC.match(re); assert.ok(m, `${what} in devteam.mjs`); return m[0]; };
 const gapsOf = () => new Function(`'use strict';\n${cut(/^const tableCells = .*$/m, 'tableCells')}\n${cut(/^const FINDING_ID = .*$/m, 'FINDING_ID')}\n${cut(/^function recordGaps\([^]*?\n\}\n/m, 'function recordGaps')}\nreturn recordGaps;`)();
 const HEAD = '| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n';

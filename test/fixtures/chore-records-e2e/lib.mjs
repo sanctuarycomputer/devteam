@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { json, write } from '../../lib/kit.mjs';
 import { moveErrors, project } from '../../lib/kit-1202-next-moves-goal-rows.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const H = 3600000;
@@ -39,7 +40,7 @@ export function home(name, settings = {}) {
       assert.match(r.err, re);
       assert.deepEqual(C.records(), before, `${args.join(' ')} wrote nothing`);
     },
-    records: () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n')).filter((l) => /"type":"(decision|act|question)"/.test(l)),
+    records: () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n')).filter((l) => /"type":"(decision|act|question)"/.test(l)),
     tick: () => C.ok(['observe-metrics']),
     moves: () => json(C.ok(['moves', '--json'])).moves,
     chore: (slug, ms = C.moves()) => ms.filter((m) => m.subject === `chore:${slug}`),
@@ -67,12 +68,12 @@ export function home(name, settings = {}) {
     // a dated writer file (owner-YYYY-MM.jsonl, supervisor-…) is written again by each line's month.
     back: (ms) => {
       // every line but its time, before and after: the clock moves times, and nothing else
-      const rest = () => fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean)).map((l) => { const { at, ...o } = JSON.parse(l); return JSON.stringify(o); }).sort();
+      const rest = () => fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean)).map((l) => { const { at, ...o } = JSON.parse(l); return JSON.stringify(o); }).sort();
       const before = rest();
       const out = new Map();
       for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) {
         const m = /^([a-z][a-z0-9-]*)-(\d{4}-\d{2})\.jsonl$/.exec(f);
-        const moved = fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => {
+        const moved = cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => {
           const o = JSON.parse(l);
           if (typeof o.at === 'string') o.at = iso(Date.parse(o.at) - ms);
           return o;

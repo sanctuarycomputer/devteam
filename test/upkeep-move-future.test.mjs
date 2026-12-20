@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line, monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -22,8 +23,8 @@ function setup(name) {
   const B = first(ok(old, ['goal', 'add', '--title', 'Beta', '--owner']));
   const logDir = path.join(old, 'docs/devteam/run/log');
   const files = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl'));
-  const lines = () => files().flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
-  const shift = (h) => { for (const f of files()) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * H).toISOString(); return JSON.stringify(o); }).join('\n')); } };
+  const lines = () => files().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
+  const shift = (h) => { for (const f of files()) { const p = path.join(logDir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * H).toISOString(); return JSON.stringify(o); }).join('\n')); } };
   // a hand line at a given time, at the end of its writer's file for this month
   const hand = (by, at, o) => fs.appendFileSync(path.join(logDir, `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`), line({ type: 'goal', op: 'set', at, by, ...(by === 'owner' ? { channel: 'cli' } : {}), ...o }));
   const show = (id) => json(ok(old, ['goal', 'show', id, '--json']));
@@ -78,7 +79,7 @@ test('a line dated ahead of the clock ages no move', () => {
         else if (/nothing to resume/.test(r0.out)) break;
       }
       assert.equal(!!saw, !!back, `${name}: the undo says a line dated ahead puts the op back: ${saw}`);
-      if (back) { const dir = path.join(F.old, 'docs/devteam/run/log'); for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(dir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').filter((l) => !l.includes(`"at":"${at}"`)).join('\n')); } }
+      if (back) { const dir = path.join(F.old, 'docs/devteam/run/log'); for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(dir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter((l) => !l.includes(`"at":"${at}"`)).join('\n')); } }
       F.resumeAll();
       assert.equal(F.upMode(), 'run');
       const r = F.fleet(['drain', '--move']);
@@ -144,7 +145,7 @@ test('a --move that a line dated ahead would undo refuses, and says how', () => 
     assert.equal(F.upMode(), 'run');
     // the way out: the line out by hand, then fleet resume (nothing in force) and the --move
     const dir = path.join(F.old, 'docs/devteam/run/log');
-    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(dir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').filter((l) => !l.includes('"2099-')).join('\n')); }
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(dir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter((l) => !l.includes('"2099-')).join('\n')); }
     F.resumeAll();
     const m = F.fleet(['park', '--move']);
     assert.equal(m.status, 0, m.err);
@@ -188,7 +189,7 @@ test('an undo that a goal line dated ahead puts back says so, and names what cle
     assert.match(r.out, /a line written ahead by hand comes out of the live log by hand/);
     assert.equal(F.show(F.G).hold.fleet, X, 'Alpha is back on the op');
     const dir = path.join(F.old, 'docs/devteam/run/log');
-    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(dir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').filter((l) => !l.includes(`"at":"${at}"`)).join('\n')); }
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(dir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter((l) => !l.includes(`"at":"${at}"`)).join('\n')); }
     F.resumeAll();
     assert.equal(F.show(F.G).hold_view?.mode ?? 'run', 'run');
     const m = F.fleet(['drain', '--move']);

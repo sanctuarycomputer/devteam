@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { bareProject } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-discovery-key-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -76,11 +77,11 @@ test('a version bump, a new unrelated dependency or a workflow edit leaves the k
     ['a git remote', () => execFileSync('git', ['remote', 'add', 'heroku', 'https://git.heroku.com/demo-app.git'], { cwd: F.root })],
   ];
   const snap = () => ({
-    pkg: fs.readFileSync(path.join(F.root, 'package.json'), 'utf8'),
-    gem: fs.readFileSync(path.join(F.root, 'Gemfile'), 'utf8'),
-    ci: fs.readFileSync(path.join(F.root, '.github/workflows/ci.yml'), 'utf8'),
-    app: fs.readFileSync(path.join(F.root, 'app.json'), 'utf8'),
-    fly: fs.readFileSync(path.join(F.root, 'fly.toml'), 'utf8'),
+    pkg: cliRead(fs.readFileSync, fs, path.join(F.root, 'package.json'), 'utf8'),
+    gem: cliRead(fs.readFileSync, fs, path.join(F.root, 'Gemfile'), 'utf8'),
+    ci: cliRead(fs.readFileSync, fs, path.join(F.root, '.github/workflows/ci.yml'), 'utf8'),
+    app: cliRead(fs.readFileSync, fs, path.join(F.root, 'app.json'), 'utf8'),
+    fly: cliRead(fs.readFileSync, fs, path.join(F.root, 'fly.toml'), 'utf8'),
   });
   const base = snap();
   for (const [what, change] of cases) {
@@ -106,17 +107,17 @@ test('a discovery recorded under the old whole-file key reads as not changed; it
   const logDir = path.join(F.root, 'docs/devteam/run/log');
   for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) {
     const p = path.join(logDir, f);
-    const txt = fs.readFileSync(p, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, p, 'utf8');
     if (txt.includes('"kind":"discovery"')) fs.writeFileSync(p, txt.replace(/("kind":"discovery"[^\n]*"source_ref":")[^"]+"/, '$1' + '0123456789abcdef"').replace(/("source_ref":")[^"]+("[^\n]*"kind":"discovery")/, '$1' + '0123456789abcdef$2'));
   }
-  const line = fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((o) => o.kind === 'discovery');
+  const line = fs.readdirSync(logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((o) => o.kind === 'discovery');
   assert.equal(line?.source_ref, '0123456789abcdef', 'the fixture holds an old-form key');
   assert.equal(F.due(), null, 'an old-form key is not read as a change');
   // eight days on, the week says to look again
   const old = new Date(Date.now() - 8 * 86400000).toISOString();
   for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) {
     const p = path.join(logDir, f);
-    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes('"kind":"discovery"') ? JSON.stringify({ ...JSON.parse(l), at: old }) : l)).join('\n'));
+    fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes('"kind":"discovery"') ? JSON.stringify({ ...JSON.parse(l), at: old }) : l)).join('\n'));
   }
   assert.match(F.due()?.detail ?? '', /production was last looked over on /, 'a week on, it is due by its age');
 });

@@ -2,9 +2,10 @@
 // results of the processes part (kit-837's shape) and the disk part (kit-838's), built by the test.
 import fs from 'node:fs';
 import path from 'node:path';
+import { cliRead } from '../../../lib/cli-source.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
-export const poolText = (name) => fs.readFileSync(path.join(here, `${name}.json`), 'utf8');
+export const poolText = (name) => cliRead(fs.readFileSync, fs, path.join(here, `${name}.json`), 'utf8');
 
 // a project's root under dir: its run/cache/pool.json from fixture `file` (or none), and its
 // run/dashboard-port when port is given

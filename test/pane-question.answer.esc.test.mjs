@@ -8,6 +8,7 @@ import path from 'node:path';
 import { paneSignature } from '../cloud/gateway.mjs';
 import { hasTmux, threadsFixture, until } from './lib/kit.mjs';
 import { acts, cleanup, dash, esc, heldFor, menuPane } from './lib/pane-question-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Esc (kit-241): the owner's other answer to a numbered menu that says "Esc to cancel".
 const escWhat = (first, digest) => `answered the supervisor's terminal: ${first} with Esc (keys: Escape; question ${digest})`;
@@ -138,7 +139,7 @@ test("on a box an Esc needs the gateway's signature for that press, once, and a 
 });
 
 test("log.schema.json says the pane-answer act and its proof hold the option chosen, or Escape", () => {
-  const S = JSON.parse(fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '../docs/devteam/schema/log.schema.json'), 'utf8'));
+  const S = JSON.parse(cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '../docs/devteam/schema/log.schema.json'), 'utf8'));
   const descs = [];
   const walk = (o) => { if (o && typeof o === 'object') { if (typeof o.description === 'string' && /pane-answer/.test(o.description)) descs.push(o.description); Object.values(o).forEach(walk); } };
   walk(S);

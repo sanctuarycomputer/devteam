@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { bareProject, json, PORTS, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const MENU = ["You've hit your weekly limit · resets Nov 12 at 12am (America/New_York)", 'What do you want to do?', '❯ 1. Stop and wait for limit to reset', '  2. Wait here, then continue automatically at Nov 12 at 12am', '  3. Switch to usage credits', 'Enter to confirm · Esc to cancel'];
 const ROOM = { schemaVersion: 1, accounts: [{ number: 1, email: 'a@x', active: true, usageStatus: 'ok', usage: { fiveHour: { pct: 20 }, sevenDay: { pct: 30 } } }] };
@@ -29,7 +30,7 @@ function fixture(name) {
   const again = path.join(base, 'stops-again');
   write(relaunch, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(launched)}, require('path').basename(process.cwd()) + '\\n'); if (fs.existsSync(${JSON.stringify(again)})) console.log(${JSON.stringify(MENU.join('\n'))}); setInterval(() => {}, 1000);`);
   const sf = path.join(root, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"resume_command": ${JSON.stringify(`${process.execPath} ${relaunch}`)},\n  "project":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"resume_command": ${JSON.stringify(`${process.execPath} ${relaunch}`)},\n  "project":`));
   execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm init'], { cwd: root });
   // a launch reads the owner's settings from origin (kit-764): the repo is its own origin, so origin's
   // main is the local main these tests commit to, as it was when the kit read main with no origin
@@ -46,8 +47,8 @@ function fixture(name) {
   const env = (extra = {}) => { const e = { ...process.env, HOME, XDG_DATA_HOME: '', CLAUDE_CONFIG_DIR: path.join(base, 'claude'), DEVTEAM_CSWAP: stub, DEVTEAM_ROLE: 'supervisor', DEVTEAM_ACCOUNTS_MS: '1', ...extra }; delete e.DEVTEAM_TICKET; delete e.DEVTEAM_FEATURE; return e; };
   const run = (args, extra) => spawnSync(process.execPath, [dt, ...args], { cwd: root, encoding: 'utf8', env: env(extra) });
   const tick = (...a) => { const r = run(['accounts-tick', ...a]); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  const state = () => json(fs.readFileSync(path.join(root, 'docs/devteam/run/accounts.json'), 'utf8'));
-  const called = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const state = () => json(cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/accounts.json'), 'utf8'));
+  const called = () => (fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n').filter(Boolean) : []);
   const session = run(['settings', '--get', 'tmux_session']).stdout.trim();
   // A stand-in agent in a real tmux pane: it shows what it's given and records every key.
   const agent = (window, shown, cwd = null, more = '') => {
@@ -61,7 +62,7 @@ function fixture(name) {
     // as the kit does: the session first, then a window started in the worktree
     if (spawnSync('tmux', ['has-session', '-t', `=${session}`]).status !== 0) execFileSync('tmux', ['new-session', '-d', '-s', session, '-n', 'dashboard', '-x', '120', '-y', '30', 'sleep 600']);
     execFileSync('tmux', ['new-window', '-d', '-t', `=${session}:`, '-n', window, '-c', wt, cmd]);
-    return { keys: () => fs.readFileSync(keys, 'utf8'), shows: () => spawnSync('tmux', ['capture-pane', '-p', '-t', `=${session}:${window}`], { encoding: 'utf8' }).stdout };
+    return { keys: () => cliRead(fs.readFileSync, fs, keys, 'utf8'), shows: () => spawnSync('tmux', ['capture-pane', '-p', '-t', `=${session}:${window}`], { encoding: 'utf8' }).stdout };
   };
   // Lines of the log, as the kit writes them: what proves a session is one the supervisor launched.
   let lines = 0;
@@ -76,7 +77,7 @@ function fixture(name) {
     if (launched) launchAct('worker', id);
     return agent(id, shown);
   };
-  const relaunched = () => (fs.existsSync(launched) ? fs.readFileSync(launched, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const relaunched = () => (fs.existsSync(launched) ? cliRead(fs.readFileSync, fs, launched, 'utf8').trim().split('\n').filter(Boolean) : []);
   const done = () => { spawnSync('tmux', ['kill-session', '-t', `=${session}`]); clearClaims(); try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch {} }; // a tick the dashboard started can outlive it by a moment
   const restartsFile = path.join(root, 'docs/devteam/run/accounts-resumed.json');
   const stopsAgain = () => write(again, '');

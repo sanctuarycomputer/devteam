@@ -9,9 +9,10 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const fixtures = [];
 after(() => { for (const F of fixtures) F.done(); });
@@ -35,7 +36,7 @@ test('ask: a "Set aside" choice needs --acks; other choices, and --acks itself, 
   const { old, ok, g, run } = F;
   // a project's production key copied into every worktree: a live finding to ask about with --acks
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"]'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"]'));
   fs.writeFileSync(path.join(old, 'config/credentials.yml.enc'), 'not real\n');
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   const K = 'production-key-in-worktrees';

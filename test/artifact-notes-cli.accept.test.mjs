@@ -13,6 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { chromePath } from './lib/chrome.mjs';
 import { threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture's end stops its own tmux server with the parent's environment: never inside another's
 if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
@@ -62,7 +63,7 @@ const cli = (args, role = {}) => F.run(F.old, args, { ...SHOT, ...role, ...('DEV
 const said = (r) => `${r.status}: ${r.err}\n${r.out}`;
 const ok = (r) => { assert.equal(r.status, 0, said(r)); return r.out; };
 const refused = (r, re) => { assert.equal(r.status, 1, said(r)); assert.match(r.err, re); };
-const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const bytes = () => JSON.stringify([...F.snapLog()].map(([f, b]) => [f, String(b)]).sort());
 // a case on its own log: what it wrote is taken out again, and the lines held for a window of its name
 const fresh = (fn) => async (t) => { const snap = F.snapLog(); try { await fn(t); } finally { F.restoreLog(snap); for (const f of ['undelivered-turns.json', 'held']) fs.rmSync(path.join(F.old, 'docs/devteam/run', f), { recursive: true, force: true }); } };

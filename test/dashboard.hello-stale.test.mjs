@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dashboardOnFreePort, fleetFixture, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The hello child (and only it) fails while failFlag is there, and waits the ms slowFlag holds first:
 // a preload every node child of the dashboard gets.
@@ -39,7 +40,7 @@ test('hello: a cleared box alert goes and a new one shows while the hello child 
   after(async () => { await dash.stop(); F.done(); });
   const hello = async () => (await fetch(`http://127.0.0.1:${port}/api/hello`)).json();
   const logFile = path.join(F.old, 'docs/devteam/run/dashboard.log');
-  const logged = () => { try { return fs.readFileSync(logFile, 'utf8'); } catch { return ''; } };
+  const logged = () => { try { return cliRead(fs.readFileSync, fs, logFile, 'utf8'); } catch { return ''; } };
 
   const first = await until(async () => { const h = await hello(); return h.hello_at ? h : null; }, 'a good hello');
   fs.rmSync(slowFlag);
@@ -100,6 +101,6 @@ test('hello: DEVTEAM_HELLO_TIMEOUT_MS bounds the hello child, and the log names 
   const { dash, port } = await dashboardOnFreePort(F.old, env({ DEVTEAM_HELLO_TIMEOUT_MS: '1000' }));
   after(async () => { await dash.stop(); F.done(); });
   const logFile = path.join(F.old, 'docs/devteam/run/dashboard.log');
-  await until(() => { try { return /hello refresh failed \(timeout 1s\); serving the hello from never \(none yet\)/.test(fs.readFileSync(logFile, 'utf8')); } catch { return false; } }, 'the timeout logged');
+  await until(() => { try { return /hello refresh failed \(timeout 1s\); serving the hello from never \(none yet\)/.test(cliRead(fs.readFileSync, fs, logFile, 'utf8')); } catch { return false; } }, 'the timeout logged');
   assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/hello`)).json()).hello_at, null, 'no good hello yet');
 });

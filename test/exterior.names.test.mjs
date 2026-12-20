@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { P, SELF, STRAT, EXT, SELF_MD, EXTERIOR_MD, PARTS, STRATEGY_PLAIN, src, PLAIN_EXT, withProject, logLines, writeIn } from './lib/kit-1209-exterior.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture self.md as a plain draft (self@2, kit-862): its block gone, its parts linked; a draft
 // of version 1 is refused, though main's version 1 file still validates
@@ -93,7 +94,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
     refused('a longer word', 'Acme Storages');
     refused('a prefixed word', 'XAcme Storage');
     refused('a name nothing gives', 'Zentrix Labs');
-    W.writeTree(STRAT, `${fs.readFileSync(path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
+    W.writeTree(STRAT, `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
     W.writeTree(EXT, onePlain('Zentrix Labs'));
     const r = W.run(['exterior', 'check']);
     assert.equal(r.status, 1, `A12 refused: named only in the branch's strategy\n${r.text}`);
@@ -106,7 +107,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
     assert.equal(r.status, 0, `A12 warned: prose naming Zentrix exits 0\n${r.text}`);
     assert.match(r.out, /^warn: exterior\.md: "Zentrix" \(word\)/m, 'A12 warned: the word Zentrix');
     assert.doesNotMatch(r.out, NOT_NAMED, 'A12 prose is never checked by the heading rule');
-    W.onMain({ [STRAT]: `${fs.readFileSync(path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
+    W.onMain({ [STRAT]: `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
     const a = run('Independent researchers', 'Zentrix customers are who it serves');
     assert.equal(a.status, 0, `A12 allowed: Zentrix with Zentrix in main's strategy\n${a.text}`);
     assert.doesNotMatch(a.out, /"Zentrix"/, `A12 allowed: no warning once main's strategy names Zentrix\n${a.out}`);

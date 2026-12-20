@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fleetFixture, gitShim, json, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
 import { kitFns } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000, H = 60 * MIN;
 const F = fleetFixture('merge-line');
@@ -30,7 +31,7 @@ ok(old, ['goal', 'decide', G, 'approve', '--force']);
 sup(['feature', 'add', 'line', '--json', JSON.stringify({ title: 'Feature line', goals: [G], preconditions: [`${G}#1`, `${G}#2`], stories: [{ id: 'LINE-S1', text: 'it works', release: 'v1.0.0' }] })]);
 const RUN = path.join(old, 'docs/devteam/run');
 const LOG = path.join(RUN, 'log');
-const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, fs.readFileSync(path.join(LOG, f), 'utf8')]));
+const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(LOG, f), 'utf8')]));
 const sv = Object.keys(base).find((f) => f.startsWith('supervisor'));
 const MAIN0 = g(['rev-parse', 'origin/main'], old);
 const W = path.join(F.base, 'w');
@@ -235,7 +236,7 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
     if (minor === 'proof') work(X, { [`docs/devteam/project/tickets/${X}/reviews/proofs/20261209T080000000Z-0123456789ab.json`]: '{}\n' }, 169 * MIN);
     // final-1.md edited after the fix: a row with no disposition, or a malformed proof line
     const rec1 = `docs/devteam/project/tickets/${X}/reviews/final-1.md`;
-    if (editAfter) { on(X); const text = fs.readFileSync(path.join(W, rec1), 'utf8'); commit({ [rec1]: editAfter === 'finding' ? text.replace('|---|---|---|---|\n', '|---|---|---|---|\n| F1 | Important | x | |\n') : text.replace(/(- Reviewer: .*\n)/, '$1- Test proof: nonsense\n') }, 168 * MIN); put(X); }
+    if (editAfter) { on(X); const text = cliRead(fs.readFileSync, fs, path.join(W, rec1), 'utf8'); commit({ [rec1]: editAfter === 'finding' ? text.replace('|---|---|---|---|\n', '|---|---|---|---|\n| F1 | Important | x | |\n') : text.replace(/(- Reviewer: .*\n)/, '$1- Test proof: nonsense\n') }, 168 * MIN); put(X); }
     if (ruleAgain) tell(X, 'ruling', 167 * MIN);
     // the ruling copied under the spec's Rulings (worker.md §7), before or after the answer; or the spec changed elsewhere
     const spec = `docs/devteam/project/tickets/${X}/spec.md`;
@@ -500,7 +501,7 @@ test('a cached merge line stalls 3 h after its clock, so the watchdog still wake
   const { moveFlag } = kitFns(path.join(old, 'docs/devteam'), ['moveFlag'], { Date }, ['MERGE_LINE_STOPPED_MS']);
   world(SEVEN, 2 * H);
   metrics();
-  const m = json(fs.readFileSync(path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves.find((x) => x.subject === `goal:${G}`);
+  const m = json(cliRead(fs.readFileSync, fs, path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves.find((x) => x.subject === `goal:${G}`);
   assert.deepEqual([m.move, moveFlag(m).flag], ['merge-line', 'waiting']);
   assert.equal(moveFlag({ ...m, since: new Date(Date.parse(m.since) - 65 * MIN).toISOString() }).flag, 'stalled');
 });

@@ -1,0 +1,3 @@
+# npm reads this in place of .gitignore here (kit-1427): .gitignore's patterns but apps/, so a layout-2 pack carries the built apps
+run/
+.kit

@@ -1,4 +1,7 @@
 // recover --machine as the box runs it, the box's boot and its hub window, and box-deploy.
+// The split tree's copy (kit-1777): the image runs the package's command (/opt/devteam/cli.mjs), a minor
+// refused for its stamp fixes forward (its package is already published), the dashboard's source is
+// apps/dashboard/, and a minor counts as deployed when release.yml's deploy job did it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -7,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, realTmux, until, write } from './lib/kit.mjs';
 import { baseEnv, home, kitAt, REPO, tmp, tmuxSh } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // kitAt on a shallow, tagless checkout (CI's): the tag comes from origin into a private repo, and the
 // checkout's .git is left as it was, so two files fetching at once never race on its shallow file (kit-760)
@@ -19,11 +23,11 @@ test('kitAt fetches a tag the checkout lacks into a private repo, never into the
   write(path.join(origin, 'docs/devteam/kit.txt'), 'next\n'); g(origin, 'commit', '-qam', 'next');
   const clone = path.join(d, 'clone');
   g(d, 'clone', '-q', '--depth=1', '--no-tags', `file://${origin}`, clone);
-  const dotGit = () => ({ shallow: fs.readFileSync(path.join(clone, '.git/shallow'), 'utf8'), refs: g(clone, 'for-each-ref') });
+  const dotGit = () => ({ shallow: cliRead(fs.readFileSync, fs, path.join(clone, '.git/shallow'), 'utf8'), refs: g(clone, 'for-each-ref') });
   const before = dotGit();
   const got = kitAt('v1.0.0', { from: clone });
   assert.ok(got, 'kitAt got v1.0.0 from origin');
-  assert.equal(fs.readFileSync(path.join(got, 'kit.txt'), 'utf8'), 'released\n', 'the kit is the tag\'s, not main\'s');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(got, 'kit.txt'), 'utf8'), 'released\n', 'the kit is the tag\'s, not main\'s');
   assert.deepEqual(dotGit(), before, 'the checkout\'s .git is as it was: no shallow line, no ref');
   assert.equal(kitAt('v9.9.9', { from: clone }), null, 'a tag origin lacks is null');
 });
@@ -34,7 +38,7 @@ test('kitAt fetches a tag the checkout lacks into a private repo, never into the
 // \x1f, and answers has-session with $HAS_SESSION_EXIT and list-windows with $WINDOWS (failing when unset);
 // curl prints $BODY, or fails as a refused connection does (7) when it is unset.
 const devteamDev = () => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n');
   const from = df.indexOf("COPY --chmod=755 <<'EOF' /usr/local/bin/devteam-dev");
   return df.slice(from + 1, df.indexOf('EOF', from));
 };
@@ -60,9 +64,9 @@ const bootHub = (body, env = {}) => {
   const script = [hubLine('note() {'), hubLine('hub_window() {'), hubLine('hub_wait() {'), body].join('\n');
   const t0 = Date.now();
   const r = spawnSync('sh', ['-c', script], { cwd: h, encoding: 'utf8', env: { PATH: `${hubFakes}:/usr/bin:/bin`, HOME: h, CALLS: calls, CURLS: curls, DEVTEAM_IMAGE_HUB: '4320', ...env } });
-  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);
+  const read = (f) => (fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean) : []);
   const boxLog = path.join(h, 'box.log');
-  return { ...r, ms: Date.now() - t0, home: h, calls: read(calls).map((l) => l.split('\x1f').slice(0, -1)), curls: read(curls), boxLog: fs.existsSync(boxLog) ? fs.readFileSync(boxLog, 'utf8') : null };
+  return { ...r, ms: Date.now() - t0, home: h, calls: read(calls).map((l) => l.split('\x1f').slice(0, -1)), curls: read(curls), boxLog: fs.existsSync(boxLog) ? cliRead(fs.readFileSync, fs, boxLog, 'utf8') : null };
 };
 
 const made = (calls) => calls.filter((c) => c[0] === 'new-window' || c[0] === 'new-session');
@@ -77,7 +81,7 @@ test('the box\'s boot starts the image\'s hub in home:hub, from the image\'s kit
   const cmd = w.at(-1);
   assert.ok(cmd.startsWith('while :; do /usr/bin/env ') && cmd.endsWith('; sleep 1; done'), cmd);
   for (const part of ['-u NODE_OPTIONS', '-u NODE_PATH', '-u NODE_REPL_EXTERNAL_MODULE', '-u DEVTEAM_HOME', '-u DEVTEAM_RUN', '-u DEVTEAM_PROJECT', '-u DEVTEAM_HUB_PORT', `HOME='${r.home}'`]) assert.ok(cmd.includes(` ${part} `), part);
-  assert.ok(cmd.includes(" PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs hub --release 'v1.2.3'; "), 'root\'s PATH, the image\'s node and kit, the image\'s release');
+  assert.ok(cmd.includes(" PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/cli.mjs hub --release 'v1.2.3'; "), 'root\'s PATH, the image\'s node and the package\'s command, the image\'s release');
   // no home session: one is made, with the hub as its window
   const s = bootHub('hub_window', { HAS_SESSION_EXIT: '1', DEVTEAM_KIT_RELEASE: 'v1.2.3' });
   const [n, ...none] = made(s.calls);
@@ -124,7 +128,7 @@ test('the minute loop recreates home:hub only when it is gone', () => {
 });
 
 test('the image\'s downloads retry', () => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').replace(/\\\n/g, ' ');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').replace(/\\\n/g, ' ');
   const curls = df.split('\n').filter((l) => /\bcurl\b/.test(l) && /https:\/\//.test(l));
   assert.ok(curls.length >= 5, `at least 5 network curl lines, found ${curls.length}`);
   for (const l of curls) {
@@ -137,7 +141,7 @@ test('the image\'s downloads retry', () => {
 });
 
 test('the boot\'s hub lines sit where the boot needs them', () => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n');
   assert.ok(df.includes('ENV DEVTEAM_IMAGE_HUB=4320'));
   // the box's platform counts the page cache toward its cap, so the kit's memory ceiling does too
   assert.ok(df.includes('ENV DEVTEAM_MEMORY_COUNTS_CACHE=1'));
@@ -158,7 +162,7 @@ test('the boot\'s hub lines sit where the boot needs them', () => {
 });
 
 test('hub_window makes home:hub on a real tmux even when another session has a window named home', { skip: !hasTmux }, async () => {
-  const swap = '/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs hub';
+  const swap = '/usr/local/bin/node /opt/devteam/cli.mjs hub';
   const line = hubLine('hub_window() {');
   assert.ok(line.includes(swap));
   const kill = () => { tmuxSh(['kill-session', '-t', '=home']); tmuxSh(['kill-session', '-t', '=kit49-other']); };
@@ -192,7 +196,7 @@ test('hub_window makes home:hub on a real tmux even when another session has a w
 const DEPLOY_WF = path.join(REPO, '.github', 'workflows', 'box-deploy.yml');
 
 const deployStep = () => {
-  const wfLines = fs.readFileSync(DEPLOY_WF, 'utf8').split('\n');
+  const wfLines = cliRead(fs.readFileSync, fs, DEPLOY_WF, 'utf8').split('\n');
   const from = wfLines.indexOf('        run: |');
   assert.ok(from > 0, 'the deploy step\'s run block');
   const block = [];
@@ -227,7 +231,7 @@ function deployKit() {
     if (st.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to);
     else fs.copyFileSync(from, to), fs.chmodSync(to, st.mode & 0o777);
   }
-  fs.writeFileSync(DOCKERFILE, stampTo(fs.readFileSync(DOCKERFILE, 'utf8'), 'v9.1.0'));
+  fs.writeFileSync(DOCKERFILE, stampTo(cliRead(fs.readFileSync, fs, DOCKERFILE, 'utf8'), 'v9.1.0'));
   dg(['add', '-A']);
   dg(['commit', '-qm', 'v9.1.0']);
   dg(['tag', 'v9.1.0']);
@@ -238,8 +242,8 @@ function deployKit() {
 function deployRelease(name, { tag, stamp = 'v9.1.0', edits = {} }) {
   deployKit();
   dg(['checkout', '-q', '-f', '-B', name, 'v9.1.0']);
-  for (const [f, fn] of Object.entries(edits)) { const p = path.join(deployRepo, f); fs.writeFileSync(p, fn(fs.readFileSync(p, 'utf8'))); }
-  fs.writeFileSync(DOCKERFILE, stampTo(fs.readFileSync(DOCKERFILE, 'utf8'), stamp));
+  for (const [f, fn] of Object.entries(edits)) { const p = path.join(deployRepo, f); fs.writeFileSync(p, fn(cliRead(fs.readFileSync, fs, p, 'utf8'))); }
+  fs.writeFileSync(DOCKERFILE, stampTo(cliRead(fs.readFileSync, fs, DOCKERFILE, 'utf8'), stamp));
   dg(['add', '-A']);
   dg(['commit', '-q', '--allow-empty', '-m', name]);
   dg(['tag', '-f', tag]);
@@ -257,7 +261,8 @@ write(path.join(deployShims, 'gh'), [
   '#!/bin/sh',
   'for a in "$@"; do printf \'%s\\037\' "$a"; done >> "$GH_CALLS"; echo >> "$GH_CALLS"',
   'case "$1 $2" in',
-  '  "run list") [ -n "${RUNS+x}" ] || exit 1; printf \'%s\' "$RUNS" ;;',
+  '  "run list") case " $* " in *" release.yml "*) [ -n "${REL_RUNS+x}" ] || exit 1; printf \'%s\' "$REL_RUNS"; exit 0 ;; esac; [ -n "${RUNS+x}" ] || exit 1; printf \'%s\' "$RUNS" ;;',
+  '  "run view") [ -n "${JOBS+x}" ] || exit 1; printf \'%s\' "$JOBS" ;;',
   '  "release list") printf \'%s\' "$RELEASES" ;;',
   '  *) exit 1 ;;',
   'esac',
@@ -283,26 +288,28 @@ const RELEASED = [{ tagName: 'v9.1.0', publishedAt: '2026-01-01T00:00:00Z' }];
 
 let deployRuns = 0;
 
-function deploy({ tag, sha, hook = 'https://hook.invalid/deploy?key=k', runs, stub } = {}) {
+function deploy({ tag, sha, hook = 'https://hook.invalid/deploy?key=k', runs, relRuns, jobs, stub } = {}) {
   const d = path.join(tmp, `deploy-run-${++deployRuns}`);
   fs.mkdirSync(d);
   const f = (n) => path.join(d, n);
   const env = { ...deployEnv(), PATH: `${deployShims}${path.delimiter}${process.env.PATH}`, HOME: d, TAG: tag, SHA: sha, PUBLISHED: '2026-06-01T00:00:00Z', HOOK: hook, GH_TOKEN: 'fake-token', GH_REPO: 'sanctuarycomputer/devteam', CURLS: f('curls'), GH_CALLS: f('gh'), STUB_CALLS: f('stub'), NODE_ENVS: f('node-envs'), FIXTURES: path.join(REPO, 'test', 'fixtures', 'image-changes'), RELEASES: JSON.stringify(RELEASED) };
   if (runs !== undefined) env.RUNS = typeof runs === 'string' ? runs : JSON.stringify(runs);
+  if (relRuns !== undefined) env.REL_RUNS = JSON.stringify(relRuns);
+  if (jobs !== undefined) env.JOBS = JSON.stringify(jobs);
   if (stub) env.STUB_CHANGED = stub;
   // as a file, as Actions runs a step (bash --noprofile --norc -eo pipefail {0}): a file and -c differ
   // in what an expansion error skips
   write(f('step.sh'), `${deployStep()}\n`);
   const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', f('step.sh')], { cwd: deployRepo, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 600000 });
-  const read = (n) => (fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8').split('\n').filter(Boolean) : []);
+  const read = (n) => (fs.existsSync(f(n)) ? cliRead(fs.readFileSync, fs, f(n), 'utf8').split('\n').filter(Boolean) : []);
   const calls = (n) => read(n).map((l) => l.split('\x1f').slice(0, -1));
   const gh = calls('gh');
-  // every run list the step asks for is of box-deploy's runs at one commit, up to 100 of them
+  // every run list the step asks for is of box-deploy's runs, or release.yml's, at one commit, up to 100 of them
   for (const c of gh.filter((c) => c[0] === 'run' && c[1] === 'list')) {
     const at = (flag) => c[c.indexOf(flag) + 1];
     assert.ok(c.includes('--commit') && /^[0-9a-f]{40}$/.test(at('--commit')), `run list --commit <sha>: ${c.join(' ')}`);
     assert.equal(at('-L'), '100', `run list -L 100: ${c.join(' ')}`);
-    assert.equal(at('--workflow'), 'box-deploy.yml', c.join(' '));
+    assert.ok(['box-deploy.yml', 'release.yml'].includes(at('--workflow')), c.join(' '));
   }
   // the kit commands the step runs never get the hook or the token
   for (const l of read('node-envs')) assert.match(l, / HOOK= GH_TOKEN=$/, `node ran with the hook or the token: ${l}`);
@@ -316,7 +323,7 @@ const appendTo = (s) => (t) => `${t}${s}`;
 // The stamp is checked before the hook is read, so even a run without the secret refuses a release
 // cut without its release-prep PR.
 test('box-deploy refuses a release whose stamp isn\'t its tag, before it reads the hook', () => {
-  const wf = fs.readFileSync(DEPLOY_WF, 'utf8');
+  const wf = cliRead(fs.readFileSync, fs, DEPLOY_WF, 'utf8');
   const script = deployStep();
   const sha = deployRelease('minor-stamped', { tag: 'v9.2.0', stamp: 'v9.2.0' });
   const ok = deploy({ tag: 'v9.2.0', sha, hook: '' });
@@ -328,18 +335,19 @@ test('box-deploy refuses a release whose stamp isn\'t its tag, before it reads t
   dg(['checkout', '-q', '-f', 'v9.1.0']);
   const bad = deploy({ tag: 'v9.2.0', sha: v910(), hook: '' });
   assert.equal(bad.status, 1, bad.out);
-  assert.match(bad.stdout, /^refusing v9\.2\.0: .*box-pins bump --release v9\.2\.0/m);
+  // its package is already published, so the fix is the next minor, never the same tag again
+  assert.match(bad.stdout, /^refusing v9\.2\.0: cloud\/Dockerfile isn't stamped and pinned for it, and its package is already published, so it can't be published again; run box-pins bump --release v9\.3\.0 /m);
   assert.doesNotMatch(bad.stdout, /no RENDER_DEPLOY_HOOK/, 'refused before the hook is read');
   // what the image is built from: every path the Dockerfile copies; and every rule there was
   assert.match(script, /^inputs=\(cloud docs\/devteam\)$/m);
-  for (const rule of ["github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease", 'environment: box', 'git merge-base --is-ancestor "$SHA" origin/main', 'TAG: ${{ github.event.release.tag_name }}']) assert.ok(wf.includes(rule), rule);
-  const copies = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').filter((l) => l.startsWith('COPY ')).map((l) => l.split(/\s+/).slice(1).filter((w) => !w.startsWith('--'))[0]).filter((src) => !src.startsWith('<<'));
+  for (const rule of ["github.repository == 'sanctuarycomputer/devteam' && github.event_name == 'release' && !github.event.release.prerelease", 'environment: box', 'git merge-base --is-ancestor "$SHA" origin/main', 'TAG: ${{ github.event.release.tag_name }}']) assert.ok(wf.includes(rule), rule);
+  const copies = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').filter((l) => l.startsWith('COPY ')).map((l) => l.split(/\s+/).slice(1).filter((w) => !w.startsWith('--'))[0]).filter((src) => !src.startsWith('<<'));
   assert.ok(copies.length >= 3, copies.join(' '));
   for (const src of copies) assert.ok(/^(cloud|docs\/devteam)(\/|$)/.test(src), `${src} is an input`);
 });
 
 test('box-deploy: verify, then the tag, then a patch branch that never reads the hook; actions: read; the header says so', () => {
-  const wf = fs.readFileSync(DEPLOY_WF, 'utf8');
+  const wf = cliRead(fs.readFileSync, fs, DEPLOY_WF, 'utf8');
   const L = deployStep().split('\n');
   const at = (pred, what) => { const i = L.findIndex(pred); assert.ok(i >= 0, what); return i; };
   const iVerify = at((l) => l.startsWith('env -u HOOK -u GH_TOKEN node docs/devteam/scripts/devteam.mjs box-pins verify --release "$TAG" ||'), 'verify');
@@ -366,7 +374,8 @@ test('box-deploy: verify, then the tag, then a patch branch that never reads the
 });
 
 test('box-deploy: a dashboard-only patch whose minor deployed lands in place, posting nothing', () => {
-  const sha = deployRelease('patch-dashboard', { tag: 'v9.1.1', edits: { 'docs/devteam/dashboard/index.html': appendTo('\n<!-- a dashboard fix -->\n') } });
+  // the dashboard's source, outside the part of it the hub shares (apps/dashboard/src/shared/)
+  const sha = deployRelease('patch-dashboard', { tag: 'v9.1.1', edits: { 'apps/dashboard/src/views/board/board.css': appendTo('\n/* a dashboard fix */\n') } });
   const r = deploy({ tag: 'v9.1.1', sha, runs: DEPLOYED });
   assert.equal(r.status, 0, r.out);
   assert.match(r.stdout, /^v9\.1\.1 is a patch: nothing the box image runs or relies on changed since v9\.1\.0, which the box runs; it lands in place/m);
@@ -380,7 +389,7 @@ test('box-deploy: a patch that changes what the image runs, or can\'t be told, f
   const sha = deployRelease('patch-classified', { tag: 'v9.1.1' });
   const minor = deploy({ tag: 'v9.1.1', sha, runs: DEPLOYED, stub: 'minor' });
   assert.equal(minor.status, 1, minor.out);
-  for (const l of fs.readFileSync(path.join(REPO, 'test', 'fixtures', 'image-changes', 'minor.txt'), 'utf8').trim().split('\n')) assert.ok(minor.stdout.includes(`${l}\n`), l);
+  for (const l of cliRead(fs.readFileSync, fs, path.join(REPO, 'test', 'fixtures', 'image-changes', 'minor.txt'), 'utf8').trim().split('\n')) assert.ok(minor.stdout.includes(`${l}\n`), l);
   assert.match(minor.stdout, /^refusing to deploy v9\.1\.1: a patch may not change what the box image runs; cut v9\.2\.0 for these$/m);
   assert.deepEqual(minor.curls, []);
   assert.deepEqual(minor.stubs, [['docs/devteam/scripts/devteam.mjs', 'box-pins', 'changed', '--since', 'v9.1.0', '--to', sha, '--smoke']]);
@@ -395,13 +404,33 @@ test('box-deploy: a patch that changes what the image runs, or can\'t be told, f
 test('box-deploy: a patch whose minor never deployed, or whose runs can\'t be read, fails red and posts nothing', () => {
   const sha = deployRelease('patch-undeployed', { tag: 'v9.1.1' });
   for (const runs of [[{ event: 'release', conclusion: 'failure' }], [], [{ event: 'push', conclusion: 'success' }], [{ event: 'release', conclusion: '' }], 'not json']) {
-    const r = deploy({ tag: 'v9.1.1', sha, runs, stub: 'minor' });
+    const r = deploy({ tag: 'v9.1.1', sha, runs, relRuns: [], stub: 'minor' });
     assert.equal(r.status, 1, `${JSON.stringify(runs)}: ${r.out}`);
     assert.match(r.stdout, /^refusing v9\.1\.1: v9\.1\.0 never deployed, so the box isn't on it; cut v9\.2\.0$/m, JSON.stringify(runs));
     assert.deepEqual(r.curls, [], JSON.stringify(runs));
     assert.deepEqual(r.stubs, [], 'the classifier is never asked');
-    assert.equal(r.runLists.length, 1);
+    assert.deepEqual(r.runLists.map((c) => c[c.indexOf('--workflow') + 1]), ['box-deploy.yml', 'release.yml'], 'box-deploy\'s runs, then release.yml\'s');
+    assert.equal(r.runLists[1][r.runLists[1].indexOf('--commit') + 1], v910(), 'release.yml\'s runs at the minor');
   }
+  // a minor whose release.yml run's deploy job succeeded is deployed: the patch goes on to the classifier
+  const rel = [{ databaseId: 7, event: 'release' }];
+  const viaRelease = deploy({ tag: 'v9.1.1', sha, runs: [], relRuns: rel, jobs: { jobs: [{ name: 'deploy / deploy', conclusion: 'success' }] }, stub: 'minor' });
+  assert.match(viaRelease.stdout, /^refusing to deploy v9\.1\.1: a patch may not change what the box image runs; cut v9\.2\.0 for these$/m, viaRelease.out);
+  assert.equal(viaRelease.stubs.length, 1, 'the classifier is asked');
+  assert.deepEqual(viaRelease.gh.filter((c) => c[0] === 'run' && c[1] === 'view').map((c) => c[2]), ['7'], 'the release run\'s jobs are read');
+  // its deploy job failed, or the run was no release: never deployed
+  for (const [jobs, runs] of [[{ jobs: [{ name: 'deploy / deploy', conclusion: 'failure' }] }, rel], [{ jobs: [{ name: 'deploy / deploy', conclusion: 'success' }] }, [{ databaseId: 7, event: 'push' }]], [{ jobs: [{ name: 'npm', conclusion: 'success' }] }, rel]]) {
+    const r = deploy({ tag: 'v9.1.1', sha, runs: [], relRuns: runs, jobs, stub: 'minor' });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.stdout, /^refusing v9\.1\.1: v9\.1\.0 never deployed, so the box isn't on it; cut v9\.2\.0$/m, JSON.stringify([jobs, runs]));
+    assert.deepEqual(r.stubs, [], 'the classifier is never asked');
+  }
+  // release.yml's runs can't be read either
+  const relUnread = deploy({ tag: 'v9.1.1', sha, runs: [], stub: 'minor' });
+  assert.equal(relUnread.status, 1, relUnread.out);
+  assert.match(relUnread.stdout, /^refusing v9\.1\.1: can't read v9\.1\.0's release runs; re-run this job$/m);
+  assert.deepEqual(relUnread.curls, []);
+  assert.deepEqual(relUnread.stubs, []);
   const unread = deploy({ tag: 'v9.1.1', sha, stub: 'minor' });
   assert.equal(unread.status, 1, unread.out);
   assert.match(unread.stdout, /^refusing v9\.1\.1: can't read v9\.1\.0's box-deploy runs/m);
@@ -462,7 +491,7 @@ test('box-deploy: a minor and a major still deploy, once, at their commit', () =
 // against the real tmux, every server on a socket of the test's own: the wrapper's exec of
 // /usr/bin/tmux.distrib points at this machine's tmux, and the box's socket at one the test made.
 const dockerScript = (dest) => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n');
   const from = df.indexOf(`COPY --chmod=755 <<'EOF' ${dest}`);
   assert.ok(from >= 0, `the Dockerfile writes ${dest}`);
   return df.slice(from + 1, df.indexOf('EOF', from)).join('\n') + '\n';
@@ -484,7 +513,7 @@ test('box-recover waits for a restore already running, and the boot\'s own run d
   assert.equal(spawnSync('sh', ['-n', script]).status, 0, 'sh -n');
   const env = { ...process.env, HOME: h };
   delete env.BOX_RECOVER_LOCKED;
-  const runs = () => { try { return fs.readFileSync(path.join(d, 'runs'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+  const runs = () => { try { return cliRead(fs.readFileSync, fs, path.join(d, 'runs'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
   // nothing running: it runs at once, and the flag stops with the script
   let r = spawnSync(script, [], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
@@ -712,9 +741,9 @@ test('the minute loop brings back a lost tmux server as a boot does, from the li
     fs.rmSync(calls, { force: true });
     const r = spawnSync(fs.existsSync('/bin/dash') ? '/bin/dash' : 'sh', ['-c', script], { cwd: h, encoding: 'utf8', env: { PATH: `${loopFakes}:/usr/bin:/bin`, HOME: h, ST: st, CALLS: calls, DEVTEAM_KIT_RELEASE: 'v1.2.3', ...env } });
     assert.equal(r.status, 0, r.stderr);
-    return (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) : []).map((l) => l.split('\x1f').slice(0, -1));
+    return (fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean) : []).map((l) => l.split('\x1f').slice(0, -1));
   };
-  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
+  const read = (f) => (fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8') : null);
   const recovers = () => (read(path.join(h, '.recovers')) ?? '').split('\n').filter(Boolean).length;
   const boxLog = () => (read(path.join(h, 'box.log')) ?? '').split('\n').filter(Boolean);
   const made = (c) => c.filter((x) => x[0] === 'new-session' || x[0] === 'new-window').map((x) => [x[0], x[x.indexOf('-n') + 1]]);
@@ -901,8 +930,8 @@ const runLimitLoop = (states, env = {}) => {
   const f = (n) => path.join(h, n);
   fs.writeFileSync(f('.states'), states.map((s) => `${s}\n`).join(''));
   const r = spawnSync('sh', ['-c', [hubLine('note() {'), limitLoop()].join('\n')], { cwd: h, encoding: 'utf8', timeout: 30000, env: { PATH: `${limitFakes}:/usr/bin:/bin`, HOME: h, CALLS: f('.calls'), ALERTS: f('.alerts'), STATES: f('.states'), FAKE_KIT: path.join(limitFakes, 'kit'), DEVTEAM_OPERATOR_LIMIT_SECONDS: '7', ...env } });
-  const read = (n) => (fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8').split('\n').filter(Boolean) : []);
-  return { ...r, home: h, left: read('.states'), calls: read('.calls').map((l) => l.split('\x1f').slice(0, -1)).filter((c) => c[0] !== 'display-message'), alerts: read('.alerts'), alert: fs.existsSync(f('.box/alert')) ? fs.readFileSync(f('.box/alert'), 'utf8') : null, boxLog: read('box.log') };
+  const read = (n) => (fs.existsSync(f(n)) ? cliRead(fs.readFileSync, fs, f(n), 'utf8').split('\n').filter(Boolean) : []);
+  return { ...r, home: h, left: read('.states'), calls: read('.calls').map((l) => l.split('\x1f').slice(0, -1)).filter((c) => c[0] !== 'display-message'), alerts: read('.alerts'), alert: fs.existsSync(f('.box/alert')) ? cliRead(fs.readFileSync, fs, f('.box/alert'), 'utf8') : null, boxLog: read('box.log') };
 };
 
 test('the box\'s limit loop: one alert while every account is out, held through unknown and unsafe; a restart with room, at most once per cooldown', () => {
@@ -939,6 +968,6 @@ test('the box\'s limit loop: one alert while every account is out, held through 
   fs.writeFileSync(path.join(other, '.box', 'alert'), 'the operator\'s own');
   const o = spawnSync('sh', ['-c', [hubLine('note() {'), limitLoop()].join('\n')], { cwd: other, encoding: 'utf8', timeout: 30000, env: { PATH: `${limitFakes}:/usr/bin:/bin`, HOME: other, CALLS: path.join(other, '.calls'), ALERTS: path.join(other, '.alerts'), STATES, FAKE_KIT: path.join(limitFakes, 'kit'), DEVTEAM_OPERATOR_LIMIT_SECONDS: '7' } });
   assert.ok(o.error === undefined, String(o.error));
-  assert.equal(fs.readFileSync(path.join(other, '.box', 'alert'), 'utf8'), 'the operator\'s own');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(other, '.box', 'alert'), 'utf8'), 'the operator\'s own');
   assert.ok(!fs.existsSync(path.join(other, '.alerts')), 'box-alert never called');
 });

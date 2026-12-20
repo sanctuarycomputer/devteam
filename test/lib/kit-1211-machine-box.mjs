@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { baseEnv, home, kitAt, tmuxSh } from './machine-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const lines = (r) => Object.fromEntries(r.stdout.trim().split('\n').filter(Boolean).map((l) => { const i = l.indexOf(': '); return [l.slice(0, i), l.slice(i + 2)]; }));
 
@@ -12,7 +13,7 @@ export const tagsMissing = () => [...OLD, 'v0.32.0'].filter((t) => !kitAt(t));
 
 export const skipOld = () => { const m = tagsMissing(); if (m.length && process.env.CI) throw new Error(`no ${m.join(', ')} in this checkout`); return m.length ? `no ${m.join(', ')} in this checkout` : false; };
 
-export const claudeCalls = (r) => (fs.existsSync(path.join(r, '.claude-calls')) ? fs.readFileSync(path.join(r, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+export const claudeCalls = (r) => (fs.existsSync(path.join(r, '.claude-calls')) ? cliRead(fs.readFileSync, fs, path.join(r, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
 
 export const upList = path.join(home, '.devteam-supervisors.boot');
 

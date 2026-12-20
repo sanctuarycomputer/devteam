@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const F = fleetFixture('signal-judge');
@@ -20,7 +21,7 @@ const NOW = Date.now();
 const MIN = 60000, HOUR = 60 * MIN;
 const iso = (t) => new Date(t).toISOString();
 const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
-const settingsText = fs.readFileSync(SETTINGS, 'utf8');
+const settingsText = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8');
 // settings.md with these keys over init's block, landed on main for the calls fn makes, and init's put
 // back the same way after: salience applies as main has it, never from the checkout (kit-1707)
 const landSettings = (text) => { fs.writeFileSync(SETTINGS, text); F.g(['commit', '-q', '--allow-empty', '-m', 'settings', '--', SETTINGS], F.old); F.g(['push', '-q', 'origin', 'main'], F.old); };
@@ -31,7 +32,7 @@ const withSettings = (o, fn) => {
 };
 // constitution.md's table with an edit of the project's own, for the calls fn makes
 const withConstitution = (change, fn) => {
-  const text = fs.readFileSync(CONST, 'utf8'), b = text.match(/```json devteam\s*\n([\s\S]*?)\n```/)[1], t = JSON.parse(b);
+  const text = cliRead(fs.readFileSync, fs, CONST, 'utf8'), b = text.match(/```json devteam\s*\n([\s\S]*?)\n```/)[1], t = JSON.parse(b);
   change(t);
   fs.writeFileSync(CONST, text.replace(b, () => JSON.stringify(t, null, 2)));
   try { return fn(); } finally { fs.writeFileSync(CONST, text); }
@@ -41,12 +42,12 @@ const throttle = (o, fn) => withSettings({ salience: { throttle: { ...THROTTLE, 
 
 // the fixture's constitution gains three ladder classes, one on each rung, so a route can be read on each
 const CONST = path.join(F.old, 'docs/devteam/governance/constitution.md');
-fs.writeFileSync(CONST, fs.readFileSync(CONST, 'utf8').replace('"classes": {\n', '"classes": {\n    "rung-three": { "ceiling": 3, "start": 3, "about": "a test class on rung 3" },\n    "rung-two": { "ceiling": 3, "start": 2, "about": "a test class on rung 2" },\n    "rung-one": { "ceiling": 3, "start": 1, "about": "a test class on rung 1" },\n'));
-const block = JSON.parse(fs.readFileSync(CONST, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+fs.writeFileSync(CONST, cliRead(fs.readFileSync, fs, CONST, 'utf8').replace('"classes": {\n', '"classes": {\n    "rung-three": { "ceiling": 3, "start": 3, "about": "a test class on rung 3" },\n    "rung-two": { "ceiling": 3, "start": 2, "about": "a test class on rung 2" },\n    "rung-one": { "ceiling": 3, "start": 1, "about": "a test class on rung 1" },\n'));
+const block = JSON.parse(cliRead(fs.readFileSync, fs, CONST, 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
 // every class the owner keeps: CLASS_WORDS, read from the kit under test, less the ladder's and the
 // supervisor's own, with the constitution's owner-only list; a class added later is walked too
 // the kit beside this test, as the fixture copied it: in the split tree the helper gives its source whole
-const SRC = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
 const WORDS = [...SRC.match(/const CLASS_WORDS = Object\.freeze\(\{([\s\S]*?)\n\}\);/)[1].matchAll(/^ {2}'?([a-z][a-z0-9-]*)'?:/gm)].map((m) => m[1]);
 // the kit's own act classes are constitutional unless the constitution places them (KIT_ACT_CLASSES)
 const KIT_ACTS = [...SRC.match(/const KIT_ACT_CLASSES = Object\.freeze\(\[([^\]]*)\]\)/)[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
@@ -78,7 +79,7 @@ function world(name) {
     act: (o, t) => W.put('supervisor', 'act', { class: 'design-detail', what: 'looked into it', refs: [], reversible: true, ...o }, t),
     run: (args) => F.run(F.old, args, W.env),
     ok: (args) => F.ok(F.old, args, W.env),
-    lines: () => fs.readdirSync(path.join(run, 'log')).flatMap((f) => fs.readFileSync(path.join(run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))),
+    lines: () => fs.readdirSync(path.join(run, 'log')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(run, 'log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))),
     // signal judge, printing "<d-id>: <key> at <S>: <route>"; the route and the decision it wrote
     judge(key, o = {}) {
       const f = { action: 'fix the form', class: 'rung-three', target: 'kit-9', p: '0.9', undoable: 'yes', ...o };

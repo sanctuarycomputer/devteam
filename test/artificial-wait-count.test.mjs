@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { PORTS, kit, testDir } from './lib/kit.mjs';
 import { H, orderProject } from './lib/graph-order.mjs';
 import { kitFileOf } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'awc-home-'));
 process.env.HOME = HOME; // the fixture's runs take it from here
@@ -82,13 +83,13 @@ test('C12: the findings and the count read artificialPast, and agree at every ag
     const found = findings(at).filter((x) => x.kind === 'artificial-wait').flatMap((x) => x.key.split('+'));
     assert.equal(count(at), String(found.length), `at ${new Date(at).toISOString()}`);
   }
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const body = (name) => { const i = src.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, `${name} is in devteam.mjs`); return src.slice(i, src.indexOf('\n}\n', i)); };
   for (const name of ['collectMetrics', 'cmdWaits']) assert.match(body(name), /\bartificialPast\(now\)/, `${name} reads artificialPast`);
 });
 
 test('C3: DOMAIN_OF_KIND lists both kinds', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const table = src.slice(src.indexOf('\nconst DOMAIN_OF_KIND = {'), src.indexOf('\n};', src.indexOf('\nconst DOMAIN_OF_KIND = {')));
   for (const k of ['artificial-wait', 'artificial-waits']) assert.match(table, new RegExp(`[' ]${k}[' ]`), `the table names ${k}`);
 });
@@ -170,7 +171,7 @@ test('C7: --box asks each listed fleet\'s own kit, at its root with no DEVTEAM_*
   const a = fleet('console.log("a line before\\n2");'), b = fleet('console.log(3);');
   list(a, b);
   assert.equal(ok(BOX, { env: { TMUX_PANE: '%99', GIT_DIR: path.join(F.old, '.git'), GIT_WORK_TREE: F.old } }), '5');
-  for (const root of [a, b]) assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'docs/devteam/scripts/ran.json'), 'utf8')), { args: ['waits', '--artificial', '--count', '--days', '7'], cwd: root, ours: [] });
+  for (const root of [a, b]) assert.deepEqual(JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/scripts/ran.json'), 'utf8')), { args: ['waits', '--artificial', '--count', '--days', '7'], cwd: root, ours: [] });
   list(a, b, a);
   assert.equal(ok(BOX), '5', 'two records of one project count once');
   const link = path.join(HOME, 'a-by-another-path');
@@ -269,13 +270,13 @@ test('C15: waits reads git once a question, as ready does: fewer git runs, the s
     ok(['waits'], { at });
     fs.writeFileSync(calls, '');
     const said = reads.map((a) => run(a, { at, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}`, DEVTEAM_TEST_READ_CACHE_TRACE: '1' } }));
-    return { said, git: fs.readFileSync(calls, 'utf8').length / 2 };
+    return { said, git: cliRead(fs.readFileSync, fs, calls, 'utf8').length / 2 };
   };
   // everything the project holds but git's own files and the kit's read cache; with its time, as a file
   // written again with the same words is written too
   const tree = () => {
     const files = [];
-    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.name === '.git' || p.endsWith('docs/devteam/run/cache')) continue; if (e.isDirectory()) walk(p); else files.push([path.relative(F.old, p), fs.statSync(p).mtimeMs, fs.readFileSync(p, 'utf8')]); } };
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.name === '.git' || p.endsWith('docs/devteam/run/cache')) continue; if (e.isDirectory()) walk(p); else files.push([path.relative(F.old, p), fs.statSync(p).mtimeMs, cliRead(fs.readFileSync, fs, p, 'utf8')]); } };
     walk(F.old);
     return files.sort((x, y) => x[0].localeCompare(y[0]));
   };
@@ -286,7 +287,7 @@ test('C15: waits reads git once a question, as ready does: fewer git runs, the s
   // the same kit with waits out of GIT_READ_ONLY, asking git afresh each time
   // in the script of the kit that declares GIT_READ_ONLY (kit-line@1: devteam.mjs at the source, a module in the package)
   const kf = kitFileOf(path.join(F.old, 'docs/devteam'), 'const GIT_READ_ONLY = new Set([');
-  const src = fs.readFileSync(kf, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, kf, 'utf8');
   const out = src.replace(/^((?:export )?const GIT_READ_ONLY = new Set\(\[.*?), 'waits'/m, '$1');
   assert.notEqual(out, src, 'waits is in GIT_READ_ONLY');
   let live;

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = 'docs/devteam/scripts/devteam.mjs';
@@ -55,7 +56,7 @@ const paths = run('git', ['-C', REPO, 'ls-tree', '-r', '-z', '--name-only', head
 const shown = new Map();
 const show = (f) => { if (!shown.has(f)) { const r = run('git', ['-C', REPO, 'show', `${head}:${f}`]); shown.set(f, r.status === 0 ? r.stdout : null); } return shown.get(f); };
 const manifests = fs.readdirSync(splitDir).filter((f) => /^manifest.*\.json$/.test(f)).sort()
-  .map((name) => ({ name, M: JSON.parse(fs.readFileSync(path.join(splitDir, name), 'utf8')) }));
+  .map((name) => ({ name, M: JSON.parse(cliRead(fs.readFileSync, fs, path.join(splitDir, name), 'utf8')) }));
 // HEAD is the package's layout already (the split tool's tree, as parity runs this file in it) when
 // split.mjs would call it split: package.json's devteam.layout is 2 and every manifest's modules and
 // entry are tracked. Then the tree is HEAD's own CLI files, and the single file is what the tree's
@@ -75,7 +76,7 @@ if (isSplit) {
   for (const f of paths.filter(mine)) tree[f] = show(f);
   const shipped = Object.values(tree).reduce((n, t) => n + (t?.length ?? 0), 0);
   assert.ok(shipped > 1e6, `the package's CLI files at ${head}: ${shipped} characters`);
-  source = fs.readFileSync(KIT, 'utf8');
+  source = cliRead(fs.readFileSync, fs, KIT, 'utf8');
   assert.ok(source.length > 1e6, `the single file read back from the tree at ${head}`);
 } else {
   // the old layout: the single file at this checkout's HEAD, the commit the tree is split from
@@ -109,7 +110,7 @@ async function splitHere() {
   const theirs = [
     ...[...alone.text].filter(([f, text]) => plain.get(f) !== text).map(([f]) => f),
     ...alone.files.map((x) => x.path),
-    ...leftOut.flatMap((f) => f.patches).flatMap((x) => [...fs.readFileSync(x.abs, 'utf8').matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm)].map((m) => m[1])),
+    ...leftOut.flatMap((f) => f.patches).flatMap((x) => [...cliRead(fs.readFileSync, fs, x.abs, 'utf8').matchAll(/^(?:---|\+\+\+) [ab]\/(.+)$/gm)].map((m) => m[1])),
   ];
   assert.ok(theirs.includes('test/lib/cli-source.mjs'), 'the left-out rules ran');
   assert.deepEqual(theirs.filter((f) => !f.startsWith('test/')), [], 'the areas left out change only files under test/');
@@ -119,7 +120,7 @@ async function splitHere() {
   for (const f of paths.filter(mine)) tree[f] = show(f);
   for (const { b } of builds) for (const m of [...b.modules, ...(b.entry ? [b.entry] : [])]) if (mine(m.file)) tree[m.file] = ov.text.get(m.file) ?? m.text;
   for (const [f, text] of ov.text) if (mine(f)) tree[f] = text;
-  for (const x of ov.files) if (mine(x.path)) tree[x.path] = fs.readFileSync(x.abs, 'utf8');
+  for (const x of ov.files) if (mine(x.path)) tree[x.path] = cliRead(fs.readFileSync, fs, x.abs, 'utf8');
 }
 assert.ok(tree[`${scripts}/cli.mjs`] && Object.keys(tree).some((f) => f.startsWith(`${scripts}/lib/`)), 'the tree has the entry and modules');
 

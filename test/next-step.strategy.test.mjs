@@ -6,6 +6,7 @@ import path from 'node:path';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { dashboardOnFreePort, json, line, PORTS, until, write } from './lib/kit.mjs';
 import { fixture, raw, SUP, yesNo } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('findings: no strategy, an unrated question once rating has begun, ratings that are all 3', () => {
   const F = fixture('nbs-findings');
@@ -16,7 +17,7 @@ test('findings: no strategy, an unrated question once rating has begun, ratings 
     assert.match(findings('strategy-unwritten')[0].detail, /still the template/);
     assert.equal(findings('strategy-unwritten')[0].severity, 'high', 'goals running and no strategy: wait keeps raising it');
     // the marker, not the kit's current words: a project on an older wording of the template is still the template
-    write(path.join(old, REL_STRATEGY), fs.readFileSync(path.join(old, REL_STRATEGY), 'utf8').replace('Keep it to one page.', 'One page, please.'));
+    write(path.join(old, REL_STRATEGY), cliRead(fs.readFileSync, fs, path.join(old, REL_STRATEGY), 'utf8').replace('Keep it to one page.', 'One page, please.'));
     g(['add', '-A'], old);
     g(['commit', '-qm', 'an older wording of the template'], old);
     g(['push', '-q', 'origin', 'main'], old);
@@ -141,7 +142,7 @@ test('the strategy is the owner\'s: no PR changes project/strategy.md without an
   const { old, ok, run, g } = F;
   const REL = 'docs/devteam/project/strategy.md';
   const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test asks came from'], SUP).split('\n')[0].trim();
-  const template = fs.readFileSync(path.join(old, REL), 'utf8');
+  const template = cliRead(fs.readFileSync, fs, path.join(old, REL), 'utf8');
   const choreOf = (slug, change) => {
     const w = path.join(old, '.worktrees', `chore-${slug}`);
     g(['worktree', 'add', '-q', '-b', `chore-${slug}`, w, 'origin/main'], old);

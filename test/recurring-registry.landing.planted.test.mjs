@@ -13,6 +13,7 @@ import path from 'node:path';
 import { write, json } from './lib/kit.mjs';
 import { SUP, PROJ, JOBS, check, jobsText, putJobs, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { recordsHome, recordsReady, RID, PRE_TIMEOUT, slowPreReceive, refMoves, MAYBE, NOT_RECORDED, plantLanding } from './lib/kit-1209-recurring-registry.landing.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ---- a recorded merge is adopted whatever its message, and only with the tree merge builds (final-16 F1, F2) ----
 const RECORDED_TREE = (tip) => new RegExp(`main's tip ${tip.slice(0, 12)} is a landing merge recorded for this head, but not the tree the kit's merge of its parents builds: not the kit's own landing; nothing logged`);
@@ -281,7 +282,7 @@ test('A15 landing: forge git, a code push killed at the timeout that origin then
       assert.notEqual(refMoves(T.org, 'main', main0), main0, 'origin took the push after the kill');
     } finally { fs.rmSync(hook, { force: true }); }
     refused(r, MAYBE);
-    assert.equal(fs.existsSync(path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main')) && fs.readFileSync(path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main'), 'utf8').trim() !== '', false, 'the clone kept no reflog of origin\'s main');
+    assert.equal(fs.existsSync(path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main')) && cliRead(fs.readFileSync, fs, path.join(common, 'logs', 'refs', 'remotes', 'origin', 'main'), 'utf8').trim() !== '', false, 'the clone kept no reflog of origin\'s main');
     const r2 = T.merge('pre', ['--approved', q]);
     refused(r2, /this clone keeps no reflog of refs\/remotes\/origin\/main \(core\.logAllRefUpdates is false, or the reflog was expired or removed\), so the kit can't tell its own landing merge from a planted one: nothing logged[^\n]*git config core\.logAllRefUpdates true in this clone[^\n]*verify this one from the start/);
     assert.doesNotMatch(r2.text, /planted its record|never saw as origin's/);

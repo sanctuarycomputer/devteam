@@ -685,7 +685,10 @@ test('Show maintenance pressed mid-page keeps the card read where it was; the go
   await soon('window.scrollY === 600', 'scrolled');
   // no data read drawn from here: one landing between the pick (the address) and its draw (hashchange) would draw the
   // goal first, as a read, holding the row read instead (about 1 pick in 60 here)
-  await p.ev('(() => { render = () => {}; })()');
+  // kit-1770: the app's reads call render by its import, not window's, so the read itself is held: one read runs at a
+  // time, so once the next one is held the one before it has drawn
+  await p.ev("(() => { const f = window.fetch; window.fetch = (u, o) => { if (!String(u && u.url ? u.url : u).startsWith('/api/data')) return f(u, o); window.__held = true; return new Promise(() => {}); }; })()");
+  await soon('window.__held === true', 'the data reads held');
   const goal = await p.ev("[...document.querySelectorAll('.pagebar .extra [data-f=\"goal\"] option')].map((o) => o.value).find(Boolean)");
   await p.ev(`(() => { const s = document.querySelector('.pagebar .extra [data-f="goal"]'); s.value = ${JSON.stringify(goal)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await soon(`location.hash.includes('goal=')`, 'the goal picked');

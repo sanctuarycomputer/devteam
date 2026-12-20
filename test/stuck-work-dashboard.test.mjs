@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { H, SUP, json, line, project } from './lib/stuck-work.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
 const OP = { DEVTEAM_ROLE: 'operator' };
@@ -41,7 +42,7 @@ function fixture(name) {
   };
   P.q = (id) => json(P.F.ok(old, ['questions', '--all', '--json'])).find((x) => x.id === id);
   // the set lines written on a question, from the log itself
-  P.sets = (id) => fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id && l.op === 'set');
+  P.sets = (id) => fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id && l.op === 'set');
   P.hello = (hours = 0) => { const r = P.raw(['hello', '--json', '--no-kit'], { hours, role: {} }); assert.equal(r.status, 0, r.err); return json(r.out); };
   return P;
 }
@@ -183,7 +184,7 @@ for (const [name, older, newer] of [['the first id is the older', 'ch-31-ship', 
     add(newer, 24);
     // component lines that own docs alone: the rest of main's files are unowned, so nothing new starts
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(was)[1];
     fs.writeFileSync(sf, was.replace(block, () => JSON.stringify({ ...JSON.parse(block), components: { ch: { owns: ['docs/**'] } } }, null, 2)));
     g(['add', '-A'], old); g(['commit', '-qm', 'component lines'], old); g(['push', '-q', 'origin', 'main'], old);

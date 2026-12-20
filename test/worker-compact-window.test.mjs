@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, threadsFixture, fleetFixture, hasTmux, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // worker_compact_window (the owner's): a smaller auto-compact window for workers, a spend lever. The
 // launch strips every CLAUDE_CODE_* variable it sees, so a worker's window comes only from the setting.
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const fns = () => {
   const i = src.indexOf('/* compact window start */'), j = src.indexOf('/* compact window end */');
   assert.ok(i >= 0 && j > i, 'the compact window block in devteam.mjs');
@@ -45,7 +46,7 @@ test('the window a worker gets: none when unset or refused, the tokens for all, 
 
 test('worker_compact_window is the owner\'s, and documented where settings and spend levers are', () => {
   assert.match(src.match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1], /worker_compact_window: 'governance-edit'/);
-  const sup = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const sup = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   assert.match(sup, /\*\*Owner settings, in any PR\.\*\*[^\n]*`worker_compact_window`/);
   assert.match(sup, /## 9\. Improvement[\s\S]*\*\*A smaller compact window for workers, the owner's\.\*\*[^\n]*CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
   const bullet = sup.split('\n').find((l) => l.includes("**A smaller compact window for workers, the owner's.**"));
@@ -57,7 +58,7 @@ test('worker_compact_window is the owner\'s, and documented where settings and s
   assert.match(bullet, /An `env` block in a Claude Code settings file[^\n]*overrides the launch's variable/);
   assert.match(bullet, /A ticket's arm comes from its id, the same at every start and resume, so a ticket's window changes only if the owner changes the setting mid-ticket/);
   assert.doesNotMatch(bullet, /second `governance-edit` answer|first start recorded|placed by its id/);
-  const quality = fs.readFileSync(path.join(kit, 'governance', 'quality.md'), 'utf8');
+  const quality = cliRead(fs.readFileSync, fs, path.join(kit, 'governance', 'quality.md'), 'utf8');
   assert.match(quality, /`worker_compact_window`[^\n]*\(`governance-edit`; a `worker_compact_window` trial is asked as one `governance-edit` question that names both its chores \(`--approves chore-<start>,chore-<end>`\)[^\n]*the end chore lands under that same answer, never a second question/);
 });
 
@@ -83,7 +84,7 @@ setInterval(() => {}, 1e6);
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
     const cmd = JSON.stringify(`${process.execPath} ${agent}`);
     const onMain = (edit, msg) => {
-      const was = fs.readFileSync(sf, 'utf8');
+      const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
       const now = edit(was);
       assert.notEqual(now, was, `${msg}: settings.md changed`);
       if (msg !== 'stand-in agent') assert.ok(now.includes(`"agent_command": ${cmd}`), `${msg}: the stand-in agent stays`);
@@ -109,7 +110,7 @@ setInterval(() => {}, 1e6);
     const rest = ids.filter((id) => !Object.values(tickets).includes(id));
     [tickets.all, tickets.bad] = rest;
     for (const id of Object.values(tickets)) F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'compact', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['CW-S1'], depends_on: [], touches: [`${id}/**`], done_when: ['its test passes'] })]);
-    const lines = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const lines = () => (fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
     const launch = async (args, id) => {
       const n = lines().length;
       assert.match(F.sup(args, LEAK), new RegExp(`made (worker|planner) ${id}`));
@@ -198,7 +199,7 @@ test('one answer naming both chores lands a trial\'s start and its end; a third 
     const w = path.join(old, '.worktrees', `chore-${slug}`);
     g(['worktree', 'add', '-q', '-b', `chore-${slug}`, w, 'origin/main'], old);
     const f = settingsFile(w);
-    const txt = fs.readFileSync(f, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     j.worker_compact_window = v;

@@ -14,17 +14,18 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { dashboardOnFreePort, fleetFixture, testDir, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture's end stops its own tmux server with the parent's environment: never inside another's
 if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
 
 const FAKE = path.join(testDir, 'fixtures', 'artifact-note-threads');
-const CASES = JSON.parse(fs.readFileSync(path.join(FAKE, 'cases.json'), 'utf8')).cases;
-const ACTIONS = JSON.parse(fs.readFileSync(path.join(FAKE, 'actions.json'), 'utf8'));
+const CASES = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, 'cases.json'), 'utf8')).cases;
+const ACTIONS = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, 'actions.json'), 'utf8'));
 const KIT = path.join(testDir, '..', 'docs', 'devteam');
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(KIT, 'schema', 'log.schema.json'), 'utf8'));
-const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
-const expected = (f) => JSON.parse(fs.readFileSync(path.join(FAKE, f, 'expected.json'), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(KIT, 'schema', 'log.schema.json'), 'utf8'));
+const SRC = cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+const expected = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'expected.json'), 'utf8'));
 const MIN = 60000;
 const PIN2_SOURCE = { at: 'main', slug: 'pricing-mock' };
 const PIN_KEYS = ['n', 'turn', 'spot', 'frame', 'said', 'state', 'handed', 'addressed', 'check', 'shot', 'unready', 'source'];
@@ -40,11 +41,11 @@ for (const args of [['add', 'docs/devteam/project/artifacts/pricing-mock'], ['-c
 
 const filesOf = (root) => {
   const m = new Map();
-  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), fs.readFileSync(p, 'utf8')); } };
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), cliRead(fs.readFileSync, fs, p, 'utf8')); } };
   walk(root);
   return m;
 };
-const place = (folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), fs.readFileSync(path.join(FAKE, f, 'log', n))); };
+const place = (folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'log', n))); };
 // fn runs on the live log with the cases' lines in it, which is put back after
 const withCases = (folders, fn) => { const snap = F.snapLog(); try { place(folders); return fn(); } finally { F.restoreLog(snap); } };
 const fresh = (fn) => async () => { const snap = F.snapLog(); try { await fn(); } finally { F.restoreLog(snap); } };
@@ -287,7 +288,7 @@ test('A1: /api/threads carries notes, pins and pickup', fresh(async () => {
 }));
 
 test("D1: supervisor.md states the notes thread, the gathering thread, the pins' states, the pickup, the counts, the release rule and the actions", () => {
-  const doc = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(KIT, 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
   for (const s of ['log.schema.json@artifact-notes-3', '**Notes threads.**', '`notes: true`', 'gathering thread', '`gatheringThread(slug, version)`', 'The pin number is the spot number', '`on: n`', 'never together with `spot`', '`handed: {to, at, pins}`', 'the newest `handed` line that lists it', "A pin's live mark", '`accepted: {pin, at}`', 'resolves nothing', 'resolved; to check; with <session>; open', 'A reopen counts as a last word', '`pickup`', '`pickupLate(view, now)`', '2 or more minutes', 'count a notes thread once', 'kit-1507 is in a kit release before kit-1508 or kit-1509 merges', 'canvas', '`thread-new`', '`thread-say`', '`thread-accept-addressed`', '`artifact-handoff`', "typing: 'started'"])
     assert.ok(sec.includes(s), `the section names ${s}`);

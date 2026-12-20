@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,20 +17,43 @@ import { resolve } from './lib/canvas-fake.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { fixture, IMG_FILE, IMG, EVERY, canvasHarness, EVERY_IMAGES, docAnswer, q, css, count, rect, near, CHECKOUT_IDS, field, selectedRows, outlined, screenRect, overlap } from './lib/kit-1207-canvas-editor.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const PAGE_FILE = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'canvas.html');
+const PAGE_FILE = path.join(here, '..', 'docs', 'devteam', 'apps', 'dashboard', 'view', 'canvas', 'index.html');
+const APP = path.join(here, '..', 'docs', 'devteam', 'apps', 'dashboard');
 
 // The page, read once (on the first request for it): a missing file is a 404, as an unknown path is.
 let pageHtml = null;
 function serve(req, res) {
   const raw = req.url.split('?')[0];
   if (req.method === 'GET' && raw.startsWith('/view/canvas/')) {
-    if (pageHtml === null) { try { pageHtml = fs.readFileSync(PAGE_FILE); } catch { pageHtml = null; } }
+    if (pageHtml === null) { try { pageHtml = cliRead(fs.readFileSync, fs, PAGE_FILE); } catch { pageHtml = null; } }
     if (pageHtml !== null) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': pageHtml.length });
       res.end(pageHtml);
       return;
+    }
+  }
+  // the export's own files (/_next/* and the rest), GET or HEAD, of a known type; never anything outside
+  // the build: the decoded path must resolve under it, hold no NUL, and be a regular file (not a link)
+  const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', json: 'application/json', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', woff2: 'font/woff2' };
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    let p = null;
+    try { p = decodeURIComponent(raw); } catch { p = null; }
+    const type = p === null ? undefined : TYPES[path.extname(p).slice(1)];
+    if (p !== null && !p.includes('\0') && type) {
+      const file = path.resolve(APP, `.${p}`);
+      let body = null;
+      try {
+        const real = fs.realpathSync(APP);
+        if (file.startsWith(APP + path.sep) && fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(real + path.sep)) body = cliRead(fs.readFileSync, fs, file);
+      } catch { body = null; }
+      if (body !== null) {
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
     }
   }
   res.writeHead(404, { 'Content-Length': 0 });
@@ -520,10 +544,22 @@ const CENSUS = `(() => ({
   meta: [...document.querySelectorAll('meta')].map((m) => (m.hasAttribute('charset') ? 'charset' : m.name)),
   on: [...document.querySelectorAll('*')].flatMap((e) => [...e.attributes].filter((a) => /^on/i.test(a.name)).map((a) => e.localName + ' ' + a.name)),
 }))()`;
+// kit-1020: the built canvas page's own files and markup, read from the page itself (never a chunk list):
+// the export's /_next/ scripts and stylesheets are the page's own requests, and its element counts its markup.
+const ownOfPage = () => {
+  const html = cliRead(fs.readFileSync, fs, PAGE_FILE, 'utf8');
+  const tags = (re) => [...html.matchAll(re)].map((m) => m[0]);
+  const attr = (t, a) => (new RegExp(`\\s${a}="([^"]*)"`, 'i').exec(t) ?? [])[1];
+  const scripts = tags(/<script\b[^>]*>/gi);
+  const links = tags(/<link\b[^>]*>/gi);
+  const files = [...scripts.map((t) => attr(t, 'src')), ...links.map((t) => attr(t, 'href'))].filter((u) => typeof u === 'string' && u.startsWith('/_next/'));
+  const meta = tags(/<meta\b[^>]*>/gi).map((t) => (/\scharset=/i.test(t) ? 'charset' : attr(t, 'name')));
+  return { files: [...new Set(files)], script: scripts.length, style: tags(/<style\b[^>]*>/gi).length, link: links.length, meta };
+};
 const HOSTILE_IMG = `/api/canvas/image/hostile/${IMG_FILE}`;
 // C2.1: the distinct URLs seen are a subset of the page, its doc, its image and /favicon.ico, and hold the first three.
 function onlyOwnRequests(rec, origin, what) {
-  const allowed = [`${origin}/view/canvas/hostile`, `${origin}/api/canvas/doc?slug=hostile`, `${origin}${HOSTILE_IMG}`, `${origin}/favicon.ico`];
+  const allowed = [`${origin}/view/canvas/hostile`, `${origin}/api/canvas/doc?slug=hostile`, `${origin}${HOSTILE_IMG}`, `${origin}/favicon.ico`, ...ownOfPage().files.map((f) => `${origin}${f}`)];
   const seen = [...rec.urls];
   assert.deepEqual(seen.filter((u) => !allowed.includes(u)), [], `${what}: C2.1 no request but the page's own (saw ${seen.join(' ')})`);
   for (const u of allowed.slice(0, 3)) assert.ok(rec.urls.has(u), `${what}: C2.1 the request for ${u}`);
@@ -534,10 +570,11 @@ async function ranNothing(p, rec, what, taken = null) {
   const c = taken ?? await p.ev(CENSUS);
   assert.equal(c.traps, true, `${what}: C2.2 the dialog traps are in place`);
   assert.deepEqual(c.calls, [], `${what}: C2.2 no dialog function called`);
-  assert.equal(c.script, 1, `${what}: C2.2 one script element`);
-  assert.equal(c.style, 1, `${what}: C2.2 one style element`);
-  assert.deepEqual(c.foreign, [], `${what}: C2.2 no iframe, object, embed, link or b`);
-  assert.deepEqual(c.meta, ['charset', 'viewport'], `${what}: C2.2 only the page's own meta`);
+  const own = ownOfPage();
+  assert.equal(c.script, own.script, `${what}: C2.2 the built page's ${own.script} script elements`);
+  assert.equal(c.style, own.style, `${what}: C2.2 the built page's ${own.style} style elements`);
+  assert.deepEqual(c.foreign, Array(own.link).fill('link'), `${what}: C2.2 no iframe, object, embed or b, and only the built page's ${own.link} links`);
+  assert.deepEqual(c.meta, own.meta, `${what}: C2.2 only the built page's own meta`);
   assert.deepEqual(c.on, [], `${what}: C2.2 no on* attribute anywhere`);
 }
 
@@ -607,18 +644,20 @@ test('the hostile document runs nothing', { skip: canDrive ? false : 'needs Chro
   });
 });
 
-// The script between the page's <script> and </script>.
-const pageScript = () => {
-  const src = fs.readFileSync(PAGE_FILE, 'utf8');
-  const m = /<script>([\s\S]*?)<\/script>/.exec(src);
-  assert.ok(m, 'the page has an inline script');
-  return m[1];
-};
+// The page's source: the canvas route's modules (apps/dashboard/src/views/canvas/), every .ts, .tsx and
+// .css file under it, sorted by path, joined (kit-1013: the page is the app's route, not canvas.html).
+const CANVAS_SRC = path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'canvas');
+const canvasFiles = (exts) => fs.readdirSync(CANVAS_SRC, { recursive: true }).map(String).filter((f) => exts.some((x) => f.endsWith(x))).sort().map((f) => path.join(CANVAS_SRC, f));
+const canvasSource = () => canvasFiles(['.ts', '.tsx', '.css']).map((f) => cliRead(fs.readFileSync, fs, f, 'utf8')).join('\n');
+// The script as the page's text read: every .ts module, its types stripped, runs of spaces and tabs made
+// one space and a space before ), comma, ; or ] dropped (line breaks kept, as in the page).
+const typedSource = () => canvasFiles(['.ts']).map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, f, 'utf8'), { mode: 'strip' })).join('\n').replace(/[^\S\n]+/g, ' ').replace(/ ([),;\]])/g, '$1');
 
 test("the page's source holds no markup sinks", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 120000 }, async (t) => {
-  const src = fs.readFileSync(PAGE_FILE, 'utf8');
-  assert.equal((src.match(/<script\b/g) ?? []).length, 1, 'one script element in the page');
-  const js = pageScript();
+  const src = canvasSource();
+  assert.ok(src.trim(), 'the canvas modules hold source');
+  assert.doesNotMatch(src, /<script\b/, 'no script element in the modules');
+  const js = src;
   for (const token of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', 'DOMParser', 'setHTMLUnsafe', 'parseHTMLUnsafe', 'srcdoc', 'cssText', "setAttribute('style'", 'setAttribute("style"', 'eval(', 'new Function', 'import(']) {
     assert.equal(js.includes(token), false, `the script holds no ${token}`);
   }
@@ -630,7 +669,7 @@ test("the page's source holds no markup sinks", { skip: canDrive ? false : 'need
 // kit-312: the page's own free-text check takes exactly what canvas-doc@1's name and text classes take,
 // and every place that sends free text (the Name and Text fields, an upload's name) uses it.
 test("the page's free text: no control character but tab, line feed and carriage return", () => {
-  const js = pageScript();
+  const js = typedSource();
   const m = js.match(/const CONTROL_RE = \/(.+)\/;/);
   assert.ok(m, 'the page defines CONTROL_RE');
   const re = new RegExp(m[1]);

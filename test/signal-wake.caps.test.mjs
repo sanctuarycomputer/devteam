@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, line, write } from './lib/kit.mjs';
 import { fixture } from './lib/wait-trace.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const iso = (t) => new Date(t).toISOString();
@@ -75,7 +76,7 @@ describe('salience wakes', { concurrency: false }, () => {
       lost: () => P.fresh(),
       'not JSON': () => write(P.file, '{"keys":'),
       'another shape': () => write(P.file, JSON.stringify({ keys: { one: 5, two: null }, woke: 'x', deferred: 7 })),
-      ...Object.fromEntries(['at', 'from', 'newest'].map((f) => [`its ${f} dated ahead of the clock`, () => write(P.file, JSON.stringify(JSON.parse(fs.readFileSync(P.file, 'utf8')), (k, v) => (k === f ? v + DAY : k === 'woke' ? [] : v)))])),
+      ...Object.fromEntries(['at', 'from', 'newest'].map((f) => [`its ${f} dated ahead of the clock`, () => write(P.file, JSON.stringify(JSON.parse(cliRead(fs.readFileSync, fs, P.file, 'utf8')), (k, v) => (k === f ? v + DAY : k === 'woke' ? [] : v)))])),
       ...(process.getuid?.() === 0 ? {} : { 'neither readable nor writable': () => fs.chmodSync(P.file, 0) }), // root reads it anyway
     })) {
       break_();

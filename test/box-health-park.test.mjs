@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { SCRIPT, checks, regionOf } from './fixtures/box-health/contract/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const { boxHealthProblem, poolProblem } = checks(src);
 const AT = '2026-11-25T12:00:00.000Z';
 

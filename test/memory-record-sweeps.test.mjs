@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PORTS, testDir, bareProject, startDashboard, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ----- the static guards: every .mjs under test/, the overlay copies included, fixtures' data not -----
 const SKIP_DIRS = new Set(['fixtures', 'node_modules']);
@@ -82,7 +83,7 @@ test('S1: a test file that sweeps DEVTEAM_* and starts a dashboard or hub itself
   const bad = [];
   let checked = 0;
   for (const f of files) {
-    const src = fs.readFileSync(f, 'utf8');
+    const src = cliRead(fs.readFileSync, fs, f, 'utf8');
     if (rel(f) === SELF || isTool(rel(f)) || !src.split('\n').some(isSweep)) continue;
     for (const s of starts(src)) {
       checked++;
@@ -124,7 +125,7 @@ test('S2: a test that wants a recording says DEVTEAM_MEMORY_RECORD: \'on\'; none
   const seen = new Set();
   for (const f of files) {
     if (rel(f) === SELF) continue;
-    fs.readFileSync(f, 'utf8').split('\n').forEach((l, i) => {
+    cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').forEach((l, i) => {
       if (!DELETES.test(l)) return;
       const ok = DELETES_ON_PURPOSE.find((d) => rel(f).endsWith(d.file) && l.includes(d.line));
       if (ok) seen.add(ok.why); else bad.push(`${rel(f)}:${i + 1}`);
@@ -173,8 +174,8 @@ test('R2: a dashboard whose env says DEVTEAM_MEMORY_RECORD: \'on\' records, thro
   const f = path.join(dir, 'memory.jsonl');
   // the first reading comes at listen: 30 s is room for a throttled box, and the failure is this line's
   const by = Date.now() + 30000;
-  while (Date.now() < by && !(fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('\n'))) await new Promise((r) => setTimeout(r, 200));
-  assert.ok(fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('\n'), 'a memory reading in memory.jsonl within 30 s');
+  while (Date.now() < by && !(fs.existsSync(f) && cliRead(fs.readFileSync, fs, f, 'utf8').includes('\n'))) await new Promise((r) => setTimeout(r, 200));
+  assert.ok(fs.existsSync(f) && cliRead(fs.readFileSync, fs, f, 'utf8').includes('\n'), 'a memory reading in memory.jsonl within 30 s');
 });
 
 test('R3: a dashboard whose env has DEVTEAM_MEMORY_RECORD: undefined (a key the child never sees) records nothing, through startDashboard', { timeout: 120000 }, async (t) => {

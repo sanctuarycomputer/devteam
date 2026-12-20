@@ -14,7 +14,8 @@ import { until } from './kit.mjs';
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
 
-export const PAGE_FILE = path.join(here, '..', '..', 'docs', 'devteam', 'dashboard', 'canvas.html');
+export const PAGE_FILE = path.join(here, '..', '..', 'docs', 'devteam', 'apps', 'dashboard', 'view', 'canvas', 'index.html');
+export const APP = path.join(here, '..', '..', 'docs', 'devteam', 'apps', 'dashboard');
 
 // ---- the canvas ----
 
@@ -53,6 +54,27 @@ export function serve(req, res) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': pageHtml.length });
       res.end(pageHtml);
       return;
+    }
+  }
+  // the export's own files (/_next/* and the rest), GET or HEAD, of a known type; never anything outside
+  // the build: the decoded path must resolve under it, hold no NUL, and be a regular file (not a link)
+  const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', json: 'application/json', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', woff2: 'font/woff2' };
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    let p = null;
+    try { p = decodeURIComponent(raw); } catch { p = null; }
+    const type = p === null ? undefined : TYPES[path.extname(p).slice(1)];
+    if (p !== null && !p.includes('\0') && type) {
+      const file = path.resolve(APP, `.${p}`);
+      let body = null;
+      try {
+        const real = fs.realpathSync(APP);
+        if (file.startsWith(APP + path.sep) && fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(real + path.sep)) body = fs.readFileSync(file);
+      } catch { body = null; }
+      if (body !== null) {
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
     }
   }
   res.writeHead(404, { 'Content-Length': 0 });

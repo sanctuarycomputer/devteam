@@ -14,9 +14,10 @@ import path from 'node:path';
 import { PORTS, kit, until } from './lib/kit.mjs';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { CPU, CGROUP_BYTES, fakeBox } from './fixtures/box-health/sampler/fake-box.mjs';
+import { cliRead, cliReadAsync } from './lib/cli-source.mjs';
 
 const { boxHealthProblem } = checks();
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const PARTS = ['processes', 'disk', 'state', 'pool', 'claude', 'park', 'room'];
 const REGIONS = PARTS.map((n) => `box-health-${n}`);
 const constOf = (n) => `boxHealth${n[0].toUpperCase()}${n.slice(1)}`;
@@ -770,9 +771,9 @@ function kitCopy(fakes) {
   const scripts = path.join(d, 'scripts');
   const files = fs.readdirSync(scripts, { recursive: true }).map((x) => path.join(scripts, String(x))).filter((x) => x.endsWith('.mjs'));
   for (const n of fakes ? PARTS : []) {
-    const held = files.filter((x) => fs.readFileSync(x, 'utf8').includes(`/* box-health-${n} start */`));
+    const held = files.filter((x) => cliRead(fs.readFileSync, fs, x, 'utf8').includes(`/* box-health-${n} start */`));
     assert.equal(held.length, 1, `one kit file holds ${n}`);
-    const text = fs.readFileSync(held[0], 'utf8');
+    const text = cliRead(fs.readFileSync, fs, held[0], 'utf8');
     // the part's own code stays, under another name: other files import what its region exports
     const decl = `const ${constOf(n)} = `, at = text.indexOf(decl, text.indexOf(`/* box-health-${n} start */`));
     assert.ok(at > 0 && at < text.indexOf(`/* box-health-${n} end */`), `${n} declares ${constOf(n)}`);
@@ -838,7 +839,8 @@ test('H2: on a fixture port with no switch, or off, the route is the hub\'s 404 
   for (const env of [{}, { DEVTEAM_BOX_HEALTH: 'off' }, { DEVTEAM_MEMORY_RECORD: undefined }, { DEVTEAM_BOX_HEALTH_FAST: '700' }]) {
     const h = await startHub(t, { env: { ...boxEnv(b), DEVTEAM_BOX_HEALTH: undefined, ...env }, script });
     const a = await get(h.port, '/box-health.json');
-    assert.deepEqual([a.status, a.body], [404, 'not found'], JSON.stringify(env));
+    // kit-1783 (apps@1 Serving): the tree's hub sends its 404 through serveAppFiles, with a newline
+    assert.deepEqual([a.status, a.body], [404, 'not found\n'], JSON.stringify(env));
     assert.doesNotMatch(h.out(), /box health/);
   }
 });
@@ -1078,7 +1080,7 @@ test('S24: with every part\'s file reads stuck at once (FIFOs), an unrelated rea
   const s = await stuckStarted(t);
   const plain = path.join(newDir(), 'plain.txt');
   fs.writeFileSync(plain, 'hi');
-  const ms = await timed(fs.promises.readFile(plain, 'utf8'));
+  const ms = await timed(cliReadAsync(fs.promises.readFile, fs.promises, plain, 'utf8'));
   assert.ok(ms < 50, `an unrelated read took ${ms} ms with ${s.opens.now} FIFO opens out`);
 });
 
@@ -1313,7 +1315,7 @@ test('S34: a volume whose read can\'t start is a gap, and is not forgotten: its 
 test('S27b: the pool keeps its last read of a project while the budget can\'t start it, and reads it again after (kit-919)', async (t) => {
   const a = newDir();
   const file = path.join(a, 'docs', 'devteam', 'run', 'cache', 'pool.json');
-  const shop = JSON.parse(fs.readFileSync(path.join(kit, '..', '..', 'test', 'fixtures', 'box-health', 'pool', 'shop.json'), 'utf8'));
+  const shop = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', 'test', 'fixtures', 'box-health', 'pool', 'shop.json'), 'utf8'));
   const write = (n) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ ...shop, workers: shop.workers.slice(0, n) })); };
   assert.ok(shop.workers.length >= 2);
   write(shop.workers.length);

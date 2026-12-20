@@ -12,14 +12,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { dashboardOnFreePort, testDir, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture's end stops its own tmux server with the parent's environment: never inside another's
 if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
 
 const FAKE = path.join(testDir, 'fixtures', 'artifact-note-rounds');
-const CASES = JSON.parse(fs.readFileSync(path.join(FAKE, 'cases.json'), 'utf8'));
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
-const expected = (f) => JSON.parse(fs.readFileSync(path.join(FAKE, f, 'expected.json'), 'utf8'));
+const CASES = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, 'cases.json'), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
+const expected = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'expected.json'), 'utf8'));
 const MIN = 60000;
 const SLUG = 'pricing-mock';
 // the supervisor's pane is never one on this machine: a hand-over's nudge goes nowhere
@@ -32,17 +33,17 @@ fs.mkdirSync(path.join(F.old, '.worktrees', 'plan-pricing'), { recursive: true }
 
 const filesOf = (root) => {
   const m = new Map();
-  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), fs.readFileSync(p, 'utf8')); } };
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), cliRead(fs.readFileSync, fs, p, 'utf8')); } };
   walk(root);
   return m;
 };
-const place = (folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), fs.readFileSync(path.join(FAKE, f, 'log', n))); };
+const place = (folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'log', n))); };
 // fn runs on the live log with the cases' lines in it, which is put back after
 const withCases = (folders, fn) => { const snap = F.snapLog(); try { place(folders); return fn(); } finally { F.restoreLog(snap); } };
 const fresh = (fn) => async () => { const snap = F.snapLog(); try { await fn(); } finally { F.restoreLog(snap); } };
 const views = () => JSON.parse(F.owner(['thread', 'list', '--all', '--json']));
-const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
-const ownerLines = () => fs.readdirSync(F.logDir).filter((f) => f.startsWith('owner-')).sort().flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const ownerLines = () => fs.readdirSync(F.logDir).filter((f) => f.startsWith('owner-')).sort().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 
 test('R0: build.mjs writes exactly the committed fake', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'note-rounds-build-'));
@@ -283,7 +284,7 @@ test('N1 N2: artifact notes groups by round, newest first, each headed by its id
 }));
 
 test('D1: supervisor.md states the round, the set, the numbering and the count', () => {
-  const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
   for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "is main's version): nothing handed over", '`created_at`, then its id', 'is ignored and hides no good one', "A round's time is its id's", 'is no activity: `activity_at` leaves it out', '`round open · not handed over yet`', '`round before · handed over before rounds`', '`round <m-id> · handed over <its time>`', "so a hand-over's round never renumbers. An `'open'` or `'before'` round can", "if any is the owner's move"])
     assert.ok(sec.includes(s), `the section names ${s}`);

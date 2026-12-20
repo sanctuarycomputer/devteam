@@ -10,6 +10,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { at, fixtures, loadRuling, now, SRC, SUP } from './lib/kit-1202-ack-budget.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const constText = (name, end) => { const i = SRC.indexOf(`\nconst ${name} = `); assert.ok(i >= 0, `devteam.mjs defines ${name}`); return SRC.slice(i, SRC.indexOf(end, i) + end.length); };
 
@@ -62,7 +63,7 @@ test('ask --acks, twice: both findings on the question, the owner\'s Yes sets bo
   const fails = (args) => { const r = run(old, args, SUP); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
   // two live findings: a production key copied into every worktree, and agent-harness files tracked in git
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"]'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"]'));
   fs.writeFileSync(path.join(old, 'config/credentials.yml.enc'), 'not real\n');
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   for (const f of ['.aider.a', '.aider.b', '.aider.c']) fs.writeFileSync(path.join(old, f), 'x\n');
@@ -78,7 +79,7 @@ test('ask --acks, twice: both findings on the question, the owner\'s Yes sets bo
   const up = (m = metrics()) => ({ a: m.findings.some((x) => x.kind === K && x.subject === S), b: m.findings.some((x) => x.kind === R && x.subject === RS) });
   const view = (q) => json(ok(old, ['questions', '--id', q, '--json']))[0];
   const asked = () => json(ok(old, ['questions', '--json'])).length;
-  const logLines = () => { const d = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); };
+  const logLines = () => { const d = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); };
   let n = 0;
   const ask = (acks, ...extra) => ok(old, ['ask', ...acks.flatMap((a) => ['--acks', a]), '--question', `Leave both reminders set aside, round ${++n}?`, '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', `round ${n}`, ...extra], SUP).split('\n').pop().trim();
 

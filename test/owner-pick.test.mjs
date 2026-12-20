@@ -10,6 +10,7 @@ import { firstId, RATE, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { json, kit, pastDeadline, threadsFixture } from './lib/kit.mjs';
 import { innerDecl, kitDecl, kitFns } from './lib/kit-code.mjs';
 import { kitFileOf } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const loadPick = () => kitFns(kit, ['OWNER_ACTION_CHOICES', 'ownerPick']);
 // one label of each entry, in the entry's order: what a literal that writes the labels must be
@@ -30,7 +31,7 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   const button = (text, where) => assert.deepEqual([...text.matchAll(/ data-cant="[^"]*">(.*?)</g)].map((m) => m[1]), POSTED, `the secrets card's button in ${where}`);
   for (const l of POSTED) assert.ok(C.find((c) => c.outcome === 'defer').labels.includes(l), `"${l}" is a label of the defer entry`);
   assert.ok(fs.existsSync(app), 'the app\'s source is at apps/dashboard/src');
-  const appText = fs.readdirSync(app, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(app, f), 'utf8')).join('\n');
+  const appText = fs.readdirSync(app, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => cliRead(fs.readFileSync, fs, path.join(app, f), 'utf8')).join('\n');
   perEntry(C, labelsIn(innerDecl(appText, 'doneCant', 'the app')));
   // its secrets press posts exactly the page's labels (kit-1889)
   button(appText, 'the app');
@@ -39,7 +40,7 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   const inApp = [...press[0].matchAll(/\bchoice: ?(['"])(.*?)\1/g)].map((m) => m[2]);
   assert.deepEqual(inApp, POSTED, 'the app posts the page\'s labels');
   if (fs.existsSync(page)) {
-    const html = fs.readFileSync(page, 'utf8');
+    const html = cliRead(fs.readFileSync, fs, page, 'utf8');
     perEntry(C, labelsIn(innerDecl(html, 'doneCant', 'index.html')));
     button(html, 'index.html');
     assert.deepEqual([...html.matchAll(/answer: note, choice: (['"])(.*?)\1, seen \}/g)].map((m) => m[2]), POSTED, "one Can't right now choice posted by the secrets card");
@@ -50,7 +51,7 @@ test('the kit\'s literals that write an owner-action\'s labels equal OWNER_ACTIO
   assert.equal(ch.length, 1, 'one choices literal in browserHandover');
   perEntry(C, labelsIn(ch[0].slice(ch[0].indexOf('choices: JSON.stringify(['))));
   // ask's refusal of an owner-action with a recommendation
-  const asks = fs.readFileSync(kitFileOf(kit, 'an owner-action question takes no --recommendation: its card offers only '), 'utf8');
+  const asks = cliRead(fs.readFileSync, fs, kitFileOf(kit, 'an owner-action question takes no --recommendation: its card offers only '), 'utf8');
   const ref = [...asks.matchAll(/an owner-action question takes no --recommendation: its card offers only (.+?) and (.+?), so /g)];
   assert.equal(ref.length, 1, 'one owner-action refusal in the ask path');
   perEntry(C, [ref[0][1], ref[0][2]]);
@@ -92,7 +93,7 @@ test('ownerPick on the kit\'s own views: picks, readings, composed answers, word
   const rec = (...more) => firstId(F.sup(['ask', '--question', text(), '--recommendation', 'Yes', '--choices', YN, ...RATE, ...more]));
   const recNoDefault = () => rec('--no-default', 'the test waits for the owner');
   const oa = (...more) => firstId(F.sup(['ask', '--kind', 'owner-action', '--class', 'new-feature', '--question', text(), ...RATE, ...more]));
-  const lineOf = (q) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"set"') && l.includes('"answer"')).map((l) => JSON.parse(l)).pop();
+  const lineOf = (q) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"set"') && l.includes('"answer"')).map((l) => JSON.parse(l)).pop();
   const inWords = (q, w) => { F.owner(['answer', q, w, '--in-words']); return q; };
   // the act a reading prints: read <q> as "<label>" (a-…)
   const read = (q, label, cite, cls) => /\((a-\d{8}-\d{9}-supervisor)\)/.exec(F.sup(['answer', q, '--read', label, '--cite', cite, '--class', cls]))[1];

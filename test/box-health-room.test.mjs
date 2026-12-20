@@ -7,8 +7,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { SCRIPT, checks, regionOf } from './fixtures/box-health/contract/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const { boxHealthProblem, poolProblem } = checks(src);
 // a time far from the machine's clock: every time in the answer is ctx.now()'s
 const T0 = Date.parse('2031-03-04T05:00:00.000Z');

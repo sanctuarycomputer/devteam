@@ -9,9 +9,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SESSION = (t) => ({ DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: t });
-const lastLine = (file) => JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n').pop());
+const lastLine = (file) => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8').trim().split('\n').pop());
 
 test('IT-1: a thread\'s session, its writer class and the role check', async (t) => {
   const F = threadsFixture('it1-roles');
