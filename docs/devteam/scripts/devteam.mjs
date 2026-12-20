@@ -26473,7 +26473,9 @@ function citeWordsGap(v, q, t, cited) {
   const line = q ? ownerAnswerOf(q) : null;
   if (v.answered_person || line?.person !== undefined || line?.via !== undefined || line?.owner_act !== undefined) return `${v.id} was answered on the box by ${v.answered_person ? `${v.answered_person.name} (${v.answered_person.id})` : 'a person or a computer'}: --cite takes only answers with no person or computer on them (the owner's own terminal, or a dashboard with no box people); ask for this plan`;
   if (v.rewritten || (q && correctionOf(q))) return `${v.id} was answered again since: its first words are not the owner's latest; ask for this plan`;
-  if (!['owner-decision', 'approve-plan'].includes(v.class) || isDoorQuestion(v) || ['review', 'goal-approval', 'trust'].includes(v.kind) || v.detail) return `${v.id} is a ${v.kind ?? 'question'} in class ${v.class ?? '(none)'}: --cite takes the owner's answer to a question in class owner-decision or approve-plan only`;
+  // an owner decision as ask writes one (kind owner-decision, no class: ask refuses --class owner-decision), or one in class approve-plan
+  const decision = (v.kind === 'owner-decision' && (v.class == null || v.class === 'approve-plan')) || (v.class === 'approve-plan' && !isDoorQuestion(v));
+  if (!decision || isDoorQuestion(v) || ['review', 'goal-approval', 'trust'].includes(v.kind) || v.detail) return `${v.id} is a ${v.kind ?? 'question'}${v.class ? ` in class ${v.class}` : ''}: --cite takes the owner's answer to an owner-decision asked with no class, or a question in class approve-plan, only`;
   const has = (x) => (Array.isArray(x) ? x.length > 0 : isObj(x) ? Object.keys(x).length > 0 : x != null && x !== '' && x !== false);
   const src = q ?? v;
   const goals = features().get(t.feature)?.goals ?? [];
@@ -26485,19 +26487,23 @@ function citeWordsGap(v, q, t, cited) {
   if (off.length) return `${v.id} names other work (${off.map((k) => `${k} ${JSON.stringify(src[k]).slice(0, 60)}`).join('; ')}), not only ${t.id} or a goal its feature serves: the owner's words there cover that; ask for this plan`;
   // every word of the question, and the owner's answer itself, naming no other ticket or goal
   const strings = (x) => (typeof x === 'string' ? [x] : Array.isArray(x) ? x.flatMap(strings) : isObj(x) ? Object.values(x).flatMap(strings) : []);
-  const text = [...CITE_WORDS.flatMap((k) => strings(src[k])), String(v.answer ?? '')].join('\n');
+  const book = new Set(['v', 'id', 'type', 'op', 'at', 'by', 'created_at', 'created_by', 'updates', 'channel', 'question_hash']);
+  const fieldsOf = (o) => Object.entries(o ?? {}).filter(([k]) => !k.startsWith('__') && !book.has(k)).flatMap(([, x]) => strings(x));
+  const text = [...fieldsOf(src), ...fieldsOf(line), String(v.answer ?? '')].join('\n');
   const ids = [...tickets().keys(), ...logObjects('goal').map((g) => g.id)].filter((x) => x !== t.id && !goals.includes(x));
   const named = ids.filter((x) => new RegExp(`(?<![\\w-])${escapeRe(x)}(?![\\w-])`, 'i').test(text));
   if (named.length) return `${v.id}'s question or answer names ${named.slice(0, 5).join(', ')}, not ${t.id}: the owner's words there may cover that; ask for this plan`;
   // a pick beside the words: only the recommendation or a choice marked "approves", never one that declines
   const norm = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const bare = (x) => String(x ?? '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
   const label = citeLabel(v);
   if (label) {
     const c = (v.choices ?? []).find((x) => isObj(x) && norm(x.label) === norm(label));
     if (DECLINING_LABEL.test(label) || c?.approves === false || (norm(label) !== norm(v.recommendation) && c?.approves !== true)) return `${v.id} was answered "${label}" with words beside it: that pick is ${DECLINING_LABEL.test(label) || c?.approves === false ? 'a no' : 'neither the recommendation nor a choice marked "approves"'}, so the words beside it approve nothing; ask for this plan`;
   }
   const typed = citeTyped(v).replace(/\s+/g, ' ').trim();
-  if (!typed || questionLabels(v).some((l) => norm(l) === norm(typed))) return `${v.id} was answered with a pick${label ? ` ("${label}")` : typed ? ` ("${typed}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
+  if (!typed || questionLabels(v).some((l) => bare(l) === bare(typed))) return `${v.id} was answered with a pick${label ? ` ("${label}")` : typed ? ` ("${typed}")` : ''} and no words of the owner's own: --cite takes only what the owner typed`;
+  if (DECLINING_LABEL.test(typed) || doorPlainNo({ label: null, words: typed })) return `${v.id} was answered "${typed.slice(0, 80)}": that reads as a no, which approves nothing; ask for this plan if their words leave room`;
   if (String(cited ?? '').replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
   return null;
 }

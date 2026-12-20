@@ -13,7 +13,7 @@ import { doorFixture } from './lib/door-fixture.mjs';
 const SAID = 'Use the tokens the service already holds, read-only. Turn off the old email before anything is filed.';
 const BUT = 'Go ahead and file the clear old leads. But not the ones from last month, and do not drop the table.';
 const LIST = 'Yes to these:\n- file the clear old leads\n- turn off the email\nNot this:\n- drop the old table';
-const OD = { kind: 'owner-decision', class: 'owner-decision' };
+const OD = { kind: 'owner-decision' };
 
 test('approve-plan --cite takes only the owner\'s whole typed answer, about this work, reviewed, and records it', () => {
   const { goal, feature, ticket, bind, plan, door, hand, refused, ok, F, old } = doorFixture('cite-words');
@@ -28,7 +28,7 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     const q = (o, a) => { n -= 1; return door({ ...OD, question: `How should question ${n} go?`, recommendation: 'Mint a new token', choices: [{ label: 'Mint a new token' }, { label: 'Use the old one', approves: true }, { label: 'Keep the test token', approves: false }, { label: 'No' }], ...o }, n, a); };
     const words = q({ goal: G }, { answer: SAID, choice: null });
     bind(T, { words });
-    refused(plan(T, words), /was asked in class owner-decision, not approve-plan/, 'cited bare: still the class check');
+    refused(plan(T, words), /was asked in class \(none\), not approve-plan/, 'cited bare: still the class check');
     bind(T);
     refused(plan(T, words, SAID), /must say "- Owner's words: q-\S+ cover this plan"/, 'no review line');
 
@@ -51,6 +51,14 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     // typed words that are a label are a pick, on the dashboard as on the terminal
     expect(q({ goal: G }, { answer: 'Mint a new token', choice: null, channel: 'dashboard' }), 'Mint a new token', /answered with a pick/, 'words equal to a label, dashboard');
     expect(q({ goal: G }, { answer: 'Mint a new token' }), 'Mint a new token', /answered with a pick/, 'words equal to a label, cli unkeyed');
+    expect(q({ goal: G }, { answer: 'Mint a new token.', choice: null, channel: 'dashboard' }), 'Mint a new token.', /answered with a pick/, 'a label with punctuation');
+    expect(q({ goal: G }, { answer: 'No.', choice: null }), 'No.', /answered with a pick/, '"No." is the No label');
+    expect(q({ goal: G }, { answer: 'No, do not file anything.', choice: null }), 'No, do not file anything.', /reads as a no/, 'a declining answer in words');
+    expect(q({ goal: G }, { answer: "Don't. Leave it as it is.", choice: null }), "Don't. Leave it as it is.", /reads as a no/, 'a plain no in sentences');
+    // every string field is read: why_asked, settles, reasons, the answer's standing_rule
+    expect(q({ goal: G, why_asked: { rung: 1, note: `for ${U}` } }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'why_asked');
+    expect(q({ goal: G, settles: [U] }, { answer: SAID, choice: null }), SAID, /names lf-03-other/, 'settles');
+    expect(q({ goal: G }, { answer: SAID, choice: null, standing_rule: `always for ${U}` }), SAID, /names lf-03-other/, "the answer's standing_rule");
     // a box person's answer on the dashboard
     expect(q({ goal: G }, { answer: SAID, choice: null, channel: 'dashboard', person: { id: 'p-aaaaaaaaaaaa', name: 'Sam' } }), SAID, /answered on the box by Sam/, 'a member on the dashboard');
     // other work named outside the inclusion-checked fields
@@ -67,9 +75,12 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     expect(q({ goal: G }, { answer: SAID, channel: 'thread', said: SAID, turn: 'u-20261220-000000000-owner' }), SAID, /from a thread/, 'thread');
     expect(q({ goal: G }, { answer: SAID, choice: null, channel: 'email' }), SAID, /on channel "email"/, 'an unknown channel');
     // 3: classes
-    expect(q({ class: 'approve-spec', goal: G }, { answer: SAID, choice: null }), SAID, /class owner-decision or approve-plan only/, 'approve-spec');
-    expect(q({ kind: 'trust', class: 'trust-change', goal: G }, { answer: SAID, choice: null }), SAID, /class owner-decision or approve-plan only/, 'trust');
-    expect(q({ class: 'goal-met', goal: G }, { answer: SAID, choice: null }), SAID, /class owner-decision or approve-plan only/, 'goal-met');
+    const CLS = /owner-decision asked with no class, or a question in class approve-plan, only/;
+    expect(q({ class: 'approve-spec', goal: G }, { answer: SAID, choice: null }), SAID, CLS, 'approve-spec');
+    expect(q({ class: 'owner-decision', goal: G }, { answer: SAID, choice: null }), SAID, CLS, 'class owner-decision, which ask refuses');
+    expect(q({ class: 'strategy-change', goal: G }, { answer: SAID, choice: null }), SAID, CLS, 'another class');
+    expect(q({ kind: 'trust', goal: G }, { answer: SAID, choice: null }), SAID, CLS, 'trust');
+    expect(q({ class: 'goal-met', goal: G }, { answer: SAID, choice: null }), SAID, CLS, 'goal-met');
     // 4: each work-naming field, set for other work
     const fields = { ticket: U, goal: H, blocks: [U], approves: [U], re: 'm-20261220-000000000-planner', sensor: 'probe-api', thread: 't-20261220-000000000-owner', change: { title: 'x' }, about_turn: 'u-20261220-000000000-owner', scope: 'component:api', links: [{ url: 'https://example.com/x' }] };
     expect(q({ approves: [T, U] }, { answer: SAID, choice: null }), SAID, /names other work \(approves /, 'approves this ticket and another');
@@ -108,5 +119,35 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     const own = q({ ticket: T4, blocks: [T4], approves: [T4], goal: G, question: `Should ${T4} file them?` }, { answer: SAID, choice: null });
     bind(T4, { words: own });
     ok(plan(T4, own, SAID), 'about this ticket');
+  } finally { F.done(); }
+});
+
+test('approve-plan --cite takes an owner decision asked and answered through the real ask and answer', () => {
+  const { goal, feature, ticket, bind, plan, refused, ok, F, old } = doorFixture('cite-words-real');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const RATE = ['--stake', '1', '--urgency', '1'];
+  const CH = JSON.stringify([{ label: 'Mint a new token' }, { label: 'Use the old one' }, { label: 'No' }]);
+  try {
+    const G = goal('Hourly check');
+    feature('hcg', [G]);
+    const T = ticket('hc-01-check', 'hcg', ['reads the service with a token']);
+    const ask = (question) => F.ok(old, ['ask', '--question', question, '--recommendation', 'Mint a new token', '--choices', CH, '--goal', G, '--no-default', 'the owner decides this', ...RATE], SUP).split('\n')[0].trim();
+    const view = (id) => JSON.parse(F.ok(old, ['questions', '--id', id, '--json']))[0];
+    const inWords = ask('How should the hourly check reach the service?');
+    F.ok(old, ['answer', inWords, SAID, '--in-words']);
+    assert.equal(view(inWords).kind, 'owner-decision');
+    assert.equal(view(inWords).class ?? null, null, 'ask writes an owner decision with no class');
+    const withPick = ask('Which mailbox does the filing job read from?');
+    F.ok(old, ['answer', withPick, 'read-only, and only hourly.', '--choice', 'Mint a new token']);
+    const other = ask('Which token does the weekly export use?');
+    F.ok(old, ['answer', other, 'read-only.', '--choice', 'Use the old one']);
+    const declined = ask('May the job delete leads it cannot file?');
+    F.ok(old, ['answer', declined, 'but archive them weekly.', '--choice', 'No']);
+    bind(T, { words: [inWords, withPick, declined, other] });
+    refused(plan(T, other, 'read-only.'), /neither the recommendation nor a choice marked/, 'real: another choice plus words');
+    refused(plan(T, inWords, 'Turn off the old email before anything is filed.'), /not the whole of what the owner typed/, 'real: a part');
+    refused(plan(T, declined, 'but archive them weekly.'), /that pick is a no/, 'real: No plus words');
+    ok(plan(T, inWords, SAID), 'real: words alone, whole');
+    ok(plan(T, withPick, 'read-only, and only hourly.'), 'real: the recommendation plus words, the words');
   } finally { F.done(); }
 });
