@@ -29,9 +29,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PORTS, startDashboard, threadsFixture, until as listed } from './lib/kit.mjs';
+import { PORTS, kit, startDashboard, threadsFixture, until as listed } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { openCanvas } from './lib/canvas-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HUB = PORTS;
 const P = PORTS + 1;
@@ -40,7 +41,7 @@ process.env.DEVTEAM_HUB_RETRY_MS = '500';
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 const G = await import('../cloud/gateway.mjs');
 const here = path.dirname(fileURLToPath(import.meta.url));
-const IMG = fs.readFileSync(path.join(here, 'fixtures/canvas/images/429be16d0a91e377.png'));
+const IMG = cliRead(fs.readFileSync, fs, path.join(here, 'fixtures/canvas/images/429be16d0a91e377.png'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 const sha = (b) => crypto.createHash('sha256').update(b).digest();
@@ -67,7 +68,7 @@ const VIEW_ONLY = { error: 'View only: you can look at everything here, but not 
 let F = null, gw = null, dash = null, ttyd = null, label = null, cookies = null, env = null, page1 = null;
 const people = {};
 const wt = () => path.join(F.old, '.worktrees', `chore-canvas-${SLUG}`);
-const fileDoc = () => JSON.parse(fs.readFileSync(path.join(wt(), ART, SLUG, 'canvas.json'), 'utf8'));
+const fileDoc = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(wt(), ART, SLUG, 'canvas.json'), 'utf8'));
 const hubLists = async () => { try { const j = await (await fetch(`http://127.0.0.1:${HUB}/instances.json`, { headers: { 'sec-fetch-site': 'same-origin' } })).json(); return j.instances.find((x) => x.port === P)?.name ?? null; } catch { return null; } };
 const startDash = async () => { dash = startDashboard(F.old, env, ['--port', String(P)]); await listed(async () => (label = await hubLists()), 'the hub, listing the dashboard'); };
 before(async () => {
@@ -428,7 +429,11 @@ test("canvas e2e: a Full person's pin on a layer, in the page as served under it
   await live(ann);
   // N1: the page as served, under the editor's own policy (frame-ancestors aside, which the gateway sets)
   const csp = await ann.ev("fetch(location.href).then((r) => r.headers.get('content-security-policy'))");
-  assert.equal(csp.split('; ').filter((d) => !d.startsWith('frame-ancestors')).join('; '), POLICY, "N1: the page's content policy");
+  // kit-1783 (apps@1 Serving): in the tree the page is the dashboard build's /view/canvas/, so its
+  // script-src is 'self' and the build's hashes for that route
+  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
+  const policy = POLICY.replace("script-src 'self' 'unsafe-inline'", `script-src 'self'${built.map((h) => ` '${h}'`).join('')}`);
+  assert.equal(csp.split('; ').filter((d) => !d.startsWith('frame-ancestors')).join('; '), policy, "N1: the page's content policy");
   assert.deepEqual(csp.split('; ').filter((d) => d.startsWith('frame-ancestors')), [`frame-ancestors 'self' http://box.localhost:${gw.port}`], "N1: its frame-ancestors, as the gateway sets it for the box's name");
   // N2: Ann pins n-card with the Comment tool
   await until(() => ann.ev("(() => { const e = document.getElementById('pinTool'); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; })()"), "N2: Ann's Comment tool", 15000);

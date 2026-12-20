@@ -13,11 +13,12 @@ import { fleetFixture, line } from './lib/kit.mjs';
 import { outsideDoorFake } from './lib/outside-door-fake.mjs';
 import { seriesFake, SERIES_REF as FAKE_REF, FIXTURES } from './lib/series-fake.mjs';
 import { kitProbe } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
 const SETTINGS = 'docs/devteam/project/settings.md';
-const SCHEMA = JSON.parse(fs.readFileSync(new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
 
 let F, old, fake, PROBE, LOG, BASE;
 before(() => {
@@ -237,7 +238,7 @@ test('C10-C11 sensorEntries keeps a sensor with a bad rule, polling with its goo
   // C11: validate, on main's settings
   fresh();
   const f = path.join(old, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   fs.mkdirSync(path.join(old, 'docs/devteam/project/sensors'), { recursive: true });
   fs.writeFileSync(path.join(old, 'docs/devteam/project/sensors/shop.mjs'), 'console.log(JSON.stringify({ kind: "metric", name: "orders", value: 1 }));\n');
@@ -387,7 +388,7 @@ test('C16-C19 seriesAllowed: revenue false is allowed; otherwise only a private 
   const BINDINGS = Object.keys(props).filter((k) => !UNBOUND.includes(k));
   for (const k of ['approves', 'blocks', 're', 'goal', 'ticket', 'sensor']) assert.ok(BINDINGS.includes(k), `C18: ${k} is a binding`);
   // the door's own new line, in whichever file of the log holds it
-  const [logFile, doorLine] = fs.readdirSync(LOG).map((n) => path.join(LOG, n)).flatMap((p) => fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => [p, JSON.parse(l)])).find(([, o]) => o.id === q && o.type === 'question' && o.op === 'new');
+  const [logFile, doorLine] = fs.readdirSync(LOG).map((n) => path.join(LOG, n)).flatMap((p) => cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter(Boolean).map((l) => [p, JSON.parse(l)])).find(([, o]) => o.id === q && o.type === 'question' && o.op === 'new');
   const sample = (p) => { const t = [].concat(p.type ?? 'string').find((x) => x !== 'null'); return t === 'array' ? ['x'] : t === 'object' ? { x: 'y' } : t === 'boolean' ? true : t === 'number' || t === 'integer' ? 1 : 'x'; };
   const t0 = Date.now() - 200;
   const bound = BINDINGS.map((k, i) => {

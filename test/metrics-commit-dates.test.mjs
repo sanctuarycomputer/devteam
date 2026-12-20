@@ -9,6 +9,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { gitShim, json, kit } from './lib/kit.mjs';
 import { recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const made = [];
 after(() => { for (const F of made) F.done(); });
@@ -52,7 +53,7 @@ function fleet(name, n) {
     fs.writeFileSync(path.join(dir, `${id}.jsonl`), own.map((o) => `${JSON.stringify(o)}\n`).join(''));
   });
   const file = path.join(dir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`);
-  const rows = [...(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []), ...sup].sort((a, b) => (a.at < b.at ? -1 : 1));
+  const rows = [...(fs.existsSync(file) ? cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []), ...sup].sort((a, b) => (a.at < b.at ? -1 : 1));
   fs.writeFileSync(file, rows.map((o) => `${JSON.stringify(o)}\n`).join(''));
   F.land();
   return { ...F, ids, facts: path.join(old, 'docs/devteam/run/cache/git-facts.json') };
@@ -64,7 +65,7 @@ const metrics = (F, extra = {}) => { const r = F.runIn(F.old, ['metrics', '--jso
 const calls = (spy) => spy.calls().split('\n').filter(Boolean);
 const oneDate = (c) => /^show -s --format=%cI [0-9a-f]{40}$/.test(c);
 const allDates = (c) => c === 'log --all --format=%H %ct';
-const dates = (F) => Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(F.facts, 'utf8')).e).filter(([k]) => k.startsWith('d\0')));
+const dates = (F) => Object.fromEntries(Object.entries(JSON.parse(cliRead(fs.readFileSync, fs, F.facts, 'utf8')).e).filter(([k]) => k.startsWith('d\0')));
 let five, fifteen;
 const small = () => (five ??= fleet('dates-five', 5));
 
@@ -96,9 +97,9 @@ test('the dates and the answers are those read one commit at a time', () => {
   // (in the split package it is in one of the modules)
   const dir = path.join(F.old, 'docs/devteam/scripts');
   const re = /^(export )?const batchedReads = .*;$/m;
-  const [file, ...more] = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => f.endsWith('.mjs') && re.test(fs.readFileSync(f, 'utf8')));
+  const [file, ...more] = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => f.endsWith('.mjs') && re.test(cliRead(fs.readFileSync, fs, f, 'utf8')));
   assert.ok(file && !more.length, 'batchedReads is in one file');
-  const src = fs.readFileSync(file, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, file, 'utf8');
   assert.equal(src.split('\n').filter((l) => re.test(l)).length, 1, 'batchedReads is one line');
   fs.writeFileSync(file, src.replace(re, '$1const batchedReads = () => false;'));
   let before;
@@ -128,9 +129,9 @@ test('ack reads its dates with the walk, as metrics does; with the batched reads
   const now = ack();
   const dir = path.join(F.old, 'docs/devteam/scripts');
   const re = /^(export )?const batchedReads = .*;$/m;
-  const [file, ...more] = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => f.endsWith('.mjs') && re.test(fs.readFileSync(f, 'utf8')));
+  const [file, ...more] = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => f.endsWith('.mjs') && re.test(cliRead(fs.readFileSync, fs, f, 'utf8')));
   assert.ok(file && !more.length, 'batchedReads is in one file');
-  const src = fs.readFileSync(file, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, file, 'utf8');
   fs.writeFileSync(file, src.replace(re, '$1const batchedReads = () => false;'));
   let before;
   try { before = ack(); } finally { fs.writeFileSync(file, src); }
@@ -142,7 +143,7 @@ test('ack reads its dates with the walk, as metrics does; with the batched reads
 
 // commitDateOf by itself, with a read-only command's read cache on, and every git process it starts counted
 function readsOn(cwd) {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b}`); return src.slice(i, j); };
   const run = path.join(cwd, '.run');
   const seen = [];

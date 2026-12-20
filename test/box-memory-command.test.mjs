@@ -13,16 +13,17 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { PORTS, until, bareProject } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
 const region = () => cut('/* box-memory start */', '/* box-memory end */');
 const fns = (...names) => vm.runInContext(`${region()}\n;({ ${names.join(', ')} })`, vm.createContext({ fs, Buffer }));
 
 const GIB = 2 ** 30;
 const fixture = path.join(root, 'test', 'fixtures', 'box-memory', 'readings.jsonl');
-const dayLines = () => fs.readFileSync(fixture, 'utf8').split('\n').filter((l) => l !== '');
+const dayLines = () => cliRead(fs.readFileSync, fs, fixture, 'utf8').split('\n').filter((l) => l !== '');
 const day = () => dayLines().map((l) => JSON.parse(l));
 // The day the CLI reads: without its first 10 readings (1-4 sessions each).
 const keptDay = () => day().slice(10);
@@ -453,7 +454,7 @@ test('C6: DEVTEAM_HUB_PORT names the folder it reads; another port\'s folder in 
 // 404 to everything and writes a line to a file for each request it is asked.
 const askedFile = path.join(scratch(), 'asked');
 fs.writeFileSync(askedFile, '');
-const asked = () => fs.readFileSync(askedFile, 'utf8').length;
+const asked = () => cliRead(fs.readFileSync, fs, askedFile, 'utf8').length;
 const NOT_HUB = `const fs = require('node:fs'); require('node:http').createServer((req, res) => { fs.appendFileSync(process.argv[2], 'x'); res.writeHead(404); res.end('no'); }).listen(Number(process.argv[1]), '127.0.0.1', () => console.log('up'));`;
 const notHub = spawn(process.execPath, ['-e', NOT_HUB, String(P.none), askedFile], { stdio: ['ignore', 'pipe', 'ignore'] });
 await new Promise((r, j) => { notHub.stdout.once('data', r); notHub.once('exit', () => j(new Error('the 404 server exited'))); });
@@ -683,7 +684,7 @@ test('C12: kit-memory only for 10 fresh readings each over 1 GiB in the project\
 });
 
 test('C13: supervisor.md section 4 names machine memory and a kit-memory row to stop or restart the helper', () => {
-  const doc = fs.readFileSync(path.join(root, 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const i = doc.indexOf('## 4. Fixing drift'), j = doc.indexOf('## 5.', i);
   assert.ok(i >= 0 && j > i, 'section 4 is in supervisor.md');
   const sec = doc.slice(i, j);

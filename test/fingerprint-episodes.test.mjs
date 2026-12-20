@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const DAY = 86400000;
@@ -26,13 +27,13 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
   fs.writeFileSync(path.join(F.old, 'docs/devteam/project/sensors/fake.mjs'), probe);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const entry = { kind: 'probe', probe: 'project/sensors/fake.mjs', every_minutes: every, params: { mode }, ...(triage ? { triage } : {}) };
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": ${JSON.stringify(entry)} }, "gates": {}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": ${JSON.stringify(entry)} }, "gates": {}`));
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'a sensor'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const dir = path.join(F.old, 'docs/devteam/run/sensors/fake');
   const file = (f) => path.join(dir, f);
-  const read = (f, d = {}) => (fs.existsSync(file(f)) ? json(fs.readFileSync(file(f), 'utf8')) : d);
+  const read = (f, d = {}) => (fs.existsSync(file(f)) ? json(cliRead(fs.readFileSync, fs, file(f), 'utf8')) : d);
   const put = (f, v) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file(f), JSON.stringify(v)); };
   // the sensor heard every `step`th hour of the last 40 days (a poll ran, events or not)
   const heard = (step = 1) => put('listened.json', Object.fromEntries([...Array(40 * 24)].map((_, i) => i).filter((i) => i % step === 0).map((i) => [iso(Date.now() - i * 3600000).slice(0, 13), true])));
@@ -49,7 +50,7 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
     let n = 0;
     for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) {
       const p = path.join(logDir, f);
-      const lines = fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); if (o.id !== id) return l; n++; return JSON.stringify({ ...o, at: iso(Date.now() - ago) }); });
+      const lines = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); if (o.id !== id) return l; n++; return JSON.stringify({ ...o, at: iso(Date.now() - ago) }); });
       fs.writeFileSync(p, lines.join('\n'));
     }
     assert.ok(n > 0, `backdated ${id}`);

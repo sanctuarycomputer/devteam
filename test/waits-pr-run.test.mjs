@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { addTicket, project, readyGoal } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const FX = path.join(here, 'fixtures', 'waits-pr-run');
@@ -30,7 +31,7 @@ function forge(P) {
   const env = { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   return {
     env,
-    calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []),
+    calls: () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean) : []),
     clear: () => fs.rmSync(log, { force: true }),
     // gh can't reach the forge while on
     failing: (on) => (on ? fs.writeFileSync(path.join(bin, 'FAIL'), '') : fs.rmSync(path.join(bin, 'FAIL'), { force: true })),
@@ -48,7 +49,7 @@ const hold = (P, id, causes, until = dayFromNow(7)) => P.sup(['ticket', 'hold', 
 // a planner's hold: the kit releases only the supervisor's (kit-1691), so a planner's done hold still reads T2r
 const planHold = (P, id, causes, until = dayFromNow(7)) => P.F.ok(P.F.old, ['ticket', 'hold', id, '--reason', `waits on ${causes.join(', ')}`, '--for', ...causes, '--until', until], { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'prrun' });
 // the clear-wait acts the kit wrote when it released a hold (kit-1691)
-const clearWaits = (P) => { const d = path.join(P.F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).flatMap((x) => fs.readFileSync(path.join(d, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'clear-wait'); };
+const clearWaits = (P) => { const d = path.join(P.F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).flatMap((x) => cliRead(fs.readFileSync, fs, path.join(d, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'clear-wait'); };
 // a supervisor line written by hand (a hold whose date has already gone by, which ticket hold refuses)
 function handLine(P, body) {
   const at = new Date().toISOString();
@@ -74,7 +75,7 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     assert.equal(m.since, heldAt, 'since the hold: the merge came before it (the later of the two)');
     assert.match(m.words, /PR home#11 merged/, `its words: ${m.words}`);
     assert.deepEqual(m.wait?.causes.map((c) => c.state), ['resolved']);
-    const w = json(fs.readFileSync(cache(P), 'utf8'));
+    const w = json(cliRead(fs.readFileSync, fs, cache(P), 'utf8'));
     assert.equal(w.causes['pr:home#11']?.state, 'resolved', `waits.json: ${JSON.stringify(w)}`);
   });
   await t.test('a hold placed again while the tick reads the forge is the new hold: the kit releases neither, and writes no act', () => {
@@ -108,7 +109,7 @@ line('supervisor', { type: 'ticket', id: 'pr-15-held-again', held: 'waits on pr:
     assert.deepEqual(clearWaits(P).map((x) => x.refs), [['pr-14-sup']], 'no clear-wait act for either: the one act is still pr-14-sup\'s');
     // the re-read skipped both: no release line was written for either (the owner's would be set aside, so only this sees it)
     const logDir2 = path.join(P.F.old, 'docs/devteam/run/log');
-    const released = fs.readdirSync(logDir2).filter((x) => x.startsWith('supervisor-')).flatMap((x) => fs.readFileSync(path.join(logDir2, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'ticket' && ['pr-15-held-again', 'pr-16-owner-again'].includes(l.id) && l.held === null);
+    const released = fs.readdirSync(logDir2).filter((x) => x.startsWith('supervisor-')).flatMap((x) => cliRead(fs.readFileSync, fs, path.join(logDir2, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'ticket' && ['pr-15-held-again', 'pr-16-owner-again'].includes(l.id) && l.held === null);
     assert.deepEqual(released.map((l) => l.id), [], 'no release line for either: the re-read skipped both');
   });
   await t.test('a hold placed between the re-read and the release line stands: the supervisor\'s is never overwritten, the owner\'s sets the release aside; no act for either, a warning for each', () => {
@@ -131,7 +132,7 @@ if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the ow
     assert.deepEqual([a.held, a.held_for], ['waits on pr:home#13', ['pr:home#13']], "pr-17: the supervisor's hold placed in the window stands");
     const b = json(P.sup(['ticket', 'show', 'pr-18-late-owner']));
     assert.equal(b.held, 'the owner holds it again', "pr-18: the owner's hold placed in the window stands");
-    const sup = fs.readdirSync(logDir).filter((x) => x.startsWith('supervisor-')).flatMap((x) => fs.readFileSync(path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const sup = fs.readdirSync(logDir).filter((x) => x.startsWith('supervisor-')).flatMap((x) => cliRead(fs.readFileSync, fs, path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     assert.deepEqual(sup.filter((l) => l.type === 'ticket' && l.id === 'pr-17-late-sup' && l.held === null).map((l) => l.id), [], 'pr-17: no release line was written (appendLog\'s unless, under the lock)');
     assert.deepEqual(clearWaits(P).map((x) => x.refs), [['pr-14-sup']], 'no clear-wait act for either');
     assert.match(r.err, /pr-17-late-sup's resolved hold was not released: the supervisor wrote to it while it was read, so it stands/, `the supervisor's case is warned of: ${r.err}`);
@@ -220,7 +221,7 @@ if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the ow
   });
   await t.test('the chore facts\' open PRs are trusted only while that list is under two ticks old', () => {
     const cf = path.join(P.F.old, 'docs/devteam/run/cache/chores.json');
-    const facts = json(fs.readFileSync(cf, 'utf8'));
+    const facts = json(cliRead(fs.readFileSync, fs, cf, 'utf8'));
     assert.ok(facts.prs.open.some((p) => p.number === 31), 'chore PR 31 is in the list');
     facts.prs.at = new Date(Date.now() - 31 * 60000).toISOString();
     fs.writeFileSync(cf, JSON.stringify(facts));
@@ -229,7 +230,7 @@ if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the ow
     F.tick();
     F.listFailing(false);
     const v = F.calls();
-    assert.ok(v.some((c) => c.startsWith('pr list ')) && json(fs.readFileSync(cf, 'utf8')).prs.at === facts.prs.at, 'the list failed: the 31-minute-old list is kept');
+    assert.ok(v.some((c) => c.startsWith('pr list ')) && json(cliRead(fs.readFileSync, fs, cf, 'utf8')).prs.at === facts.prs.at, 'the list failed: the 31-minute-old list is kept');
     assert.ok(v.some((c) => /^pr view 31 /.test(c)), `a list 31 minutes old: pr:home#31 is asked (${v.join(' | ')})`);
   });
   await t.test('metrics and /api/data read the file and never ask the forge', () => {
@@ -241,7 +242,7 @@ if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the ow
     assert.equal(P.raw('ticket:pr-01-merged').move, 'release', 'still read from the file');
   });
   await t.test('a file two ticks old, or none, reads open: the hold waits', () => {
-    const w = json(fs.readFileSync(cache(P), 'utf8'));
+    const w = json(cliRead(fs.readFileSync, fs, cache(P), 'utf8'));
     fs.writeFileSync(cache(P), JSON.stringify({ ...w, at: new Date(Date.now() - 20 * 60000).toISOString() }));
     assert.equal(P.raw('ticket:pr-01-merged').move, 'release', 'a file 20 minutes old (over one tick, under two) is still read');
     fs.writeFileSync(cache(P), JSON.stringify({ ...w, at: new Date(Date.now() - 31 * 60000).toISOString() }));
@@ -272,7 +273,7 @@ if (id === 'pr-18-late-owner') line('owner', { type: 'ticket', id, held: 'the ow
     const firstOld = second.findIndex((x) => asked.has(x));
     assert.ok(firstOld === -1 || lastNew < firstOld, `the ones left over come first: ${second.join(' | ')}`);
     // over the cap: 25 causes never asked go first, so the two runs asked just now wait their turn
-    const w = json(fs.readFileSync(cache(P), 'utf8'));
+    const w = json(cliRead(fs.readFileSync, fs, cache(P), 'utf8'));
     const now = new Date().toISOString();
     for (const c of many) w.causes[c] = { state: 'open', how: null, since: null, read_at: null };
     for (const r of ['run:home:21', 'run:home:22']) assert.ok(['resolved', 'failed'].includes(w.causes[r]?.state), `${r} has its end: ${JSON.stringify(w.causes[r])}`);
@@ -300,7 +301,7 @@ test('waits: with forge git a pr: and a run: make no gh call and read open', () 
 });
 
 test('waits: each check name this ticket adds is one real test', () => {
-  const self = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  const self = cliRead(fs.readFileSync, fs, new URL(import.meta.url), 'utf8');
   const tag = ['waits', ' A'].join('');
   const found = [...self.matchAll(new RegExp(`${tag}(\\d+):`, 'g'))];
   assert.deepEqual(found.map((m) => Number(m[1])), [12], 'the check this ticket adds, once');
@@ -314,5 +315,5 @@ test('waits: each check name this ticket adds is one real test', () => {
   for (const x of no) assert.ok(!self.includes(x), `the file has no ${x}`);
   const DT = path.join(here, '..', 'docs/devteam/scripts/devteam.mjs');
   const files = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
-  for (const f of [...files(FX), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(fs.readFileSync(f, 'utf8')), `no check name in ${path.relative(here, f)}`);
+  for (const f of [...files(FX), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(cliRead(fs.readFileSync, fs, f, 'utf8')), `no check name in ${path.relative(here, f)}`);
 });

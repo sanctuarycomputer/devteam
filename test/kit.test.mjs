@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { steps, snapshot, useFixture, tmp } from './lib/chain.mjs';
 import { testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Steps that run in a fork of the fixture, beside the rest. A fork is copied at the step's place,
 // so it starts from what the in-line steps before it left, without what earlier forks did; the
@@ -71,11 +72,11 @@ function fork(t, indexes, n) {
   return Promise.all(indexes.map((i) => t.test(steps[i].name, async (st) => {
     const code = await exited;
     const f = path.join(dir, `result-${i}.json`);
-    const r = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
+    const r = fs.existsSync(f) ? JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')) : null;
     for (const d of r?.diagnostics ?? []) st.diagnostic(d);
     if (r?.skip !== null && r?.skip !== undefined) return st.skip(r.skip);
     if (r?.ok && code === 0) return;
-    const e = new Error(`${r?.error?.message ?? `the fork exited ${code} with no result for this step`}\n(run in a fork of the fixture: ${log})\n${r?.error?.stack ?? fs.readFileSync(log, 'utf8').slice(-4000)}`);
+    const e = new Error(`${r?.error?.message ?? `the fork exited ${code} with no result for this step`}\n(run in a fork of the fixture: ${log})\n${r?.error?.stack ?? cliRead(fs.readFileSync, fs, log, 'utf8').slice(-4000)}`);
     if (r?.error) Object.assign(e, { actual: r.error.actual, expected: r.error.expected, operator: r.error.operator });
     throw e;
   }))).finally(() => { if (!process.env.DEVTEAM_TEST_KEEP) fs.rmSync(dir, { recursive: true, force: true }); });

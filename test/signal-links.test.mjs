@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, line, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const MAX = 20;
@@ -18,7 +19,7 @@ const F = fleetFixture('signal-links');
 after(() => F.done());
 const { old, run, ok, g } = F;
 const logDir = path.join(old, 'docs/devteam/run/log');
-const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const lineOf = (id) => lines().find((l) => l.id === id && l.op === 'new');
 // a note in the log, to name by its id or its key
 const note = (key) => ok(old, ['observe', '--subject', 'app', '--kind', 'note', '--detail', `saw ${key.slice(0, 60)}`, '--key', key], SUP).split(/[:\s]/)[0];
@@ -94,7 +95,7 @@ g(['add', '-A', 'docs/devteam/project'], old);
 g(['commit', '-qm', 'probe and remediation'], old);
 const sha = g(['rev-parse', 'HEAD:docs/devteam/project/remediations/restart.mjs'], old);
 const SETTINGS = path.join(PROJ, 'settings.md');
-fs.writeFileSync(SETTINGS, fs.readFileSync(SETTINGS, 'utf8').replace('"gates": {}', () => `"gates": {}, "sensors": { "errs": { "kind": "probe", "probe": "project/sensors/errs.mjs" } }, "remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${sha}", "params": { "out": ${JSON.stringify(ran)} } }, "restart-long": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${sha}", "params": { "out": ${JSON.stringify(ran)} }, "undo": "${'u'.repeat(1200)}" } }`));
+fs.writeFileSync(SETTINGS, cliRead(fs.readFileSync, fs, SETTINGS, 'utf8').replace('"gates": {}', () => `"gates": {}, "sensors": { "errs": { "kind": "probe", "probe": "project/sensors/errs.mjs" } }, "remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${sha}", "params": { "out": ${JSON.stringify(ran)} } }, "restart-long": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${sha}", "params": { "out": ${JSON.stringify(ran)} }, "undo": "${'u'.repeat(1200)}" } }`));
 g(['commit', '-qam', 'settings'], old);
 g(['push', '-q', 'origin', 'HEAD:main'], old);
 g(['fetch', '-q', 'origin'], old);
@@ -194,7 +195,7 @@ test('salience L2: more than 20 signals are cut to the key and the newest observ
 });
 
 test('salience L2: a remediation that ran always logs its act, whatever its signals and refs take of the line', () => {
-  const runs = () => fs.readFileSync(ran, 'utf8').split('\n').length;
+  const runs = () => cliRead(fs.readFileSync, fs, ran, 'utf8').split('\n').length;
   const before = runs();
   // two keys too long to share a line with each other: the newest is kept, the other cut, the short one kept
   const [a, b, c] = ['a', 'b', 'short'].map((k) => note(k === 'short' ? 'short:key' : `${k.repeat(2400)}`));

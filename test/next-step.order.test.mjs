@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, line } from './lib/kit.mjs';
 import { fixture, raw, SUP } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the order is computed: a goal judged again, a ticket merged, a goal parked, a default; urgency 3 needs something behind it', () => {
   const F = fixture('nbs-computed');
@@ -22,7 +23,7 @@ test('the order is computed: a goal judged again, a ticket merged, a goal parked
     impact(H, 4);
     assert.deepEqual(inbox().map((q) => q.rank.score), [15, 16], 'it holds up a ticket, so it stays above a higher score nothing waits on');
     assert.deepEqual(inbox().map((q) => q.id), [unjudged, onb]);
-    const lines = () => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).map((f) => fs.readFileSync(path.join(old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter((l) => l.includes('"type":"question"')).length;
+    const lines = () => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).map((f) => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter((l) => l.includes('"type":"question"')).length;
     const before = lines();
     impact(G, 4);
     assert.deepEqual([rank(unjudged).score, inbox()[0].id], [27, unjudged], 'judged at 4: 4 × 2 × 3 + 3, first, with no question line written');

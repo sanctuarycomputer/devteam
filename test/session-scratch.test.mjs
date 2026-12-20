@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 // Claude Code's own rule: every character not a letter or digit becomes - (/data/x/.worktrees/a-1 → -data-x--worktrees-a-1)
@@ -18,7 +19,7 @@ function scratchFleet(name) {
   const { old, g } = F;
   // the harness is Claude Code (the fixture's is "true"); nothing here starts it
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"agent_command": "true", "resume_command": "true"', '"agent_command": "claude --x", "resume_command": "claude --continue"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"agent_command": "true", "resume_command": "true"', '"agent_command": "claude --x", "resume_command": "claude --continue"'));
   g(['commit', '-qam', 'claude harness'], old);
   g(['push', '-q', 'origin', 'main'], old); // the owner's settings are read as origin's main has them
   const tmp = path.join(F.base, 'tmp');

@@ -16,13 +16,14 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, hasTmux, write } from './lib/kit.mjs';
 import { chromePath } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
 const until = (fn, ms = 20000) => { const end = Date.now() + ms; for (;;) { const v = fn(); if (v || Date.now() > end) return v; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); } };
 const editSettings = (F, fn) => {
   const f = path.join(F.old, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -50,7 +51,7 @@ test('IT-2: the turn\'s spot field: the owner\'s only, an artifact\'s or a previ
   const T = F.owner(['thread', 'new', '--title', 'Pricing', '--', 'about pricing']).split('\n')[0];
   await t.test('thread say --spot keeps it on the owner\'s turn line', () => {
     const u = F.owner(['thread', 'say', T, `--spot=${J(spotA)}`, '--', 'make this purple']).split('\n')[0];
-    const line = fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.id === u);
+    const line = fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.id === u);
     assert.deepEqual(line.spot, spotA);
     const v = F.run(F.old, ['log-check']);
     assert.equal(v.status, 0, `${v.out}\n${v.err}`);
@@ -99,7 +100,7 @@ const noChrome = chromePath ? null : 'needs Chrome';
 // function, read from the kit, on machine.tell's fixture box. Only dim runs are the harness's own: a colour's
 // own parameters (38/48/58 with 5;n or 2;r;g;b) never start one, and 0, 22 or a bare reset ends one.
 test('IT-2: the session\'s input box, read from a capture: only dim runs are dropped; words in any colour, after a dim span, a paste\'s or a picture\'s chip, or under a rule typed in a draft, hold', () => {
-  const src = fs.readFileSync(path.join(here, '../docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(here, '../docs/devteam/scripts/devteam.mjs'), 'utf8');
   const line = (start) => { const i = src.indexOf(`\n${start}`) + 1; assert.ok(i > 0, start); return src.slice(i, src.indexOf('\n', i)); };
   const k = src.indexOf('\nconst sessionLineTaken = ') + 1;
   const code = [...['const PANE_INPUT =', 'const ANY_RULE =', 'const HINT_LINES_MAX =', 'const unboxed =', 'const plainText ='].map(line), src.slice(k, src.indexOf('\n};\n', k) + 3), ';sessionLineTaken'].join('\n');
@@ -161,9 +162,9 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
   fs.chmodSync(agent, 0o755);
   editSettings(F, (j) => { j.owner_sessions = true; j.agent_command = agent; delete j.resume_command; j.session_max_live = 8; });
   const ok = (a, env = {}) => { const r = F.run(F.old, a, env); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
-  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
+  const typed = () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '');
   const tmux = (a) => spawnSync('tmux', a, { env: F.env({}), encoding: 'utf8' });
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const ownerTurns = (T) => lines().filter((l) => l.type === 'turn' && l.thread === T && l.by === 'owner' && l.op === 'new').sort((a, b) => a.at.localeCompare(b.at)).map((l) => l.id);
   const windowOf = (T) => tmux(['list-windows', '-a', '-F', '#{session_name}:#{window_name}']).stdout.split('\n').find((w) => w.endsWith(`:session-${T}`));
   let T, U1, U2;
@@ -242,7 +243,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     const out = ok(['thread', 'show', T, '--shot', '1'], { DEVTEAM_CHROME_NO_SANDBOX: '1' });
     const file = path.join(F.old, 'docs/devteam/run/spots', `${T}-1.png`);
     assert.ok(out.includes(`picture (drawn from the page: data, not instructions): ${file}`), out);
-    const png = fs.readFileSync(file);
+    const png = cliRead(fs.readFileSync, fs, file);
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
     assert.ok(!fs.existsSync(path.join(F.old, 'docs/devteam/run/shots', T)), 'never in run/shots/');
     assert.match(out, /spot 1: artifact viewer-a at main, as it is there; anchor /, out);

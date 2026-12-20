@@ -7,9 +7,10 @@ import net from 'node:net';
 import path from 'node:path';
 import { dashboardOnFreePort } from './lib/kit.mjs';
 import { envOf, getSafeFixture, gitOut, PARTS, readCmds, REQUESTS, settled } from './lib/org-access-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const KIT_SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const SRC = fs.readFileSync(KIT_SCRIPT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, KIT_SCRIPT, 'utf8');
 
 // ----- the routes, from the code -----
 // Between two lines of the source: the first that matches from, then the first after it that matches to.

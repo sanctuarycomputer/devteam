@@ -9,26 +9,50 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolve } from './lib/canvas-fake.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { IMG_FILE, EVERY, canvasHarness, EVERY_IMAGES, docAnswer, q, css, count, rect, near, CHECKOUT_IDS } from './lib/kit-1207-canvas-editor.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const PAGE_FILE = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'canvas.html');
+const PAGE_FILE = path.join(here, '..', 'docs', 'devteam', 'apps', 'dashboard', 'view', 'canvas', 'index.html');
+const APP = path.join(here, '..', 'docs', 'devteam', 'apps', 'dashboard');
 
 // The page, read once (on the first request for it): a missing file is a 404, as an unknown path is.
 let pageHtml = null;
 function serve(req, res) {
   const raw = req.url.split('?')[0];
   if (req.method === 'GET' && raw.startsWith('/view/canvas/')) {
-    if (pageHtml === null) { try { pageHtml = fs.readFileSync(PAGE_FILE); } catch { pageHtml = null; } }
+    if (pageHtml === null) { try { pageHtml = cliRead(fs.readFileSync, fs, PAGE_FILE); } catch { pageHtml = null; } }
     if (pageHtml !== null) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': pageHtml.length });
       res.end(pageHtml);
       return;
+    }
+  }
+  // the export's own files (/_next/* and the rest), GET or HEAD, of a known type; never anything outside
+  // the build: the decoded path must resolve under it, hold no NUL, and be a regular file (not a link)
+  const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', html: 'text/html; charset=utf-8', json: 'application/json', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', woff2: 'font/woff2' };
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    let p = null;
+    try { p = decodeURIComponent(raw); } catch { p = null; }
+    const type = p === null ? undefined : TYPES[path.extname(p).slice(1)];
+    if (p !== null && !p.includes('\0') && type) {
+      const file = path.resolve(APP, `.${p}`);
+      let body = null;
+      try {
+        const real = fs.realpathSync(APP);
+        if (file.startsWith(APP + path.sep) && fs.lstatSync(file).isFile() && fs.realpathSync(file).startsWith(real + path.sep)) body = cliRead(fs.readFileSync, fs, file);
+      } catch { body = null; }
+      if (body !== null) {
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
     }
   }
   res.writeHead(404, { 'Content-Length': 0 });

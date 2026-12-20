@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, dashboardOnFreePort, PORTS } from '../../lib/kit.mjs';
 import { cleanup, openChrome } from '../../lib/chrome.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const FIX = path.dirname(fileURLToPath(import.meta.url));
 export const J = JSON.stringify;
@@ -47,6 +48,31 @@ const RECTS_DELAY = `(() => {
     setTimeout(() => { const d = new MessageEvent('message', { data: m, origin: e.origin, source: e.source }); again.add(d); dispatchEvent(d); }, ${RECTS_DELAY_MS});
   });
 })()`;
+
+// kit-1092: in the tree a CSP violation fails the test (lib/chrome.mjs, kit-986), and the dashboard refuses two
+// frames here as it is built to. The Library's thumbnail of the live preview is framed at the app's own port, which
+// the page's frame-src never names: views/library/thumbs.ts takes a refused thumbnail out and keeps the icon. And on
+// the first look only, the preview's lens at its relay, opened after the page loaded: the bar says to reload
+// (views/viewer/stage.ts). Each is spared by its exact origin with lib/chrome.mjs's spare, taken as it comes; any
+// other violation stays and fails as before. The relay's origin is known only once the page has asked for it:
+// lookFirst(p, look) runs look() before each of the tab's calls until it has found the relay (it takes the first
+// look's refusal itself), and asks an evaluation refused (unsent) on it once more. It wraps into a new object
+// and leaves p raw, so another wrapping of the same tab doesn't stack (kit-1007, kit-1092 final-1 F1).
+export function lookFirst(p, look) {
+  const w = { ...p };
+  for (const k of Object.keys(p)) {
+    const f = p[k];
+    if (typeof f !== 'function' || k === 'violations' || k === 'spare' || k === 'close') continue;
+    w[k] = async (...a) => {
+      await look();
+      try { return await f(...a); } catch (e) {
+        if ((k === 'ev' || k === 'evIn') && /CSP violation/.test(e.message) && (await look()) > 0) return f(...a);
+        throw e;
+      }
+    };
+  }
+  return w;
+}
 
 // A wait on a condition in the page (this file's own copy of dashboard.test.mjs's soonIn): an
 // evaluation that throws is "not yet"; timed out, it says where the tab is and the last error.
@@ -98,7 +124,9 @@ const WATCH = `(() => {
   window.__backs = 0; window.__gos = []; window.__replaces = [];
   H.back = function () { window.__backs++; return back.call(this); };
   H.go = function (n) { window.__gos.push(n); return go.call(this, n); };
-  H.replaceState = function (s, t, u) { window.__replaces.push({ url: u === undefined ? null : String(u), page: s && s.page, leave: /leaveArtifact/.test(String(new Error().stack)) }); return rep.apply(this, arguments); };
+  // kit-1772: the app's build shortens function names, so the viewer's own is put back on the function the page exposes
+  const named = () => { const f = window.leaveArtifact; if (typeof f === 'function' && f.name !== 'leaveArtifact') Object.defineProperty(f, 'name', { value: 'leaveArtifact', configurable: true }); };
+  H.replaceState = function (s, t, u) { named(); window.__replaces.push({ url: u === undefined ? null : String(u), page: s && s.page, leave: /leaveArtifact/.test(String(new Error().stack)) }); return rep.apply(this, arguments); };
   window.__own = [];
   window.__ownFrom = new WeakMap();
   window.__ownHold = null;
@@ -214,7 +242,7 @@ function land(F) {
 // A dev server of the test's own: / and /second, a link from the first to the second. It answers the
 // relay's own /api/hello with a 404 (it is not a dashboard).
 async function app() {
-  const pages = { '/': fs.readFileSync(path.join(FIX, 'app/index.html')), '/second': fs.readFileSync(path.join(FIX, 'app/second.html')) };
+  const pages = { '/': cliRead(fs.readFileSync, fs, path.join(FIX, 'app/index.html')), '/second': cliRead(fs.readFileSync, fs, path.join(FIX, 'app/second.html')) };
   const srv = http.createServer((q, s) => {
     const own = q.url.split('?')[0];
     if (!Object.hasOwn(pages, own)) { s.writeHead(404); return s.end(); }
@@ -270,8 +298,26 @@ export async function harness(t, fixture) {
   }
   // (opts.hub: the hub's address to load, and opts.inHub the dashboard's origin in its project frame: the case drives
   // that dashboard, every evaluation in its page and every mouse event at the frame's place; kit-937)
-  async function visitOn(raw, hash, { path = '', width = 1280, height = 800, hub = null, inHub = null } = {}) {
-    let p = raw;
+  // (opts.lens: this is the first look at the preview, whose lens at its relay the page refuses until reloaded)
+  async function visitOn(raw, hash, { path = '', width = 1280, height = 800, hub = null, inHub = null, lens = false } = {}) {
+    // the two refusals the page is built to make here (above), each by its exact origin: the live preview's
+    // thumbnail at the app's port, and on the first look its lens at its relay. The relay's origin is the dashboard's
+    // answer for the preview (/api/view, which opens a relay only if none is), asked once, when a frame-src refusal
+    // of another origin is waiting: by then the page has asked it, so the relay is the one it opened
+    const thumb = `http://127.0.0.1:${A.port}`;
+    let relay = null, asked = false;
+    const ours = (v) => v.directive === 'frame-src' && (v.blocked === thumb || (relay !== null && v.blocked === relay));
+    raw.spare(ours);
+    const look = async () => {
+      if (asked) return 0;
+      let waiting = false;
+      raw.violations((v) => { if (v.directive === 'frame-src' && v.blocked !== thumb) waiting = true; return false; });
+      if (!waiting) return 0;
+      asked = true;
+      relay = (await (await fetch(`${B}/api/view?${new URLSearchParams({ kind: 'preview', name })}`)).json()).origin ?? null;
+      return raw.violations(ours).length;
+    };
+    let p = lens ? lookFirst(raw, look) : raw;
     // the tab in front: a hidden one draws nothing, and the mouse is hit-tested against what it drew
     await p.send('Page.bringToFront');
     await p.send('Page.enable');
@@ -456,7 +502,7 @@ export async function harness(t, fixture) {
   // The relay opened before any preview case (plan-1 P1-2): the first look at the preview opens it,
   // and the page, loaded without it in its policy, says to reload; every tab after loads with it.
   {
-    const V = await visit(PV);
+    const V = await visit(PV, { lens: true });
     await V.soon("(flashState().list().some((e) => e.text === 'Reload to view this preview')) || (TS.kind === 'preview' && TS.ready)", 'setup: the first look at the preview opened its relay');
     await V.reload();
     await V.soon("TS.kind === 'preview' && TS.ready && TS.route === '/'", 'setup: the preview shown through its relay once the page names it');

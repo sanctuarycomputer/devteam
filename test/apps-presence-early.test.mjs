@@ -20,12 +20,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { startPresenceFake } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
 const KIT = path.join(ROOT, 'docs', 'devteam');
 // code without its comments, for the source checks (no string in these lines holds // or /*)
-const code = (...p) => fs.readFileSync(path.join(DASH, 'src', ...p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+const code = (...p) => cliRead(fs.readFileSync, fs, path.join(DASH, 'src', ...p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 
 test("S1 the source: bootTerminal() runs each kept message through the presence client's own listener, in order", () => {
   const boot = code('views', 'terminal', 'boot.ts');
@@ -67,7 +68,7 @@ test('C1 framed by a hub that posts only on the frame\'s load, the built dashboa
     const file = path.join(OUT, decodeURIComponent(p === '/' ? 'index.html' : p.endsWith('/') ? `${p.slice(1)}index.html` : p.slice(1)));
     if (!file.startsWith(OUT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return void res.end(); }
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
-    res.end(fs.readFileSync(file));
+    res.end(cliRead(fs.readFileSync, fs, file));
   } });
   later(() => relay.close());
   const T = relay.url;

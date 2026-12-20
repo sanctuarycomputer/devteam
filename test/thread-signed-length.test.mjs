@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, write } from './lib/kit.mjs';
 import { ownerTurnSignature } from '../cloud/gateway.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const LINE_MAX = 4096;
 const RATE = ['--recommendation', 'Yes', '--stake', '1', '--urgency', '1'];
@@ -38,7 +39,7 @@ function world(t, name, { sessions = false } = {}) {
   // S1: each owner turn to its thread's own session (routing rule 3), where only signed turns are typed
   if (sessions) {
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(sf, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), owner_sessions: true, session_max_live: 8 }, null, 2)));
     F.g(['add', '-A', 'docs'], F.old); F.g(['commit', '-qm', 'sessions on'], F.old);
@@ -50,7 +51,7 @@ function world(t, name, { sessions = false } = {}) {
   };
   const signed = (args, body, route) => F.run(F.old, args, { ...BOX, DEVTEAM_TURN_PROOF: 'stdin' }, JSON.stringify({ proof: proofOf(body, route) }));
   // the log's lines as written, each with its byte length
-  const raw = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => ({ ...JSON.parse(l), bytes: Buffer.byteLength(`${l}\n`) })));
+  const raw = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => ({ ...JSON.parse(l), bytes: Buffer.byteLength(`${l}\n`) })));
   const line = (id) => raw().find((l) => l.id === id && l.op === 'new');
   return { F, BOX, signed, raw, line, proofOf };
 }
@@ -139,8 +140,8 @@ test('signed length S3: a turn whose words were changed after signing fails the 
   assert.equal(typeof u.proof?.press, 'object', 'kept with its words cut out');
   // the turn's words changed in place after signing (its line rewritten, the same id and nonce): the bytes rebuilt
   // from the line's text are not what the gateway signed
-  const file = fs.readdirSync(F.logDir).map((f) => path.join(F.logDir, f)).find((f) => fs.readFileSync(f, 'utf8').includes(`"id":"${U}"`));
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').map((l) => (l.includes(`"id":"${U}"`) && JSON.parse(l).op === 'new' ? JSON.stringify({ ...JSON.parse(l), text: W.replace('CODEOWNERS', 'everything') }) : l)).join('\n'));
+  const file = fs.readdirSync(F.logDir).map((f) => path.join(F.logDir, f)).find((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"id":"${U}"`));
+  fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').map((l) => (l.includes(`"id":"${U}"`) && JSON.parse(l).op === 'new' ? JSON.stringify({ ...JSON.parse(l), text: W.replace('CODEOWNERS', 'everything') }) : l)).join('\n'));
   const no = ask(F, BOX, T, U);
   assert.notEqual(no.status, 0, `changed words bind nothing: ${no.out}`);
   assert.match(no.err, /not the gateway's|other words than this turn's/);
@@ -209,7 +210,7 @@ test('signed length S9: a kept press forged after signing (title, subject, spot,
   const r1 = signed(['thread', 'new', '--title=CI rules', `--subject=${JSON.stringify(GOAL)}`, '--', W], JSON.stringify({ title: 'CI rules', subject: GOAL, text: W }), 'thread-new');
   assert.equal(r1.status, 0, r1.err);
   const T = r1.out.split('\n')[0];
-  const snap = () => new Map(fs.readdirSync(F.logDir).map((f) => [path.join(F.logDir, f), fs.readFileSync(path.join(F.logDir, f), 'utf8')]));
+  const snap = () => new Map(fs.readdirSync(F.logDir).map((f) => [path.join(F.logDir, f), cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')]));
   const turnOf = (text) => [...snap().values()].join('\n').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === 'turn' && l.op === 'new' && l.text === text);
   const U = turnOf(W).id;
   const W2 = 'And CODEOWNERS for the docs, please.';
@@ -278,7 +279,7 @@ test('signed length S10: a box capability in a signed title, subject or spot is 
   const r = signed(['thread', 'say', T, `--spot=${JSON.stringify(spot(GONE))}`, '--', W], JSON.stringify({ id: T, text: W, spot: spot(cap('d')) }), 'thread-say');
   assert.equal(r.status, 0, r.err);
   kept.push(line(r.out.split('\n')[0]));
-  const log = fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('\n');
+  const log = fs.readdirSync(F.logDir).map((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')).join('\n');
   assert.deepEqual(['a', 'b', 'd'].filter((c) => log.includes(c.repeat(16))), [], 'capabilities in the log in plain text');
   assert.deepEqual(kept.map((l) => [typeof l.proof?.body, l.proof?.press]), kept.map(() => ['string', undefined]), 'each proof kept whole, in base64');
   // and the signature still verifies for the line as it was cut
@@ -304,7 +305,7 @@ test('signed length S11: a box capability nested four deep in an unknown field, 
     const q = ask(F, BOX, T, U.id);
     assert.equal(q.status, 0, `it binds: ${q.err}`);
   }
-  const log = fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('\n');
+  const log = fs.readdirSync(F.logDir).map((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')).join('\n');
   assert.deepEqual(['e', 'f', 'h'].filter((c) => log.includes(c.repeat(16))), [], 'capabilities in the log in plain text');
   assert.deepEqual(kept.map((l) => [typeof l.proof?.body, l.proof?.press]), kept.map(() => ['string', undefined]), 'each proof kept whole, in base64');
   // a link typed in the words is the turn's own text, kept there once: the press is still kept cut, and binds
@@ -334,7 +335,7 @@ test('signed length S12: a box capability escaped with five backslashes, nested 
     const q = ask(F, BOX, T, U.id);
     assert.equal(q.status, 0, `it binds: ${q.err}`);
   }
-  const log = fs.readdirSync(F.logDir).map((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8')).join('\n');
+  const log = fs.readdirSync(F.logDir).map((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')).join('\n');
   assert.deepEqual(['p', 'q'].filter((c) => log.includes(c.repeat(16))), [], 'escaped capabilities in the log in plain text');
   assert.deepEqual(kept.map((l) => [typeof l.proof?.body, l.proof?.press]), kept.map(() => ['string', undefined]), 'each proof kept whole, in base64');
 });

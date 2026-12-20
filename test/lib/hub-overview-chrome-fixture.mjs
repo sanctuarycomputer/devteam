@@ -1,4 +1,9 @@
 // What the hub Overview's Chrome test files share (kit-226 split test/hub-overview.test.mjs): a fixture hub, Chrome on it, the page reads.
+//
+// Ported to the apps (kit-1450): the fixture hub's / serves the built hub (apps/hub's export, its index.html at /, its
+// other files as the hub-overview copy's serveBuild does, kit-1021's) in place of hub.html, which the tree doesn't have.
+// Nothing else changes.
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { freePort, kit, until } from './kit.mjs';
@@ -14,6 +19,21 @@ addEventListener('message', async (ev) => {
   if (r.answer) parent.postMessage({ devteam: 'hub-fleet-done', nonce: m.nonce, ...r.answer }, ev.origin);
 });
 </script>`;
+// The built hub's files, as the gateway's asset hook serves the export (kit-1021): a regular file under dir, no '..'
+// or NUL, by a type from its extension; else false, and the caller answers.
+const HUB_APP = path.join(kit, 'apps', 'hub');
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(fs.readFileSync(file));
+  return true;
+}
 export async function listenOn(t, srv, port = 0, host = '127.0.0.1') {
   await new Promise((r) => srv.listen(port, host, r));
   defer(t, () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }));
@@ -45,7 +65,7 @@ export async function fixtureHub(t, { ports = [], box = null, kit: hubKit = 'v0.
   }
   const hubPort = await listenOn(t, http.createServer((q, s) => {
     const u = new URL(q.url, 'http://x');
-    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+    if (u.pathname === '/') return serveBuild(s, HUB_APP, '/index.html') || (s.writeHead(404), s.end());
     if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: hubKit, ...(image ? { image: true } : {}), instances: F.list })); }
     // what a page posts to /auth/* is kept in F.posts ({ path, body }), and the answer is auth's
     if (u.pathname.startsWith('/auth/') && auth) {
@@ -62,6 +82,7 @@ export async function fixtureHub(t, { ports = [], box = null, kit: hubKit = 'v0.
       return;
     }
     if (u.pathname === '/box.json' && box) { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify(box(F))); }
+    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
     s.writeHead(404, { 'content-type': 'application/json' });
     s.end('{}');
   }));

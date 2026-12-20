@@ -11,6 +11,7 @@ import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { pruneFixture, IDLE_SH, linux, key, age, alive, waitGone, pause, of, sid, yarn } from './lib/prune-fixture.mjs';
 import { kitDecls, kitFns } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
 const hasTmux = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0;
@@ -32,13 +33,13 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     const r = take({ DEVTEAM_PRUNE_BEFORE_MOVE: hook });
     const id = /^set aside \((.*)\)$/.exec(of(r, 'temp-ephemeral')[0].done)?.[1];
     assert.ok(id, JSON.stringify(of(r, 'temp-ephemeral')));
-    const [line] = fs.readFileSync(`${seen}.manifest`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const [line] = cliRead(fs.readFileSync, fs, `${seen}.manifest`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual([line.id, line.op, line.from, line.class, line.bytes > 4000, typeof line.reason, Number.isFinite(Date.parse(line.at))], [id, 'take', real, 'temp-ephemeral', true, 'string', true]);
-    assert.ok(fs.readFileSync(`${seen}.log`, 'utf8').includes(`about to set aside temp-ephemeral ${real} (${id})`), 'logged before the move');
-    assert.equal(fs.readFileSync(`${seen}.ls`, 'utf8').trim(), 'f.txt');
+    assert.ok(cliRead(fs.readFileSync, fs, `${seen}.log`, 'utf8').includes(`about to set aside temp-ephemeral ${real} (${id})`), 'logged before the move');
+    assert.equal(cliRead(fs.readFileSync, fs, `${seen}.ls`, 'utf8').trim(), 'f.txt');
     // moved whole, to a folder only this user reads; counted apart from what is freed
     assert.ok(!fs.existsSync(p));
-    assert.equal(fs.readFileSync(path.join(F.quarantine, id, 'item', 'a', 'f.txt'), 'utf8').length, 5000);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.quarantine, id, 'item', 'a', 'f.txt'), 'utf8').length, 5000);
     assert.equal(fs.statSync(F.quarantine).mode & 0o777, 0o700);
     assert.deepEqual([r.totals.set_aside, r.totals.quarantined, r.totals.quarantined_bytes, r.totals.removed, r.totals.freed_bytes], [1, 1, line.bytes, 0, 0]);
     assert.match(F.run(['machine', 'prune', '--only', 'temp-ephemeral'], {}, base).out, /^set aside, not yet freed: [\d.]+ GB in 1 item/m);
@@ -48,11 +49,11 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     assert.match(restore('20260101000000-00000000').err, /nothing set aside has the id/);
     write(path.join(p, 'new.txt'), 'made since');
     assert.match(restore(id).err, /not put back: something is at/);
-    assert.equal(fs.readFileSync(path.join(p, 'new.txt'), 'utf8'), 'made since');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(p, 'new.txt'), 'utf8'), 'made since');
     fs.rmSync(p, { recursive: true });
     assert.equal(F.run(['machine', 'prune', '--restore', id], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-1-t' }, base).status, 1);
     assert.equal(restore(id).status, 0);
-    assert.equal(fs.readFileSync(path.join(p, 'a', 'f.txt'), 'utf8').length, 5000);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(p, 'a', 'f.txt'), 'utf8').length, 5000);
     assert.deepEqual(F.manifest().map((l) => l.op), ['take', 'restored']);
     assert.match(restore().out, /^nothing is set aside$/m);
 
@@ -62,7 +63,7 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     const npx = path.join(home, '.npm', '_npx', '0123456789abcdef'); write(path.join(npx, 'x.js'), 'x'); age(npx, 15);
     const gh = path.join(home, '.cache', 'gh', 'run-log-1-2.zip'); write(gh, 'zip'); age(gh, 4);
     assert.equal(F.prune(['--apply', '--only', 'temp-ephemeral,cache-npx,cache-gh-logs'], KEPT).totals.quarantined, 3);
-    const held = (hours) => { const m = path.join(F.quarantine, 'manifest.jsonl'); write(m, `${fs.readFileSync(m, 'utf8').trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - hours * 3600000).toISOString() })).join('\n')}\n`); };
+    const held = (hours) => { const m = path.join(F.quarantine, 'manifest.jsonl'); write(m, `${cliRead(fs.readFileSync, fs, m, 'utf8').trim().split('\n').map((l) => JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - hours * 3600000).toISOString() })).join('\n')}\n`); };
     const run = (facts) => { const t = F.prune(['--apply'], facts).totals; return [t.removed, t.quarantined]; };
     const low = { DEVTEAM_PRUNE_FACTS: JSON.stringify({ free_bytes: 5e9, total_bytes: 492e9 }) };
     held(47); assert.deepEqual(run(KEPT), [0, 3]);
@@ -73,7 +74,7 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     const inside = path.join(F.quarantine, last.id, 'item', 'a', 'f.txt');
     // written to since: it stays
     held(49); fs.utimesSync(inside, new Date(), new Date()); assert.deepEqual(run(KEPT), [0, 1]);
-    assert.match(fs.readFileSync(F.logFile, 'utf8'), /kept set aside .*: it changed since it was set aside/);
+    assert.match(cliRead(fs.readFileSync, fs, F.logFile, 'utf8'), /kept set aside .*: it changed since it was set aside/);
     age(path.join(F.quarantine, last.id, 'item'), 3);
     write(path.join(F.quarantine, 'manifest.jsonl'), `${JSON.stringify({ ...last, at: new Date(Date.now() - 49 * 3600000).toISOString() })}\n`);
     assert.deepEqual(run(KEPT), [0, 1], 'times put back differ from the ones it came with: still not the same');
@@ -87,18 +88,18 @@ test('what --apply takes is set aside, its lines written first; --restore puts i
     for (const id of [crash, crashed]) age(path.join(F.quarantine, id), 1);
     const q = F.prune(['--apply', '--quick'], KEPT).totals;
     assert.deepEqual([q.quarantined, q.quarantined_bytes], [null, null], 'a quick run does not read it');
-    assert.equal(fs.readFileSync(mf, 'utf8').split('\n').length, 7);
+    assert.equal(cliRead(fs.readFileSync, fs, mf, 'utf8').split('\n').length, 7);
     assert.deepEqual(run(KEPT), [0, 1]);
-    assert.deepEqual(fs.readFileSync(mf, 'utf8').trim().split('\n').map((l) => /"id":"([^"]+)/.exec(l)[1]), [gone29, gone29, last.id, 'torn']);
+    assert.deepEqual(cliRead(fs.readFileSync, fs, mf, 'utf8').trim().split('\n').map((l) => /"id":"([^"]+)/.exec(l)[1]), [gone29, gone29, last.id, 'torn']);
     assert.deepEqual([crash, crashed, making].map((id) => fs.existsSync(path.join(F.quarantine, id))), [false, false, true]);
-    write(mf, fs.readFileSync(mf, 'utf8').trimEnd());
+    write(mf, cliRead(fs.readFileSync, fs, mf, 'utf8').trimEnd());
     const again = one(2); take(KEPT);
-    assert.equal(fs.readFileSync(mf, 'utf8').trim().split('\n').filter((l) => l === '{"id":"torn').length, 1, 'the next line does not join a torn one');
-    write(mf, fs.readFileSync(mf, 'utf8').replace('{"id":"torn\n', '')); held(49);
+    assert.equal(cliRead(fs.readFileSync, fs, mf, 'utf8').trim().split('\n').filter((l) => l === '{"id":"torn').length, 1, 'the next line does not join a torn one');
+    write(mf, cliRead(fs.readFileSync, fs, mf, 'utf8').replace('{"id":"torn\n', '')); held(49);
     const t = F.prune(['--apply'], KEPT).totals;
     assert.deepEqual([t.removed, t.quarantined], [1, 1]);
     assert.ok(t.freed_bytes > 4000 && !fs.existsSync(again));
-    assert.match(fs.readFileSync(F.logFile, 'utf8'), /about to remove temp-ephemeral .*, set aside /);
+    assert.match(cliRead(fs.readFileSync, fs, F.logFile, 'utf8'), /about to remove temp-ephemeral .*, set aside /);
   } finally { F.done(); }
 });
 
@@ -111,12 +112,12 @@ test('anything that changes as it moves is put back, or kept; with no log or no 
     const a = one(1), b = one(2), c = one(3, 'changes later\n'), d = one(4);
     const r = take({ DEVTEAM_PRUNE_BEFORE_MOVE: `case "$1" in *-0.1) echo new > "$1/a/late.txt" ;; *-0.4) mkdir "$1/.git" ;; esac`, DEVTEAM_PRUNE_AFTER_MOVE: `if grep -q 'changes later' "$1/a/f.txt"; then echo more >> "$1/a/f.txt"; fi` });
     assert.match(at(r, a)[0][2], /^skipped: it changed as it moved, so it was put back/);
-    assert.equal(fs.readFileSync(path.join(a, 'a', 'late.txt'), 'utf8'), 'new\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(a, 'a', 'late.txt'), 'utf8'), 'new\n');
     assert.match(at(r, d)[0][2], /^skipped: it changed as it moved/);
     assert.ok(fs.existsSync(path.join(d, '.git')));
     assert.match(at(r, b)[0][2], /^set aside \(/);
     assert.match(at(r, c)[0][2], /^skipped: it changed as it moved, so it was put back/);
-    assert.equal(fs.readFileSync(path.join(c, 'a', 'f.txt'), 'utf8'), 'changes later\nmore\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(c, 'a', 'f.txt'), 'utf8'), 'changes later\nmore\n');
     assert.deepEqual(F.manifest().map((l) => l.op).sort(), ['back', 'back', 'back', 'take', 'take', 'take', 'take']);
     // a process in it as it moves
     for (const p of [a, b, c, d]) fs.rmSync(p, { recursive: true, force: true });
@@ -151,7 +152,7 @@ test('anything that changes as it moves is put back, or kept; with no log or no 
     // every path of a group has its own line, before its move
     for (let k = 20; k < 26; k++) one(k);
     take();
-    const log = fs.readFileSync(F.logFile, 'utf8').split('\n').filter((l) => /about to set aside/.test(l));
+    const log = cliRead(fs.readFileSync, fs, F.logFile, 'utf8').split('\n').filter((l) => /about to set aside/.test(l));
     for (let k = 20; k < 26; k++) assert.equal(log.filter((l) => l.includes(`/${yarn(k)} (`)).length, 1);
   } finally { F.done(); }
 });
@@ -214,7 +215,7 @@ test('containment: nothing through a link, from inside a checkout, across a moun
     pause(300);
     const pidAt = path.join(base, 'resumed.pid');
     const l = F.prune(['--apply'], { DEVTEAM_PRUNE_SCAN_PIDS: undefined, DEVTEAM_PRUNE_LOOK_MS: '0', DEVTEAM_PRUNE_BEFORE_ITEM: `case "$1" in *${ids[2]}) cd "${base}"; bash -c 'exec -a claude ${claude} ${IDLE_SH.replace(/'/g, '"')} -- --resume ${ids[2]}' >/dev/null 2>&1 </dev/null & echo $! > "${pidAt}"; sleep 0.5 ;; esac` });
-    F.spawned.push(Number(fs.readFileSync(pidAt, 'utf8')));
+    F.spawned.push(Number(cliRead(fs.readFileSync, fs, pidAt, 'utf8')));
     for (const p of [byId, byTalk, resumes]) kept(p, 'a session that lives');
     // a live supervisor's own session folder: a script it last ran a day ago, untouched for days, is no finding
     const supDir = path.join(base, 'sup');
@@ -302,7 +303,7 @@ test('a listener in a gone folder is an orphan only once its parent is gone; a s
     // pruneStop as the kit has it: a pid now another process's (its start time differs) gets no signal
     const code = kitDecls(path.join(F.old, 'docs/devteam'), ['pruneProcRead', 'pruneKnob', 'pruneMaySignal', 'procStat', 'pruneStop']);
     const stop = new Function('fs', 'process', `${code}\nreturn { pruneStop, procStat };`)(fs, { ...process, kill: process.kill.bind(process), env: { DEVTEAM_TEST: '1', DEVTEAM_PRUNE_SIGNAL_PIDS: String(orphan), DEVTEAM_PRUNE_GRACE_MS: '2000' } });
-    const { start } = stop.procStat(fs.readFileSync(`/proc/${orphan}/stat`, 'utf8'));
+    const { start } = stop.procStat(cliRead(fs.readFileSync, fs, `/proc/${orphan}/stat`, 'utf8'));
     assert.equal(stop.pruneStop({ pid: orphan, start: start - 1 }), 'already gone');
     pause(300);
     assert.ok(alive(orphan));

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { until, write } from './lib/kit.mjs';
 import { baseEnv, dtIn, home, machine, repo, tmp } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A kit run that isn't a project's own never records itself for the machine (a
 // probe dashboard in a session's scratchpad showed on the owner's Overview). These run as the box
@@ -14,7 +15,7 @@ import { baseEnv, dtIn, home, machine, repo, tmp } from './lib/machine-fixture.m
 // is a real project's place and that TMPDIR is the temp folder.
 const realHome = () => fs.mkdtempSync(path.join(tmp, 'hubrec-home-'));
 const boxEnv = (h, more = {}) => ({ HOME: h, TMPDIR: fs.mkdtempSync(path.join(tmp, 'hubrec-tmpdir-')), DEVTEAM_HUB_PORT: undefined, DEVTEAM_CSWAP: 'off', DEVTEAM_ROLE: '', ...more });
-const recordsIn = (h, port = 4320) => { const d = path.join(h, '.devteam', `repos-${port}`); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.json')).map((f) => ({ file: f, ...JSON.parse(fs.readFileSync(path.join(d, f), 'utf8')) })) : []; };
+const recordsIn = (h, port = 4320) => { const d = path.join(h, '.devteam', `repos-${port}`); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.json')).map((f) => ({ file: f, ...JSON.parse(cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8')) })) : []; };
 const clearRecords = (h, port = 4320) => fs.rmSync(path.join(h, '.devteam', `repos-${port}`), { recursive: true, force: true });
 
 // accounts-tick is how a dashboard's minute tick records its project (noteSupervisorFromTick). It
@@ -59,7 +60,7 @@ test('a session\'s dashboard doesn\'t record its project; a plain one and the su
     d.stdout.on('data', (c) => { said += c; });
     d.stderr.on('data', (c) => { said += c; });
     const exited = new Promise((res) => d.once('exit', res));
-    const at = () => { try { return JSON.parse(fs.readFileSync(accounts, 'utf8')).at; } catch { return null; } };
+    const at = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).at; } catch { return null; } };
     try {
       // a tick's child writes accounts.json after it records, so one file means one record; two
       // ticks, so the record isn't only a slow first tick's

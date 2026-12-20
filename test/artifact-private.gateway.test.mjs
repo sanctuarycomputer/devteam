@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // the suite's env scrub and this process's block of ports: the hub's is PORTS, instances PORTS + 1 on
 import { PORTS, bareProject, startDashboard, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
@@ -43,7 +44,7 @@ land({ hello: art('Hello'), notes: art('Notes'), plan: art('PRIVATE plan', { pri
 const env = { ...process.env };
 delete env.DEVTEAM_ROLE;
 const dash = startDashboard(A, env, ['--port', String(INSTANCE)]);
-const kitLog = () => (fs.existsSync(path.join(A, 'docs/devteam/run/log')) ? fs.readdirSync(path.join(A, 'docs/devteam/run/log')) : []).flatMap((f) => fs.readFileSync(path.join(A, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const kitLog = () => (fs.existsSync(path.join(A, 'docs/devteam/run/log')) ? fs.readdirSync(path.join(A, 'docs/devteam/run/log')) : []).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(A, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 
 // an instance that lies: a 200 manifest for plan, whose artifact.json says private
 const LIE = art('PRIVATE plan', { private: true });
@@ -104,7 +105,7 @@ const ask = (method, route, { body, on, cookie = `devteam_session=${token.toStri
 });
 const confirmPage = (port, slugs) => ask('GET', `/public/publish?port=${port}&${slugs.map((s) => `slug=${s}`).join('&')}`);
 const ticked = (page) => [...page.body.matchAll(/data-slug="([^"]+)" data-manifest="([0-9a-f]{64})"/g)].map(([, slug, manifest]) => ({ slug, manifest }));
-const publicNow = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).public ?? {};
+const publicNow = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'state.json'), 'utf8')).public ?? {};
 const PRIVATE_ROW = '<li class="pub private" aria-disabled="true"><b>plan</b><span>private: never published</span>';
 await until(async () => { try { return (await fetch(`http://127.0.0.1:${INSTANCE}/api/hello`)).ok; } catch { return false; } }, 'the dashboard');
 
@@ -149,7 +150,7 @@ test('a published artifact made private comes down when its confirm page opens, 
   const served = await ask('GET', '/hello/', { on: 'alpha', cookie: '' });
   assert.equal(served.body, art('Hello')['index.html'], 'hello is public');
   // another project on this box serves a page of the same slug: alpha's withdrawal leaves it up
-  const st = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'state.json'), 'utf8'));
   const gamma = { root: '/srv/gamma', port: PORTS + 3, artifacts: { hello: st.public.alpha.artifacts.hello } };
   fs.writeFileSync(path.join(dir, 'state.json.new'), JSON.stringify({ ...st, public: { ...st.public, gamma } }));
   fs.renameSync(path.join(dir, 'state.json.new'), path.join(dir, 'state.json'));

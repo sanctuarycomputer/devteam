@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, multiFixture, line, json, write, review } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SETTINGS = 'docs/devteam/project/settings.md';
 const VALIDATE = 'node docs/devteam/scripts/devteam.mjs validate';
@@ -18,7 +19,7 @@ const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const HASH = /^[0-9a-f]{16}$/;
 const editSettings = (dir, fn) => {
   const f = path.join(dir, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -26,7 +27,7 @@ const editSettings = (dir, fn) => {
 };
 const sha = (c) => c.repeat(40);
 const G = (c) => c.repeat(16);
-const gateLines = (dir) => { const d = path.join(dir, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'gate').sort((a, b) => a.at.localeCompare(b.at)); };
+const gateLines = (dir) => { const d = path.join(dir, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'gate').sort((a, b) => a.at.localeCompare(b.at)); };
 
 // settings' gates: two that run validate (a string and an {cmd}), one that doesn't, and two that only
 // look as if they did (another tool's validate, and validate in a shell comment); a # inside quotes

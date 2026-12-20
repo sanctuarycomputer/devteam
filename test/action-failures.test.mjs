@@ -17,6 +17,7 @@ import { hubSignature } from '../cloud/gateway.mjs';
 import { PORTS, freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { items } from './split/lib/js.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // words no log may hold, in any form
 const WORDS = 'Zebra marmalade owner words 7781, please';
@@ -28,10 +29,10 @@ const settle = (f) => {
   for (let i = 0; i < 200 && size(f) <= 0; i++) nap();
   for (let i = 0, was = size(f), same = 0; i < 120 && same < 8; i++) { nap(); const now = size(f); same = now === was ? same + 1 : 0; was = now; }
 };
-const lines = (f) => (settle(f), fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const lines = (f) => (settle(f), fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const noWords = (f) => {
   settle(f);
-  const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  const text = fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8') : '';
   assert.ok(!text.includes(WORDS) && !text.includes(WORDS.trim()) && !text.includes('Zebra marmalade'), `the owner's words are never in ${path.basename(f)}`);
 };
 // the words' size, as a bucket only (no hash, no exact length)
@@ -41,7 +42,7 @@ const bucket = (w) => { const n = Buffer.byteLength(w); return n < 100 ? '<100B'
 // reader) and run in a context of their own, so taking out a cut or SCRUB_RULES turns these red.
 const SCRIPT = path.join(process.cwd(), 'docs/devteam/scripts/devteam.mjs');
 const declared = (names) => {
-  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
   const all = items(src).items;
   const lines = src.split('\n');
   return names.map((n) => { const it = all.find((x) => x.kind === 'decl' && x.names.includes(n)); assert.ok(it, `${n} in devteam.mjs`); return lines.slice(it.line - 1, it.to).join('\n'); }).join('\n');
@@ -88,7 +89,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(L.length, 2);
   assert.deepEqual([L[1].action, L[1].status, L[1].thread, L[1].id, L[1].client, L[1].error], ['thread-say', 400, ghost, ghost, client, said]);
   assert.equal(L[1].stderr, undefined, 'its stderr says no more than the error: not kept twice');
-  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /ghp_/, 'nothing that looks like a key');
+  assert.doesNotMatch((settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')), /ghp_/, 'nothing that looks like a key');
 
   // too long for a turn: refused in the owner's terms, and kept with what it said
   r = await post('thread-new', { title: 't', text: `${WORDS} ${'é'.repeat(1001)}` });
@@ -109,18 +110,18 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   assert.equal(r.status, 403);
   const up = lines(file).at(-1);
   assert.deepEqual([up.action, up.status, up.file_type, up.body_bytes], ['upload', 403, '.pdf', 10]);
-  assert.ok(!(settle(file), fs.readFileSync(file, 'utf8')).includes('Secret plan'), "never the file's name");
+  assert.ok(!(settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')).includes('Secret plan'), "never the file's name");
   // nor an ending that is a word of the owner's: only a real type, else "other"
   r = await fetch(`${B}/upload?name=${encodeURIComponent('John.Divorce')}`, { method: 'POST', body: 'x'.repeat(10) });
   assert.equal(r.status, 403);
   assert.equal(lines(file).at(-1).file_type, 'other');
-  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /divorce/i);
+  assert.doesNotMatch((settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')), /divorce/i);
   // a member's request (a person header): by member, with a hashed id, never the name
   r = await post('thread-new', { title: 't\u0000', text: WORDS }, { 'x-devteam-person': 'alice@example.com;name=Alice' });
   assert.equal(r.status, 400);
   const mem = lines(file).at(-1);
   assert.deepEqual([mem.by, /^[0-9a-f]{12}$/.test(mem.by_id)], ['member', true]);
-  assert.ok(!(settle(file), fs.readFileSync(file, 'utf8')).includes('alice') && !(settle(file), fs.readFileSync(file, 'utf8')).includes('Alice'), 'no email or name');
+  assert.ok(!(settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')).includes('alice') && !(settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')).includes('Alice'), 'no email or name');
   // the first message of a thread with no title, and with its words a number: each line names the field
   for (const [body, field] of [[{ text: WORDS }, 'title'], [{ title: 'A plan', text: 42 }, 'text']]) {
     const x = await post('thread-new', body);
@@ -164,7 +165,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   r = await post('action-failure', { action: 'my-pin-is-4471-and-pw-hunter-two', status: 400, id: 'secretword-123456', question: 'q-20261212-123456789-ivanovowes', goal: 'g-20261340-123456789', thread: 't-20261212-123456789-owner' });
   assert.equal(r.status, 200);
   assert.deepEqual([lines(file).at(-1).action, lines(file).at(-1).id, lines(file).at(-1).question, lines(file).at(-1).goal, lines(file).at(-1).thread], ['other', undefined, undefined, undefined, 't-20261212-123456789-owner']);
-  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /hunter|4471|secretword|ivanovowes/);
+  assert.doesNotMatch((settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')), /hunter|4471|secretword|ivanovowes/);
   noWords(file);
   // at most 30 a minute: the rest are refused (429) and not kept
   const codes = [];
@@ -175,7 +176,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   // failures: the operator's read, newest last, one line each; it writes nothing
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
   const opEnv = { ...F.env({}), DEVTEAM_ROLE: 'operator' };
-  const snap = fs.readFileSync(file);
+  const snap = cliRead(fs.readFileSync, fs, file);
   const status0 = spawnSync('git', ['status', '--porcelain'], { cwd: F.old, encoding: 'utf8' }).stdout;
   let x = spawnSync(process.execPath, [DT, 'failures'], { cwd: F.old, env: opEnv, encoding: 'utf8' });
   assert.equal(x.status, 0, x.stderr);
@@ -195,7 +196,7 @@ test("a dashboard keeps each refused or failed owner action, and each failure it
   x = spawnSync(process.execPath, [DT, 'failures', '--since', '2999-01-01T00:00:00Z'], { cwd: F.old, env: opEnv, encoding: 'utf8' });
   assert.equal(x.stdout.trim(), 'no failed owner actions since 2999-01-01T00:00:00Z');
   assert.notEqual(spawnSync(process.execPath, [DT, 'failures', '--since', 'yesterday'], { cwd: F.old, env: opEnv, encoding: 'utf8' }).status, 0, 'a --since that is no time is refused');
-  assert.deepEqual(fs.readFileSync(file), snap, 'the read changed nothing in the file');
+  assert.deepEqual(cliRead(fs.readFileSync, fs, file), snap, 'the read changed nothing in the file');
   assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: F.old, encoding: 'utf8' }).stdout, status0, 'nor in the repo');
   noWords(file);
 
@@ -564,7 +565,7 @@ test("over HTTP: no 12 characters of the owner's words reach the file, whatever 
   a = await answer({ review_sha256: long });
   assert.ok(a.said.includes(`names page ${long.slice(0, 12)}, not`), a.said);
   assert.match(a.line.error, /names page \[cut\],? not the page asked/);
-  const text = (settle(file), fs.readFileSync(file, 'utf8'));
+  const text = (settle(file), cliRead(fs.readFileSync, fs, file, 'utf8'));
   noRun(text, [long, multi, ...many], 'the file');
   assert.doesNotMatch(text, /landlord|Abernathy|private line|sheep/);
   assert.equal(lines(file).length, 5);
@@ -630,7 +631,7 @@ test('a refused 4 MB answer holds up no other request: its line is written after
   assert.ok(least < 500, `the longest wait beside it, ${Math.round(least)} ms over ${Math.round(base[7])} ms alone, at the quietest try`);
   const l = lines(file).at(-1);
   assert.deepEqual([l.action, l.status, l.error, l.withheld, l.question], ['review-answer', 400, "[withheld: matched the owner's words]", 'too-big', 'q-20261110-101500123-supervisor']);
-  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /private word/);
+  assert.doesNotMatch((settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')), /private word/);
 });
 
 test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t be written', { timeout: 300000 }, async (t) => {
@@ -639,7 +640,7 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   const MARK = { 'x-devteam-grant': 'g-abc123;owner-act=0;label=Laptop' };
   const sf = 'docs/devteam/project/settings.md';
   const sink = `${process.execPath} sink.mjs`;
-  commit(F, { [sf]: fs.readFileSync(path.join(F.old, sf), 'utf8').replace('"gates": {}', `"gates": {}, "secret_commands": [${JSON.stringify(sink)}]`), 'sink.mjs': "let v = ''; process.stdin.on('data', (d) => { v += d; }).on('end', () => { process.stderr.write(`sink said ${v.toUpperCase()}`); process.exit(3); });\n" });
+  commit(F, { [sf]: cliRead(fs.readFileSync, fs, path.join(F.old, sf), 'utf8').replace('"gates": {}', `"gates": {}, "secret_commands": [${JSON.stringify(sink)}]`), 'sink.mjs': "let v = ''; process.stdin.on('data', (d) => { v += d; }).on('end', () => { process.stderr.write(`sink said ${v.toUpperCase()}`); process.exit(3); });\n" });
   const Qs = firstId(F.sup(['ask', '--kind', 'owner-action', '--question', 'Post the key', '--secrets', JSON.stringify([{ name: 'KEY', sink: `stdin:${sink}` }]), '--stake', '1', '--urgency', '1']));
   let post = await start();
 
@@ -652,7 +653,7 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   assert.deepEqual([lines(file).at(-1).source, lines(file).at(-1).by, lines(file).at(-1).action], ['server', 'computer', 'answer'], 'a computer with no person is never the owner');
   await post('answer', { id: Qs, answer: 'yes' }, { ...MARK, ...as('p-alex') });
   assert.equal(lines(file).at(-1).by, 'member', 'with a person it is the person\'s');
-  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /abc123|Laptop|p-alex/);
+  assert.doesNotMatch((settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')), /abc123|Laptop|p-alex/);
 
   // a secret's body is never read for the log: refused, not JSON, failed by its sink (whose own output may
   // hold the value, changed past what the kit redacts), and cut off
@@ -673,7 +674,7 @@ test('the limits, the computer\'s mark, a secret\'s body, and a log that can\'t 
   await post('secret', JSON.stringify({ id: Qs, values: { KEY: VALUE.repeat(200000) } })).catch(() => null);
   await until(() => last().status === 413, 'the cut-off body\'s line');
   assert.equal(last().action, 'secret');
-  assert.doesNotMatch((settle(file), fs.readFileSync(file, 'utf8')), /hunter2|battery/i, 'no value in the file');
+  assert.doesNotMatch((settle(file), cliRead(fs.readFileSync, fs, file, 'utf8')), /hunter2|battery/i, 'no value in the file');
 
   // a fresh dashboard's limits: one sender's flood is its own 30, and spends nothing of the 120 in all
   post = await start();

@@ -18,10 +18,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { parseGrantMark } from './lib/hub-grant-fake.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FX = path.join(repo, 'test', 'fixtures', 'hub-grant');
-const fx = (f) => JSON.parse(fs.readFileSync(path.join(FX, f), 'utf8'));
+const fx = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, f), 'utf8'));
 // the hub's port and the instance block, set before the gateway reads them at import
 const HUB = PORTS;
 process.env.DEVTEAM_HUB_PORT = String(HUB);
@@ -130,7 +132,7 @@ async function gateway(name, extra = {}) {
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   const hostOf = (on) => (on === 'box' ? host : on === 'term' ? `term.${host}` : `${on}.${host}`);
   const originOf = (on) => `http://${hostOf(on)}`;
@@ -606,7 +608,7 @@ test('B9: no signature\'s domain string changes', () => {
   assert.ok(ok(G.paneSignature(pem, 4321, body, 5, 'n'), `devteam-pane-answer-v1\n4321\n5\nn\n${hash}`), 'pane answers');
   assert.ok(ok(G.ownerSettingSignature(pem, 4321, body, 5, 'n'), `devteam-owner-setting-v1\n4321\n5\nn\n${hash}`), 'owner settings');
   assert.ok(ok(G.termSignature(pem, 'devteam-term-keys-v1', 4321, 'shell', body, 5, 'n'), `devteam-term-keys-v1\n4321\nshell\n5\nn\n${hash}`), 'terminal keys');
-  const src = fs.readFileSync(path.join(repo, 'cloud', 'gateway.mjs'), 'utf8');
+  const src = gatewaySource();
   for (const d of ['devteam-term-keys-v1', 'devteam-term-open-v1']) assert.ok(src.includes(`'${d}'`), `${d} as the terminal's posts sign`);
 });
 
@@ -685,7 +687,7 @@ test('B13: a threads:write token\'s upload to a project\'s /upload passes its Or
     for (const origin of [undefined, gw.originOf('alpha')]) {
       const r = await gw.call('POST', '/upload?name=note.txt', { on: 'alpha', token: t.root, body: 'a note', type: 'text/plain', headers: { origin } });
       assert.equal(r.status, 200, `Origin ${origin ?? 'absent'}: ${r.body}`);
-      assert.equal(fs.readFileSync(r.json.path, 'utf8'), 'a note', 'stored');
+      assert.equal(cliRead(fs.readFileSync, fs, r.json.path, 'utf8'), 'a note', 'stored');
       assert.ok(r.json.path.startsWith(gw.uploadsDir), 'in the box\'s dropped files');
     }
     assert.equal((await gw.call('POST', '/upload?name=x.txt', { on: 'alpha', token: t.root, body: 'x', headers: { origin: 'https://evil.example' } })).status, 403, 'another Origin');
@@ -735,7 +737,7 @@ test('B16: a grant\'s thread-new and thread-say through the gateway are written 
   const hello = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: BETA, path: '/api/hello', headers: { host: `127.0.0.1:${BETA}` } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } }); }).on('error', no));
   assert.equal(hello.grant_mark, 1, 'the dashboard says it records the mark');
   const { grant_mark: _, ...unsaid } = hello;
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   // the same dashboard listed without grant_mark: refused at the gateway, and nothing written
   hubList.rows = [...ROWS(), { ...unsaid, name: 'beta', port: BETA }];
   const before = lines().length;

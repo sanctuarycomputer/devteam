@@ -6,6 +6,7 @@
 // /api/threads and POST /api/<action> stubbed in the page; POST /upload is the dashboard's real route.
 // Run: env -u TMUX HOME=$(mktemp -d) /usr/local/bin/node --test --test-concurrency=2 test/note-review-reply-files.test.mjs
 // (Node 22: on 18 it skips), every DEVTEAM_* unset.
+// kit-1676: the apps tree's copy. C1 writes fileUrl's /upload/<folder>/<name> itself: the app has no fileUrl on window.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
@@ -81,7 +82,7 @@ test('the note-review reply box takes a pasted image as a pill, uploads it and s
     assert.equal(prevented, true, 'the paste is the page\'s (its image a file), not the browser\'s');
     assert.ok(await V.settle(`__pills(${J(box(N.trial))}).some((x) => /^ok pasted-\\d{8}-\\d{6}\\.png$/.test(x))`, 10000), `the image is a taken pill named pasted-<stamp>.png: ${J(await V.p.ev(`__pills(${J(box(N.trial))})`))}`);
     assert.equal(await V.p.ev(`window.__ups.length - ${n}`), 1, 'one POST /upload');
-    const got = await V.p.ev(`(async () => { const p = ATTACH.get(${J(key(N.trial))})[0]; const r = await fetch(fileUrl(p.path)); return [r.status, r.headers.get('content-type'), (await r.arrayBuffer()).byteLength === p.bytes]; })()`);
+    const got = await V.p.ev(`(async () => { const p = ATTACH.get(${J(key(N.trial))})[0]; const r = await fetch('/upload/' + p.path.split('/').slice(-2).map(encodeURIComponent).join('/')); return [r.status, r.headers.get('content-type'), (await r.arrayBuffer()).byteLength === p.bytes]; })()`);
     assert.deepEqual(got, [200, 'image/png', true], 'the dashboard serves the stored image back, its bytes all there');
   });
 

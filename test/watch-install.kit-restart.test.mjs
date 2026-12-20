@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { setup } from './lib/kit-1204-watch-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { sleep, within, instance, kitAs, hello, dashboard, alive } = await setup();
 
@@ -52,7 +53,7 @@ test('W3 with main pinning layout 1 or nothing, a kit file change restarts as to
   for (let tries = 1; ; tries++) {
     before = d.count(re);
     startsBefore = d.starts().length;
-    const text = fs.readFileSync(t.kf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, t.kf, 'utf8');
     const at = Buffer.byteLength(text.slice(0, text.indexOf('started (kit ') + 'started (kit '.length));
     const count = Buffer.byteLength(text) + '// churn '.length; // the counter's digits in the line appended below
     let last = Date.now();

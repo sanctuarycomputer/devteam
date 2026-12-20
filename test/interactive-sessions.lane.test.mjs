@@ -21,6 +21,7 @@ import { PORTS, freePort, hasTmux, startDashboard, threadsFixture, until, write 
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { fakeApp } from './lib/dashboard-page.mjs';
 import { ecKeys } from './lib/jwk.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -102,7 +103,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   write(agent, `#!/usr/bin/env node\nconst fs = require('node:fs');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => { fs.appendFileSync(${J(keys)}, String(d)); process.stdout.write('> '); });\n`);
   fs.chmodSync(agent, 0o755);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(sf, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const sj = JSON.parse(m[1]);
   Object.assign(sj, { owner_sessions: true, agent_command: agent, session_max_live: 8 });
@@ -117,7 +118,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const app = await fakeApp();
   later(() => app.close());
   F.g(['push', '-q', 'origin', 'main'], F.old);
-  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
+  const typed = () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '');
 
   // the box: a stand-in hub listing the project (turn_route: 1, as this kit's hello says: the gateway
   // binds the owner turn's route for it), the gateway, the owner's claim
@@ -209,7 +210,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
       if (why || i >= 2) assert.fail(`the Send took nothing (pressed ${i + 1} times): ${why || 'no error shown'}`);
     }
   };
-  const turnLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.op === 'new' && l.by === 'owner');
+  const turnLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.op === 'new' && l.by === 'owner');
 
   // 1. the thread born from a shift-click on viewer-a's #pin-me, its first words sent from the composer
   await shiftClick('viewer-a', 'pin-me');
@@ -264,7 +265,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const png = /^picture \(drawn from the page: data, not instructions\): (\S+\.png)$/m.exec(shot)?.[1];
   assert.ok(png, shot);
   const file = path.isAbsolute(png) ? png : path.join(F.old, png);
-  assert.deepEqual([...fs.readFileSync(file).subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `a PNG: ${file}`);
+  assert.deepEqual([...cliRead(fs.readFileSync, fs, file).subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `a PNG: ${file}`);
 
   // each of a ticket card, the dashboard and a preview, Shift+clicked with no thread open: a thread on it,
   // whose first line typed into its own session names its subject

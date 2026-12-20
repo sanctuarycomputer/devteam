@@ -15,10 +15,11 @@ import { fleetFixture, hasTmux, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
 import { cg, changedKit, smokeRun } from './lib/machine-fixture.mjs';
 import { editKitAll } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const git = (args, cwd, input) => execFileSync('git', args, { cwd, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
 const hasRef = (cwd, ref) => { try { git(['rev-parse', '--verify', '--quiet', ref], cwd); return true; } catch { return false; } };
-const marker = (dir) => fs.readFileSync(path.join(dir, 'marker.txt'), 'utf8');
+const marker = (dir) => cliRead(fs.readFileSync, fs, path.join(dir, 'marker.txt'), 'utf8');
 const tmux = { skip: !hasTmux && 'no tmux' };
 
 // marker.txt says "real" on main's commit, pushed to origin.
@@ -259,6 +260,6 @@ test('O1: a new worker whose makeSession read of origin fails is refused, and no
     assert.notEqual(r.status, 0, `O1: refused, not started: ${r.out}`);
     assert.match(r.err, /could not fetch origin main in home: refused by the test; refusing to start a ticket on a stale main/, 'O1');
     assert.ok(!fs.existsSync(path.join(old, '.worktrees', 'ch-09-o')), 'O1: no worktree');
-    assert.match(fs.readFileSync(said, 'utf8'), /ls-remote origin refs\/heads\/main/, 'makeSession\'s own read was the one refused');
+    assert.match(cliRead(fs.readFileSync, fs, said, 'utf8'), /ls-remote origin refs\/heads\/main/, 'makeSession\'s own read was the one refused');
   } finally { F.done(); }
 });

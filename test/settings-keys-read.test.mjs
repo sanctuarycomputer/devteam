@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts');
 // declared ahead of the code that reads it, each with the work that will: none may be added without
@@ -22,7 +23,7 @@ const NOT_YET_READ = {};
 const block = (src, start) => { const i = src.indexOf(start); assert.ok(i >= 0, `${start} in the kit`); const rest = src.slice(i); return rest.slice(0, rest.search(/^}\)?;/m) + 2); };
 
 test('every key in SETTINGS_DEFAULTS and OWNER_SETTINGS is read somewhere outside its declaration', () => {
-  const src = fs.readFileSync(path.join(dir, 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(dir, 'devteam.mjs'), 'utf8');
   const D = block(src, 'const SETTINGS_DEFAULTS = {'), O = block(src, 'const OWNER_SETTINGS = {'), W = block(src, 'const SETTINGS_WORDS = ');
   // the two declarations evaluated as the object literals they are (SETTINGS_DEFAULTS names
   // KIT_UPSTREAM), so a key with digits, capitals or quotes is found as the kit declares it
@@ -31,7 +32,7 @@ test('every key in SETTINGS_DEFAULTS and OWNER_SETTINGS is read somewhere outsid
   const owner = new Function(`return ${literal(O)}`)();
   const keys = new Set([...Object.keys(defaults), ...Object.keys(owner)]);
   assert.ok(keys.size > 60, `the declared keys found (${keys.size})`);
-  let all = fs.readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  let all = fs.readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8')).join('\n');
   for (const b of [D, O, W]) all = all.replace(b, '');
   const code = all.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '')).join('\n');
   const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

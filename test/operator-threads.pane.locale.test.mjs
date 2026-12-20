@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, until, write } from './lib/kit.mjs';
 import { machine, nowhere, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A machine's start here reads main from its project's own origin, on this disk (machine's project). git
 // may use no other transport, so a start that reaches for the network is refused at once, never waited
@@ -15,7 +16,7 @@ process.env.GIT_ALLOW_PROTOCOL = 'file';
 // reader that split its lines on tabs then saw no operator and started another on every press.
 test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer (part 1 of 2: under a C locale)', { skip: !hasTmux }, async () => {
   const C = { LANG: 'C', LC_ALL: 'C' };
-  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? cliRead(fs.readFileSync, fs, path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
   const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
   // under LANG=C, every way of asking
@@ -40,7 +41,7 @@ test('start-once holds under a C locale, with the window renamed, and when tmux 
 
 test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer (part 2 of 2: the window renamed, the noted pane moved, and when tmux gives no answer)', { skip: !hasTmux }, async () => {
   const C = { LANG: 'C', LC_ALL: 'C' };
-  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? cliRead(fs.readFileSync, fs, path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
   const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
   // the window renamed: the session is the operator's, whatever its window is called
