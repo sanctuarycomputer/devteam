@@ -12,6 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, freePort, write, startDashboard, until, threadsFixture } from './lib/kit.mjs';
 import { landArtifact, VIEWER_MOCK, cleanup } from './lib/dashboard-page.mjs';
 import { kitFns } from './lib/kit-code.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
 // (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
@@ -68,7 +71,7 @@ function artLensRun({ ancestor = 'http://127.0.0.1:4321', title = 'A mock', path
   return { script, posted, hear, press, win };
 }
 
-test('the Library shows each landed artifact\'s publish state, from the log and the gateway\'s header', () => {
+test('the Library shows each landed artifact\'s publish state, from the log and the gateway\'s header', { skip: NO_STRIP }, () => {
   const html = appTs();
   const ctx = { api: libraryLib() };
   const { publicHere, publicState, publicLinks } = ctx.api;
@@ -121,7 +124,7 @@ test('the Library shows each landed artifact\'s publish state, from the log and 
   assert.doesNotMatch(html, />Publishing happens on the cloud box/);
 });
 
-test('the Library lists previews with the link for where the page is', () => {
+test('the Library lists previews with the link for where the page is', { skip: NO_STRIP }, () => {
   const html = appTs();
   const ctx = { api: libraryLib() };
   const { previewHere, previewUrl, previewState } = ctx.api;
@@ -148,7 +151,7 @@ test('the Library lists previews with the link for where the page is', () => {
   assert.deepEqual(S({ up: false, run: true, expires: '2026-11-01T00:00:00Z' }), ['expired', ['stop']]);
 });
 
-test('a question links a preview: the link for this page, with its state, and nothing to open when it is gone', () => {
+test('a question links a preview: the link for this page, with its state, and nothing to open when it is gone', { skip: NO_STRIP }, () => {
   const html = appTs();
   const ctx = { api: libraryLib() };
   const { previewHere, previewLinkHtml } = ctx.api;
@@ -422,7 +425,7 @@ test('the viewer: its route and headers, what /api/view says of an artifact, and
   assert.match(F.sup(['thread', 'show', pub]), /^the artifact viewer-mock is no longer on main$/m);
 });
 
-test('a popup the dashboard or a viewer opens never needs window.opener: the wrapper\'s opener policy severs it', () => {
+test('a popup the dashboard or a viewer opens never needs window.opener: the wrapper\'s opener policy severs it', { skip: NO_STRIP }, () => {
   const html = appTs();
   assert.doesNotMatch(html, /\bwindow\.opener\b|[^.\w]opener\s*[.=]/, 'nothing reads or sets an opener');
   // kit-92: and the attributes an <a> built elsewhere is given as one quoted piece (the Library's libGo, a url link's title and thumbnail)

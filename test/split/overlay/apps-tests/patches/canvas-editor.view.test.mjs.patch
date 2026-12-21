@@ -1,5 +1,4 @@
 diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
-index 19d1febbe5584bbec66153a5dbeecc74dde6a9df..f24a8f23c5b9017cdc943b1d1e12daca354edac8 100644
 --- a/test/canvas-editor.view.test.mjs
 +++ b/test/canvas-editor.view.test.mjs
 @@ -9,6 +9,7 @@
@@ -88,7 +87,7 @@ index 19d1febbe5584bbec66153a5dbeecc74dde6a9df..f24a8f23c5b9017cdc943b1d1e12daca
    assert.deepEqual(c.on, [], `${what}: C2.2 no on* attribute anywhere`);
  }
  
-@@ -608,18 +644,20 @@ test('the hostile document runs nothing', { skip: canDrive ? false : 'needs Chro
+@@ -608,18 +644,23 @@ test('the hostile document runs nothing', { skip: canDrive ? false : 'needs Chro
    });
  });
  
@@ -107,6 +106,9 @@ index 19d1febbe5584bbec66153a5dbeecc74dde6a9df..f24a8f23c5b9017cdc943b1d1e12daca
 +// The script as the page's text read: every .ts module, its types stripped, runs of spaces and tabs made
 +// one space and a space before ), comma, ; or ] dropped (line breaks kept, as in the page).
 +const typedSource = () => canvasFiles(['.ts']).map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, f, 'utf8'), { mode: 'strip' })).join('\n').replace(/[^\S\n]+/g, ' ').replace(/ ([),;\]])/g, '$1');
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
  
  test("the page's source holds no markup sinks", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 120000 }, async (t) => {
 -  const src = cliRead(fs.readFileSync, fs, PAGE_FILE, 'utf8');
@@ -119,11 +121,13 @@ index 19d1febbe5584bbec66153a5dbeecc74dde6a9df..f24a8f23c5b9017cdc943b1d1e12daca
    for (const token of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', 'DOMParser', 'setHTMLUnsafe', 'parseHTMLUnsafe', 'srcdoc', 'cssText', "setAttribute('style'", 'setAttribute("style"', 'eval(', 'new Function', 'import(']) {
      assert.equal(js.includes(token), false, `the script holds no ${token}`);
    }
-@@ -631,7 +669,7 @@ test("the page's source holds no markup sinks", { skip: canDrive ? false : 'need
+@@ -630,8 +671,8 @@ test("the page's source holds no markup sinks", { skip: canDrive ? false : 'need
+ 
  // kit-312: the page's own free-text check takes exactly what canvas-doc@1's name and text classes take,
  // and every place that sends free text (the Name and Text fields, an upload's name) uses it.
- test("the page's free text: no control character but tab, line feed and carriage return", () => {
+-test("the page's free text: no control character but tab, line feed and carriage return", () => {
 -  const js = pageScript();
++test("the page's free text: no control character but tab, line feed and carriage return", { skip: NO_STRIP }, () => {
 +  const js = typedSource();
    const m = js.match(/const CONTROL_RE = \/(.+)\/;/);
    assert.ok(m, 'the page defines CONTROL_RE');
