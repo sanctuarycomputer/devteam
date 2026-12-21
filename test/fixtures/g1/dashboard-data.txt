@@ -144,7 +144,8 @@ exit 0
     "owner-setting": "Asking for a setting",
     "settings-edit": "Changing one of its own settings",
     "browser-handover": "Handing the browser to you for a login",
-    "clear-wait": "Clearing a wait that is not real"
+    "clear-wait": "Clearing a wait that is not real",
+    "merge-hold": "Holding a repo's merges on purpose"
   },
   "critical_path": [
     "g1-01-a",
