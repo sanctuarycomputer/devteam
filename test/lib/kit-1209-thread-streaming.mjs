@@ -5,6 +5,7 @@ import path from 'node:path';
 import { dashboardOnFreePort, threadsFixture } from './kit.mjs';
 import { cleanup, openChrome } from './chrome.mjs';
 import { soonIn, POLL_FAST } from './dashboard-page.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const RESPONDER = { DEVTEAM_ROLE: 'responder' };
@@ -15,7 +16,7 @@ export async function streaming(name) {
   const F = threadsFixture(name);
   const { dash, port } = await dashboardOnFreePort(F.old, F.env({}));
   const file = path.join(F.old, 'docs/devteam/run/thread-working.json');
-  const rec = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+  const rec = () => (fs.existsSync(file) ? JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8')) : {});
   // written whole, then renamed in (as the kit's writeJsonAtomic): the dashboard never reads it half-written (kit-1271)
   const setRec = (T, f) => { const m = rec(); m[T] = f(m[T]); fs.writeFileSync(`${file}.tmp`, JSON.stringify(m)); fs.renameSync(`${file}.tmp`, file); };
   const served = async (T) => (await (await fetch(`http://127.0.0.1:${port}/api/threads`)).json()).working?.[T];
@@ -25,7 +26,7 @@ export async function streaming(name) {
   };
   const turns = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns;
   // every line of the live log, of any type
-  const logLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).reduce((n, f) => n + fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).length, 0);
+  const logLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).reduce((n, f) => n + cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).length, 0);
   const part = (T, n, words, role = SUP) => F.owner(['thread', 'reply', T, '--part', String(n), words], role);
   const refused = (T, n, words, role = SUP) => F.fails(['thread', 'reply', T, '--part', String(n), words], role);
   const after = (T, words, role = SUP) => F.owner(['thread', 'reply', T, '--after-parts', ...(words === undefined ? [] : [words])], role);

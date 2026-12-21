@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { alive, check, groupAlive, iso, RUN, setup, status } from './lib/kit-1202-recurring-checks.mjs';
 import { until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 test('A14: a check past timeout_s is killed with its process group and logged error; the next check still runs', async () => {
@@ -17,7 +18,7 @@ test('A14: a check past timeout_s is killed with its process group and logged er
     assert.equal(r.code, 0, `${r.out}${r.err}`);
     assert.deepEqual(T2.runs('aa').map(status), ['error']);
     assert.ok(T2.runs('aa')[0].run.seconds < 30, 'killed at its limit');
-    const pgid = Number(fs.readFileSync(pgFile, 'utf8'));
+    const pgid = Number(cliRead(fs.readFileSync, fs, pgFile, 'utf8'));
     assert.ok(pgid > 0);
     await until(() => !groupAlive(pgid), 'the check group gone');
     assert.deepEqual(T2.runs('zz').map(status), ['pass'], 'the next due check ran');
@@ -74,7 +75,7 @@ test('A14b: a check that leaves a background process and exits 0 finishes, and i
     assert.equal(r.code, 0, `${r.out}${r.err}`);
     assert.ok(Date.now() - t0 < 20000, 'the runner did not wait on the leftover');
     assert.deepEqual(T.runs('bg').map(status), ['pass']);
-    const pgid = Number(fs.readFileSync(path.join(T.old, RUN, 'pg.txt'), 'utf8'));
+    const pgid = Number(cliRead(fs.readFileSync, fs, path.join(T.old, RUN, 'pg.txt'), 'utf8'));
     await until(() => !groupAlive(pgid), 'the leftover killed');
   } finally { T.done(); }
 });
@@ -92,7 +93,7 @@ test('A14c: a check whose leftover left its group and holds its output open stil
     assert.equal(T.readLock(), null, 'the lock is released');
     assert.deepEqual(T.checkouts(), [], 'the checkout is removed');
   } finally {
-    try { const pid = Number(fs.readFileSync(escFile, 'utf8')); if (pid > 0) process.kill(pid, 'SIGKILL'); } catch {}
+    try { const pid = Number(cliRead(fs.readFileSync, fs, escFile, 'utf8')); if (pid > 0) process.kill(pid, 'SIGKILL'); } catch {}
     T.done();
   }
 });

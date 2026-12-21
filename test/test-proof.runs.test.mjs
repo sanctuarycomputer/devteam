@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, review, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('test-proof-runs');
 after(() => F.done());
@@ -27,7 +28,7 @@ const prove = (env = {}) => F.run(F.old, ['test-proof'], { ...WORKER, ...env });
 const verify = (...a) => F.run(F.old, ['test-proof', 'verify', ID, ...a], WORKER);
 const verifyJson = (...a) => { const r = verify(...a, '--json'); return { status: r.status, ...JSON.parse(r.out) }; };
 const newest = (ext) => path.join(proofs, fs.readdirSync(proofs).filter((f) => f.endsWith(ext)).sort().pop());
-const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const readJson = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
 const hash = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v));
 const tests = (body) => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}\n`;
@@ -38,14 +39,14 @@ const byFile = (v, f) => v.proofs.find((x) => x.file === path.basename(f));
 const setGates = (gates) => {
   F.g(['checkout', '-q', 'main'], F.old);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/"gates": \{[^}]*\}/, `"gates": ${JSON.stringify(gates)}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace(/"gates": \{[^}]*\}/, `"gates": ${JSON.stringify(gates)}`));
   F.g(['commit', '-qam', 'gates'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old);
   F.g(['checkout', '-q', `ticket/${ID}`], F.old);
 };
 
 {
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"gates": ${JSON.stringify({ test: SUITE })}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"gates": ${JSON.stringify({ test: SUITE })}`));
   F.g(['commit', '-qam', 'gates'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old);
 }
 F.ok(F.old, ['ticket', 'add', ID, '--json', JSON.stringify({ title: ID, feature: 'chores', component: 'kit', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/**'], done_when: ['its tests pass'] })], SUP);
@@ -229,10 +230,10 @@ test('a record forged with a log line of its own is still judged: another gate, 
   commit('code for the forgery');
   assert.equal(prove().status, 0);
   const real = readJson(newest('.json'));
-  const tapBytes = fs.readFileSync(newest('.tap'));
+  const tapBytes = cliRead(fs.readFileSync, fs, newest('.tap'));
   commit('a real full proof');
   const live = path.join(F.old, `docs/devteam/run/log/${ID}.jsonl`);
-  const line = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
+  const line = cliRead(fs.readFileSync, fs, live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
   assert.ok(line, 'the real run\'s line');
   const forge = (edit, n) => {
     const started = new Date(Date.parse(real.started) + n).toISOString();
@@ -273,7 +274,7 @@ test('old log runs and other commands\' runs cost no git; a newer failing run at
   const real = readJson(newest('.json'));
   commit('a pass');
   const live = path.join(F.old, `docs/devteam/run/log/${ID}.jsonl`);
-  const line = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
+  const line = cliRead(fs.readFileSync, fs, live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
   assert.ok(line, 'the real run\'s line');
   const at0 = Date.parse(real.started) - 90 * 86400000;
   const fake = (i) => crypto.createHash('sha1').update(`old-${i}`).digest('hex');
@@ -313,7 +314,7 @@ test('hundreds of newer runs of the same command by other tickets cost a fixed n
   const at = head();
   commit('a pass for the fleet run');
   const live = path.join(F.old, `docs/devteam/run/log/${ID}.jsonl`);
-  const line = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
+  const line = cliRead(fs.readFileSync, fs, live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.id === real.log);
   assert.ok(line, 'the real run\'s line');
   // 200 real commits of other code, in one fast-import, and 200 not in this clone
   const n = 200;
@@ -324,7 +325,7 @@ test('hundreds of newer runs of the same command by other tickets cost a fixed n
   }
   const imp = spawnSync('git', ['fast-import', '--quiet', `--export-marks=${path.join(F.old, '.git', 'fleet-marks')}`], { cwd: F.old, input: fi, encoding: 'utf8' });
   assert.equal(imp.status, 0, imp.stderr);
-  const real200 = fs.readFileSync(path.join(F.old, '.git', 'fleet-marks'), 'utf8').trim().split('\n').map((l) => l.split(' ')[1]);
+  const real200 = cliRead(fs.readFileSync, fs, path.join(F.old, '.git', 'fleet-marks'), 'utf8').trim().split('\n').map((l) => l.split(' ')[1]);
   assert.equal(real200.length, n);
   const gone = Array.from({ length: n }, (_, i) => crypto.createHash('sha1').update(`gone-${i}`).digest('hex'));
   // written by another ticket, in its own log file, each newer than the pass and failing

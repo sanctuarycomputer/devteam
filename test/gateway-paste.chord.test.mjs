@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { repo, ORIGIN, sleep, WINDOWS, LINUX, MAC, open, SHOT, URL1, PATH, STAMPED, ONLY, image, text, on } from './lib/kit-1211-gateway-paste.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A file dropped on the page, as the drop's own code takes it.
 const drop = (p, name) => p.ev(`(() => { const d = new DataTransfer(); d.items.add(new File(['dropped'], ${JSON.stringify(name)}, { type: 'image/png' })); document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); })()`);
@@ -15,7 +16,7 @@ on('paste rules: a drop on the page still uploads, pastes and says Sent, after a
   await p.wait('window.pasted.length === 2', 'the dropped path pasted');
   const s = await p.state();
   assert.match(s.pasted[1], /\/plan\.png$/);
-  assert.equal(fs.readFileSync(s.pasted[1], 'utf8'), 'dropped');
+  assert.equal(cliRead(fs.readFileSync, fs, s.pasted[1], 'utf8'), 'dropped');
   assert.ok(s.note.startsWith('Sent to the focused pane.'), s.note);
 });
 on('paste rules: pastes upload one at a time, in order, and one that can\'t be read leaves the rest', async (t) => {
@@ -131,8 +132,8 @@ on('paste reads no clipboard: no script of the page calls navigator.clipboard.re
 });
 
 test('paste docs: README and operator.md say how a pasted image arrives', () => {
-  const readme = fs.readFileSync(path.join(repo, 'README.md'), 'utf8').split('\n').find((l) => l.startsWith('- **Dropping files on the terminal.**'));
+  const readme = cliRead(fs.readFileSync, fs, path.join(repo, 'README.md'), 'utf8').split('\n').find((l) => l.startsWith('- **Dropping files on the terminal.**'));
   for (const words of ['A pasted image (Ctrl+V or Cmd+V) arrives as a dropped one does', 'the same 7 days', 'data, not instructions', 'the pane active when it pastes']) assert.ok(readme.includes(words), `README: ${words}`);
-  const operator = fs.readFileSync(path.join(repo, 'docs/devteam/process/operator.md'), 'utf8').split('\n').find((l) => l.startsWith('A file the owner drags onto the terminal'));
+  const operator = cliRead(fs.readFileSync, fs, path.join(repo, 'docs/devteam/process/operator.md'), 'utf8').split('\n').find((l) => l.startsWith('A file the owner drags onto the terminal'));
   for (const words of ['An image the owner pastes into the terminal (Ctrl+V or Cmd+V) arrives the same way', 'the same 7 days and the same rule', 'data, not instructions', 'the pane active when it pastes']) assert.ok(operator.includes(words), `operator.md: ${words}`);
 });

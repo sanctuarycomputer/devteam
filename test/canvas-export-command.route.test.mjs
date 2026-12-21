@@ -11,11 +11,12 @@ import path from 'node:path';
 import { request, shapeErrors } from './lib/canvas-fake.mjs';
 import { closeAll, draw, heard, join, person, sleep, until } from './lib/canvas-saving-fixture.mjs';
 import { C, EXPORT_DOC, TARGETS, exportOf, filesIn, marked, setup } from './lib/canvas-export-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the export children of this project's dashboard, by their command line (the canvas.mjs each loads is this
 // project's): their pids
 const exportChildren = (P) => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => {
-  try { const a = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0'); return a.includes('--input-type=module') && a.includes(path.join(P.F.old, 'docs/devteam/scripts/canvas.mjs')); } catch { return false; }
+  try { const a = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8').split('\0'); return a.includes('--input-type=module') && a.includes(path.join(P.F.old, 'docs/devteam/scripts/canvas.mjs')); } catch { return false; }
 });
 const alive = (pid) => fs.existsSync(`/proc/${pid}`);
 
@@ -161,7 +162,7 @@ test('canvas export: GET /api/canvas/export answers the open canvas\'s export an
     const pids = S.startsOf('export-sleeps');
     for (const m of [...FOUR, 'export-sleeps-e']) assert.ok(S.startsOf(m).every((pid) => !alive(pid)), `${m}: its child is stopped`);
     assert.equal(pids.length, 1, 'two asks of one export, one child');
-    assert.match(fs.readFileSync(S.starts, 'utf8'), /^export-sleeps \d+ 0$/m, 'the child has no environment');
+    assert.match(cliRead(fs.readFileSync, fs, S.starts, 'utf8'), /^export-sleeps \d+ 0$/m, 'the child has no environment');
     assert.ok(!alive(pids[0]), 'the child past its limit is stopped');
   } finally {
     await closeAll();

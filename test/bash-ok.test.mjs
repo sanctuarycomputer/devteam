@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 // from a folder with no repo: the hook runs wherever the session is
@@ -305,7 +306,7 @@ test('a crash in the cd check lets the call go on, and the rm check still holds'
 // ---- it fails closed ----
 // The whole hook as a session runs it: the entry the kit writes into every policy, its command under sh.
 // Lifted from the source, so a test can point it at another kit and node.
-const SRC = fs.readFileSync(KIT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, KIT, 'utf8');
 const lifted = (re) => { const m = SRC.match(re); assert.ok(m, `${re} is in the source`); return m[0].replace(/^export /, ''); };
 const SHQ = lifted(/^(?:export )?const shq = .*$/m);
 const HOOK = lifted(/^(?:export )?const bashOkHook = [\s\S]*?;\n(?=[^\s}])/m);
@@ -473,7 +474,7 @@ test('the way out: the command the refusal prints puts the last working script b
 });
 
 // supervisor.md's bullet "When the Bash guard fails", with the list under it
-const RULE = fs.readFileSync(path.join(KIT_ROOT, 'docs/devteam/process/supervisor.md'), 'utf8').match(/^- \*\*When the Bash guard fails\.\*\*[\s\S]*?\n(?=- )/m)?.[0] ?? '';
+const RULE = cliRead(fs.readFileSync, fs, path.join(KIT_ROOT, 'docs/devteam/process/supervisor.md'), 'utf8').match(/^- \*\*When the Bash guard fails\.\*\*[\s\S]*?\n(?=- )/m)?.[0] ?? '';
 const ruleSays = (re) => { const m = RULE.match(re); assert.ok(m, `the rule has ${re}`); return m[1]; };
 const FILE = 'docs/devteam/scripts/devteam.mjs';
 // a main checkout that tracks an origin, on a commit that broke the script
@@ -534,7 +535,7 @@ test("supervisor.md's last step, once a fix is on main: it lands the fix, and a 
       const merged = merge();
       assert.deepEqual([merged.status, M.hook().status], [0, 0], merged.stderr);
     } else if (!what.startsWith('a clean pull')) { assert.notEqual(ran.status, 0, `${what}: says it failed`); continue; } else assert.equal(ran.status, 0, `${what}: ${ran.stderr}`);
-    assert.match(fs.readFileSync(path.join(M.root, FILE), 'utf8'), /fixed/);
+    assert.match(cliRead(fs.readFileSync, fs, path.join(M.root, FILE), 'utf8'), /fixed/);
     assert.equal(M.git('status', '--porcelain'), '', 'nothing left over');
   }
 });

@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cliRead, cliReadAsync } from './cli-source.mjs';
 
 // The timed scan's worker (scanLoop): scanProfile's rules, read synchronously here so the main thread's
 // event loop, which serves the fixture site and every chain's CLI, never blocks. workerData: { scan:
@@ -129,7 +130,7 @@ export async function until(fn, ms, what) {
   }
 }
 // P's state.json as written, or null.
-export const readState = (P) => { try { return JSON.parse(fs.readFileSync(P.state, 'utf8')); } catch { return null; } };
+export const readState = (P) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')); } catch { return null; } };
 // browser handover on P (the daemon started if need be): the qid it asked.
 export async function askHandover(P, reason = 'Log in to the fixture site, then press Done') {
   const r = await browser(P, ['handover', '--reason', reason]);
@@ -161,7 +162,7 @@ export function ledgerValid(P) {
 export function profilePids(P) {
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    let cmd; try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
+    let cmd; try { cmd = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
     if (cmd.split('\0').some((a) => a === `--user-data-dir=${P.profile}` || a === `--user-data-dir=${P.profile}${path.sep}`)) pids.push(Number(d));
   }
   return pids;
@@ -169,7 +170,7 @@ export function profilePids(P) {
 // Alive and not a zombie.
 export function alive(pid) {
   try { process.kill(pid, 0); } catch { return false; }
-  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
+  try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
 }
 // kill -9 P's daemon (state.json's daemon_pid), waited until it is gone. Its Chrome is left running,
 // as a crash leaves it; the next start stops it.
@@ -242,7 +243,7 @@ export const codeOnDisk = (P, code) => until(async () => { const f = await scanP
 // Tab key presses (down, up) and paste the text in the page's pieces (at most 10 000 code points each),
 // as browser.html sends them; c is the raw client of browser-view-fixture's ws().
 export async function viewSocket(P) {
-  const port = JSON.parse(fs.readFileSync(P.state, 'utf8')).view_port;
+  const port = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')).view_port;
   const c = await ws(port);
   if (c.status !== 101) { c.close(); throw new Error(`viewSocket: ${c.head.split('\r\n')[0] || 'no answer'}`); }
   sockets.push(c);
@@ -264,7 +265,7 @@ export async function viewSocket(P) {
 // envelope v, id, type, op, at, by (and channel for the owner) filled in where line leaves them out.
 // by defaults to supervisor; at to now, after the file's last line; id to <prefix>-<date>-<time>-<by>
 // from at. Taken under the file's lock as the kit takes it. Returns the line written.
-const ID_PREFIX = MAIN ? JSON.parse(fs.readFileSync(new URL('../../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'))['x-id'].prefix : null;
+const ID_PREFIX = MAIN ? JSON.parse(cliRead(fs.readFileSync, fs, new URL('../../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'))['x-id'].prefix : null;
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export function appendLine(P, line) {
   if (!line?.type) throw new Error('appendLine: the line needs a type');
@@ -282,7 +283,7 @@ export function appendLine(P, line) {
     }
   }
   try {
-    let cur = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
+    let cur = fs.existsSync(target) ? cliRead(fs.readFileSync, fs, target, 'utf8') : '';
     if (cur && !cur.endsWith('\n')) { cur = cur.slice(0, cur.lastIndexOf('\n') + 1); fs.writeFileSync(target, cur); }
     let lastAt = '';
     try { lastAt = JSON.parse(cur.trimEnd().split('\n').pop() || '{}').at ?? ''; } catch {}
@@ -308,7 +309,7 @@ function logLines(P) {
     for (const d of ['project/log', 'run/log']) {
       const p = path.join(P.old, 'docs/devteam', d, f);
       if (!fs.existsSync(p)) continue;
-      for (const l of fs.readFileSync(p, 'utf8').split('\n')) {
+      for (const l of cliRead(fs.readFileSync, fs, p, 'utf8').split('\n')) {
         if (!l.trim() || seen.has(l)) continue;
         seen.add(l);
         try { lines.push(JSON.parse(l)); } catch {}
@@ -331,7 +332,7 @@ export function answerAudit(P, expected = P.ownerAnswers, name = P.name) {
   return problems;
 }
 // P's reset ledger (run/browser/resets.json): its entries, or null with no file.
-export const readLedger = (P) => (fs.existsSync(P.ledger) ? JSON.parse(fs.readFileSync(P.ledger, 'utf8')) : null);
+export const readLedger = (P) => (fs.existsSync(P.ledger) ? JSON.parse(cliRead(fs.readFileSync, fs, P.ledger, 'utf8')) : null);
 
 // The files under P's profile that hold any of secrets, as UTF-8 or as UTF-16LE: their paths relative
 // to the profile, sorted. Every regular file is read whole as bytes, binary included. Only a file or
@@ -348,7 +349,7 @@ export function scanProfile(P, secrets) {
       if (e.isDirectory()) walk(p);
       else if (e.isFile()) {
         let buf;
-        try { buf = fs.readFileSync(p); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+        try { buf = cliRead(fs.readFileSync, fs, p); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
         if (needles.some((n) => buf.includes(n))) found.push(path.relative(P.profile, p));
       }
     }
@@ -370,7 +371,7 @@ export async function scanProfileAsync(P, secrets) {
       if (e.isDirectory()) await walk(p);
       else if (e.isFile()) {
         let buf;
-        try { buf = await fs.promises.readFile(p); } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
+        try { buf = await cliReadAsync(fs.promises.readFile, fs.promises, p); } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
         if (needles.some((n) => buf.includes(n))) found.push(path.relative(P.profile, p));
       }
     }
@@ -384,7 +385,7 @@ function testBrowserPids() {
   if (!fs.existsSync('/proc')) return [];
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    let cmd; try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
+    let cmd; try { cmd = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
     if (homes.some((h) => cmd.includes(`--user-data-dir=${path.join(h, '.devteam', 'browser')}${path.sep}`))) pids.push(Number(d));
   }
   return pids;
@@ -418,10 +419,10 @@ export function handoverFile() {
       for (const P of projects) await browser(P, ['stop']).catch(() => {});
       for (const P of projects) {
         let pid;
-        try { pid = JSON.parse(fs.readFileSync(P.state, 'utf8')).daemon_pid; } catch {}
+        try { pid = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')).daemon_pid; } catch {}
         // only while that pid is still this project's daemon (its command line names the checkout)
         let cmd = '';
-        try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch {}
+        try { cmd = cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8'); } catch {}
         if (Number.isInteger(pid) && pid > 0 && cmd.includes(P.old)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
       }
       for (const pid of testBrowserPids()) { try { process.kill(pid, 'SIGKILL'); } catch {} }

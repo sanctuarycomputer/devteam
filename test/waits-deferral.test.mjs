@@ -14,8 +14,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { addTicket, project, readyGoal } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { kit, review, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const WORKER = (id) => ({ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id });
 const NO_SELFCHECK = ['--no-selfcheck', 'a test fixture: no worker draft to check'];

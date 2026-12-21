@@ -15,6 +15,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { json, write } from './lib/kit.mjs';
 import { G, NO_TMUX, RESPONDER, SUP, fixture, sleep } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('R1: responder opens its window and detached worktree, runs responder_command (else agent_command), and makes no slot act or branch', { skip: NO_TMUX }, async (t) => {
   const F = fixture('responder-launch');
@@ -38,11 +39,11 @@ test('R1: responder opens its window and detached worktree, runs responder_comma
     assert.deepEqual([a.role, a.ticket, a.feature], ['responder', null, null], 'DEVTEAM_ROLE=responder, no ticket, no feature');
     assert.match(a.argv.join(' '), /run\/prompts\/responder\.txt/, 'its prompt file');
     // prompt responder prints exactly what the start wrote there
-    assert.equal(F.ok(F.old, ['prompt', 'responder'], SUP), fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/responder.txt'), 'utf8').trimEnd(), 'prompt responder is the prompt file');
+    assert.equal(F.ok(F.old, ['prompt', 'responder'], SUP), cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/prompts/responder.txt'), 'utf8').trimEnd(), 'prompt responder is the prompt file');
     });
     await t.test('R1d: agent_trust_command ran in the worktree, with DEVTEAM_WORKTREE its real path', () => {
     assert.ok(fs.existsSync(trusted), 'agent_trust_command ran');
-    const [wtEnv, cwd] = fs.readFileSync(trusted, 'utf8').split('\n');
+    const [wtEnv, cwd] = cliRead(fs.readFileSync, fs, trusted, 'utf8').split('\n');
     assert.deepEqual([wtEnv, fs.realpathSync(cwd)], [fs.realpathSync(F.wt), fs.realpathSync(F.wt)]);
     });
     await t.test('R1b: detached at main, no branch, no worker-slots act', () => {

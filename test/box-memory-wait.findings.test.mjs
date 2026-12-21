@@ -6,6 +6,7 @@ import path from 'node:path';
 import { until, sessionOf, hasTmux, freePort, serverUp, write } from './lib/kit.mjs';
 import { TICKET, MESSAGES, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
 import { afterChange, count, git, isQuiet, returned } from './lib/kit-1205-box-memory-wait.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('a due sensor adds exactly one sensor poll child, and none while it is not due', async (t) => {
   const X = fixture('mw-sensor');
@@ -17,7 +18,7 @@ test('a due sensor adds exactly one sensor poll child, and none while it is not 
   try {
     await serverUp(`http://127.0.0.1:${port}/`);
     const sf = path.join(X.F.old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {', `"sensors": { "api": { "kind": "http", "url": "http://127.0.0.1:${port}/" } }, "gates": {`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {', `"sensors": { "api": { "kind": "http", "url": "http://127.0.0.1:${port}/" } }, "gates": {`));
     git(X, ['commit', '-qm', 'a sensor', '--', 'docs/devteam/project/settings.md']);
     git(X, ['push', '-q', 'origin', 'HEAD:main']);
     w = startWait(X);

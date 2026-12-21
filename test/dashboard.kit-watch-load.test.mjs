@@ -12,6 +12,7 @@ import path from 'node:path';
 import { PORTS, freePort, bareProject, until } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
 import { kitEntry, kitFileOf } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const KW_WATCH = `const g = Number(process.argv[1]); const end = () => { try { process.kill(-g, 'SIGKILL'); } catch {} process.exit(0); };
 process.stdin.on('end', end); process.stdin.on('close', end); process.stdin.on('error', end); process.stdin.resume();`;
@@ -19,7 +20,7 @@ const kwSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const kwAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const KW_GIT = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 const kwHello = async (port) => { try { const r = await fetch(`http://127.0.0.1:${port}/api/hello`); return r.ok ? await r.json() : null; } catch { return null; } };
-const kwLogOf = (root) => () => { try { return fs.readFileSync(path.join(root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+const kwLogOf = (root) => () => { try { return cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
 const kwStartsOf = (log) => () => log().split('\n').filter((l) => / started (\(kit B\) )?on http/.test(l)).map((l) => ({ pid: Number(l.match(/\[(\d+)\]/)?.[1]), b: l.includes('started (kit B) on'), line: l }));
 function kwEnv(base, extra = {}) {
   const env = { ...process.env, HOME: path.join(base, 'home'), DEVTEAM_HUB_PORT: String(PORTS + 91), DEVTEAM_PORT_BASE: String(PORTS + 92), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex'), DEVTEAM_KIT_WATCH_MS: '200', ...extra };
@@ -36,7 +37,7 @@ function kwFixture(t, name) {
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const root = bareProject(base, name);
   const sf = path.join(root, 'docs/devteam/project/settings.md');
-  const s = fs.readFileSync(sf, 'utf8');
+  const s = cliRead(fs.readFileSync, fs, sf, 'utf8');
   assert.match(s, /"upstream_base": null/);
   fs.writeFileSync(sf, s.replace('"upstream_base": null', '"upstream_base": "v0.0.1"'));
   execFileSync('git', ['add', '-A'], { cwd: root });
@@ -47,14 +48,14 @@ function kwFixture(t, name) {
   // the launcher in front of it reads main's pin through git first, seconds inside the load window kwlsec stages
   const dt = kitEntry(path.join(root, 'docs/devteam'));
   const kf = kitFileOf(path.join(root, 'docs/devteam'), 'started on http://');
-  const orig = fs.readFileSync(kf, 'utf8');
+  const orig = cliRead(fs.readFileSync, fs, kf, 'utf8');
   const b = orig.replace('started on http://', 'started (kit B) on http://');
   assert.notEqual(b, orig, 'the start line is marked');
   const clone = path.join(base, 'b');
   execFileSync('git', ['clone', '-q', root, clone]);
   fs.writeFileSync(path.join(clone, path.relative(root, kf)), b);
   const cf = path.join(clone, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(cf, fs.readFileSync(cf, 'utf8').replace('"upstream_base": "v0.0.1"', '"upstream_base": "v0.0.2"'));
+  fs.writeFileSync(cf, cliRead(fs.readFileSync, fs, cf, 'utf8').replace('"upstream_base": "v0.0.1"', '"upstream_base": "v0.0.2"'));
   execFileSync('git', [...KW_GIT, 'commit', '-qam', 'v0.0.2'], { cwd: clone });
   // The window, staged: a loader hook (--import) lets Node read the script, then pulls kit B (once,
   // KWL_MARK), then hands Node the bytes it read, so the process compiles and runs kit A while the
@@ -133,10 +134,10 @@ test('kit watch: a pull between the script\'s load and its files print restarts 
   const port = await freePort();
   const d = await loopedDashboard(F, port, { KWL_FROM: F.clone });
   // the window was staged: the pull landed while the first process loaded, and it runs kit A
-  assert.match(fs.readFileSync(F.mark, 'utf8'), /pulled while loading \d+ bytes/);
+  assert.match(cliRead(fs.readFileSync, fs, F.mark, 'utf8'), /pulled while loading \d+ bytes/);
   const first = d.starts()[0];
   assert.equal(first.b, false, `the first process runs kit A: ${first.line}`);
-  assert.match(fs.readFileSync(F.kf, 'utf8'), /started \(kit B\) on http:\/\//, 'the files on disk are kit B');
+  assert.match(cliRead(fs.readFileSync, fs, F.kf, 'utf8'), /started \(kit B\) on http:\/\//, 'the files on disk are kit B');
   // what it serves turns to kit B: a process started on kit B's code answers at the address
   for (let i = 0; ; i++) {
     const b = d.starts().find((s) => s.b);
@@ -186,8 +187,8 @@ test('kit watch: on a filesystem with whole-second ctimes, a pull in the window 
   // still cuts to the boundary, before the start, which only the kit's hold against the 2 s boundary catches
   const grain = F.kf === F.dt ? 1000 : 2000;
   const d = await loopedDashboard(F, port, { KWL_WRITE: bText, KWL_AIM: aim, DEVTEAM_TEST: '1', DEVTEAM_TEST_CTIME_GRAIN_MS: String(grain) });
-  const wrote = Number(fs.readFileSync(F.mark, 'utf8').match(/wrote while loading at (\d+)/)?.[1]);
-  const boundary = Number(fs.readFileSync(aim, 'utf8').split('\n')[0]) - 20;
+  const wrote = Number(cliRead(fs.readFileSync, fs, F.mark, 'utf8').match(/wrote while loading at (\d+)/)?.[1]);
+  const boundary = Number(cliRead(fs.readFileSync, fs, aim, 'utf8').split('\n')[0]) - 20;
   // staged: the write landed in the second the first process began in, so its ctime, cut to the second,
   // reads as before the process began
   assert.ok(wrote >= boundary && wrote < boundary + grain, `the write landed in the start's second: wrote at ${wrote}, the start at ${boundary + 20}`);

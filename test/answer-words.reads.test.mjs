@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { hasTmux, json, monoFixture, multiFixture, threadsFixture, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the answer line records the pick beside the words, and words alone wait for a reading the view checks (3 of 3: readings written by hand)', () => {
   const F = threadsFixture('answer-words');
@@ -138,7 +139,7 @@ test('link --approved reads the label: words alone are refused until read, then 
   const F = multiFixture('answer-words-link');
   const { old, okIn, runIn } = F;
   const add = (id) => ['link', 'add', id, '--kind', 'repo', '--remote', `usbclub/${id}`, '--title', `${id} site`];
-  const has = (id) => new RegExp(`"${id}"`).test(fs.readFileSync(path.join(old, 'docs/devteam/project/settings.md'), 'utf8'));
+  const has = (id) => new RegExp(`"${id}"`).test(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/project/settings.md'), 'utf8'));
   try {
     const Q = /q-[0-9]+-[0-9]+-supervisor/.exec(okIn(old, add('docs'), SUP))[0];
     // words that say yes and more: the old split of the answer text would never read them as yes

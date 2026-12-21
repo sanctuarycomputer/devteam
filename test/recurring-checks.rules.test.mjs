@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { check, iso, RUN, setup, status } from './lib/kit-1202-recurring-checks.mjs';
 import { write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('A17: a due check runs in an unseeded detached checkout of main at its sha and logs one line', async () => {
   const awk = "awk 'BEGIN{for(i=0;i<400;i++)print \"line \" i \" ..................................................\"}'";
@@ -41,7 +42,7 @@ test('A17: a due check runs in an unseeded detached checkout of main at its sha 
     assert.ok(l.run.excerpt.includes('unseeded'), `neither worktree_setup nor a hook ran there: ${l.run.excerpt}`);
     assert.ok(!l.run.excerpt.includes('line 0 '), l.run.excerpt);
     const tdir = path.join(T.old, RUN, 'recurring', 'ci');
-    const tails = fs.readdirSync(tdir).map((f) => fs.readFileSync(path.join(tdir, f), 'utf8'));
+    const tails = fs.readdirSync(tdir).map((f) => cliRead(fs.readFileSync, fs, path.join(tdir, f), 'utf8'));
     assert.equal(tails.length, 1);
     assert.ok(Buffer.byteLength(tails[0]) <= 16384, `the tail is at most 16 KB (${Buffer.byteLength(tails[0])})`);
     assert.ok(tails[0].includes(T.mainSha()), "the tail is the output's end");

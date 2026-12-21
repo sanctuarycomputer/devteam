@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { sleep } from './lib/kit-1205-load-settings-moved-ref.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const TICKET = 'mr-01-a';
@@ -17,7 +18,7 @@ function fixture() {
   const F = threadsFixture('moved-ref');
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const edit = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
   };
@@ -58,7 +59,7 @@ function fixture() {
   const session = F.sup(['settings', '--get', 'tmux_session']);
   const tmux = (args) => spawnSync('tmux', args, { env: F.env(), encoding: 'utf8' });
   const windows = () => (tmux(['list-windows', '-t', `=${session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
-  const seen = (tag) => { try { return fs.readFileSync(path.join(marks, tag), 'utf8'); } catch { return ''; } };
+  const seen = (tag) => { try { return cliRead(fs.readFileSync, fs, path.join(marks, tag), 'utf8'); } catch { return ''; } };
   // the launch's agent, once it has run: own or evil, never both
   const started = (tries = 300) => {
     for (let i = 0; i < tries && !seen('own') && !seen('evil') && !seen('claude'); i++) sleep(100);
@@ -77,7 +78,7 @@ function fixture() {
     for (const f of [`launch-${TICKET}`]) fs.rmSync(path.join(F.old, 'docs/devteam/run', f), { recursive: true, force: true });
   };
   const onOrigin = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     if (patch === undefined) return;
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], typeof patch === 'string' ? patch : JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));

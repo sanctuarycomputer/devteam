@@ -2,7 +2,7 @@
 // The check .github/workflows/release.yml runs before it publishes the kit to npm (kit-954), and that
 // its pull_request run shows. Node 18 or later, built-ins only.
 //
-//   node test/release/package-check.mjs --tag vX.Y.Z --out <dir> [--tree <rev>] [--alpha <dir>] [--min-npm x.y.z]
+//   node test/release/package-check.mjs --tag vX.Y.Z --out <dir> [--tree <rev>] [--alpha <dir>] [--apps <dir>] [--min-npm x.y.z]
 //
 // Run from the root of a checkout of the release's commit. In order, refusing at the first problem:
 //  1. The tag is vX.Y.Z (each number at most 9 digits); --tree (default refs/tags/<tag>) names a commit;
@@ -12,17 +12,22 @@
 //     Its apps are exactly those with an apps/<app>/package.json in the tree (none, when the tree has
 //     none; nothing else under apps/ is read), and it holds only folders and regular files of the known types (KNOWN). They are copied to
 //     docs/devteam/alpha/<app>/, which must not exist before. No apps: no alpha folder.
+//  2b. Layout 2 (package.json's "devteam": { "layout": 2 }): --apps holds the same apps built at the root,
+//     checked as the alpha is, and copied to docs/devteam/apps/<app>/, which must not exist before. A
+//     layout-1 tree refuses --apps: the apps ship at the root from layout 2 only.
 //  3. package.json gets the tag's version (the number without its v), and nothing else changes in it.
 //  4. npm pack --dry-run --json lists the files, then npm pack writes the tarball into <out>, each with
 //     --ignore-scripts, no user or global npm config and no npm_config_* variable.
 //  5. The tarball holds only regular files, all under package/, and exactly the dry run's list:
 //     - package.json is the tree's with the tag's version, and declares no dependency (dependencies is
-//       {}, and no devDependencies, peerDependencies, optionalDependencies or bundled ones), no bin and
-//       no scripts;
-//     - README.md and every file under docs/devteam/ but alpha/ is byte-identical to the tree's;
-//     - every file under docs/devteam/alpha/ is one the alpha staged, byte for byte;
-//     - every staged alpha file is in it, and so is every file of the tree's docs/devteam/ but project/,
-//       run/ and dotfiles (npm leaves out .gitignore and .npmrc).
+//       {}, and no devDependencies, peerDependencies, optionalDependencies or bundled ones) and no
+//       scripts; its bin is none, or from layout 2 exactly { "devteam": "docs/devteam/scripts/cli.mjs" },
+//       a file the tree has;
+//     - README.md and every file under docs/devteam/ but alpha/ and apps/ is byte-identical to the tree's;
+//     - every file under docs/devteam/alpha/ (docs/devteam/apps/) is one the alpha (the apps) staged,
+//       byte for byte;
+//     - every staged alpha and apps file is in it, and so is every file of the tree's docs/devteam/ but
+//       project/, run/ and dotfiles (npm leaves out .gitignore and .npmrc).
 //     Only a tarball that passed all of it is renamed <out>/package.tgz, the path the publish step reads.
 // It prints the packed files, one per line, writes them to <out>/files.txt and ends "ok: <name>@<version>,
 // <n> files, packed by npm <npm's version>"; exit 0. A refusal prints "package-check: refusing: <why>" on
@@ -37,6 +42,7 @@ import { isDeepStrictEqual } from 'node:util';
 // alpha-build@1's known types, by extension
 export const KNOWN = ['html', 'js', 'css', 'txt', 'json', 'svg', 'png', 'ico', 'webp', 'woff2'];
 const APP = /^[a-z0-9][a-z0-9-]*$/;
+export const BIN = { devteam: 'docs/devteam/scripts/cli.mjs' };
 const DEP_KEYS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies'];
 
 class Refusal extends Error {}
@@ -46,7 +52,7 @@ function args(argv) {
   const o = {};
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
-    if (!['--tag', '--out', '--tree', '--alpha', '--min-npm'].includes(k) || argv[i + 1] === undefined) return null;
+    if (!['--tag', '--out', '--tree', '--alpha', '--apps', '--min-npm'].includes(k) || argv[i + 1] === undefined) return null;
     o[k.slice(2)] = argv[i + 1];
   }
   return o.tag && o.out ? o : null;
@@ -117,25 +123,25 @@ function treeFiles(root, commit, paths) {
   return out;
 }
 
-// The alpha's files, as "<app>/<path>" -> absolute source path, after its checks.
-function alphaFiles(dir, apps) {
+// The alpha's (or the apps') files, as "<app>/<path>" -> absolute source path, after its checks.
+function alphaFiles(dir, apps, what = 'alpha', flag = '--alpha') {
   const files = new Map();
-  if (dir && fs.existsSync(dir) && !fs.lstatSync(dir).isDirectory()) refuse(`--alpha ${dir} isn't a folder`);
+  if (dir && fs.existsSync(dir) && !fs.lstatSync(dir).isDirectory()) refuse(`${flag} ${dir} isn't a folder`);
   const have = dir && fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
   for (const app of have) {
     const st = fs.lstatSync(path.join(dir, app));
-    if (!st.isDirectory() || !APP.test(app)) refuse(`the alpha's ${app} isn't an app's folder`);
+    if (!st.isDirectory() || !APP.test(app)) refuse(`the ${what}'s ${app} isn't an app's folder`);
   }
   const want = [...apps].sort();
-  if (!isDeepStrictEqual(have, want)) refuse(`the alpha holds ${have.length ? have.join(', ') : 'no app'}, but the tree's apps are ${want.length ? want.join(', ') : 'none'}`);
+  if (!isDeepStrictEqual(have, want)) refuse(`the ${what} holds ${have.length ? have.join(', ') : 'no app'}, but the tree's apps are ${want.length ? want.join(', ') : 'none'}`);
   const walk = (abs, rel) => {
     for (const name of fs.readdirSync(abs).sort()) {
       const a = path.join(abs, name);
       const r = `${rel}/${name}`;
       const st = fs.lstatSync(a);
       if (st.isDirectory()) walk(a, r);
-      else if (!st.isFile()) refuse(`the alpha's ${r} isn't a regular file`);
-      else if (!KNOWN.includes(path.extname(name).slice(1).toLowerCase())) refuse(`the alpha's ${r} is of an unknown type (known: ${KNOWN.join(', ')})`);
+      else if (!st.isFile()) refuse(`the ${what}'s ${r} isn't a regular file`);
+      else if (!KNOWN.includes(path.extname(name).slice(1).toLowerCase())) refuse(`the ${what}'s ${r} is of an unknown type (known: ${KNOWN.join(', ')})`);
       else files.set(r, a);
     }
   };
@@ -152,7 +158,10 @@ function depsProblem(pkg) {
     return `package.json declares ${k} (${JSON.stringify(v).slice(0, 120)}): the package has no dependencies`;
   }
   if (!pkg.dependencies) return 'package.json has no "dependencies": {}';
-  if (pkg.bin !== undefined) return 'package.json declares a bin';
+  if (pkg.bin !== undefined) {
+    if (pkg.devteam?.layout !== 2) return 'package.json declares a bin';
+    if (!isDeepStrictEqual(pkg.bin, BIN)) return `package.json's bin is ${JSON.stringify(pkg.bin).slice(0, 120)}: layout 2's is ${JSON.stringify(BIN)}`;
+  }
   if (pkg.scripts !== undefined) return 'package.json declares scripts';
   return null;
 }
@@ -202,6 +211,20 @@ export function check(o, root = process.cwd()) {
   let treePkg;
   try { treePkg = JSON.parse(git(root, ['cat-file', 'blob', tree.get('package.json')]).toString('utf8')); } catch { /* refused below */ }
   if (!object(treePkg)) refuse(`${rev}'s package.json isn't a JSON object`);
+
+  // 2b. the apps at the root (layout 2)
+  const layout2 = treePkg.devteam?.layout === 2;
+  if (!layout2 && o.apps !== undefined) refuse('--apps is for a layout-2 package: the apps ship at the root from layout 2 only');
+  if (layout2 && !tree.has(BIN.devteam)) refuse(`the tree has no ${BIN.devteam}, the bin layout 2 names`);
+  if ([...tree.keys()].some((p) => p.startsWith('docs/devteam/apps/'))) refuse('the tree already has docs/devteam/apps/');
+  const rootApps = layout2 ? alphaFiles(o.apps ? path.resolve(o.apps) : null, apps, 'apps', '--apps') : new Map();
+  const appsDir = path.join(root, 'docs', 'devteam', 'apps');
+  if (fs.existsSync(appsDir)) refuse('docs/devteam/apps/ exists before the apps are staged');
+  for (const [r, a] of rootApps) {
+    const dest = path.join(appsDir, ...r.split('/'));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(a, dest);
+  }
   const pkgPath = path.join(root, 'package.json');
   let pkg;
   try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')); } catch { /* refused below */ }
@@ -234,6 +257,10 @@ export function check(o, root = process.cwd()) {
       const src = alpha.get(rel.slice('docs/devteam/alpha/'.length));
       if (!src) refuse(`the tarball holds ${rel}, which the alpha didn't stage`);
       if (!bytes.equals(fs.readFileSync(src))) refuse(`the tarball's ${rel} differs from the alpha's`);
+    } else if (rel.startsWith('docs/devteam/apps/')) {
+      const src = rootApps.get(rel.slice('docs/devteam/apps/'.length));
+      if (!src) refuse(`the tarball holds ${rel}, which the apps didn't stage`);
+      if (!bytes.equals(fs.readFileSync(src))) refuse(`the tarball's ${rel} differs from the apps'`);
     } else if (rel === 'README.md' || rel === 'LICENSE' || rel.startsWith('docs/devteam/')) {
       if (!tree.has(rel)) refuse(`the tarball holds ${rel}, which isn't in ${rev}'s tree`);
       if (!bytes.equals(git(root, ['cat-file', 'blob', tree.get(rel)]))) refuse(`the tarball's ${rel} differs from ${rev}'s tree`);
@@ -241,7 +268,7 @@ export function check(o, root = process.cwd()) {
   }
   names.sort();
   if (!isDeepStrictEqual(names, listed)) refuse(`npm pack --dry-run listed ${listed.length} files and the tarball holds ${names.length}: they differ`);
-  const want = ['package.json', ...[...alpha.keys()].map((r) => `docs/devteam/alpha/${r}`), ...[...tree.keys()].filter((p) => p !== 'package.json' && !/^docs\/devteam\/(project|run)\//.test(p) && !path.posix.basename(p).startsWith('.'))];
+  const want = ['package.json', ...[...alpha.keys()].map((r) => `docs/devteam/alpha/${r}`), ...[...rootApps.keys()].map((r) => `docs/devteam/apps/${r}`), ...[...tree.keys()].filter((p) => p !== 'package.json' && !/^docs\/devteam\/(project|run)\//.test(p) && !path.posix.basename(p).startsWith('.'))];
   for (const w of want) if (!entries.has(`package/${w}`)) refuse(`the tarball is missing ${w}`);
   // only a tarball that passed every check is at the path the publish step reads
   const tgz = path.join(out, 'package.tgz');
@@ -253,7 +280,7 @@ export function check(o, root = process.cwd()) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const o = args(process.argv.slice(2));
   if (!o) {
-    process.stderr.write('usage: node test/release/package-check.mjs --tag vX.Y.Z --out <dir> [--tree <rev>] [--alpha <dir>] [--min-npm x.y.z]\n');
+    process.stderr.write('usage: node test/release/package-check.mjs --tag vX.Y.Z --out <dir> [--tree <rev>] [--alpha <dir>] [--apps <dir>] [--min-npm x.y.z]\n');
     process.exit(2);
   }
   try {

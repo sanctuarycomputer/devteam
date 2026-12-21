@@ -323,6 +323,7 @@ const closeCard = async (p) => {
 };
 const setValue = (p, v) => p.ev(`(() => { const f = document.getElementById('tl-c-text'); f.value = ${J(v)}; f.dispatchEvent(new Event('input', { bubbles: true })); f.focus(); return true; })()`);
 const sendIt = (p) => p.ev(`document.querySelector('#tl-card [data-tl-send]').click()`);
+const TOO_LONG = (n) => `That message is too long to send: shorten it by about ${n} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
 const eTl = `(document.getElementById('e-tl')?.textContent ?? '')`;
 const dock = async (p, on) => {
   if (await p.ev(`document.getElementById('tl-panel').hidden`) === on) await p.ev(`document.getElementById('tl-pill').click()`);
@@ -443,7 +444,8 @@ test('flash hub A4.4: a turn over the byte limit writes tTooLong in #e-tl and ra
   await sendIt(p);
   await settle(p, `${eTl} !== '' || flashState().list().length !== ${before.length}`);
   assert.deepEqual(await keys(p), before, 'no flash raised');
-  assert.equal(await p.ev(eTl), await p.ev(`tTooLong(${J(text)})`), "tTooLong's words in #e-tl");
+  // kit-1782: the app keeps tTooLong off the page, so its words are written out: one byte over 2000
+  assert.equal(await p.ev(eTl), TOO_LONG(1), "tTooLong's words in #e-tl");
   assert.equal(await p.ev(`window.__seen.some((x) => x.startsWith('operator/thread-'))`), false, 'nothing posted');
 });
 
@@ -457,6 +459,7 @@ test('flash hub A4.5: a turn under the byte limit but over the encoded limit (it
   await sendIt(p);
   await settle(p, `${eTl} !== '' || flashState().list().length !== ${before.length}`);
   assert.deepEqual(await keys(p), before, 'no flash raised');
-  assert.equal(await p.ev(eTl), await p.ev(`tTooLong(${J(text)})`), "tTooLong's words in #e-tl");
+  // 1950 quotation marks are 3900 bytes as the record holds them, 100 over its 3800
+  assert.equal(await p.ev(eTl), TOO_LONG(100), "tTooLong's words in #e-tl");
   assert.equal(await p.ev(`window.__seen.some((x) => x.startsWith('operator/thread-'))`), false, 'nothing posted');
 });

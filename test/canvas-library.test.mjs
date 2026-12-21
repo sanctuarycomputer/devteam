@@ -13,6 +13,7 @@ import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, dashboardOnFreePort, REAL_GIT } from './lib/kit.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ART = 'docs/devteam/project/artifacts';
@@ -63,7 +64,7 @@ function openClean(P) {
 }
 // an uncommitted write of canvas.json, as a session's 500 ms write leaves it
 function write(P, n) {
-  const d = JSON.parse(fs.readFileSync(P.file, 'utf8'));
+  const d = JSON.parse(cliRead(fs.readFileSync, fs, P.file, 'utf8'));
   d.rev += 1; d.pages[0].name = `Page ${n}`;
   fs.writeFileSync(P.file, `${JSON.stringify(d, null, 2)}\n`);
 }
@@ -152,7 +153,7 @@ test('S4: three writes of canvas.json, each followed by artifacts --json, add no
     write(P, n);
     assert.ok(P.rows().some((a) => a.slug === 'demo' && a.at === BR), 'the open canvas is listed');
   }
-  const after = (() => { try { return fs.readFileSync(oids, 'utf8'); } catch { return null; } })();
+  const after = (() => { try { return cliRead(fs.readFileSync, fs, oids, 'utf8'); } catch { return null; } })();
   const keys = after ? Object.keys(JSON.parse(after)).filter((k) => k.includes(`${BR}/${ART}/demo/`)) : [];
   assert.deepEqual(keys, [], 'S4 no entry for the canvas worktree\'s files');
 });

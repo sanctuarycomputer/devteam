@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { kit } from './lib/kit.mjs';
 import { copyWithImports, declIn, innerDecl, kitDecl, kitDecls, kitFns, kitInner, kitProbe, textFns } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dtr-kit-code-')));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -150,7 +151,7 @@ test('D6 copyWithImports: a module with all it imports by a relative path; a mis
   });
   const to = path.join(tmp, `to${++n}`);
   assert.deepEqual(copyWithImports(root, 'test/run.mjs', to), ['run', 'lib/a', 'lib/b', 'lib/d', 'lib/e', 'lib/f', 'lib/g'].map((x) => `test/${x}.mjs`), 'D6 what it took, a cycle once');
-  for (const f of ['test/run.mjs', 'test/lib/a.mjs', 'test/lib/b.mjs']) assert.deepEqual(fs.readFileSync(path.join(to, f)), fs.readFileSync(path.join(root, f)), `D6 ${f} byte for byte`);
+  for (const f of ['test/run.mjs', 'test/lib/a.mjs', 'test/lib/b.mjs']) assert.deepEqual(cliRead(fs.readFileSync, fs, path.join(to, f)), cliRead(fs.readFileSync, fs, path.join(root, f)), `D6 ${f} byte for byte`);
   assert.ok(!fs.existsSync(path.join(to, 'test/lib/c.mjs')), 'D6 nothing it does not import');
   fs.rmSync(path.join(root, 'test/lib/b.mjs'));
   assert.throws(() => copyWithImports(root, 'test/run.mjs', path.join(tmp, `to${++n}`)), /test\/lib\/a\.mjs imports test\/lib\/b\.mjs, which is not there/, 'D6 the importer and the import');

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { bareProject, REAL_GIT, write } from './lib/kit.mjs';
 import { kitEntry } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const LOG = 'docs/devteam/project/log';
 const LIVE = 'docs/devteam/run/log';
@@ -75,7 +76,7 @@ function fixture(t) {
     fs.rmSync(trace, { force: true });
     const r = spawnSync(process.execPath, ['docs/devteam/scripts/devteam.mjs', ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: base, DEVTEAM_TEST_FOLD_BLOBS: trace, ...env }, timeout: 60000 });
     assert.equal(r.status, 0, r.stderr);
-    const lines = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    const lines = fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
     if (args[0] !== 'log') return { trace: lines };
     return { objects: JSON.parse(r.stdout).filter((o) => Object.values(W).includes(o.created_by)), trace: lines };
   };
@@ -86,7 +87,7 @@ function fixture(t) {
     const listed = (d) => (fs.existsSync(path.join(root, d)) ? fs.readdirSync(path.join(root, d)).filter((x) => x.endsWith('.jsonl')) : []);
     for (const f of new Set([...listed(LOG), ...listed(LIVE)])) {
       const k = Object.keys(FILE).find((c) => FILE[c] === f);
-      const local = fs.existsSync(p(f)) ? fs.readFileSync(p(f)) : null;
+      const local = fs.existsSync(p(f)) ? cliRead(fs.readFileSync, fs, p(f)) : null;
       const text = durableBefore(k && MAIN[k] ? Buffer.from(MAIN[k]) : null, local);
       if (text !== null) fs.writeFileSync(p(f), text);
     }
@@ -111,8 +112,8 @@ fs.writeFileSync(${JSON.stringify(path.join(dir, 'cut'))}, '');
     write(log, '');
     write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nif [ "$1" = cat-file ]; then\n  case "$2" in --batch-check*) ${ask} ;; --batch) ${keep} ;; esac\nfi\nexec "${REAL_GIT}" "$@"\n`);
     fs.chmodSync(path.join(dir, 'git'), 0o755);
-    const asked = () => fs.readdirSync(dir).filter((f) => f.startsWith('asked-')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean));
-    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')), calls: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean), asked };
+    const asked = () => fs.readdirSync(dir).filter((f) => f.startsWith('asked-')).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean));
+    return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, fired: () => fs.existsSync(path.join(dir, 'cut')), calls: () => cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean), asked };
   };
   return { g, fold, before, shim, root };
 }
@@ -237,9 +238,9 @@ test('what a fold learned of a file is gone when main moves and the same process
   const r = spawnSync(process.execPath, ['docs/devteam/scripts/devteam.mjs', 'goal', 'reading', goal, '--run'], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: base, DEVTEAM_ROLE: 'supervisor', DEVTEAM_TEST_FOLD_BLOBS: trace }, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);
   assert.notEqual(g(root, 'rev-parse', 'origin/main'), was, 'main moved while the command ran');
-  const first = JSON.parse(fs.readFileSync(trace, 'utf8').split('\n')[0]);
+  const first = JSON.parse(cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n')[0]);
   assert.ok(!first.read.includes(file), 'the fold took the checkout copy for main\'s');
-  const ids = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const ids = cliRead(fs.readFileSync, fs, live, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.deepEqual(ids.slice(0, 2).map((l) => l.id), [goal, later], 'the live copy starts from main\'s text after the fetch');
   assert.equal(ids[2]?.kind, 'reading', 'then the reading');
 });

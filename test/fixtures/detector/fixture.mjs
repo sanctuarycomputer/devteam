@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, testDir } from '../../lib/kit.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor', DEVTEAM_TEST: '1' };
 export const H = 3600000, DAY = 86400000;
@@ -19,7 +20,7 @@ export function detectorFixture(F, entries) {
   fs.mkdirSync(sensors, { recursive: true });
   fs.copyFileSync(path.join(testDir, 'fixtures', 'detector', 'probe.mjs'), path.join(sensors, 'detector-probe.mjs'));
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const base = fs.readFileSync(sf, 'utf8');
+  const base = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const settings = (es) => {
     // ghSays points origin at a GitHub address: a push then would leave the box
     if (fs.existsSync(path.join(F.base, 'bin'))) throw new Error('settings() after ghSays would push to the GitHub origin it set: write the settings file instead');
@@ -31,7 +32,7 @@ export function detectorFixture(F, entries) {
   };
   settings(entries);
   const dir = (name) => path.join(F.old, 'docs/devteam/run/sensors', name);
-  const state = (name) => json(fs.readFileSync(path.join(dir(name), 'state.json'), 'utf8'));
+  const state = (name) => json(cliRead(fs.readFileSync, fs, path.join(dir(name), 'state.json'), 'utf8'));
   // samples of metric, one an hour from `from` to before `to`, appended as a poll's ingest writes them
   const hourly = (name, metric, from, to, value) => {
     fs.mkdirSync(dir(name), { recursive: true });
@@ -46,14 +47,14 @@ export function detectorFixture(F, entries) {
   };
   // the log's observation lines as written, in file order
   const logDir = path.join(F.old, 'docs/devteam/run/log');
-  const observations = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation');
+  const observations = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation');
   // a rule's episode lines, oldest first
   const lines = (name, rule) => observations().filter((o) => o.kind === 'metric-anomaly' && String(o.source_key).startsWith(`watch:${name}:${rule}:`)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
   // every observation line written this long ago, as the days of a real log would have it
   const age = (ms) => {
     for (const f of fs.readdirSync(logDir).filter((n) => n.endsWith('.jsonl'))) {
       const file = path.join(logDir, f);
-      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); return o.type === 'observation' ? JSON.stringify({ ...o, at: iso(Date.parse(o.at) - ms) }) : l; }).join('\n'));
+      fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); return o.type === 'observation' ? JSON.stringify({ ...o, at: iso(Date.parse(o.at) - ms) }) : l; }).join('\n'));
     }
   };
   const states = (name, rule) => lines(name, rule).map((o) => o.episode.state);
@@ -72,7 +73,7 @@ export function detectorFixture(F, entries) {
       if (word === null) fs.rmSync(says, { force: true }); else fs.writeFileSync(says, `${word}\n`);
       return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } };
     };
-    say.asked = () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).length;
+    say.asked = () => cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean).length;
     return say;
   })();
   const status = (name) => json(F.ok(F.old, ['sensor', 'status', '--json'], SUP)).find((r) => r.name === name);

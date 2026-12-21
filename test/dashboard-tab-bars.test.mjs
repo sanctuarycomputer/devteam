@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html');
@@ -124,11 +125,13 @@ const SETS = {
 };
 
 test('terminal A15: no role=tablist is hand-written in index.html outside the shell block', () => {
-  const html = fs.readFileSync(INDEX, 'utf8');
-  const cut = (s, name) => { const a = s.indexOf(`/* ${name} start */`), b = s.indexOf(`/* ${name} end */`); assert.ok(a >= 0 && b > a, `the ${name} block`); return s.slice(0, a) + s.slice(b); };
-  const rest = cut(cut(html, 'devteam-shell-js'), 'devteam-layout');
+  // kit-1772: in the tree the page is the dashboard app: its sources, but tabBar's own (shared/shell/shell.ts), the
+  // TabBar component that writes the same markup (shared/ui/tab-bar.tsx) and the specimens
+  const root = path.join(here, '..', 'apps', 'dashboard', 'src');
+  const files = fs.readdirSync(root, { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f) && !/\.specimens\.tsx$/.test(f) && !['shared/shell/shell.ts', 'shared/ui/tab-bar.tsx'].includes(f)).sort();
+  assert.ok(files.includes('views/loop/index.tsx') && files.includes('views/goals/order.ts'), "the app's views are read");
   // markup, not a selector: role="tablist" or role="tab" not inside [ ]
-  const hits = rest.split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => /(^|[^[])role=\\?["']tab(list)?\\?["']/.test(l));
+  const hits = files.flatMap((f) => cliRead(fs.readFileSync, fs, path.join(root, f), 'utf8').split('\n').map((l, i) => [`${f}:${i + 1}`, l])).filter(([, l]) => /(^|[^[])role=\\?["']tab(list)?\\?["']/.test(l));
   assert.deepEqual(hits.map(([n, l]) => `${n}: ${l.trim().slice(0, 100)}`), [], 'a tab or tablist written by hand');
 });
 
@@ -172,7 +175,9 @@ test('subpages: an entry stamped with the old form, reloaded, is rewritten with 
   await X.load('#goals');
   await X.p.ev("history.replaceState({ page: '#goals?gt=met', depth: 0, openedHere: false }, '', '#goals?gt=met'); window.__before = 1; location.reload(); void 0");
   await X.soon(`!window.__before && location.hash === '#goals/met' && ${chosen(SETS.gt)} === 'met'`, 'reloaded on Met, at its own address');
-  assert.deepEqual(JSON.parse(await X.p.ev('JSON.stringify(history.state)')), { page: '#goals/met', depth: 0, openedHere: false });
+  // kit-1772: at load Next keeps the state it finds and adds these two fields of its own to it; the rest is the page's stamp
+  const { __NA, __PRIVATE_NEXTJS_INTERNALS_TREE, ...stamp } = JSON.parse(await X.p.ev('JSON.stringify(history.state)'));
+  assert.deepEqual(stamp, { page: '#goals/met', depth: 0, openedHere: false });
 });
 
 // Self Improvement's counts: each tab's .n is its table's row count, none for 0 (S5)

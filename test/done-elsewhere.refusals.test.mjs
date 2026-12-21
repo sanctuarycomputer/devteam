@@ -14,6 +14,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { lander, mergeAct } from './lib/done-elsewhere.mjs';
 import { fleetFixture, json, line, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const HOUR = 3600000;
@@ -148,15 +149,15 @@ test('done-elsewhere: a chore merge landed is evidence; the refusals, an unreada
 });
 
 test('done-elsewhere: the Board files a done card by its close, and the port says the same', () => {
-  const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
-  const port = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'board', 'cards.ts'), 'utf8');
-  const def = INDEX.split('\n').find((l) => l.startsWith('const boardAt = '));
-  assert.ok(def, 'index.html defines boardAt');
+  const port = cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'board', 'cards.ts'), 'utf8');
+  // the tree has no index.html: the port's boardAt is the one run, its type taken off (kit-1771)
+  const def = port.split('\n').find((l) => l.startsWith('export const boardAt = '))?.replace('export ', '').replace('(t: Loose)', '(t)');
+  assert.ok(def, 'cards.ts defines boardAt');
   const ctx = vm.createContext({});
   vm.runInContext(`${def}\nthis.boardAt = boardAt;`, ctx);
   assert.equal(ctx.boardAt({ merged_at: '2026-12-04T00:00:00.000Z', done_elsewhere: { closed_at: '2026-12-08T00:00:00.000Z' } }), '2026-12-08T00:00:00.000Z', 'closed done elsewhere: by its close');
   assert.equal(ctx.boardAt({ merged_at: '2026-12-04T00:00:00.000Z' }), '2026-12-04T00:00:00.000Z', 'merged: by its merge');
   assert.ok(port.includes("export const boardAt = (t: Loose) => String(t.done_elsewhere?.closed_at || t.merged_at || '');"), 'the port defines it the same');
   const sort = 'cards.sort((a, b) => boardAt(b).localeCompare(boardAt(a))).slice(0, 5)';
-  assert.ok(INDEX.includes(sort) && port.includes(sort.replace('(a, b)', '(a: Loose, b: Loose)')), 'Merged and Released sort by it');
+  assert.ok(port.includes(sort.replace('(a, b)', '(a: Loose, b: Loose)')), 'Merged and Released sort by it');
 });

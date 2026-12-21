@@ -12,9 +12,10 @@ import path from 'node:path';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { T0, MIN, HOUR, DAY, iso, projectRoot, accountsFile, row, record, write, JITTER, JITTER_MINUTE, projectionCase } from './fixtures/box-health/claude/readings.mjs';
 import { kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { boxHealthProblem } = checks();
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-boxclaude-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 let dirs = 0;

@@ -30,6 +30,8 @@ test('artifact annotations, end to end: one thread per hand-over (kit-939): 9a',
     noteOn('R2', { point: { x: 300, y: 140 } });
     noteOn('R3', { point: { x: 300, y: 200 } });
     const V = await visit('#library?th=threads', WIN);
+    // kit-1469, the apps tree: the app's Library reads the drafts after the page's first draw; wait for this one
+    assert.ok(await V.settle(`!!DATA?.library?.artifacts?.find((a) => a.slug === ${J(FAQ)} && a.at === ${J(OLD)})`, 20000), 'setup: the Library lists the draft');
     const title = await V.p.ev(`DATA.library.artifacts.find((a) => a.slug === ${J(FAQ)} && a.at === ${J(OLD)}).title`);
     assert.ok(await V.settle(`${J(R.R3)} && !!document.querySelector('#tl-list [data-nr-row="open:${FAQ}:${OLD}"]')`, 6000), 'R9a: the older faq\'s round has its row');
     assert.deepEqual(await oldRows(V), [[`open:${FAQ}:${OLD}`, `${title} · 3 notes`, 'Open · not handed over yet']], 'R9a: one row for the three notes, not handed over yet');
@@ -61,6 +63,8 @@ test('artifact annotations, end to end: one thread per hand-over (kit-939): 9b-9
     noteOn('R4', { point: { x: 300, y: 260 } });
     noteOn('R5', { point: { x: 300, y: 320 } });
     const V = await visit('#library?th=threads', WIN);
+    // kit-1469, the apps tree: the app's Library reads the drafts after the page's first draw; wait for this one
+    assert.ok(await V.settle(`!!DATA?.library?.artifacts?.find((a) => a.slug === ${J(FAQ)} && a.at === ${J(OLD)})`, 20000), 'setup: the Library lists the draft');
     const title = await V.p.ev(`DATA.library.artifacts.find((a) => a.slug === ${J(FAQ)} && a.at === ${J(OLD)}).title`);
     assert.ok(await V.settle(`!!document.querySelector('#tl-list [data-nr-row="m:${round1}"]') && !!document.querySelector('#tl-list [data-nr-row="open:${FAQ}:${OLD}"]')`, 6000), 'R9c: two rows');
     assert.deepEqual((await oldRows(V)).sort(), [[`m:${round1}`, `${title} · 3 notes`, `With ${OLD}`], [`open:${FAQ}:${OLD}`, `${title} · 2 notes`, 'Open · not handed over yet']].sort(), 'R9c: the hand-over\'s row and the new round\'s');

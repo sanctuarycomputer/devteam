@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setup } from './lib/kit-1204-watch-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { sleep, within, L1, L2, F1, F2, instance, verifiedInstall, switchCurrent, current, kitAs, hello, dashboard, alive, ci } = await setup();
 
@@ -28,8 +29,8 @@ test('W1 main\'s lockfile changing to another version runs the install step once
   await within(() => t.reg.calls().some((c) => c.argv[0] === '--version'), 'W1 the install step started for main\'s new pin');
   // detached: the install is in a process group of its own, so a pane's respawn-pane -k, which ends the
   // dashboard's group, leaves it (Linux /proc: field 5 of stat is the group)
-  const group = (pid) => Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ')[2]);
-  const installs = fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)).filter((pid) => { try { return fs.readlinkSync(`/proc/${pid}/cwd`) === fs.realpathSync(t.root) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('package\0install'); } catch { return false; } });
+  const group = (pid) => Number(cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ')[2]);
+  const installs = fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)).filter((pid) => { try { return fs.readlinkSync(`/proc/${pid}/cwd`) === fs.realpathSync(t.root) && cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').includes('package\0install'); } catch { return false; } });
   assert.equal(installs.length, 1, 'W1 one install process');
   assert.notEqual(group(installs[0]), group(d.starts()[0].pid), 'W1 the install runs in a process group of its own');
   for (let i = 0; i < 5; i++) {

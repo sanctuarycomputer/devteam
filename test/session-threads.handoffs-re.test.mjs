@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { SUP, W, A, WORKER, NO_TMUX, fixture, world } from './lib/kit-1208-session-threads.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test("kit-109 session-bound threads: hand-offs (S5e, S5g, S5f)", { skip: NO_TMUX, timeout: 600000 }, async (t) => {
   const F = fixture('session-threads-handoffs-re');
@@ -42,7 +43,7 @@ test("kit-109 session-bound threads: hand-offs (S5e, S5g, S5f)", { skip: NO_TMUX
     // kit-1208: a snapshot every second, each a trace line (its cycle, at, and the log files the looks
     // read new bytes of since the last line); bounded at 90 s, inside the wait's own 2 min
     const trace = path.join(F.base, 's5f-trace.jsonl');
-    const looks = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+    const looks = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
     const w = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'wait', '--minutes', '2'], { cwd: F.old, detached: true, env: F.env({ ...SUP, DEVTEAM_TEST_WAIT_CYCLE_MS: '1000', DEVTEAM_TEST_WAIT_TRACE: trace }), stdio: ['ignore', 'pipe', 'pipe'] });
     const end = Date.now() + 90000;
     let o = '';

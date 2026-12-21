@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -23,14 +24,14 @@ function project(name, settings = {}) {
   const { old, g } = F;
   if (Object.keys(settings).length) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => F.ok(old, args, SUP);
   // every raw line of the log, from every file in run/log
   const rawLines = () => {
     const dir = path.join(old, 'docs/devteam/run/log');
-    return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean));
+    return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean));
   };
   return { F, old, sup, rawLines };
 }
@@ -53,7 +54,7 @@ test('observe-metrics: a finding whose detail would pass 4096 bytes is written f
   const m = /… \(whole text: (docs\/devteam\/run\/observations\/[0-9a-f]{16}\.txt)\)$/.exec(o.detail);
   assert.ok(m, o.detail.slice(-200));
   assert.ok(o.detail.startsWith(title.slice(0, 1000)), 'it keeps what fits of the detail');
-  assert.ok(fs.readFileSync(path.join(P.old, m[1]), 'utf8').includes(title), 'the file holds the whole text');
+  assert.ok(cliRead(fs.readFileSync, fs, path.join(P.old, m[1]), 'utf8').includes(title), 'the file holds the whole text');
   const raw = P.rawLines().find((l) => l.includes(`"id":"${o.id}"`));
   assert.ok(Buffer.byteLength(raw) + 1 <= 4096, `${Buffer.byteLength(raw)} bytes`);
 });

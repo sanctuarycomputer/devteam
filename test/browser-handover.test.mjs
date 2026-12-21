@@ -12,6 +12,7 @@ import { canDrive } from './lib/chrome.mjs';
 import { monoFixture } from './lib/kit.mjs';
 import { validate } from './fixtures/browser/check.mjs';
 import { handoverFile, project, kit, browser, owner, ownerVia, answerLines, answerAudit, appendLine, site, CHOICES, qidOf, ok, withdraw, sleep, until, readState, askHandover, waitJson, handoverLine, entriesFor, ledgerValid, typeNote, viewSocket } from './lib/browser-handover-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 handoverFile();
 
@@ -41,7 +42,7 @@ test.after(() => {
 const logLines = () => {
   const dir = path.join(fx().old, 'docs/devteam/run/log');
   if (!fs.existsSync(dir)) return 0;
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).reduce((n, f) => n + fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => l.trim()).length, 0);
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).reduce((n, f) => n + cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter((l) => l.trim()).length, 0);
 };
 const ask = (...extra) => fx().run(fx().old, ['ask', '--question', 'Log in to the fixture site, then press Done', '--stake', '2', '--urgency', '2', ...extra], SUP);
 const refused = (r, re, n0, why) => {
@@ -143,7 +144,7 @@ test('fixture: owner answer is written by owner', async () => {
 // 'answer' string, the spawn's argument among them. The markers are each there once, in order, around
 // the browser's own code, so the check never passes on an empty or a wrong region.
 test('C25 the browser region writes no answer: no cmdAnswer, no answer field, no answer spawn', () => {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const [START, END] = ['/* browser start */', '/* browser end */'];
   assert.equal(src.split(START).length, 2, `${START} once in devteam.mjs`);
   assert.equal(src.split(END).length, 2, `${END} once in devteam.mjs`);
@@ -169,12 +170,12 @@ const HELD_WORDS = (verb, qid) => new RegExp(`browser ${verb}: the owner has the
 const questionLines = (P) => {
   const dir = path.join(P.run, 'log');
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l))).filter((l) => l.type === 'question' && l.op === 'new');
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l))).filter((l) => l.type === 'question' && l.op === 'new');
 };
 const statusJson = async (P) => { const s = JSON.parse((await ok(P, ['status', '--json'])).out); assert.deepEqual(validate('status', s), [], JSON.stringify(s)); return s; };
 // the control socket, skipping the CLI: the secret and port from state.json
 const direct = (P, verb, args = {}) => new Promise((resolve, reject) => {
-  const st = JSON.parse(fs.readFileSync(P.state, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8'));
   const body = JSON.stringify({ verb, args });
   const req = http.request({ host: '127.0.0.1', port: st.control_port, method: 'POST', path: '/', timeout: 60000, headers: { host: `127.0.0.1:${st.control_port}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-devteam-browser': st.control_secret } }, (res) => {
     let b = '';
@@ -195,7 +196,7 @@ onA('C1 browser handover asks one owner-action question: class, scope, choices, 
   assert.equal(r.status, 0, r.err || r.out);
   H1 = qidOf(r);
   assert.ok(H1, r.out);
-  const st = JSON.parse(fs.readFileSync(P.state, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8'));
   const line = questionLines(P).find((l) => l.id === H1);
   assert.ok(line, `no question line ${H1}`);
   assert.equal(line.kind, 'owner-action');
@@ -259,7 +260,7 @@ onA('C5 no file or restart releases the hold: state.json deleted, the daemon kil
       assert.match(r.err, HELD_WORDS(args[0], H1), why);
     }
   };
-  const pid = JSON.parse(fs.readFileSync(P.state, 'utf8')).daemon_pid;
+  const pid = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')).daemon_pid;
   fs.rmSync(P.state);
   await refusedBoth('state.json deleted');
   process.kill(pid, 'SIGKILL');

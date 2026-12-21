@@ -15,11 +15,12 @@ import vm from 'node:vm';
 import { PORTS, bareProject, json, kit, startDashboard, testDir, until } from './lib/kit.mjs';
 import { PROCESSES } from './fixtures/box-memory/make-proc.mjs';
 import { kitDecl, kitDecls } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(testDir, 'fixtures', 'box-memory');
 const PROC = path.join(FIX, 'proc');
 const CGROUP = path.join(PROC, 'cgroup');
-const EXPECTED = json(fs.readFileSync(path.join(FIX, 'proc-expected.json'), 'utf8'));
+const EXPECTED = json(cliRead(fs.readFileSync, fs, path.join(FIX, 'proc-expected.json'), 'utf8'));
 // the memory recorder's declarations, by their names
 // the region between the kit's box-memory markers: the memory* and MEMORY_* names, the two checks, and three it
 // names otherwise: recordMemory (one reading, written: the recorder's tick), serveMemory (the hub's /memory route)
@@ -52,7 +53,7 @@ let ports = 0;
 // Each hub its own port in this file's block (+2..+29); its scan block (+50..+74) has nothing on it.
 const nextPort = () => PORTS + 2 + (ports++ % 28);
 const memFile = (home, port) => path.join(home, '.devteam', `machine-${port}`, 'memory.jsonl');
-const linesOf = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+const linesOf = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
 
 function get(port, route, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -536,12 +537,12 @@ test('C3j: a trim that fails part-way leaves the file as it was and no temp file
   fs.writeFileSync(f, text);
   const noRename = new Proxy(fs.promises, { get: (o, k) => (k === 'rename' ? () => Promise.reject(new Error('rename refused')) : o[k]) });
   await assert.rejects(trimWith(noRename)(f, Date.now()), /rename refused/);
-  assert.equal(fs.readFileSync(f, 'utf8'), text, 'the file as it was');
+  assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), text, 'the file as it was');
   assert.ok(!fs.existsSync(`${f}.tmp`), 'no temp file left');
   // the write itself fails (the temp path is a folder): the file as it was
   fs.mkdirSync(`${f}.tmp`);
   await assert.rejects(trimWith(fs.promises)(f, Date.now()));
-  assert.equal(fs.readFileSync(f, 'utf8'), text, 'the file as it was');
+  assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), text, 'the file as it was');
 });
 
 test('C3g: the trim runs again each day while the hub runs', async (t) => {
@@ -755,7 +756,7 @@ test('C5c: a dashboard started through the helpers records nothing', { timeout: 
 
 test('C5d: a dashboard started after peekFixture\'s DEVTEAM_* sweep records nothing (final-1 F1)', { timeout: 300000 }, async (t) => {
   // peekFixture's own sweep line, as test/lib/kit.mjs has it, run on this test's environment
-  const lib = fs.readFileSync(path.join(testDir, 'lib', 'kit.mjs'), 'utf8');
+  const lib = cliRead(fs.readFileSync, fs, path.join(testDir, 'lib', 'kit.mjs'), 'utf8');
   const at = lib.indexOf('export function peekFixture');
   assert.ok(at >= 0, 'peekFixture in test/lib/kit.mjs');
   const line = lib.slice(at).split('\n').find((l) => l.includes("startsWith('DEVTEAM_')"));

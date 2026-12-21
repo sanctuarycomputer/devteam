@@ -19,7 +19,7 @@ const skip = canDrive ? false : 'needs Chrome and Node 22+';
 // the laptop dashboard's relays: a range of this file's own (+86..95)
 const RELAYS = `${PORTS + 86}-${PORTS + 95}`;
 
-export const PAGE = fs.readFileSync(path.join(kit, 'dashboard', 'browser.html'));
+export const PAGE = fs.readFileSync(path.join(kit, 'apps', 'dashboard', 'browser', 'index.html'));
 export let tmp;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

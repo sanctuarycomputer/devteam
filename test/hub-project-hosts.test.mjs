@@ -10,8 +10,23 @@ import path from 'node:path';
 import { kit, until } from './lib/kit.mjs';
 import { openChrome } from './lib/chrome.mjs';
 import { FIX, defer, hello, STAND_IN, listenOn, box2, freePorts, CHROME, cardOf, hasTerminal, shown, open, menuOf } from './lib/kit-1211-hub-project-hosts.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8');
+// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
+// file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(cliRead(fs.readFileSync, fs, file));
+  return true;
+}
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 // box(F): box.json's body, or null for none (404). csp: send frame-src naming F.allowed (read at each
 // load) and the terminal. hold: ms every hub load after the first waits before it is answered, so the
@@ -33,6 +48,7 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
       if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: F.list })); }
       const b = u.pathname === '/box.json' && box ? box(F) : null;
       if (b) { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify(b)); }
+      if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;
       s.writeHead(404, { 'content-type': 'application/json' });
       return s.end('{}');
     }
@@ -54,12 +70,19 @@ async function fixture(t, { box = null, csp = false, standIns = [], hold = 0 } =
   F.seenFrom = (host) => F.seen.filter((x) => x.host === host).length;
   return F;
 }
-// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can)
-async function hubPage(t, url) {
+// Chrome on the hub at hub.localhost: a page that can't load it fails the test (CI's chrome jobs can).
+// refused: the origin whose frame the box refuses on purpose (C2.4, C2.6). In the tree a CSP violation fails the
+// test (lib/chrome.mjs, kit-986): each frame-src one that blocked exactly that origin is taken as it comes (spare)
+// and counted in p.refusals, and any other stays and fails as before (kit-1092).
+async function hubPage(t, url, { refused = null } = {}) {
   const chrome = await openChrome();
   defer(t, () => chrome.close());
   const p = await chrome.newPage();
   defer(t, () => p.close());
+  if (refused) {
+    p.refusals = 0;
+    p.spare((v) => { if (v.directive !== 'frame-src' || v.blocked !== refused) return false; p.refusals += 1; return true; });
+  }
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -179,7 +202,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
   F.allowed = [F.at('alpha').replace(/\/$/, '')];
   F.list = [hello('alpha', PA), hello('beta-app', PB)];
   // C2.4
-  const p = await hubPage(t, F.hub('#beta-app'));
+  const p = await hubPage(t, F.hub('#beta-app'), { refused: beta });
   await until(() => F.loads >= 2, 'the hub reloaded');
   await p.until('the "doesn\'t know yet" panel', `(() => { const v = ${viewOf('/srv/beta-app')}; return v.page && v.visible; })()`);
   const v = await p.ev(viewOf('/srv/beta-app'));
@@ -191,6 +214,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
   assert.equal(fl?.text, 'beta-app');
   assert.equal(await p.ev('location.hash'), '#beta-app', 'the hash kept');
   assert.equal(F.loads, 2, 'reloaded once');
+  assert.ok(p.refusals > 0, 'the frame was refused by the policy');
   assert.deepEqual(await p.ev(REFUSED), [beta], 'the origin kept for the reload');
   await pause(12000);
   assert.equal(F.loads, 2, 'and not again, past a draw');
@@ -226,10 +250,11 @@ test('box: 2: a hidden frame refused (the Overview\'s Park) shows the card\'s er
   const [PA, PB] = await freePorts(2, [F.port]);
   F.allowed = [F.at('alpha').replace(/\/$/, '')];
   F.list = [hello('alpha', PA), hello('beta-app', PB)];
-  const p = await hubPage(t, F.hub());
+  const p = await hubPage(t, F.hub(), { refused: F.at('beta-app').replace(/\/$/, '') });
   await p.until('the cards', `document.querySelectorAll('.ov-card').length === 2`);
   const at = await parkCard(p, '/srv/beta-app');
   await p.until('the error', `${cardError('beta-app')} === ${JSON.stringify(UNKNOWN_ERROR)}`);
+  assert.ok(p.refusals > 0, 'the frame made to ask was refused by the policy');
   assert.ok(Date.now() - at < 5000, `at once, not after 20 s (${Date.now() - at} ms)`);
   await pause(3000);
   assert.equal(F.loads, 1, 'no reload');

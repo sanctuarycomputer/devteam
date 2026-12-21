@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const PROBE = `import fs from 'node:fs';
 import cp from 'node:child_process';
@@ -110,8 +111,8 @@ async function until(fn, what, ms = 60000) {
     await sleep(10);
   }
 }
-const readJsonl = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const ack = (X) => { try { return JSON.parse(fs.readFileSync(path.join(X.dir, 'ack'), 'utf8')); } catch { return null; } };
+const readJsonl = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const ack = (X) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(X.dir, 'ack'), 'utf8')); } catch { return null; } };
 // the node children the dashboard started, by name (hello, accounts-tick, dashboard-data, …)
 const kids = (X) => readJsonl(path.join(X.dir, 'kids')).filter((k) => k.ev === 'start' && k.node).map((k) => ({ ...k, name: k.cmd.split(' ')[0] }));
 // the fake clock moved to ms, then settled: every child it started has ended, seen on three acks in a row
@@ -132,7 +133,7 @@ let gcAsked = 0;
 async function held(X) {
   const n = ++gcAsked;
   fs.writeFileSync(path.join(X.dir, 'gc'), String(n));
-  return until(() => { try { const h = JSON.parse(fs.readFileSync(path.join(X.dir, 'held'), 'utf8')); return h.n === n && h; } catch { return false; } }, `the dashboard's memory after GC ${n}`);
+  return until(() => { try { const h = JSON.parse(cliRead(fs.readFileSync, fs, path.join(X.dir, 'held'), 'utf8')); return h.n === n && h; } catch { return false; } }, `the dashboard's memory after GC ${n}`);
 }
 const MB = (b) => Math.round(b / 1048576);
 async function walk(X, from, to, step) {

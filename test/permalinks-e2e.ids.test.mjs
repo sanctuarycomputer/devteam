@@ -8,11 +8,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { IDS_SPLIT, idsFile } from './lib/permalinks-e2e-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the five files' pages are the dashboard's own, each once: a page added to the dashboard, or dropped from a file, fails
 test('the five ids files walk every page of index.html\'s SHELL_ROUTES_PAGES, each once', () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const m = html.match(/const SHELL_ROUTES_PAGES = (\[[^\]]*\]);/);
+  const html = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/lib/shell-routes.ts', import.meta.url), 'utf8'); // kit-1773: in the tree the table is the app's
+  const m = html.match(/const SHELL_ROUTES_PAGES: string\[\] = (\[[^\]]*\]);/);
   assert.ok(m, 'SHELL_ROUTES_PAGES in index.html');
   const shell = JSON.parse(m[1].replace(/'/g, '"'));
   const walked = Object.values(IDS_SPLIT).flat();
@@ -20,7 +21,7 @@ test('the five ids files walk every page of index.html\'s SHELL_ROUTES_PAGES, ea
   assert.deepEqual([...walked].sort(), [...shell].sort(), 'the pages walked are the dashboard\'s pages');
   // each file walks its own list (its idsFile call names its key)
   for (const f of Object.keys(IDS_SPLIT)) {
-    const src = fs.readFileSync(new URL(`./permalinks-e2e.${f}.test.mjs`, import.meta.url), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, new URL(`./permalinks-e2e.${f}.test.mjs`, import.meta.url), 'utf8');
     assert.match(src, new RegExp(`\\bidsFile\\([^;]*\\}, '${f}'[,)]`), `test/permalinks-e2e.${f}.test.mjs walks ${f}`);
   }
 });

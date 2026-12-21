@@ -18,6 +18,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
@@ -35,7 +36,7 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const FOREIGN = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
 test('I1 the shell links no stylesheet from another origin, and neither does the built /', () => {
-  const src = fs.readFileSync(SHELL, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, SHELL, 'utf8');
   const links = [...src.matchAll(/<link\b[^>]*>/g)].map((m) => m[0]);
   // an href in any form JSX takes: "…", {"…"}, {'…'}, {`…`}; any other expression ({CONST}) can't be read here, so it fails too
   const foreign = links.filter((l) => {
@@ -45,7 +46,7 @@ test('I1 the shell links no stylesheet from another origin, and neither does the
   });
   assert.deepEqual(foreign, [], 'the shell\'s <link>s name no other origin, each in a form this test reads');
   if (!builtAt) return;
-  const html = fs.readFileSync(path.join(builtAt, 'index.html'), 'utf8');
+  const html = cliRead(fs.readFileSync, fs, path.join(builtAt, 'index.html'), 'utf8');
   const hrefs = [...html.matchAll(/<link\b[^>]*rel="(?:stylesheet|preconnect|preload)"[^>]*>/g)].map((m) => /href="([^"]*)"/.exec(m[0])?.[1]).filter(Boolean);
   assert.ok(hrefs.length, 'the built / links its stylesheets');
   assert.deepEqual(hrefs.filter((h) => FOREIGN.test(h)), [], 'the built / links nothing from another origin');
@@ -64,7 +65,7 @@ const VENDORED = {
 test('I2 the vendored fonts are the upstream packages\' own bytes, each with its licence', () => {
   const missing = Object.keys(VENDORED).filter((f) => !fs.existsSync(path.join(FONTS, f)));
   assert.deepEqual(missing, [], 'apps/dashboard/public/fonts holds every vendored file');
-  const changed = Object.entries(VENDORED).filter(([f, h]) => sha256(fs.readFileSync(path.join(FONTS, f))) !== h).map(([f]) => f);
+  const changed = Object.entries(VENDORED).filter(([f, h]) => sha256(cliRead(fs.readFileSync, fs, path.join(FONTS, f))) !== h).map(([f]) => f);
   assert.deepEqual(changed, [], 'each is byte for byte the upstream file');
 });
 
@@ -74,7 +75,7 @@ const kitFunction = (name) => {
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) { if (e.name !== 'node_modules') walk(path.join(d, e.name)); } else if (e.name.endsWith('.mjs')) files.push(path.join(d, e.name)); } };
   walk(SCRIPTS);
   for (const f of files) {
-    const text = fs.readFileSync(f, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, f, 'utf8');
     const at = text.indexOf(`\nfunction ${name}(`);
     if (at < 0) continue;
     const end = text.indexOf('\n}\n', at);
@@ -110,10 +111,10 @@ const LOOK = `(async () => {
 test('I3 under alphaCsp, the built dashboard starts within the bound and shows its icons in lucide and its text in Geist, all from its own origin', { skip: SKIP_CHROME, timeout: 120000 }, async (t) => {
   const later = cleanup(t);
   const { alphaCsp, serveAppFiles } = new Function('fs', 'path', 'DASH_NEXT', `${kitFunction('alphaCsp')}\n${kitFunction('serveAppFiles')}\nreturn { alphaCsp, serveAppFiles };`)(fs, path, Symbol('next'));
-  const html = fs.readFileSync(path.join(builtAt, 'index.html'), 'utf8');
+  const html = cliRead(fs.readFileSync, fs, path.join(builtAt, 'index.html'), 'utf8');
   // the build's base path ('' at the root, '/next' for the alpha), as its own pages name their scripts
   const base = /(?:src|href)="([^"]*)\/_next\//.exec(html)?.[1] ?? '';
-  const hashes = JSON.parse(fs.readFileSync(path.join(builtAt, 'csp-hashes.json'), 'utf8')).pages;
+  const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(builtAt, 'csp-hashes.json'), 'utf8')).pages;
   let port = 0;
   const server = http.createServer((req, res) => {
     const r = serveAppFiles(builtAt, base, req, res, (route) => alphaCsp(`frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${port}`, hashes[route] ?? []));
