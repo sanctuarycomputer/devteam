@@ -226,7 +226,7 @@ test('T5: parity-tell\'s check is never red: the job and every step carry contin
 
 test('T6: a fork can\'t write or read a secret through it: pull_request only, read-only permissions, no secret, no event text in a script, no command that writes', () => {
   const on = /^on:\n((?:  .*\n)+)/m.exec(stress)?.[1] ?? '';
-  assert.deepEqual([...on.matchAll(/^  (\S+):/gm)].map((m) => m[1]), ['pull_request', 'schedule', 'workflow_dispatch'], 'no pull_request_target or workflow_run');
+  assert.deepEqual([...on.matchAll(/^  (\S+):/gm)].map((m) => m[1]), ['pull_request', 'push', 'schedule', 'workflow_dispatch'], 'no pull_request_target or workflow_run');
   assert.match(stress, /^permissions:\n  contents: read\n(?!  )/m, 'the workflow reads contents, nothing more');
   const perms = /^    permissions:\n((?:      .*\n)+)/m.exec(tell)?.[1] ?? '';
   assert.deepEqual(perms.trim().split('\n').map((l) => l.trim()).sort(), ['actions: read', 'contents: read'], 'the job reads contents and actions, nothing more');

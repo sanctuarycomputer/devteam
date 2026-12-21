@@ -1,7 +1,7 @@
 diff --git a/test/planner-asks-owner.fix-21.test.mjs b/test/planner-asks-owner.fix-21.test.mjs
 --- a/test/planner-asks-owner.fix-21.test.mjs
 +++ b/test/planner-asks-owner.fix-21.test.mjs
-@@ -5,9 +5,25 @@
+@@ -5,9 +5,28 @@ import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import crypto from 'node:crypto';
  import fs from 'node:fs';
@@ -16,6 +16,9 @@ diff --git a/test/planner-asks-owner.fix-21.test.mjs b/test/planner-asks-owner.f
 +const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
 +const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
 +const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 +const appState = (ctx) => Object.assign(ctx, {
 +  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
 +  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
@@ -27,9 +30,12 @@ diff --git a/test/planner-asks-owner.fix-21.test.mjs b/test/planner-asks-owner.f
  
  const planRef = `planner:${FEAT}`;
  const ago = (ms) => new Date(Date.now() - ms).toISOString();
-@@ -88,13 +104,13 @@
+@@ -86,15 +105,15 @@ test("planner-asks-1 round 21 (final R F1): the owner's turn sent with the chip
+   });
+ });
  
- test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card shows the words sent with the chip as written, not answered; its countdown stays; the Inbox still counts it', async () => {
+-test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card shows the words sent with the chip as written, not answered; its countdown stays; the Inbox still counts it', async () => {
++test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card shows the words sent with the chip as written, not answered; its countdown stays; the Inbox still counts it', { skip: NO_STRIP }, async () => {
    const vm = await import('node:vm');
 -  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
 +  const src = appText(...PENDING_FILES);
@@ -44,9 +50,12 @@ diff --git a/test/planner-asks-owner.fix-21.test.mjs b/test/planner-asks-owner.f
    assert.equal(src.indexOf('\nconst qOwnersMove = '), -1, 'round 22: no "waits on the supervisor" filter left on the page');
    vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingPlace', 'pendingPlaces', 'plannerPending'].map((n) => dashLine(src, n)).join('')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
    const { api } = ctx;
-@@ -228,18 +244,18 @@
+@@ -226,20 +245,20 @@ test("planner-asks-1 round 21 (final Q's N1, N2; final R's minor): the Send id b
+   });
+ });
  
- test("planner-asks-1 round 21, page (final Q's N1, N2): the Send id is reused only for the same files and the same card", async () => {
+-test("planner-asks-1 round 21, page (final Q's N1, N2): the Send id is reused only for the same files and the same card", async () => {
++test("planner-asks-1 round 21, page (final Q's N1, N2): the Send id is reused only for the same files and the same card", { skip: NO_STRIP }, async () => {
    const vm = await import('node:vm');
 -  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
 +  const src = appText(...CHIP_FILES);

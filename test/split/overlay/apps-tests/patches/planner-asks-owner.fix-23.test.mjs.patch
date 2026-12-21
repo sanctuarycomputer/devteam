@@ -1,7 +1,7 @@
 diff --git a/test/planner-asks-owner.fix-23.test.mjs b/test/planner-asks-owner.fix-23.test.mjs
 --- a/test/planner-asks-owner.fix-23.test.mjs
 +++ b/test/planner-asks-owner.fix-23.test.mjs
-@@ -7,8 +7,24 @@
+@@ -7,8 +7,27 @@
  import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
@@ -15,6 +15,9 @@ diff --git a/test/planner-asks-owner.fix-23.test.mjs b/test/planner-asks-owner.f
 +const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
 +const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
 +const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 +const appState = (ctx) => Object.assign(ctx, {
 +  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
 +  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
@@ -26,9 +29,12 @@ diff --git a/test/planner-asks-owner.fix-23.test.mjs b/test/planner-asks-owner.f
  
  const planRef = `planner:${FEAT}`;
  const ago = (ms) => new Date(Date.now() - ms).toISOString();
-@@ -170,7 +186,7 @@
+@@ -168,9 +187,9 @@ test("planner-asks-1 round 23 (final U N2, final V N4; round 24, finals W and X
+   });
+ });
  
- test('planner-asks-1 round 23, page (finals U and V, N1 and N2): the card names every pending turn and where it was written; the default line too; a long turn is "too long to link"', async () => {
+-test('planner-asks-1 round 23, page (finals U and V, N1 and N2): the card names every pending turn and where it was written; the default line too; a long turn is "too long to link"', async () => {
++test('planner-asks-1 round 23, page (finals U and V, N1 and N2): the card names every pending turn and where it was written; the default line too; a long turn is "too long to link"', { skip: NO_STRIP }, async () => {
    const vm = await import('node:vm');
 -  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
 +  const src = appText(...PENDING_FILES);
