@@ -383,7 +383,7 @@ test('J9: DEVTEAM_ONE_FILE=off loads the modules and says nothing, and makes no 
   assert.equal(fs.existsSync(ONE(home)), false);
 });
 
-test('J10: past 8 joined files the ones used longest ago go, and day-old temp files; each use moves the time, so a file just used is kept', { skip }, () => {
+test('J10: past 8 joined files the ones used longest ago go, and day-old temp files; a use moves the time once it is an hour old, so a file just used is kept', { skip }, () => {
   const home = newHome(), dir = kit();
   fs.mkdirSync(ONE(home), { recursive: true, mode: 0o700 });
   for (const d of [path.join(home, '.cache'), path.join(home, '.cache', 'devteam')]) fs.chmodSync(d, 0o700);
@@ -409,6 +409,11 @@ test('J10: past 8 joined files the ones used longest ago go, and day-old temp fi
   fs.utimesSync(p, now - 2 * DAY, now - 2 * DAY);
   start(dir, home);
   assert.ok(fs.statSync(p).mtimeMs / 1000 > now - 60, 'a use sets the time');
+  // within the hour a use writes nothing (a command that only reads leaves HOME as it was: d-20261221-144805161)
+  fs.utimesSync(p, now - 1800, now - 1800);
+  const half = fs.statSync(p, { bigint: true }).mtimeNs;
+  assert.equal(start(dir, home).took, 'one');
+  assert.equal(fs.statSync(p, { bigint: true }).mtimeNs, half, 'a use within the hour leaves the time as it was');
   // made the oldest of the 8 though used today (12 h ago; the others 1-7 h), then used: the next write (a 9th
   // content) takes another one, not it
   joined(home).filter((f) => f !== mine).forEach((f, i) => fs.utimesSync(path.join(ONE(home), f), now - (i + 1) * 3600, now - (i + 1) * 3600));
