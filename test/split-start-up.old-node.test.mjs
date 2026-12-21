@@ -50,10 +50,10 @@ const TOLD = "process.on('exit', () => require('node:fs').writeFileSync(process.
 const sysTmp = path.join(tmp, 'sys-tmp');
 fs.mkdirSync(sysTmp);
 let n = 0;
-const start = (dir, home, { command = ['whoami'], env = {}, preload = '' } = {}) => {
+const start = (dir, home, { command = ['whoami'], env = {}, preload = '', timeout } = {}) => {
   const told = path.join(tmp, `told-${n++}`), f = path.join(tmp, `preload-${n++}.cjs`);
   fs.writeFileSync(f, TOLD + preload);
-  const r = run(['--require', f, path.join(dir, SCRIPTS, 'cli.mjs'), ...command], { cwd: dir, env: { PATH: env0.PATH, HOME: home, TMPDIR: sysTmp, DEVTEAM_HUB_PORT: '4399', TOLD: told, ...env } });
+  const r = run(['--require', f, path.join(dir, SCRIPTS, 'cli.mjs'), ...command], { cwd: dir, env: { PATH: env0.PATH, HOME: home, TMPDIR: sysTmp, DEVTEAM_HUB_PORT: '4399', TOLD: told, ...env }, ...(timeout ? { timeout } : {}) });
   return { ...r, took: fs.existsSync(told) ? fs.readFileSync(told, 'utf8') : 'not told' };
 };
 const OFF = { DEVTEAM_ONE_FILE: 'off' };
@@ -517,4 +517,141 @@ test('J14: every module imports each name of another module, or of a node: impor
   // the control: a module using os without importing it (fine joined, a ReferenceError from the modules) is found
   const dir = kit({ 'dispatch.mjs': "export function dispatch() { console.log('J14 EOL', os.EOL.length); }\n" });
   assert.deepEqual(await unimported(path.join(dir, SCRIPTS, 'lib')), ['lib/dispatch.mjs: os']);
+});
+
+// kit-1967. J15: each legal spelling of a dynamic import, of import.meta and of a re-export that today's check missed
+// (kit-1960 final-2 P1, P2, P2b; final-2b dynx), its own test so each fails on its own: not joined, the modules, the
+// same output as with the join off, why said
+const J15 = {
+  'import/**/(': ["export async function dispatch() { console.log((await import/**/('./j15.mjs')).d); }\n", /a dynamic import the join doesn't take: import\('\.\/j15\.mjs'\)/],
+  'import /* x */ (': ["export async function dispatch() { console.log((await import /* x */ ('./j15.mjs')).d); }\n", /a dynamic import the join doesn't take/],
+  'import // c, then ( on the next line': ["export async function dispatch() { console.log((await import // c\n('./j15.mjs')).d); }\n", /a dynamic import the join doesn't take/],
+  '...import( (a spread)': ["Promise.prototype[Symbol.iterator] = function* () { yield this; };\nexport async function dispatch() { const [p] = [...import('./j15.mjs')]; console.log((await p).d); }\n", /a dynamic import the join doesn't take/],
+  'import . meta': ["export function dispatch() { console.log(import . meta.url.endsWith('dispatch.mjs')); }\n", /lib\/dispatch\.mjs reads import\.meta/],
+  'import/**/.meta': ["export function dispatch() { console.log(import/**/.meta.url.endsWith('dispatch.mjs')); }\n", /lib\/dispatch\.mjs reads import\.meta/],
+  'import, then .meta on the next line': ["export function dispatch() { console.log(import\n.meta.url.endsWith('dispatch.mjs')); }\n", /lib\/dispatch\.mjs reads import\.meta/],
+  'export { … } from': ["export { d as unused } from './j15.mjs';\nexport function dispatch() { console.log('J15 RE'); }\n", /lib\/dispatch\.mjs: a re-export the join doesn't take: export \{ d as unused \} from/],
+  'export * from': ["export * from './j15.mjs';\nexport function dispatch() { console.log('J15 ALL'); }\n", /lib\/dispatch\.mjs: a re-export the join doesn't take: export \* from/],
+  // import.source( is a dynamic import on Node 24 (a SyntaxError before): in a comment, so the case runs on every Node
+  'import.source( (another import.<name>)': ["// import.source('./j15.mjs') is a dynamic import too\nexport function dispatch() { console.log('J15 SRC'); }\n", /lib\/dispatch\.mjs reads import\.meta or another import\.<name>/],
+  // the whole argument is read, not its start (spec-1 F3)
+  "import('node:…' && './…')": ["export async function dispatch() { console.log((await import('node:fs' && './j15.mjs')).d); }\n", /a dynamic import the join doesn't take: import\('node:fs' && /],
+  'import(pathToFileURL(…).href ? \'./…\' : …)': ["import { pathToFileURL } from 'node:url';\nexport async function dispatch() { console.log((await import(pathToFileURL('/').href ? './j15.mjs' : '')).d); }\n", /a dynamic import the join doesn't take: import\(pathToFileURL/],
+};
+// a comment holding many `//` after an import is read at once, not in each of its ways (spec-1 F1): the start is
+// bounded at 60 s, which the many ways (2^60 of them) would pass
+test('J15: an import followed by a line comment holding sixty // is read at once, and joined', { skip, timeout: TEST_MS }, () => {
+  const dispatch = `// the import ${Array.from({ length: 60 }, (_, i) => `// ${i}`).join(' ')}\nexport function dispatch() { console.log('J15 SLASHES'); }\n`;
+  const a = start(kit({ 'dispatch.mjs': dispatch }), newHome(), { timeout: 60000 });
+  assert.equal(a.took, 'one', `${a.error ?? ''} ${a.stderr}`);
+  assert.equal(a.stdout.trim(), 'J15 SLASHES');
+});
+// a pathToFileURL import whose path holds a paren in a string is joined: the call's parentheses are counted past
+// quoted strings
+test('J15: import(pathToFileURL(… \'j15(.mjs\' …).href) is joined', { skip, timeout: TEST_MS }, () => {
+  const dispatch = "import path from 'node:path';\nimport { pathToFileURL } from 'node:url';\nimport { ENTRY } from './state.mjs';\nexport async function dispatch() { console.log((await import(pathToFileURL(path.join(path.dirname(ENTRY), 'lib', 'j15(.mjs')).href)).d); }\n";
+  const dir = kit({ 'dispatch.mjs': dispatch, 'j15(.mjs': "export const d = 'J15 PAREN';\n" }), a = start(dir, newHome());
+  assert.equal(a.took, 'one', a.stderr);
+  assert.equal(a.stdout.trim(), 'J15 PAREN');
+});
+// and what only looks like them is joined: a name or a property ending in import, called; a local export list
+test('J15: a name or a property called import, and a local export list, are joined: the same output', { skip, timeout: TEST_MS }, () => {
+  const dispatch = "const o = { import: (x) => x }, $import = (x) => x, reimport = (x) => x;\nconst z = 'J15 Z';\nexport { z };\nexport function dispatch() { console.log(o.import('a'), $import('b'), reimport('c'), o?.import('d'), z); }\n";
+  const dir = kit({ 'dispatch.mjs': dispatch }), home = newHome(), a = start(dir, home), plain = start(dir, newHome(), { env: OFF });
+  assert.equal(a.took, 'one', a.stderr);
+  same(a, plain, 'look-alikes');
+  assert.equal(a.stdout.trim(), 'a b c d J15 Z');
+  // joined by this check's version, so no file joined before it (JOIN 2) is used
+  assert.match(fs.readFileSync(path.join(ONE(home), joined(home)[0]), 'utf8').split('\n')[2], /\(kit-1960, join 3\)/);
+});
+for (const [name, [dispatch, why]] of Object.entries(J15)) {
+  test(`J15: ${name} is not joined: the modules, the same output, why said`, { skip, timeout: TEST_MS }, () => {
+    const dir = kit({ 'dispatch.mjs': dispatch, 'j15.mjs': "export const d = 'J15 DYN';\n" }), home = newHome();
+    // said once for each reason is J7's; here one start a side
+    const a = start(dir, home), plain = start(dir, newHome(), { env: OFF });
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.equal(a.took, 'modules', `${name}: ${a.stderr}`);
+    same(a, plain, name);
+    assert.equal(whyLines(a.stderr).length, 1, `${name}: ${a.stderr}`);
+    assert.match(whyLines(a.stderr)[0], why, name);
+    assert.deepEqual(joined(home), [], name);
+  });
+}
+
+// J16: a joined file whose import fails with a system error (EMFILE, ENOMEM: an error with a code) writes no fails-
+// note, so once the error has passed the next start takes the joined file. The file's own text throws it while a
+// marker exists, as the loader would; a throw with no code still marks (J8)
+test('J16: a transient import error (an error with a code) leaves no fails- note: the next start takes the joined file', { skip, timeout: TEST_MS }, () => {
+  for (const code of ['EMFILE', 'ENOMEM']) {
+    const dir = kit(), home = newHome(), marker = path.join(tmp, `j16-${code}-${n++}`);
+    assert.equal(start(dir, home).took, 'one');
+    const [f] = joined(home), key = f.slice(0, 64), p = path.join(ONE(home), f), was = fs.readFileSync(p, 'utf8');
+    const rest = `${was.slice(was.indexOf('\n') + 1).replace(`// key ${key}\n`, `// key ${key}\nif (process.getBuiltinModule?.('node:fs').existsSync(${JSON.stringify(marker)}) ?? (await import('node:fs')).existsSync(${JSON.stringify(marker)})) throw Object.assign(new Error('${code}: J16'), { code: '${code}' });\n`)}`;
+    fs.writeFileSync(p, `// sha256 ${hashOf(rest)}\n${rest}`);
+    fs.writeFileSync(marker, '');
+    const a = start(dir, home);
+    assert.equal(a.took, 'modules', `${code}: ${a.stderr}`);
+    assert.match(whyLines(a.stderr)[0] ?? '', new RegExp(`did not load \\(${code}: J16\\)`), `${code}: ${a.stderr}`);
+    assert.deepEqual(fs.readdirSync(ONE(home)).filter((x) => x.startsWith('fails-')), [], `${code}: no fails- note`);
+    fs.rmSync(marker);
+    const b = start(dir, home);
+    assert.equal(b.took, 'one', `${code}, the error passed: ${b.stderr}`);
+  }
+});
+
+// J17: a temp file a crash left at the pid this start has (a container starts the CLI at one pid each time) blocks
+// neither the joined file's write nor the kit's note: the start's pid is forced by a preload, and each case plants
+// the old name, .<name>.<pid>.tmp
+const PID = 4242, atPid = `Object.defineProperty(process, 'pid', { value: ${PID} });`;
+test('J17: a joined file\'s temp file left by a crash at this pid doesn\'t block its write', { skip, timeout: TEST_MS }, () => {
+  const dir = kit(), seen = newHome();
+  assert.equal(start(dir, seen).took, 'one');
+  const key = joined(seen)[0].slice(0, 64), home = newHome();
+  fs.mkdirSync(ONE(home), { recursive: true, mode: 0o700 });
+  for (const d of [path.join(home, '.cache'), path.join(home, '.cache', 'devteam')]) fs.chmodSync(d, 0o700);
+  fs.writeFileSync(path.join(ONE(home), `.${key}.${PID}.tmp`), 'half', { mode: 0o600 });
+  const a = start(dir, home, { preload: atPid });
+  assert.equal(a.took, 'one', a.stderr);
+  assert.deepEqual(joined(home), [`${key}.mjs`]);
+});
+test('J17: the kit\'s note\'s temp file left by a crash at this pid doesn\'t block the note', { skip, timeout: TEST_MS }, () => {
+  const dir = kit(), home = newHome(), note = noteOf(home, dir);
+  fs.mkdirSync(ONE(home), { recursive: true, mode: 0o700 });
+  for (const d of [path.join(home, '.cache'), path.join(home, '.cache', 'devteam')]) fs.chmodSync(d, 0o700);
+  fs.writeFileSync(path.join(ONE(home), `.${path.basename(note)}.${PID}.tmp`), '', { mode: 0o600 });
+  const a = start(dir, home, { preload: atPid });
+  assert.equal(a.took, 'one', a.stderr);
+  assert.equal(fs.existsSync(note), true, 'the note is written');
+});
+
+// J18-J20: the joined start's own path rules, apart from the compile cache's tests (final-2b #4): a relative HOME is
+// refused and nothing is made in the working folder; an XDG_CACHE_HOME outside HOME is not used; a ~/.cache that is a
+// link outside HOME is refused and nothing is written through it
+test('J18: a relative HOME: the modules, the same output, why said once, nothing made in the working folder', { skip, timeout: TEST_MS }, () => {
+  const dir = kit(), plain = start(dir, newHome(), { env: OFF }), before = fs.readdirSync(dir).sort();
+  const a = start(dir, 'rel-home'), b = start(dir, 'rel-home');
+  assert.equal(a.took, 'modules', a.stderr);
+  same(a, plain, 'a relative HOME');
+  assert.match(whyLines(a.stderr)[0] ?? '', /HOME is not an absolute path/, a.stderr);
+  assert.equal(whyLines(b.stderr).length, 0, b.stderr);
+  assert.deepEqual(fs.readdirSync(dir).sort(), before, 'nothing made in the working folder');
+});
+test('J19: an XDG_CACHE_HOME outside HOME is not used: the joined file is under HOME, nothing outside', { skip, timeout: TEST_MS }, () => {
+  const dir = kit(), home = newHome(), out = path.join(tmp, `xdg-out-${n++}`);
+  fs.mkdirSync(out, { mode: 0o700 });
+  const a = start(dir, home, { env: { XDG_CACHE_HOME: out } });
+  assert.equal(a.took, 'one', a.stderr);
+  assert.equal(joined(home).length, 1, 'the joined file is in ~/.cache');
+  assert.deepEqual(fs.readdirSync(out), [], 'nothing outside HOME');
+});
+test('J20: a ~/.cache that links outside HOME is refused: the modules, why said once, nothing written through it', { skip, timeout: TEST_MS }, () => {
+  const dir = kit(), home = newHome(), out = path.join(tmp, `cache-out-${n++}`), plain = start(dir, newHome(), { env: OFF });
+  fs.mkdirSync(out, { mode: 0o700 });
+  fs.symlinkSync(out, path.join(home, '.cache'));
+  const a = start(dir, home), b = start(dir, home);
+  assert.equal(a.took, 'modules', a.stderr);
+  same(a, plain, '~/.cache a link outside HOME');
+  assert.match(whyLines(a.stderr)[0] ?? '', /not this user's alone/, a.stderr);
+  assert.equal(whyLines(b.stderr).length, 0, b.stderr);
+  assert.deepEqual(fs.readdirSync(out), [], 'nothing written through the link');
 });
