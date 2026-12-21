@@ -1,6 +1,6 @@
 {
   "file": "test/split-pages-docs.test.mjs",
-  "source_sha256": "0652d0a5e3266c4b86a5df9b72c7af4fa664ceae198803b8155551779b1acfb8",
+  "source_sha256": "3f50923f733abc0b991ca841294660060b1a0f5bc2077d22f091f1e7b87087be",
   "authors": [
     "kit-1778-retire-old-page-and-split-only-tests"
   ],
