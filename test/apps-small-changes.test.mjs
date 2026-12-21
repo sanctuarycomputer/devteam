@@ -17,7 +17,8 @@
 //            read still says it is open
 // A1, A1b, A3, A4 and A6 drive the dashboard the kit's CLI serves, in Chrome: the old page in the kit, the built app
 // in the tree (the parity run, or node test/split/apps-try.mjs test/apps-small-changes.test.mjs). A2 reads the
-// built app's lib-dist/. Each skips, saying why, where it can't run, and in a tree with CI set fails instead.
+// built app's lib-dist/. Each skips, saying why, where it can't run, and in a tree with CI set fails instead
+// (but before Node 22, with no global WebSocket, the Chrome ones skip there too).
 // Ports: +93 hub, +94 instance base
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,8 +38,11 @@ const DASH = path.join(ROOT, 'apps', 'dashboard');
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
 const strict = !!(process.env.CI && inTree);
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
-const CHROME = { skip: cantDrive && !strict ? cantDrive : false, timeout: 240000 };
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
+const CHROME = { skip: noSocket ?? (cantDrive && !strict ? cantDrive : false), timeout: 240000 };
 const NEXT_MOVE = path.join(DASH, 'lib-dist', 'lib', 'next-move-line.js');
 const UNBUILT = fs.existsSync(NEXT_MOVE) ? false : 'apps/dashboard/lib-dist/ is not built (npm run build in apps/dashboard, or node test/split/apps-try.mjs test/apps-small-changes.test.mjs)';
 
