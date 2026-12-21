@@ -1,8 +1,7 @@
 diff --git a/test/artifact-private.test.mjs b/test/artifact-private.test.mjs
-index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d279c6ae6 100644
 --- a/test/artifact-private.test.mjs
 +++ b/test/artifact-private.test.mjs
-@@ -10,9 +10,12 @@ import assert from 'node:assert/strict';
+@@ -10,9 +10,15 @@ import assert from 'node:assert/strict';
  import fs from 'node:fs';
  import os from 'node:os';
  import path from 'node:path';
@@ -12,10 +11,13 @@ index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d
  import { fleetFixture, kit, write, line, gitShim } from './lib/kit.mjs';
  import { cliRead } from './lib/cli-source.mjs';
 +import { editKitAll, kitFileOf } from './lib/kit-line.mjs';
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
  
  // nothing here writes under the real ~/.devteam: the kits under test get a scratch HOME
  const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-home-'));
-@@ -87,12 +90,12 @@ test('the kit never offers a private artifact for publishing: its manifest is re
+@@ -87,12 +93,12 @@ test('the kit never offers a private artifact for publishing: its manifest is re
      assert.equal(F.run(F.old, ['artifact', 'manifest', 'open', '--json']).status, 0, 'private: false publishes as before');
      assert.equal(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins')?.private, true, 'the Library row says private');
      // an older kit: this one with its manifest keys as they were before "private"
@@ -32,7 +34,7 @@ index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d
      refused(F.run(F.old, ['artifact', 'check', 'margins']), /margins\/artifact\.json: unknown key "private"/);
      const old = F.run(F.old, ['artifact', 'manifest', 'margins', '--json']);
      refused(old, /margins is broken on main: margins\/artifact\.json: unknown key "private"/);
-@@ -100,7 +103,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
+@@ -100,7 +106,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
      // what the older kit caches for the tree (broken, no private) is described again by this one, never served
      fs.unlinkSync(path.join(F.old, 'docs/devteam/run/cache/artifacts-landed.json'));
      assert.match(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins').error, /unknown key "private"/);
@@ -41,7 +43,7 @@ index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d
      const healed = JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins');
      assert.deepEqual([healed.error, healed.private], [null, true]);
    } finally { F.done(); }
-@@ -500,11 +503,12 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
+@@ -500,11 +506,12 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
    } finally { F.done(); }
  });
  
@@ -50,7 +52,7 @@ index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d
 -  const block = (name) => html.slice(html.indexOf(`/* ${name} start */`), html.indexOf(`/* ${name} end */`));
 -  const ctx = vm.createContext({});
 -  vm.runInContext(`${block('preview-cards')}\n${block('public-states')}\n;globalThis.publicState = publicState;`, ctx);
-+test('the Library offers a private artifact nothing that publishes: only Unpublish for a copy the box still serves, or Forget', async () => {
++test('the Library offers a private artifact nothing that publishes: only Unpublish for a copy the box still serves, or Forget', { skip: NO_STRIP }, async () => {
 +  // the tree has no index.html (kit-1771): publicState is the app's lib module (apps/dashboard/lib-dist, its build),
 +  // and the viewer's tile and ⋯ menu are views/library/versions.ts's, their types taken off, run under node:vm
 +  const app = path.join(kit, '..', '..', 'apps', 'dashboard');
@@ -59,7 +61,7 @@ index 1a1f925d4ac1bde30a085147266f2e25f3baa012..7f66b56f4307756aece80238e1d9532d
    const me = { project: 'alpha', root: '/srv/alpha', port: 4321 };
    const box = (artifacts) => ({ alpha: { root: '/srv/alpha', port: 4321, artifacts } });
    const st = (a, pub) => { const r = ctx.publicState(a, pub, me); return [r.state, [...r.actions]]; };
-@@ -514,10 +518,11 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
+@@ -514,10 +521,11 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
    assert.deepEqual(st({ ...priv, published: { tree: 't1' } }, box({})), ['none', ['forget']], 'a stale record: Forget, never Restore');
    assert.deepEqual(st({ ...priv, published: { tree: 't0' } }, box({ margins: 't0' })), ['public', ['unpublish']], 'still served: only Unpublish');
    // the viewer's Public tile and its ⋯ menu say the same: Forget for a stale record, Unpublish for a served copy
