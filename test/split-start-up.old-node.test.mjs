@@ -537,6 +537,9 @@ const J15 = {
   // the whole argument is read, not its start (spec-1 F3)
   "import('node:…' && './…')": ["export async function dispatch() { console.log((await import('node:fs' && './j15.mjs')).d); }\n", /a dynamic import the join doesn't take: import\('node:fs' && /],
   'import(pathToFileURL(…).href ? \'./…\' : …)': ["import { pathToFileURL } from 'node:url';\nexport async function dispatch() { console.log((await import(pathToFileURL('/').href ? './j15.mjs' : '')).d); }\n", /a dynamic import the join doesn't take: import\(pathToFileURL/],
+  // a comment or a template's ${…} could hide a paren from the count, so either refuses (task-1 F1)
+  'import(pathToFileURL(/* ) */ …).href ? \'./…\' : …)': ["import { pathToFileURL } from 'node:url';\nexport async function dispatch() { console.log((await import(pathToFileURL(/* ).href) */ '/').href ? './j15.mjs' : '')).d); }\n", /a dynamic import the join doesn't take: import\(pathToFileURL\(\/\*/],
+  'import(pathToFileURL(`${…}`).href ? \'./…\' : …)': ["import { pathToFileURL } from 'node:url';\nexport async function dispatch() { console.log((await import(pathToFileURL(`${`).href)`}`).href ? './j15.mjs' : '')).d); }\n", /a dynamic import the join doesn't take: import\(pathToFileURL\(`/],
 };
 // a comment holding many `//` after an import is read at once, not in each of its ways (spec-1 F1): the start is
 // bounded at 60 s, which the many ways (2^60 of them) would pass
