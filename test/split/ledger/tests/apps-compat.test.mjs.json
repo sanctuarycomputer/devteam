@@ -1,7 +1,7 @@
 {
   "file": "test/apps-compat.test.mjs",
-  "ticket": "kit-1782-tests-read-the-app-not-the-old-page",
-  "sha256": "f713b3a6d975493da4f203d4ef2e2025a8d19c2e7d498653ad70e7c909c68d8f",
+  "ticket": "kit-1966-alpha-self-host-xterm-mermaid",
+  "sha256": "6d2ad401f4ddf6852e37be87f4b5afc95e5b06b4abff20fcae513f36fad70d9f",
   "source_sha256": "174038e7d167fccc331208bd2dd1702f5350b28b69e3448487b51d7957911111",
-  "note": "C6 reads TERM_LIB from the app's lib/terminal-defs.ts"
+  "note": "C6 reads TERM_LIB from the app's lib/terminal-defs.ts and loads the app's vendored xterm (kit-1966)"
 }
