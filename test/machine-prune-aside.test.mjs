@@ -171,7 +171,7 @@ test('containment: nothing through a link, from inside a checkout, across a moun
     fs.mkdirSync(root, { recursive: true }); fs.symlinkSync(outside, k('linked'));
     fs.mkdirSync(k('one')); fs.symlinkSync(target, path.join(k('one'), sid(2)));
     const npxOut = entry(path.join(outside, '0123456789abcdef'), 20); fs.mkdirSync(path.join(home, '.npm')); fs.symlinkSync(outside, path.join(home, '.npm', '_npx'));
-    const ghOut = path.join(outside, 'run-log-9.zip'); write(ghOut, 'x'); age(ghOut, 9); fs.mkdirSync(path.join(home, '.cache')); fs.symlinkSync(outside, path.join(home, '.cache', 'gh'));
+    const ghOut = path.join(outside, 'run-log-9.zip'); write(ghOut, 'x'); age(ghOut, 9); fs.mkdirSync(path.join(home, '.cache'), { recursive: true }); fs.symlinkSync(outside, path.join(home, '.cache', 'gh'));
     const pointing = entry(path.join(tmp, yarn(1))); fs.symlinkSync(outside, path.join(pointing, 'a', 'link')); age(pointing, 3);
     const r = all();
     assert.deepEqual(safe(r).map((f) => f.where), [pointing], JSON.stringify(safe(r)));

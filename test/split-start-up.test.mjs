@@ -45,7 +45,8 @@ const kit = (name, dispatch) => {
 const start = (dir, { preload, command = 'whoami', env = {} } = {}) => {
   const args = [];
   if (preload) { const f = path.join(tmp, `preload-${Math.random().toString(36).slice(2)}.cjs`); fs.writeFileSync(f, preload); args.push('--require', f); }
-  return run([...args, path.join(dir, SCRIPTS, 'cli.mjs'), command], { cwd: dir, env: { PATH: env0.PATH, HOME, DEVTEAM_HUB_PORT: '4399', ...env } });
+  // the module path (kit-1960): split-start-up.old-node.test.mjs covers the joined one
+  return run([...args, path.join(dir, SCRIPTS, 'cli.mjs'), command], { cwd: dir, env: { PATH: env0.PATH, HOME, DEVTEAM_HUB_PORT: '4399', DEVTEAM_ONE_FILE: 'off', ...env } });
 };
 // notes every resolve the entry's hook is asked (to $SEEN, a JSON line each): what it gave, whether it asked Node, and
 // what Node itself gives
