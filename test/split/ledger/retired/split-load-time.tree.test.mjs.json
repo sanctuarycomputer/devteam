@@ -1,10 +1,11 @@
 {
   "file": "test/split-load-time.tree.test.mjs",
-  "source_sha256": "195f138fd11e3f0643167bb434a79437446a7af6df5cb193c29bc7336fad9ee8",
+  "source_sha256": "692be26d309f5325a0691b1e6107142462443ffb01de00542eea3bf5df1a0237",
   "authors": [
-    "kit-1776-split-tests-apps-and-image-on-the-package"
+    "kit-1776-split-tests-apps-and-image-on-the-package",
+    "kit-1960-upkeep-move-matrix-split"
   ],
-  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "reviewer": "kit-1960's final reviewer (supervisor)",
   "tests": [
     {
       "name": "T2: the tree is written with the load-time area applied, nothing stale, and its checks refuse nothing in it",
