@@ -1,15 +1,7 @@
 diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
 --- a/test/canvas-editor.view.test.mjs
 +++ b/test/canvas-editor.view.test.mjs
-@@ -9,6 +9,7 @@
- import { test } from 'node:test';
- import assert from 'node:assert/strict';
- import fs from 'node:fs';
-+import module from 'node:module';
- import path from 'node:path';
- import { fileURLToPath } from 'node:url';
- import { setTimeout as sleep } from 'node:timers/promises';
-@@ -19,7 +20,8 @@ import { fixture, IMG_FILE, IMG, EVERY, canvasHarness, EVERY_IMAGES, docAnswer,
+@@ -19,7 +19,8 @@ import { fixture, IMG_FILE, IMG, EVERY, canvasHarness, EVERY_IMAGES, docAnswer,
  import { cliRead } from './lib/cli-source.mjs';
  
  const here = path.dirname(fileURLToPath(import.meta.url));
@@ -19,7 +11,7 @@ diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
  
  // The page, read once (on the first request for it): a missing file is a 404, as an unknown path is.
  let pageHtml = null;
-@@ -33,6 +35,27 @@ function serve(req, res) {
+@@ -33,6 +34,27 @@ function serve(req, res) {
        return;
      }
    }
@@ -47,7 +39,7 @@ diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
    res.writeHead(404, { 'Content-Length': 0 });
    res.end();
  }
-@@ -521,10 +544,22 @@ const CENSUS = `(() => ({
+@@ -521,10 +543,22 @@ const CENSUS = `(() => ({
    meta: [...document.querySelectorAll('meta')].map((m) => (m.hasAttribute('charset') ? 'charset' : m.name)),
    on: [...document.querySelectorAll('*')].flatMap((e) => [...e.attributes].filter((a) => /^on/i.test(a.name)).map((a) => e.localName + ' ' + a.name)),
  }))()`;
@@ -71,7 +63,7 @@ diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
    const seen = [...rec.urls];
    assert.deepEqual(seen.filter((u) => !allowed.includes(u)), [], `${what}: C2.1 no request but the page's own (saw ${seen.join(' ')})`);
    for (const u of allowed.slice(0, 3)) assert.ok(rec.urls.has(u), `${what}: C2.1 the request for ${u}`);
-@@ -535,10 +570,11 @@ async function ranNothing(p, rec, what, taken = null) {
+@@ -535,10 +569,11 @@ async function ranNothing(p, rec, what, taken = null) {
    const c = taken ?? await p.ev(CENSUS);
    assert.equal(c.traps, true, `${what}: C2.2 the dialog traps are in place`);
    assert.deepEqual(c.calls, [], `${what}: C2.2 no dialog function called`);
@@ -87,7 +79,7 @@ diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
    assert.deepEqual(c.on, [], `${what}: C2.2 no on* attribute anywhere`);
  }
  
-@@ -608,18 +644,23 @@ test('the hostile document runs nothing', { skip: canDrive ? false : 'needs Chro
+@@ -608,18 +643,21 @@ test('the hostile document runs nothing', { skip: canDrive ? false : 'needs Chro
    });
  });
  
@@ -103,12 +95,10 @@ diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
 +const CANVAS_SRC = path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'canvas');
 +const canvasFiles = (exts) => fs.readdirSync(CANVAS_SRC, { recursive: true }).map(String).filter((f) => exts.some((x) => f.endsWith(x))).sort().map((f) => path.join(CANVAS_SRC, f));
 +const canvasSource = () => canvasFiles(['.ts', '.tsx', '.css']).map((f) => cliRead(fs.readFileSync, fs, f, 'utf8')).join('\n');
-+// The script as the page's text read: every .ts module, its types stripped, runs of spaces and tabs made
-+// one space and a space before ), comma, ; or ] dropped (line breaks kept, as in the page).
-+const typedSource = () => canvasFiles(['.ts']).map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, f, 'utf8'), { mode: 'strip' })).join('\n').replace(/[^\S\n]+/g, ' ').replace(/ ([),;\]])/g, '$1');
-+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
-+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
-+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
++// The script as the page's text read: every .ts module as written (types kept, so no Node needs
++// stripTypeScriptTypes and no case skips: kit-1965), runs of spaces and tabs made one space and a space
++// before ), comma, ; or ] dropped (line breaks kept, as in the page).
++const tsSource = () => canvasFiles(['.ts']).map((f) => cliRead(fs.readFileSync, fs, f, 'utf8')).join('\n').replace(/[^\S\n]+/g, ' ').replace(/ ([),;\]])/g, '$1');
  
  test("the page's source holds no markup sinks", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 120000 }, async (t) => {
 -  const src = cliRead(fs.readFileSync, fs, PAGE_FILE, 'utf8');
@@ -121,14 +111,21 @@ diff --git a/test/canvas-editor.view.test.mjs b/test/canvas-editor.view.test.mjs
    for (const token of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', 'DOMParser', 'setHTMLUnsafe', 'parseHTMLUnsafe', 'srcdoc', 'cssText', "setAttribute('style'", 'setAttribute("style"', 'eval(', 'new Function', 'import(']) {
      assert.equal(js.includes(token), false, `the script holds no ${token}`);
    }
-@@ -630,8 +671,8 @@ test("the page's source holds no markup sinks", { skip: canDrive ? false : 'need
- 
+@@ -631,7 +669,7 @@ test("the page's source holds no markup sinks", { skip: canDrive ? false : 'need
  // kit-312: the page's own free-text check takes exactly what canvas-doc@1's name and text classes take,
  // and every place that sends free text (the Name and Text fields, an upload's name) uses it.
--test("the page's free text: no control character but tab, line feed and carriage return", () => {
+ test("the page's free text: no control character but tab, line feed and carriage return", () => {
 -  const js = pageScript();
-+test("the page's free text: no control character but tab, line feed and carriage return", { skip: NO_STRIP }, () => {
-+  const js = typedSource();
++  const js = tsSource();
    const m = js.match(/const CONTROL_RE = \/(.+)\/;/);
    assert.ok(m, 'the page defines CONTROL_RE');
    const re = new RegExp(m[1]);
+@@ -639,7 +677,7 @@ test("the page's free text: no control character but tab, line feed and carriage
+   for (const c of [...Array(0xa1).keys(), 0x2028, 0x2029]) {
+     assert.equal(re.test(`a${String.fromCodePoint(c)}b`), refused(c), `U+${c.toString(16).padStart(4, '0')}`);
+   }
+-  assert.match(js, /const freeText = \(v\) => wellFormed\(v\) && !CONTROL_RE\.test\(v\);/, 'freeText is wellFormed and no control character');
++  assert.match(js, /const freeText = \(v: Json\): boolean => wellFormed\(v\) && !CONTROL_RE\.test\(v\);/, 'freeText is wellFormed and no control character');
+   assert.match(js, /length <= 10000 && freeText\(e\.value\)\) setProp\(id, 'text'/, 'the Text field sends only free text');
+   assert.match(js, /length <= 200 && freeText\(v\)\) setProp\(id, 'name'/, 'the Name field sends only free text');
+   assert.match(js, /cut\.trim\(\) && freeText\(cut\) \? cut : 'image'/, "an upload's name falls back to image unless free text");
