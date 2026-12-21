@@ -29,6 +29,8 @@ if (!TREE) {
   made = run([path.join(root, 'test', 'split', 'split.mjs'), '--at', sha, '--out', TREE]);
 }
 const skip = made.status === 0 ? false : 'the tree was not made (J0)';
+// each test is bounded on its own, so one hung start fails its test, not the whole file (final-1 #2)
+const TEST_MS = 240000;
 
 // a kit of its own, in no repo, holding the tree's docs/devteam; files: lib/<name> → text, written over it
 let k = 0;
@@ -65,7 +67,7 @@ const noteOf = (home, dir) => path.join(ONE(home), `kit-${hashOf(fs.realpathSync
 
 test('J0: the tree is made', () => assert.equal(made.status, 0, made.stderr.slice(0, 2000)));
 
-test('J1: a start loads the joined file, and prints and exits as the modules do', { skip }, () => {
+test('J1: a start loads the joined file, and prints and exits as the modules do', { skip, timeout: TEST_MS }, () => {
   const dir = kit(), home = newHome();
   for (const command of [['whoami'], ['help'], ['no-such-command']]) {
     const a = start(dir, home, { command }), b = start(dir, newHome(), { command, env: OFF });
@@ -77,7 +79,7 @@ test('J1: a start loads the joined file, and prints and exits as the modules do'
   assert.equal(joined(home).length, 1, 'one joined file');
 });
 
-test('J2: kits with the same modules share one file; a changed module makes another, and it is what runs', { skip }, () => {
+test('J2: kits with the same modules share one file; a changed module makes another, and it is what runs', { skip, timeout: TEST_MS }, () => {
   const home = newHome();
   for (const dir of [kit(), kit()]) assert.equal(start(dir, home).took, 'one');
   assert.equal(joined(home).length, 1, 'shared by content, not path');
@@ -121,7 +123,8 @@ test('J2: kits with the same modules share one file; a changed module makes anot
   fs.utimesSync(pa, day, day);
   assert.equal(start(ahead, h4).stdout.trim(), 'J2 AHD1');
   const n4 = noteOf(h4, ahead), first = fs.statSync(n4, { bigint: true });
-  // dated when its modules were read, before the join and its own write (spec-4 F1): a change in between is racy
+  // dated by its temp file, made before the join reads the modules, then written (spec-4 F1, final-1 #3): a change
+  // in between is racy
   assert.ok(first.mtimeNs < first.ctimeNs, `the note is dated before it was written: mtime ${first.mtimeNs}, ctime ${first.ctimeNs}`);
   const again = start(ahead, h4);
   assert.equal(again.took, 'one', again.stderr);
@@ -140,7 +143,7 @@ test('J2: kits with the same modules share one file; a changed module makes anot
   assert.equal(edge.stdout.trim(), 'J2 MINE', 'a note dated at the newest module change is racy: the modules are joined again');
 });
 
-test('J3: ENTRY in a joined start is the kit\'s own cli.mjs, for each kit sharing the file', { skip }, () => {
+test('J3: ENTRY in a joined start is the kit\'s own cli.mjs, for each kit sharing the file', { skip, timeout: TEST_MS }, () => {
   const home = newHome(), d = "import { ENTRY } from './state.mjs';\nexport function dispatch() { console.log(ENTRY); }\n";
   for (const dir of [kit({ 'dispatch.mjs': d }), kit({ 'dispatch.mjs': d })]) {
     const r = start(dir, home);
@@ -153,7 +156,7 @@ test('J3: ENTRY in a joined start is the kit\'s own cli.mjs, for each kit sharin
 // a preload that says a path is another user's
 const other = (where) => `const fs = require('node:fs'); for (const f of ['statSync', 'lstatSync']) { const real = fs[f]; fs[f] = (p, ...a) => { const st = real(p, ...a); if (st && String(p) === ${JSON.stringify(where)}) st.uid += 1; return st; }; }`;
 
-test('J4: a cache folder not this user\'s alone is not used: the modules, the same output, why said once, no file', { skip }, () => {
+test('J4: a cache folder not this user\'s alone is not used: the modules, the same output, why said once, no file', { skip, timeout: TEST_MS }, () => {
   const dir = kit(), plain = start(dir, newHome(), { env: OFF });
   const cases = {
     'another user\'s': (home) => { fs.mkdirSync(ONE(home), { recursive: true, mode: 0o700 }); return { preload: other(ONE(home)) }; },
@@ -226,7 +229,7 @@ function forgedNote(home, theirs, mine) {
   return p;
 }
 
-test('J5: a joined file whose bytes don\'t match its hash is not run: the modules, why said once, and it is rewritten', { skip }, () => {
+test('J5: a joined file whose bytes don\'t match its hash is not run: the modules, why said once, and it is rewritten', { skip, timeout: TEST_MS }, () => {
   const dir = kit(), home = newHome();
   assert.equal(start(dir, home).took, 'one');
   const [f] = joined(home), p = path.join(ONE(home), f);
@@ -254,7 +257,7 @@ test('J5: a joined file whose bytes don\'t match its hash is not run: the module
   assert.match(whyLines(c.stderr)[0] ?? '', /does not match its hash/, c.stderr);
 });
 
-test('J6: a link is never followed, as the joined file or as its folder: the modules, why said once', { skip }, () => {
+test('J6: a link is never followed, as the joined file or as its folder: the modules, why said once', { skip, timeout: TEST_MS }, () => {
   const dir = kit();
   { // the file: a link to a file of this user's that would print a mark, with a right line-1 hash
     const home = newHome();
@@ -296,13 +299,15 @@ test('J6: a link is never followed, as the joined file or as its folder: the mod
   }
 });
 
-test('J7: what the join can\'t prove safe is not joined: the modules, the same output, why said once', { skip }, () => {
+test('J7: what the join can\'t prove safe is not joined: the modules, the same output, why said once', { skip, timeout: TEST_MS }, () => {
   const use = "import { j } from './j7.mjs';\nexport function dispatch() { console.log(String(j)); }\n";
   const cases = {
     'a default import': [{ 'j7.mjs': "import d from './j7b.mjs';\nexport const j = 'J7 ' + d;\n", 'j7b.mjs': 'export default 1;\nexport const k = 1;\n' }, /lib\/j7\.mjs: an import the join doesn't take: import d from '\.\/j7b\.mjs';/],
     'a second import.meta': [{ 'j7.mjs': "export const j = import.meta.url.endsWith('j7.mjs');\n" }, /lib\/j7\.mjs reads import\.meta/],
     'one node: name bound twice': [{ 'j7.mjs': "import { join as fs } from 'node:path';\nexport const j = typeof fs;\n" }, /: fs is node:\w+ \w+ here and node:\w+ \w+ elsewhere/],
     'a module outside lib/': [{ 'j7.mjs': "import { x } from '../j7x.mjs';\nexport const j = x;\n", '../j7x.mjs': "export const x = 'J7 X';\n" }, /scripts\/j7x\.mjs is outside lib\//],
+    // joined, './j7d.mjs' would resolve against the cache folder, after the import succeeded (final-1 #1)
+    'a relative dynamic import': [{ 'dispatch.mjs': "export async function dispatch() { console.log((await import('./j7d.mjs')).d); }\n", 'j7d.mjs': "export const d = 'J7 DYN';\n" }, /lib\/dispatch\.mjs: a dynamic import the join doesn't take: import\('\.\/j7d\.mjs'\)/],
   };
   for (const [name, [files, why]] of Object.entries(cases)) {
     const dir = kit({ 'dispatch.mjs': use, ...files }), home = newHome();
@@ -324,7 +329,7 @@ test('J7: what the join can\'t prove safe is not joined: the modules, the same o
   assert.match(a.stderr, /does not provide an export named 'nope'/);
 });
 
-test('J8: a joined file that can\'t load falls back to the modules and says why once; a module that can\'t load still fails', { skip }, () => {
+test('J8: a joined file that can\'t load falls back to the modules and says why once; a module that can\'t load still fails', { skip, timeout: TEST_MS }, () => {
   const use = "import { j } from './j8.mjs';\nexport function dispatch() { console.log(String(j)); }\n";
   { // two modules declaring one top-level name: fine as modules, a SyntaxError joined
     const dir = kit({ 'dispatch.mjs': use, 'j8.mjs': 'const DAY = 2;\nexport const j = DAY;\n' }), home = newHome();
@@ -375,7 +380,7 @@ test('J8: a joined file that can\'t load falls back to the modules and says why 
   }
 });
 
-test('J9: DEVTEAM_ONE_FILE=off loads the modules and says nothing, and makes no one/ folder', { skip }, () => {
+test('J9: DEVTEAM_ONE_FILE=off loads the modules and says nothing, and makes no one/ folder', { skip, timeout: TEST_MS }, () => {
   const home = newHome(), r = start(kit(), home, { env: OFF });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.took, 'modules');
@@ -383,7 +388,7 @@ test('J9: DEVTEAM_ONE_FILE=off loads the modules and says nothing, and makes no 
   assert.equal(fs.existsSync(ONE(home)), false);
 });
 
-test('J10: past 8 joined files the ones used longest ago go, and day-old temp files; a use moves the time once it is an hour old, so a file just used is kept', { skip }, () => {
+test('J10: past 8 joined files the ones used longest ago go, and day-old temp files; a use moves the time once it is an hour old, so a file just used is kept', { skip, timeout: TEST_MS }, () => {
   const home = newHome(), dir = kit();
   fs.mkdirSync(ONE(home), { recursive: true, mode: 0o700 });
   for (const d of [path.join(home, '.cache'), path.join(home, '.cache', 'devteam')]) fs.chmodSync(d, 0o700);
@@ -424,10 +429,10 @@ test('J10: past 8 joined files the ones used longest ago go, and day-old temp fi
   assert.ok(fs.existsSync(p), 'the file just used outlives the write');
 });
 
-test('J11: four first starts at once all work, and leave one joined file and no temp file', { skip }, async () => {
+test('J11: four first starts at once all work, and leave one joined file and no temp file', { skip, timeout: TEST_MS }, async () => {
   const home = newHome(), dir = kit();
   const one = () => new Promise((ok) => {
-    const c = spawn(process.execPath, [path.join(dir, SCRIPTS, 'cli.mjs'), 'whoami'], { cwd: dir, env: { PATH: env0.PATH, HOME: home, TMPDIR: sysTmp, DEVTEAM_HUB_PORT: '4399' } });
+    const c = spawn(process.execPath, [path.join(dir, SCRIPTS, 'cli.mjs'), 'whoami'], { cwd: dir, env: { PATH: env0.PATH, HOME: home, TMPDIR: sysTmp, DEVTEAM_HUB_PORT: '4399' }, timeout: 120000 });
     let err = ''; c.stderr.on('data', (d) => { err += d; }); c.on('close', (code) => ok({ code, err }));
   });
   const rs = await Promise.all([one(), one(), one(), one()]);
@@ -449,7 +454,7 @@ export async function dispatch() {
 }
 `;
 const late = !!process.getBuiltinModule;
-test('J12: a joined start loads no undici where Node has getBuiltinModule, and http works through it', { skip }, () => {
+test('J12: a joined start loads no undici where Node has getBuiltinModule, and http works through it', { skip, timeout: TEST_MS }, () => {
   const u = start(kit({ 'dispatch.mjs': 'export function dispatch() { console.log(process.moduleLoadList.filter((x) => /undici|_http_client/.test(x)).join()); }\n' }), newHome());
   assert.equal(u.took, 'one', u.stderr);
   if (late) assert.equal(u.stdout.trim(), '');
@@ -466,7 +471,7 @@ test('J12: a joined start loads no undici where Node has getBuiltinModule, and h
   }
 });
 
-test('J13: every folder the join made is 0700, and the joined file 0600', { skip }, () => {
+test('J13: every folder the join made is 0700, and the joined file 0600', { skip, timeout: TEST_MS }, () => {
   const home = newHome();
   assert.equal(start(kit(), home).took, 'one');
   for (const p of [path.join(home, '.cache'), path.join(home, '.cache', 'devteam'), ONE(home)]) assert.equal(fs.statSync(p).mode & 0o777, 0o700, p);
@@ -507,7 +512,7 @@ async function unimported(lib) {
   return out.sort();
 }
 
-test('J14: every module imports each name of another module, or of a node: import, that it uses, as split writes them', { skip }, async () => {
+test('J14: every module imports each name of another module, or of a node: import, that it uses, as split writes them', { skip, timeout: TEST_MS }, async () => {
   assert.deepEqual(await unimported(path.join(TREE, SCRIPTS, 'lib')), [], 'the tree');
   // the control: a module using os without importing it (fine joined, a ReferenceError from the modules) is found
   const dir = kit({ 'dispatch.mjs': "export function dispatch() { console.log('J14 EOL', os.EOL.length); }\n" });
