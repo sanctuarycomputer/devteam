@@ -26642,6 +26642,18 @@ function laterDoorNo(t, v, { sameDoor = false } = {}) {
   return questions().filter((q) => q.id !== v.id && isDoorQuestion(q) && (q.ticket ? q.ticket === t.id : goals.includes(q.goal)) && q.status === 'answered' && q.answered_by === 'owner' && Date.parse(q.answered_at ?? '') > after && !doorAgreed(q) && (!sameDoor || nearlySameQuestion(q.question, v.question)))
     .sort((a, b) => String(b.answered_at).localeCompare(String(a.answered_at)))[0] ?? null;
 }
+// Owner's words cited with --cite are outweighed by the owner's later answer to any question about this
+// ticket (its ticket field, or blocks naming it), door or not, that isn't an agreement: their answer
+// matched the recommendation, or starts with Yes. Anything else (a No, another choice, words) counts
+// against the older words: refusing only means asking the owner again. The latest such question, or null.
+function laterTicketNo(t, v) {
+  const after = Date.parse(v?.answered_at ?? '');
+  if (!Number.isFinite(after)) return null;
+  const agreed = (q) => q.matched === true || recurringRegistry.saysYes(q.answer);
+  return questions().filter((q) => q.id !== v.id && (q.ticket === t.id || asList(q.blocks ?? []).includes(t.id)) && q.status === 'answered' && q.answered_by === 'owner' && Date.parse(q.answered_at ?? '') > after && !agreed(q))
+    .sort((a, b) => String(b.answered_at).localeCompare(String(a.answered_at)))[0] ?? null;
+}
+const laterTicketNoWords = (t, v, later) => `${later.id} ${quoteData(capBytes300(later.question))} (about ${t.id}) was answered ${quoteData(capBytes300(later.answer))} by the owner on ${String(later.answered_at).slice(0, 16)}, after ${v.id}'s answer: the owner's latest word about this ticket counts, and it is not a yes, so ${v.id}'s words no longer approve ${t.id}'s plan; replan to their answer, or ask the owner again (constitution.md §4)`;
 const laterDoorNoWords = (t, v, later) => `${later.id} ${quoteData(capBytes300(later.question))} (one-way door ${later.ticket ? `for ${later.ticket}` : `for goal ${later.goal}`}) was answered ${quoteData(capBytes300(later.answer))} by the owner on ${String(later.answered_at).slice(0, 16)}, after ${v.id}'s answer: the owner's latest word on that door counts, and it is not a yes, so ${v.id} no longer approves ${t.id}'s plan; replan to their answer, or ask about the door again (constitution.md §4)`;
 // The owner's whole answer as an act citing part of it records it: whole up to 2000 bytes, else its sha256.
 const citedWhole = (v) => { const a = String(v.answer ?? ''); return Buffer.byteLength(a) <= 2000 ? `their whole answer: "${a}"` : `their whole answer is ${Buffer.byteLength(a)} bytes, sha256 ${sha256(a)}, in questions --id ${v.id}`; };
@@ -26911,6 +26923,8 @@ function cmdAct() {
       if (why) die(why);
       const later = laterDoorNo(t, approval);
       if (later) die(laterDoorNoWords(t, approval, later));
+      const laterAbout = laterTicketNo(t, approval);
+      if (laterAbout) die(laterTicketNoWords(t, approval, laterAbout));
     } else if (doorCited) {
       if (!doors.length) die(`${t.id} lists no one-way doors; ${approved} has nothing to cover`);
       if (approval.status !== 'answered') die(`${approved} was not answered by the owner; a one-way door needs the owner's answer, never a default`);
@@ -26929,11 +26943,14 @@ function cmdAct() {
       }
       const later = laterDoorNo(t, approval, { sameDoor: true });
       if (later) die(laterDoorNoWords(t, approval, later));
-    } else if (!wordsCited && doors.length && !questions().some((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q))) {
+    } else if (!wordsCited && doors.length && !questions().some((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q) && !laterDoorNo(t, q, { sameDoor: true }))) {
+      // a ticket door answered yes counts only while no later owner answer to the same door says otherwise (§4)
       // the owner picked a marked alternative: that answer approves the plan built on it, once the
       // plan and its approving review name it (below); any one named pick approves, as any one agreed door does
       const qs = questions();
       picks = qs.filter((q) => isDoorQuestion(q) && q.ticket === t.id && doorPick(q) && !doorPickUndone(q, qs)).map((q) => ({ id: q.id, pick: doorPick(q) }));
+      const outweighed = picks.length ? null : qs.find((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q));
+      if (outweighed) die(laterDoorNoWords(t, outweighed, laterDoorNo(t, outweighed, { sameDoor: true })));
       if (!picks.length) die(`${t.id} lists one-way doors; the owner answers a one-way-door question (--ticket ${t.id}) before its plan is approved, or you cite the owner's answer to the goal's one-way-door question (--approved <qid>) and the plan review says it covers the plan (constitution.md §4)${doorNextWords(t, doors.join('\n'))}`);
     }
     // The plan opens with its TL;DR, so a low-risk plan can be approved from it (quality.md §6).

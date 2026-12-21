@@ -35,7 +35,7 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     refused(plan(T, words, SAID), /must say "- Owner's words: q-\S+ cover this plan"/, 'no review line');
 
     const bad = [];
-    const expect = (id, cite, re, why) => bad.push({ id, cite, re, why });
+    const expect = (id, cite, re, why, on = T) => bad.push({ id, cite, re, why, on });
     // 1: whole typed answer only
     expect(words, 'Turn off the old email before anything is filed.', /not the whole of what the owner typed/, 'one sentence of it');
     const but = q({ goal: G }, { answer: BUT, choice: null });
@@ -96,8 +96,10 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     expect(q({ class: 'goal-met', goal: G }, { answer: SAID, choice: null }), SAID, CLS, 'goal-met');
     // 4: each work-naming field, set for other work
     const fields = { ticket: U, goal: H, blocks: [U], approves: [U], re: 'm-20261220-000000000-planner', sensor: 'probe-api', thread: 't-20261220-000000000-owner', change: { title: 'x' }, about_turn: 'u-20261220-000000000-owner', scope: 'component:api', links: [{ url: 'https://example.com/x' }] };
-    expect(q({ approves: [T, U] }, { answer: SAID, choice: null }), SAID, /names other work \(approves /, 'approves this ticket and another');
-    expect(q({ blocks: [T, U] }, { answer: SAID, choice: null }), SAID, /names other work \(blocks /, 'blocks this ticket and another');
+    // (cited for T9: a later owner answer naming T in blocks, words and not a yes, would outweigh T's own cited words)
+    const T9 = ticket('lf-09-pair', 'lfg', ['a door of its own']);
+    expect(q({ approves: [T9, U] }, { answer: SAID, choice: null }), SAID, /names other work \(approves /, 'approves this ticket and another', T9);
+    expect(q({ blocks: [T9, U] }, { answer: SAID, choice: null }), SAID, /names other work \(blocks /, 'blocks this ticket and another', T9);
     for (const [k, val] of Object.entries(fields)) expect(q({ [k]: val }, { answer: SAID, choice: null }), SAID, new RegExp(`(names other work \\(|has )${k} `), `${k} for other work`);
     expect(q({ question: `Should ${U} file the leads?` }, { answer: SAID, choice: null }), SAID, /question or answer names lf-03-other/, 'question text names another ticket');
     expect(q({ question: `Is ${H} still the plan?` }, { answer: SAID, choice: null }), SAID, /question or answer names g-/, 'question text names another goal');
@@ -109,8 +111,9 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     hand('supervisor', { type: 'question', op: 'set', id: withdrawn, status: 'withdrawn', reason: 'not needed' }, n * 60000 - 30000);
     expect(withdrawn, SAID, /not an answered question|not answered by the owner/, 'withdrawn');
 
-    bind(T, { words: [words, ...bad.map((b) => b.id)] });
-    for (const b of bad) refused(plan(T, b.id, b.cite), b.re, b.why);
+    bind(T, { words: [words, ...bad.filter((b) => b.on === T).map((b) => b.id)] });
+    bind(T9, { words: bad.filter((b) => b.on === T9).map((b) => b.id) });
+    for (const b of bad) refused(plan(b.on, b.id, b.cite), b.re, b.why);
     refused(F.run(old, ['act', '--class', 'approve-spec', '--refs', T, '--approved', words, '--cite', 'x', '--', 'no'], { DEVTEAM_ROLE: 'supervisor' }), /usage: act --class approve-plan/, 'approve-plan only');
 
     // on a box, a dashboard answer with no person on it (an agent can post one) is never cited
@@ -228,5 +231,62 @@ test('approve-plan --cite and a cited goal-level door are refused after a later 
     const no4 = again.out.split('\n')[0].trim();
     F.ok(old, ['answer', no4, 'No']);
     refused(plan(T4, goalYes), new RegExp(`${no4} .*one-way door for ${T4}.*answered "No".*after ${goalYes}'s answer`), 'a goal-level yes after the same door, asked for the ticket, answered No');
+  } finally { F.done(); }
+});
+
+// The bare path counts a ticket door's yes only while no later owner answer to the same door says
+// otherwise; --cite is outweighed by the owner's later non-yes answer to any question about the
+// ticket, door or not (constitution.md §4). All through the real ask, answer and act.
+test('a later owner no outweighs a bare door yes, and any later no about the ticket outweighs --cite', () => {
+  const { goal, feature, ticket, bind, plan, ask, refused, ok, F, old } = doorFixture('cite-words-later-any');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const RATE = ['--stake', '1', '--urgency', '1'];
+  const first = (r) => { assert.equal(r.status, 0, r.err); return r.out.split('\n')[0].trim(); };
+  try {
+    const H = goal('Inbox cleanup');
+    feature('icg', [H]);
+    // bare: the same ticket door answered Yes, then asked again and answered No
+    const T = ticket('ic-01-clean', 'icg', ['empties the shared inbox']);
+    const SAME = 'Empty the shared inbox for good?';
+    const y = first(ask(['--ticket', T], SAME));
+    F.ok(old, ['answer', y, 'Yes']);
+    bind(T);
+    ok(plan(T), 'bare: the ticket door answered Yes');
+    const n = first(ask(['--ticket', T], SAME, '--new-because', 'the archive step was dropped'));
+    F.ok(old, ['answer', n, 'No']);
+    refused(plan(T), new RegExp(`${n} .*answered "No" by the owner.*after ${y}'s answer: the owner's latest word on that door counts`), 'bare: a later No on the same door');
+    refused(plan(T, y), new RegExp(`${n} .*answered "No"`), 'cited: a later No on the same door');
+    // a different door answered No beside a yes cancels nothing on the bare path
+    const T2 = ticket('ic-02-other', 'icg', ['empties the other inbox']);
+    const y2 = first(ask(['--ticket', T2], 'Empty the other inbox for good?'));
+    F.ok(old, ['answer', y2, 'Yes']);
+    const n2 = first(ask(['--ticket', T2], 'Are the old export files removed from the bucket?'));
+    F.ok(old, ['answer', n2, 'No']);
+    bind(T2);
+    ok(plan(T2), 'bare: a different door answered No cancels nothing');
+
+    // --cite: the owner's words, then a later owner-decision about the ticket answered No
+    const GO = 'Go ahead and drop the old table once the export is done.';
+    const words = (q) => first(F.run(old, ['ask', '--question', q, '--recommendation', 'Mint', '--choices', JSON.stringify([{ label: 'Mint' }, { label: 'No' }]), '--goal', H, '--no-default', 'the owner decides this', ...RATE], SUP));
+    const decideFor = (flag, id, q) => first(F.run(old, ['ask', flag, id, '--question', q, '--recommendation', 'Drop it', '--choices', JSON.stringify([{ label: 'Drop it' }, { label: 'No' }]), '--no-default', 'the owner decides this', ...RATE], SUP));
+    const T5 = ticket('ic-05-table', 'icg', ['drops the old table']);
+    const w = words('How should the cleanup go?');
+    F.ok(old, ['answer', w, GO, '--in-words']);
+    bind(T5, { words: w });
+    ok(plan(T5, w, GO), '--cite: no later answer about the ticket');
+    const later = decideFor('--ticket', T5, 'Should the old table be dropped at all?');
+    F.ok(old, ['answer', later, 'No']);
+    refused(plan(T5, w, GO), new RegExp(`${later} .*\\(about ${T5}\\) was answered "No" by the owner.*after ${w}'s answer`), '--cite: a later owner-decision No about the ticket');
+    // the same through blocks; a later agreement (the recommendation, or Yes) is no bar
+    const T6 = ticket('ic-06-blocks', 'icg', ['drops the other table']);
+    const w6 = words('How should the other cleanup go?');
+    F.ok(old, ['answer', w6, GO, '--in-words']);
+    const agree = decideFor('--ticket', T6, 'Drop the other table now?');
+    F.ok(old, ['answer', agree, 'Drop it']);
+    bind(T6, { words: w6 });
+    ok(plan(T6, w6, GO), '--cite: a later answer that agrees');
+    const blocked = first(F.run(old, ['ask', '--blocks', T6, '--question', 'Keep a copy of the other table first?', '--recommendation', 'Yes', '--no-default', 'the owner decides this', ...RATE], SUP));
+    F.ok(old, ['answer', blocked, 'Not yet, wait for the audit.', '--in-words']);
+    refused(plan(T6, w6, GO), new RegExp(`${blocked} .*\\(about ${T6}\\) was answered`), '--cite: a later non-yes answer to a question blocking the ticket');
   } finally { F.done(); }
 });
