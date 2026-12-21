@@ -298,19 +298,22 @@ function keepCompiled() {
 // kept (the tests' warm runner) a quarter to a third more. So the entry joins the modules into one ES module and imports
 // that. The join takes only what it can prove is the same program: each module after the ones it imports (Node's own
 // order); a relative import, `import { a, b } from './x.mjs'`, dropped, each name one its module exports at top
-// level; the node: imports, one line per name; ENTRY, the only import.meta, read from what this file sets. Anything
-// else is refused. Where Node has process.getBuiltinModule, node:http is the same late stand-in the hook gives.
+// level; the node: imports, one line per name; ENTRY, the only import.meta, read from what this file sets; a dynamic
+// import only of a node: name or a pathToFileURL(…) URL. Anything else is refused. Where Node has process.getBuiltinModule, node:http is the same late stand-in the hook gives.
 // The joined file is kept in devteam/one in this user's cache (ownCacheFolder), named by a hash of what it was joined
 // from, its first line the hash of the rest and its second that name; one that is a link, not this user's alone, or
 // whose hash doesn't match is not run. Written to a temp name and renamed. The 8 used most recently are kept. On any
 // refusal, or a joined file that doesn't load, the modules load as before, and a line says why, once for each reason.
 // DEVTEAM_ONE_FILE=off loads the modules and says nothing.
-const JOIN = 1;
+const JOIN = 2; // 2: dynamic imports checked (final-1 #1), so no file joined before is used
 const ONE_KEEP = 8;
 const DAY_MS = 86400000;
 const ENTRY_LINE = "export const ENTRY = fileURLToPath(new URL('../cli.mjs', import.meta.url));";
 const ENTRY_KEY = Symbol.for('devteam.entry');
 const lateHttp = !!process.getBuiltinModule;
+// the dynamic imports the join takes: import('node:…'), and import(pathToFileURL(…)) in its three spellings
+const DYNAMIC = /(?<![\w$.])import\s*\(/g;
+const DYNAMIC_OK = /^\s*(?:'node:[\w/]+'|"node:[\w/]+"|(?:url\.)?pathToFileURL\(|\(await import\('node:url'\)\)\.pathToFileURL\()/;
 // The names a module exports at top level, read from its `export` lines: a function's or class's name; each name a
 // declaration on one line binds (`export const A = 1, B = f(2, 3)`, split at the commas outside brackets and quotes);
 // each name of a one-line object pattern (`export const { a, b: c, d = 1 } = …`). A declaration that goes on past its
@@ -409,6 +412,12 @@ function joinModules(scripts) {
     const metas = kept.includes('import.meta') ? [...kept.matchAll(/^.*import\.meta.*$/gm)].map((x) => x[0]) : [];
     const isState = rel(file) === path.join('lib', 'state.mjs');
     if (metas.some((l) => !(isState && l === ENTRY_LINE))) refuse(`${rel(file)} reads import.meta`);
+    // a dynamic import resolves against the file it is in, so joined a relative one would look in the cache folder,
+    // after the import succeeded: only a node: name or an absolute URL (pathToFileURL) is taken, anywhere in the text
+    for (const d of kept.matchAll(DYNAMIC)) {
+      const arg = kept.slice(d.index + d[0].length, d.index + d[0].length + 120);
+      if (!DYNAMIC_OK.test(arg)) refuse(`${rel(file)}: a dynamic import the join doesn't take: import(${arg.split('\n')[0].slice(0, 60)}`);
+    }
     for (const d of deps) visit(d);
     order.push({ file, text, bytes, body: isState ? kept.split(`\n${ENTRY_LINE}\n`).join(`\n${`export const ENTRY = globalThis[Symbol.for('devteam.entry')];`}\n`) : kept });
   };
@@ -472,8 +481,6 @@ function oneFile() {
   if (f.refused) return f;
   const folder = f.dir, me = process.getuid();
   const note = path.join(folder, `kit-${createHash('sha256').update(fs.realpathSync.native(scripts)).digest('hex').slice(0, 16)}`);
-  // read before the modules are: the note is dated then, so any change after their stat is at or after its date
-  const readAt = Date.now() / 1000;
   const now = modulesNow(scripts), held = ownNote(note);
   if (held?.refused) return { ...held, folder };
   const noted = (held?.text ?? '').match(/^([0-9a-f]{64}) ([0-9a-f]{64})\n$/);
@@ -481,12 +488,21 @@ function oneFile() {
   // the note holds only when it is newer than every module's change (its ctime)
   const racy = !held || now.newest >= held.mtimeNs;
   let j = null, key = noted && noted[1] === now.sig && !racy ? noted[2] : null;
+  // the note is dated by the kernel, as git's index is: by its temp file's mtime, made after the modules' stat and
+  // before the join reads them (less a microsecond, so rounding never dates it later). An edit after that read lands
+  // in that tick or later, so its ctime is at or after the note's date, and the note is racy, on a coarse clock too.
   const join = () => {
-    j = joinModules(scripts);
-    if (j.refused) return false;
-    key = j.key;
     const t = path.join(folder, `.${path.basename(note)}.${process.pid}.tmp`);
-    try { fs.writeFileSync(t, `${now.sig} ${key}\n`, { flag: 'wx', mode: 0o600 }); fs.utimesSync(t, readAt, readAt); fs.renameSync(t, note); } catch { try { fs.unlinkSync(t); } catch {} }
+    let dated = null;
+    try { fs.writeFileSync(t, '', { flag: 'wx', mode: 0o600 }); dated = fs.statSync(t, { bigint: true }).mtimeNs; } catch {}
+    try { j = joinModules(scripts); } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
+    if (j.refused) { try { fs.unlinkSync(t); } catch {} return false; }
+    key = j.key;
+    try {
+      if (dated === null) throw new Error('no temp note');
+      const at = Number(dated / 1000n - 1n) / 1e6;
+      fs.writeFileSync(t, `${now.sig} ${key}\n`); fs.utimesSync(t, at, at); fs.renameSync(t, note);
+    } catch { try { fs.unlinkSync(t); } catch {} }
     return true;
   };
   if (!key && !join()) return { ...j, folder };

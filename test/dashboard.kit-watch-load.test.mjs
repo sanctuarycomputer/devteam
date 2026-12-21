@@ -67,7 +67,7 @@ import { fileURLToPath } from 'node:url';
 export async function load(url, context, next) {
   const r = await next(url, context);
   const p = url.startsWith('file:') ? fs.realpathSync(fileURLToPath(url)) : null;
-  const joined = !!p && p.startsWith(fs.realpathSync(process.env.HOME) + '/') && p.includes('/devteam/one/') && p.endsWith('.mjs');
+  const joined = !!p && p.startsWith(fs.realpathSync(process.env.HOME) + '/') && /\\/devteam\\/one\\/[0-9a-f]{64}\\.mjs$/.test(p);
   if ((process.env.KWL_FROM || process.env.KWL_WRITE) && p && (p === process.env.KWL_SCRIPT || joined)) {
     let first = false;
     try { fs.writeFileSync(process.env.KWL_MARK, '', { flag: 'wx' }); first = true; } catch {}
