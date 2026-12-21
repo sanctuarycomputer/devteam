@@ -206,9 +206,11 @@ test("every layout rule is scoped to .shell: index adopts it with its old region
   assert.deepEqual(frames, ['shell-ring'], 'its one animation has a name of its own');
   // index adopts the shell (kit-87): .shell on <body>, every region it doesn't port fenced with .no-shell
   // the hub has no .shell until its own ticket (kit-94)
-  // the markup is the built /; .shell goes on <body> in its first inline script, as the shell writes it
+  // the markup is the built /; .shell goes on <body> in the shell's own first inline script, as the shell writes it
   const IDX = builtPage('dashboard').html;
-  assert.match(ownScripts(IDX)[0] ?? '', /\bdocument\.body\.classList\.add\((['"])shell\1\)/, 'index.html adopts the shell on <body>');
+  // the shell's own script, its frame guard (window.frameElement, then window.stop()), picked by what it is: the viewer's
+  // mark (page.tsx, kit-1954) is an own inline script too, ahead of the shell's markup
+  assert.match(ownScripts(IDX).find((s) => /\bwindow\.frameElement\b/.test(s) && /\bwindow\.stop\(\)/.test(s)) ?? '', /\bdocument\.body\.classList\.add\((['"])shell\1\)/, 'index.html adopts the shell on <body>');
   // Goals and Overview are ported (kit-90), the Board and Progress (kit-91) and the Library (kit-92), so none is in the fenced list
   assert.doesNotMatch(IDX.match(/<[a-z]+\b[^>]*\bid="library"[^>]*>/)?.[0] ?? 'missing', /no-shell|missing/, '#library is there and carries no no-shell');
   // Trust is ported (kit-93)

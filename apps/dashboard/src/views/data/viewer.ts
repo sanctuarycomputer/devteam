@@ -53,6 +53,7 @@ export async function viewerArtifact() {
 // every 2 s by the stage's own poll (avLiveReload: /api/artifact-fp, stat-only), and a tree never changes.
 // Nothing else.
 export async function viewerBoot() {
+  // the page has marked the tab already, before its first frame (page.tsx's script, kit-1954); this keeps it when that didn't run
   document.documentElement.classList.add('viewer');
   // the Inbox button, above the stage: placed by the page's CSS now that .tt isn't drawn (kit-89 spec §2.8)
   ttPeekPlace();
