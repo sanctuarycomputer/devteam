@@ -10,6 +10,10 @@ name: test-stress
 # 22, the majors test.yml no longer runs on every push, in jobs that copy test.yml's kit job; its
 # release-check job is red unless every one succeeded and each major ran every test file once. Such a
 # dispatch runs nothing else. A release ships only when it and test.yml are green at the release commit.
+# The rehearsal job (kit-1860) runs the whole cutover rehearsal, test/split/rehearsal.mjs with every case, on a
+# push to main that changes test/split/ or test/lib/entry-trace.mjs, and dispatched with -f rehearsal=true
+# (-f rehearsal_at=<sha> rehearses another commit); either runs nothing else. Each failing case is an error
+# annotation and a line of the job summary.
 # The parity jobs (parity@1, test/split/parity.mjs) run daily on main and on pull requests that touch
 # test/split/, apps/ or the root package.json, devteam.mjs or one of the old pages (parity's OLD_PAGES),
 # and on no other pull request: they build the cutover
@@ -23,6 +27,10 @@ name: test-stress
 on:
   pull_request:
     paths: ['test/split/**', 'apps/**', 'package.json', 'docs/devteam/scripts/devteam.mjs', 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/dashboard/canvas.html', 'docs/devteam/dashboard/browser.html', 'docs/devteam/dashboard/devteam-ui.js', 'docs/devteam/dashboard/devteam-ui.css']
+  # the rehearsal job only: no other job runs on a push
+  push:
+    branches: [main]
+    paths: ['test/split/**', 'test/lib/entry-trace.mjs']
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -53,18 +61,28 @@ on:
         type: boolean
         required: false
         default: false
+      rehearsal:
+        description: 'Run the cutover rehearsal instead (test/split/rehearsal.mjs, every case), and nothing else'
+        type: boolean
+        required: false
+        default: false
+      rehearsal_at:
+        description: 'The commit to rehearse (a full sha); empty is the dispatched commit'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 # A newer push to a pull request cancels its older run (keyed on the PR's number, as test.yml). Other
 # runs share one group per ref and never cancel one in progress; GitHub keeps at most one pending
 # run per group, so a newer one replaces a run still waiting. A release check has a group of its own
-# per ref, so it neither waits behind a stress run nor replaces one.
+# per ref, so it neither waits behind a stress run nor replaces one; so has a rehearsal.
 concurrency:
-  group: test-stress-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}${{ inputs.release_nodes && '-release' || '' }}
+  group: test-stress-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}${{ inputs.release_nodes && '-release' || (github.event_name == 'push' || inputs.rehearsal) && '-rehearsal' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   stress:
-    if: github.event_name != 'pull_request' && !inputs.release_nodes
+    if: github.event_name != 'pull_request' && github.event_name != 'push' && !inputs.release_nodes && !inputs.rehearsal
     runs-on: ubuntu-latest
     # a full scheduled run is about 30 to 40 minutes; run.mjs's own watchdog bounds each file
     timeout-minutes: 240
@@ -426,7 +444,7 @@ jobs:
           exit "$bad"
   # ---- parity@1: build the tree once, run each Node 24 part in it and at the commit, then report ----
   parity-build:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # tells_only (kit-1784): true on a pull request that changes none of test/split/, apps/ or the root
@@ -728,3 +746,54 @@ jobs:
           fi
           node test/split/parity-tell.mjs "${args[@]}" || true
           exit 0
+  # The cutover rehearsal (kit-897) against a scratch copy of the kit: read only, no secret, no publish.
+  rehearsal:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.rehearsal && !inputs.release_nodes)
+    runs-on: ubuntu-latest
+    # about 4 minutes when it passes
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      - name: rehearsal
+        timeout-minutes: 30
+        env:
+          AT: ${{ inputs.rehearsal_at || github.sha }}
+        run: node test/split/rehearsal.mjs --at "$AT" --work "$RUNNER_TEMP/rehearsal"
+      # a timed-out or crashed run has no FAIL line: its last line says where it stopped
+      - name: what failed
+        if: failure() || cancelled()
+        shell: bash
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/rehearsal/rehearsal.log"
+          if [ ! -s "$LOG" ]; then
+            FAILED='the rehearsal wrote no log: see the first failed step'
+          elif ! FAILED=$(grep -E '^(case|stage|rehearsal)\b.*: FAIL ' "$LOG"); then
+            FAILED="no case failed, but the run did not finish; its last line: $(tail -n 1 "$LOG")"
+          fi
+          { echo '## The rehearsal failed'; echo; echo '~~~'; printf '%s\n' "$FAILED"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+          # GitHub shows at most 10 error annotations a step: 9 lines, then how many more the summary holds
+          n=$(printf '%s\n' "$FAILED" | wc -l)
+          k=0
+          while IFS= read -r line; do
+            k=$((k + 1))
+            if [ "$k" -eq 10 ] && [ "$n" -gt 10 ]; then
+              printf '::error title=rehearsal::and %s more failed lines: see the job summary\n' "$((n - 9))"
+              break
+            fi
+            line=${line//%/%25}
+            printf '::error title=rehearsal::%s\n' "$line"
+          done <<< "$FAILED"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-log
+          path: ${{ runner.temp }}/rehearsal/rehearsal.log
+          if-no-files-found: warn
+          retention-days: 30

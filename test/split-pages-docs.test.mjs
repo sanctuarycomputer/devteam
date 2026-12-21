@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compare, judgeTest, readRetired, sha256 } from './split/parity.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })() ? "the split tool's own test: it reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole), and a split tree (package.json devteam.layout 2), like the package, has its CLI in modules" : false;
@@ -137,4 +138,58 @@ test('P3: where the README lines changed, the README patch is reported stale and
   assert.equal(d.read('README.md'), readme, 'the README is left as the commit has it');
   for (const p of PAGES) assert.equal(d.has(p), false, `${p} is not in the tree`);
   assert.ok(items(mine(d.j, 'applied')).includes('patch delete-pages.patch'), 'the deletion applies whatever the pages hold');
+});
+
+// ---- kit-1959: the tree drops test/apps-carry-over.test.mjs, since it has no old pages to carry over ----
+// L1 there reads the deletion of the six pages as changes left unported. The area writes the test empty
+// (files/) and delete-carry-over.patch deletes it, as it does the pages; the test ledger accepts the
+// removed file and the retired ledger retires each test the source runs. At parity's source (a one-commit
+// snapshot) L1 and L2 skip, having no base, so they are not retired: a retired test must run there.
+const CARRY = 'test/apps-carry-over.test.mjs';
+const TICKET = 'kit-1959-switch-tree-retires-carry-over-test';
+const TEST_ENTRY = 'test/split/ledger/tests/apps-carry-over.test.mjs.json';
+const RETIRED_ENTRY = 'test/split/ledger/retired/apps-carry-over.test.mjs.json';
+const NO_BASE = ['L1: ', 'L2: '];
+const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
+
+test('P4: at HEAD the tree has no test/apps-carry-over.test.mjs', { skip: SPLIT_SKIP }, () => {
+  if (SPLIT_TREE) { assert.equal(fs.existsSync(path.join(root, CARRY)), false, `${CARRY} is not in the tree`); return; }
+  assert.equal(head.r.status, 0, head.r.stderr);
+  assert.equal(head.has(CARRY), false, `${CARRY} is not in the tree`);
+  const applied = items(mine(head.j, 'applied'));
+  assert.ok(applied.includes(`file ${CARRY}`), `the stand-in for ${CARRY} is applied: ${applied.join('; ')}`);
+  assert.ok(applied.includes('patch delete-carry-over.patch'), `its deletion is applied: ${applied.join('; ')}`);
+});
+
+test("P5: the test ledger accepts the tree's removal of test/apps-carry-over.test.mjs", { skip: SPLIT_SKIP }, () => {
+  if (SPLIT_TREE) { assert.equal(readJson(TEST_ENTRY).sha256, null, 'the entry says the tree removes it'); return; }
+  const src = run('git', ['-C', root, 'show', `${sha}:${CARRY}`]).stdout;
+  const read = (rel) => { try { return { entry: JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8')) }; } catch { return { none: true }; } };
+  // parity's own judge, with a history in which this ticket merged and its diff wrote the stand-in
+  const hist = { shallow: false, merged: (id) => id === TICKET, diffOf: (id) => (id === TICKET ? [`test/split/overlay/${AREA}/files/${CARRY}`, TEST_ENTRY] : []) };
+  const verdict = judgeTest({ file: CARRY, treeText: null, sourceText: src, read, hist });
+  assert.deepEqual(verdict, { accepted: true, ticket: TICKET }, `parity's judgeTest accepts the entry: ${verdict.why}`);
+  assert.deepEqual(Object.keys(read(TEST_ENTRY).entry).sort(), ['file', 'sha256', 'source_sha256', 'ticket'], "the entry's fields");
+});
+
+test('P6: the retired ledger retires each test of test/apps-carry-over.test.mjs that runs at the source, and nothing of it is left failing', { skip: SPLIT_SKIP }, () => {
+  if (SPLIT_TREE) { assert.equal(readJson(RETIRED_ENTRY).file, CARRY, 'the entry names the file'); return; }
+  const src = run('git', ['-C', root, 'show', `${sha}:${CARRY}`]).stdout;
+  const names = [...src.matchAll(/^test\((['"])(.+?)\1,/gm)].map((m) => m[2]);
+  assert.equal(names.length, 12, `the source's twelve tests: ${names.join(' | ')}`);
+  const source = { files: [CARRY], tests: names.map((name) => ({ file: CARRY, name, status: NO_BASE.some((p) => name.startsWith(p)) ? 'skip' : 'pass' })) };
+  const tree = { files: [], tests: [] };
+  const failing = compare(source, tree);
+  assert.deepEqual(failing, [{ file: CARRY, name: null, why: 'not in the tree' }], 'without the entry the file is one failing row');
+  const r = readRetired({ root, source, tree, failing });
+  assert.deepEqual(r.stale.filter((s) => s.entry === RETIRED_ENTRY), [], 'the entry is not stale');
+  assert.deepEqual(r.failing, [], 'nothing of the file is left failing');
+  const ran = names.filter((n) => !NO_BASE.some((p) => n.startsWith(p)));
+  assert.deepEqual(r.retired.filter((x) => x.file === CARRY).map((x) => x.name), ran, 'each test the source runs is retired, in order');
+  for (const x of r.retired.filter((y) => y.file === CARRY)) assert.ok(x.tree === 'absent' && x.split_tool, `${x.name}: absent, about the split`);
+});
+
+test("P7: this file's retired entry pins this file's text, so P3 stays retired", () => {
+  const own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  assert.equal(readJson('test/split/ledger/retired/split-pages-docs.test.mjs.json').source_sha256, sha256(own), "the entry's source_sha256 is this file's sha256: refresh it with each edit here");
 });
