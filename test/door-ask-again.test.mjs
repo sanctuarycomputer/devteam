@@ -51,7 +51,8 @@ test('an answer given another way is asked once more: their pick as the recommen
       assert.match(/\(([^()]+) left out to fit one log line\)/.exec(r.err)?.[1] ?? '', short ?? /^$/, `${why}: said when shortened`);
       const said = [v.context, ...v.choices.map((c) => c.detail ?? '')].join('\n');
       if (words) assert.ok(said.includes(words), `${why}: their words whole`);
-      if (argv.includes('--choices')) assert.ok(JSON.parse(flag('choices')).filter((c) => c.label !== rec).every((c) => c.approves === false), `${why}: no other choice approves`);
+      if (argv.includes('--choices')) assert.ok(JSON.parse(argv[argv.indexOf('--choices') + 1]).filter((c) => c.label !== (rec ?? mine)).every((c) => c.approves !== true), `${why}: no other choice approves`);
+      if (argv.includes('--choices')) assert.equal(JSON.parse(argv[argv.indexOf('--choices') + 1]).find((c) => c.label === (rec ?? mine))?.approves, true, `${why}: the recommendation is marked "approves" (constitution.md §4 rule B)`);
       if (ago > 875) {
         const held = plan(T, id);
         refused(held, new RegExp(`${v.id} asks this one-way door again and is still open`), `${why}: then it waits`);

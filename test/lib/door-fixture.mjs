@@ -65,6 +65,8 @@ export function doorFixture(name) {
     assert.ok(cmd, `${why}: no ask to paste\n${r.err}`);
     const printed = execFileSync('bash', ['-c', `printf '%s\\0' ${cmd}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
     const argv = printed.map((x) => (x.startsWith('<write') && rec ? rec : x.startsWith('<reword') && question ? question : x));
+    // the recommendation the supervisor writes goes into the choices marked "approves", as the refusal says
+    if (rec) { const i = argv.indexOf('--choices'); if (i >= 0) argv[i + 1] = JSON.stringify([...JSON.parse(argv[i + 1]), { label: rec, approves: true }]); else argv.push('--choices', JSON.stringify([{ label: rec, approves: true }, { label: 'No' }])); }
     if (rec || question) refused(F.run(old, printed, SUP), /this still has a <…> the kit left for you to write/, `${why}: unfilled`);
     const asked = F.run(old, argv, SUP);
     assert.equal(asked.status, 0, `${why}: the pasted ask\n${cmd}\n${asked.err}`);

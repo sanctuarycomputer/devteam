@@ -260,36 +260,87 @@ test('--cite is refused after any later owner answer about the ticket, its goal 
   } finally { F.done(); }
 });
 
-// Rule B (constitution.md §4): on every door path (--approved a door, ticket or goal-level, a pick
-// included, or no --approved), an older door answer stands only while the owner has given no later answer
-// on the same door, whatever it says: the latest is citable itself, and approves only as any door answer
-// does. Each probe from review, through the real ask, answer and act.
-test('a door answer approves only while it is the owner\'s latest word on that door; the latest is citable', () => {
+// Rule B (constitution.md §4), per door: a door is the chain of door questions that ask it (nearly the
+// same question, or one asked --follows or --new-because naming an earlier one), at any scope. Each door
+// the plan touches (asked for the ticket, nearly the same as one it lists, or cited) needs its own latest
+// owner answer to be a yes: a bare Yes, or the owner's pick of a choice marked "approves". Another door's
+// answers neither bar nor approve it. Each probe from review, through the real ask, answer and act.
+test('each door the plan touches is decided by the owner\'s latest word on that door alone', () => {
   const { goal, feature, ticket, bind, plan, ask, refused, ok, F, old } = doorFixture('door-latest-word');
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   const RATE = ['--stake', '1', '--urgency', '1'];
   const first = (r) => { assert.equal(r.status, 0, r.err); return r.out.split('\n')[0].trim(); };
-  const LATER = (id, why, answer) => new RegExp(`${id} .*${why} and was answered "${answer}" by the owner.*the owner's latest word on that door counts`);
-  const CHAIN = (id) => new RegExp(`answered by the owner more than once; the latest word is ${id} `);
+  // the cited answer is an older word on its door: the latest is named
+  const OLDER = (latest) => new RegExp(`is no longer the owner's latest word on its one-way door: ${latest} `);
+  // a door the plan touches whose latest word is not a yes
+  const STANDS = (id, answer) => new RegExp(`${id} .* is the owner's latest word on .*; it was answered "${answer}".*a plain no stands`);
   const PICK = JSON.stringify([{ label: 'Yes' }, { label: 'Archive then drop', approves: true }]);
-  // a ticket under a goal of its own: a goal door bars every ticket serving its goal
   let n = 0;
-  const setup = (door) => {
+  const setup = (...doors) => {
     n += 1;
     const G = goal(`Doors ${n}`);
     feature(`dw${n}`, [G]);
-    return { G, T: ticket(`dw${n}-01-door`, `dw${n}`, [door]) };
+    return { G, T: ticket(`dw${n}-01-door`, `dw${n}`, doors) };
   };
   try {
-    // a door approved once, with no later answer: bare and cited
+    // a door approved once: bare and cited
     const a = setup('drops the ledger table');
     const ya = first(ask(['--ticket', a.T], 'Drop the ledger table for good?'));
     F.ok(old, ['answer', ya, 'Yes']);
     bind(a.T);
-    ok(plan(a.T), 'answered once, no later answer: bare');
-    ok(plan(a.T, ya), 'answered once, no later answer: cited');
+    ok(plan(a.T), 'answered once: bare');
+    ok(plan(a.T, ya), 'answered once: cited');
 
-    // a goal door re-asked for the ticket and answered exactly Yes: only that latest Yes approves, cited
+    // review probe 1: a goal asks two unrelated doors, both Yes; the ticket only drops the table and cites
+    // the first. The second door is another door: it neither bars nor approves this plan
+    const p1 = setup('drops the ledger table');
+    const q1 = first(ask(['--goal', p1.G], 'Drop the ledger table for good?'));
+    F.ok(old, ['answer', q1, 'Yes']);
+    const q2 = first(ask(['--goal', p1.G], 'Rotate the public API keys?'));
+    F.ok(old, ['answer', q2, 'Yes']);
+    bind(p1.T, { goal: q1 });
+    ok(plan(p1.T, q1), 'probe 1: the goal\'s first door, cited, after an unrelated goal door');
+    refused(plan(p1.T), /lists one-way doors; /, 'probe 1: a goal-level door is cited, never bare');
+
+    // review probe 2: the ticket's door answered No, then another of its doors answered Yes: the No stands
+    const p2 = setup('deletes the old invoices', 'emails customers about the change');
+    const del = first(ask(['--ticket', p2.T], 'Delete the old invoices for good?'));
+    F.ok(old, ['answer', del, 'No']);
+    const mail = first(ask(['--ticket', p2.T], 'Email customers about the change?'));
+    F.ok(old, ['answer', mail, 'Yes']);
+    bind(p2.T);
+    refused(plan(p2.T, mail), STANDS(del, 'No'), 'probe 2: another door\'s Yes, cited, never outweighs the No');
+    refused(plan(p2.T), STANDS(del, 'No'), 'probe 2: nor bare');
+    // asked again (--new-because) and answered Yes: now each door's latest word is a yes
+    const del2 = first(ask(['--ticket', p2.T], 'Delete the old invoices for good?', '--new-because', 'they are archived to cold storage now'));
+    F.ok(old, ['answer', del2, 'Yes']);
+    ok(plan(p2.T), 'two doors, each approved by its own latest answer: bare');
+    ok(plan(p2.T, mail), 'and cited by one of them');
+    ok(plan(p2.T, del2), 'and by the re-asked door\'s latest answer');
+    refused(plan(p2.T, del), /nor a plain Yes/, 'never the older answer on the re-asked door, itself a No');
+
+    // review probe 3: a hold recommendation picked on a first ask approves nothing
+    const p3 = setup('drops the legacy table');
+    const hold = first(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', p3.T, '--question', 'Drop the legacy table for good?', '--recommendation', 'Keep it for now', '--choices', JSON.stringify([{ label: 'Keep it for now' }, { label: 'Drop it', approves: true }]), ...RATE], SUP));
+    F.ok(old, ['answer', hold, 'Keep it for now']);
+    bind(p3.T);
+    refused(plan(p3.T, hold), /nor a plain Yes/, 'probe 3: a picked hold recommendation, cited');
+    refused(plan(p3.T), STANDS(hold, 'Keep it for now'), 'probe 3: and bare');
+    // a recommendation the question marked "approves", picked, does approve
+    const p3b = setup('drops the session table');
+    const go = first(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', p3b.T, '--question', 'Drop the session table for good?', '--recommendation', 'Drop it now', '--choices', JSON.stringify([{ label: 'Drop it now', approves: true }, { label: 'No' }]), ...RATE], SUP));
+    F.ok(old, ['answer', go, 'Drop it now']);
+    bind(p3b.T);
+    ok(plan(p3b.T), 'a recommendation marked "approves", picked: bare');
+    ok(plan(p3b.T, go), 'and cited');
+    // "Yes" with words beside it is no bare Yes
+    const p3c = setup('drops the cookie table');
+    const yb = first(ask(['--ticket', p3c.T], 'Drop the cookie table for good?'));
+    F.ok(old, ['answer', yb, 'Yes, but keep a copy']);
+    bind(p3c.T);
+    refused(plan(p3c.T, yb), /nor a plain Yes/, '"Yes, but…" is no bare Yes');
+
+    // a goal door re-asked for the ticket and answered Yes: only that latest Yes approves
     const b = setup('empties the shared inbox');
     const SAME = 'Empty the shared inbox for good?';
     const gYes = first(ask(['--goal', b.G], SAME));
@@ -298,23 +349,23 @@ test('a door answer approves only while it is the owner\'s latest word on that d
     ok(plan(b.T, gYes), 'a goal-level yes, cited');
     const exact = first(ask(['--ticket', b.T], SAME, '--new-because', 'the ticket now archives first'));
     F.ok(old, ['answer', exact, 'Yes']);
-    refused(plan(b.T, gYes), LATER(exact, `is a one-way door for ${b.T}`, 'Yes'), 'a later exact Yes still bars the older one: cite the latest');
-    refused(plan(b.T), CHAIN(exact), 'bare: the door was answered more than once');
+    refused(plan(b.T, gYes), OLDER(exact), 'a later Yes on the same door: the older one is no longer the latest');
     bind(b.T);
     ok(plan(b.T, exact), 'the latest word, a Yes, cited');
+    ok(plan(b.T), 'and bare');
 
-    // probe 1: the re-ask's recommendation is a hold, picked exactly
-    const c = setup('drops the legacy table');
-    const HOLD = 'Drop the legacy table for good?';
+    // a Yes, then the same door re-asked with a hold recommendation, picked
+    const c = setup('drops the archive table');
+    const HOLD = 'Drop the archive table for good?';
     const yc = first(ask(['--ticket', c.T], HOLD));
     F.ok(old, ['answer', yc, 'Yes']);
     bind(c.T);
     const hc = first(F.run(old, ['ask', '--kind', 'one-way-door', '--ticket', c.T, '--question', HOLD, '--recommendation', 'Keep it for now', '--choices', JSON.stringify([{ label: 'Keep it for now' }, { label: 'Drop it', approves: false }]), '--new-because', 'an audit found readers of it', ...RATE], SUP));
     F.ok(old, ['answer', hc, 'Keep it for now']);
-    refused(plan(c.T, yc), LATER(hc, `is a one-way door for ${c.T}`, 'Keep it for now'), 'probe 1: the older Yes, cited, after a picked hold');
-    refused(plan(c.T), CHAIN(hc), 'probe 1: bare, after a picked hold');
+    refused(plan(c.T, yc), OLDER(hc), 'the older Yes, cited, after a picked hold');
+    refused(plan(c.T), STANDS(hc, 'Keep it for now'), 'bare, after a picked hold');
 
-    // probe 2: a pick, then the same door re-asked for the goal and answered No
+    // a pick, then the same door re-asked for the goal and answered No
     const d = setup('drops the audit table');
     const AUDIT = 'Drop the audit table for good?';
     const pd = first(ask(['--ticket', d.T], AUDIT, '--choices', PICK));
@@ -323,45 +374,28 @@ test('a door answer approves only while it is the owner\'s latest word on that d
     ok(plan(d.T), 'a pick answered once: bare');
     const gd = first(ask(['--goal', d.G], AUDIT, '--new-because', 'the cost changed'));
     F.ok(old, ['answer', gd, 'No']);
-    refused(plan(d.T), CHAIN(gd), 'probe 2: the pick, bare, after the goal re-ask answered No');
-    refused(plan(d.T, pd), LATER(gd, `is a one-way door for goal ${d.G}`, 'No'), 'probe 2: the pick, cited');
+    refused(plan(d.T), STANDS(gd, 'No'), 'the pick, bare, after the goal re-ask answered No');
+    refused(plan(d.T, pd), OLDER(gd), 'the pick, cited');
 
-    // probe 3: a pick, then re-asked for the ticket in other words, --new-because naming it, answered No
+    // a pick, then re-asked in other words, --new-because, its context naming it, answered No
     const e = setup('drops the mail table');
     const pe = first(ask(['--ticket', e.T], 'Drop the mail table for good?', '--choices', PICK));
     F.ok(old, ['answer', pe, '--choice', 'Archive then drop']);
     bind(e.T, { pick: [pe, 'Archive then drop'] });
-    ok(plan(e.T), 'a pick answered once: bare');
-    const ne = first(ask(['--ticket', e.T], 'Is removing mail storage permanently acceptable now?', '--new-because', `retention rules changed since ${pe}`));
+    const ne = first(ask(['--ticket', e.T], 'Is removing mail storage permanently acceptable now?', '--context', `Asked before as ${pe}.`, '--new-because', 'the retention rules changed'));
     F.ok(old, ['answer', ne, 'No']);
-    refused(plan(e.T), CHAIN(ne), 'probe 3: the pick, bare, after a re-ask in other words answered No');
-    refused(plan(e.T, pe), LATER(ne, `is a one-way door for ${e.T}`, 'No'), 'probe 3: the pick, cited');
+    refused(plan(e.T), STANDS(ne, 'No'), 'the pick, bare, after a re-ask in other words answered No');
+    refused(plan(e.T, pe), OLDER(ne), 'the pick, cited');
 
-    // the same door re-asked unscoped (nearly the same question), answered No, bars a ticket door's Yes
+    // the same door re-asked unscoped (nearly the same question), answered No
     const f = setup('drops the cache table');
     const yf = first(ask(['--ticket', f.T], 'Drop the cache table for good?'));
     F.ok(old, ['answer', yf, 'Yes']);
     bind(f.T);
     const uf = first(ask([], 'Drop the cache table for good now?', '--new-because', 'the cache is shared'));
     F.ok(old, ['answer', uf, 'No']);
-    refused(plan(f.T, yf), LATER(uf, '(asks nearly the same as \\S+|is a one-way door for what \\S+ lists)', 'No'), 'an unscoped near-same door answered No');
-    refused(plan(f.T), CHAIN(uf), 'and bare');
-
-    // a different door of the ticket answered No after a Yes: the ticket's doors are one chain now
-    const g = setup('empties the third inbox');
-    const yg = first(ask(['--ticket', g.T], 'Empty the third inbox for good?'));
-    F.ok(old, ['answer', yg, 'Yes']);
-    const ng = first(ask(['--ticket', g.T], 'Are the old export files removed from the bucket?'));
-    F.ok(old, ['answer', ng, 'No']);
-    bind(g.T);
-    refused(plan(g.T), CHAIN(ng), 'bare: a later No on another of the ticket\'s doors');
-    refused(plan(g.T, yg), LATER(ng, `is a one-way door for ${g.T}`, 'No'), 'cited: the same');
-    refused(plan(g.T, ng), /not its recommendation/, 'and the latest word, a No, approves nothing');
-    // answered Yes on its own door after that: the latest word, cited, approves
-    const yg2 = first(ask(['--ticket', g.T], 'Is the third inbox archived to the bucket first?'));
-    F.ok(old, ['answer', yg2, 'Yes']);
-    ok(plan(g.T, yg2), 'the latest word, a Yes, cited');
-    refused(plan(g.T), CHAIN(yg2), 'bare: still answered more than once');
+    refused(plan(f.T, yf), OLDER(uf), 'an unscoped near-same door answered No');
+    refused(plan(f.T), STANDS(uf, 'No'), 'and bare');
   } finally { F.done(); }
 });
 
