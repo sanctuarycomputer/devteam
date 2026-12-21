@@ -509,8 +509,8 @@ function oneFile() {
       write(folder, file(), j);
       return { refused: `${file()} does not match its hash`, folder, key };
     }
-    // a use an hour after the last one: the trim keeps the ONE_KEEP used last, to the hour, and a command that only
-    // reads writes nothing more after its HOME's first start
+    // a use moves the time once it is over an hour old: the trim keeps the ONE_KEEP used last, to the hour, and starts
+    // within the hour write nothing here
     if (Date.now() - st.mtimeMs > 3600000) { try { fs.utimesSync(file(), new Date(), new Date()); } catch {} }
     return { file: file(), folder, key };
   }
