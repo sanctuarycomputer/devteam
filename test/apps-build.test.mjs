@@ -279,14 +279,17 @@ test('B7 each built app\'s export (DEVTEAM_BASE_PATH empty) is alpha-build@1\'s'
   for (const a of APP_NAMES) checkExport(builtAt(a), a, '');
 });
 
-const node24 = Number(process.versions.node.split('.')[0]) === 24;
+const before24 = Number(process.versions.node.split('.')[0]) < 24;
 const installed = APP_NAMES.every((a) => fs.existsSync(app(a, 'node_modules', '.bin', 'next')));
-const canBuildNext = built && node24 && installed;
-// In CI a built tree must check /next too; elsewhere it says why it can't.
-const skipNext = !built ? NOT_BUILT : canBuildNext || process.env.CI ? false : `the /next build needs Node 24 and apps/<app>/node_modules (this is Node ${process.versions.node}${installed ? '' : ', not installed'})`;
+// The apps build on Node 24 (APPS.md's Build), so before 24 the /next build skips, in CI too: the release check
+// runs the suite on Node 18, 20 and 22 with the apps built. On Node 24 or later in CI a built tree must check /next
+// (so each app must be installed); elsewhere it says why it can't.
+const skipNext = !built ? NOT_BUILT
+  : before24 ? `the /next build runs on Node 24 or later (apps/dashboard/APPS.md); this is Node ${process.versions.node}`
+  : installed || process.env.CI ? false : 'the /next build needs apps/<app>/node_modules (not installed)';
 
 test('B8 both apps build with DEVTEAM_BASE_PATH=/next, in a scratch copy, into alpha-build@1\'s export', { skip: skipNext, timeout: 200000 }, () => {
-  assert.ok(canBuildNext, `the /next build needs Node 24 and each app installed (Node ${process.versions.node}, installed: ${installed})`);
+  assert.ok(installed, `on Node 24 or later in CI the /next build runs: it needs each app installed (Node ${process.versions.node}, installed: ${installed})`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-build-next-'));
   try {
     const to = path.join(tmp, 'apps');
