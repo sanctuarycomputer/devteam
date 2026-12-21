@@ -1,7 +1,7 @@
 // What ask and a refused approve-plan say about a one-way door the owner already answered: nearly the same
 // question is refused, as ever; one that names an answered door by id (or whose ticket does) stops with both
 // ways on, to cite the answer or to ask a different decision with --follows; with no id, the goal's agreed
-// doors are listed. Whatever they say to cite, approve-plan takes, and what it takes is not touched here.
+// doors are listed. What they say to cite, approve-plan takes while it is the owner's latest word on the door.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { doorFixture, WORDS } from './lib/door-fixture.mjs';
@@ -11,8 +11,10 @@ const FIFTH = ['--ticket', 'kit-1304-settings-binding'];
 const FIFTH_Q = 'kit-1304 enforces your No on q-20261206-205506955 at merge: a change to which sensors watch production, or to the signal numbers, lands only with my logged decision naming it, a small step at a time, and never over a value you set by shift-click. May it go ahead built that way?';
 const FIFTH_C = "Same door you said Yes to for kit-1303 (q-20261210-063538831). The kit's gate counts a door answer only for its own ticket, so kit-1304 needs its own. Spec approved; plan-7 APPROVE. It waits on this and builds nothing first.";
 
-// every assertion here also holds on main
-test('approve-plan takes the owner\'s own answer and no other, whatever later doors mention or follow it', () => {
+// the owner's latest word on a door counts (constitution.md §4 rule B): any later owner answer on the same
+// door (the ticket's or its goal's doors, or one naming or following it) bars an older yes, whatever it says
+const LATEST = /the owner's latest word on (that|a) door counts/;
+test('approve-plan takes the owner\'s own answer and no other, and only while it is their latest word on the door', () => {
   const { goal, feature, ticket, bind, plan, door, refused, ok, F } = doorFixture('door-accepts');
   try {
     const G = goal('Sensor marks');
@@ -35,26 +37,28 @@ test('approve-plan takes the owner\'s own answer and no other, whatever later do
     door({ goal: G, question: 'Is the weekly report sent on Mondays?', context: `What ${A5} led to.`, follows: A5 }, 65, 'Yes');
     bind(T3);
     refused(plan(T3, A5), notYes, 'A5: a door that follows it releases nothing');
-    refused(plan(T3), /lists one-way doors; /, 'A5: nor bare');
+    refused(plan(T3), new RegExp(`answered by the owner more than once; the latest word is q-\\S+ "Is the weekly report sent on Mondays\\?"`), 'A5: nor bare: the door that follows it is the latest word');
 
     // F1 (A), stacks-149: the ticket's own Yes, then related doors, open and answered No
     const T4 = ticket('acc-04-d', 'acc', ['Optix contacts reach Apollo']);
     const own = door({ ticket: T4, goal: G, question: 'Create Contacts for Optix members who have none, so they sync to Apollo like any source?', recommendation: 'Yes, like any source', choices: [{ label: 'Yes, like any source' }, { label: 'Keep Optix-only Contacts out of Apollo' }] }, 60, 'Yes, like any source');
     door({ ticket: T4, question: 'Does the nightly job also delete stale lists?', context: `Beside ${own}.` }, 55, 'No');
     door({ ticket: T4, question: 'Is the old export file removed from the bucket?', context: `After ${own}.`, follows: own }, 54);
-    ok(plan(T4, own), 'F1 A: the owner\'s Yes, cited');
-    ok(plan(T4), 'F1 A: and bare');
+    // the ticket's door answered No after the Yes: the latest word, whatever door it asks
+    refused(plan(T4, own), new RegExp(`"Does the nightly job also delete stale lists\\?" is a one-way door for ${T4} and was answered "No"`), 'F1 A: a later No on the ticket\'s doors bars the Yes, cited');
+    refused(plan(T4), /the latest word is q-\S+ "Does the nightly job also delete stale lists\?"/, 'F1 A: and bare');
 
     // F1 (B), kit-1318: the goal's Yes, then related doors, open and answered No, for the goal and the ticket
     const P = door({ goal: G, question: 'May the whole sensor-marking plan be built on your earlier answer?', context: `You already said this (${A4}).` }, 50, 'Yes');
     const T5 = ticket('acc-05-e', 'acc', [`${A4}: signal tuning`]);
-    for (const o of [{ goal: G }, { ticket: T5 }]) {
-      door({ ...o, question: 'Are old signal numbers deleted for good?', context: `Beside ${P}.` }, 45, 'No');
-      door({ ...o, question: 'Does the settings page show who changed a mark?', context: `After ${P}.`, follows: P }, 44);
+    // (six seconds apart: two lines written in the same millisecond would share an id)
+    for (const [i, o] of [{ goal: G }, { ticket: T5 }].entries()) {
+      door({ ...o, question: 'Are old signal numbers deleted for good?', context: `Beside ${P}.` }, 45 - i / 10, 'No');
+      door({ ...o, question: 'Does the settings page show who changed a mark?', context: `After ${P}.`, follows: P }, 44 - i / 10);
     }
-    refused(plan(T5), /lists one-way doors; /, 'F1 B: bare, the goal\'s answer must be cited');
+    refused(plan(T5), /answered by the owner more than once; |lists one-way doors; /, 'F1 B: bare, the goal\'s answer must be cited');
     bind(T5, { goal: P });
-    ok(plan(T5, P), 'F1 B: the goal\'s Yes, cited');
+    refused(plan(T5, P), LATEST, 'F1 B: the goal\'s Yes, cited, after later Nos on the goal\'s and ticket\'s doors');
   } finally { F.done(); }
 });
 
@@ -107,7 +111,8 @@ test('the devteam-dev log, cut at 2026-12-13T14:58:30Z: each ask for what was sa
     refused(plan(K18, own04), /was asked for kit-1304-settings-binding, not kit-1318-signal-tune/, 'citing a sibling\'s');
     citable(plan(K18, own04), K18, P, 'the refusal of a sibling\'s');
     citable(plan(K18, X), K18, P, 'the refusal of the first answer');
-    ok(plan(K03, own03), 'kit-1303\'s own');
+    // later words on its doors since (the goal's Yes, kit-1304's door naming it): no longer kit-1303's latest word
+    refused(plan(K03, own03), LATEST, 'kit-1303\'s own');
     // F5: a door named directly is never answered for by an older answer tied to it through a third door
     const K20 = ticket('kit-1320-other', 'salience', ['something else']);
     const third = ask(['--ticket', K20], 'May the alerts page say why a signal moved?', '--context', `As with ${own04}.`, '--dry-run');
@@ -156,8 +161,10 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     refused(ask(['--ticket', T3], WIDE, '--context', 'x', '--follows', Q2), /this asks .* again: --new-because/, '--follows is never the same door');
     F.ok(F.old, ['answer', F1, 'No']);
     const still = ask(...[['--ticket', T3], 'May this ticket drop the column as you said?', '--context', `You said Yes (${Q2}).`]);
-    refused(still, NEUTRAL(Q2), 'the doors that follow it cancel nothing');
-    citable(still, T3, Q2, 'the doors that follow it cancel nothing');
+    refused(still, NEUTRAL(Q2), 'ask still names the door it asks about');
+    assert.equal(pointsAt(still), Q2, `ask still names it\n${still.err}`);
+    bind(T3, { goal: Q2 });
+    refused(plan(T3, Q2), new RegExp(`${F1} .*is a one-way door for ${T3} and was answered "No"`), 'a door that follows it, answered No, is a later word on the ticket\'s doors');
 
     // the door named directly is preferred to a newer one that only mentions it
     const beside = door({ goal: G2, question: 'Does the importer stop reading old files?', context: `Beside ${Q2}.` }, -2, 'Yes');
@@ -206,7 +213,7 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     assert.equal(pasteable(after), null, 'a plain no is not asked again');
     bind(T3, { goal: Q2 });
     // the same door asked again (--new-because naming it) and answered No: the owner's latest word counts (constitution.md §4)
-    refused(plan(T3, Q2), new RegExp(`${R} .*the same one-way door for ${T3}.*answered "No".*the owner's latest word on that door counts`), 'and approve-plan no longer takes the older Yes');
+    refused(plan(T3, Q2), LATEST, 'and approve-plan no longer takes the older Yes');
 
     // W2, website xxix-460 and stacks-426: the ticket's door is text with no id. The goal's agreed doors are listed, never refused on
     const G3 = goal('Lead API');
@@ -238,7 +245,7 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     bind(T4, { goal: open });
     ok(plan(T4, open), 'no recommendation: approve-plan takes it');
     bind(T4, { goal: od1 });
-    ok(plan(T4, od1), 'W2: and it is accepted');
+    refused(plan(T4, od1), LATEST, 'W2: an older goal door, with later answers on the goal\'s doors, is not');
   } finally { F.done(); }
 });
 

@@ -3145,7 +3145,9 @@ http.createServer((req, res) => {
     commit('no reviews');
     assert.match(ap().err, /lists one-way doors/, 'an open ticket-level door is not an answer');
     must(['answer', Dt, 'no']);
-    must(['act', '--class', 'approve-plan', '--refs', 'bill-02-vault', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
+    // the goal's door was answered first: the ticket's doors were answered more than once, so the latest is cited (constitution.md §4)
+    assert.match(ap().err, new RegExp(`answered by the owner more than once; the latest word is ${Dt} `), 'bare: the latest word on the doors is named');
+    must(['act', '--class', 'approve-plan', '--refs', 'bill-02-vault', '--approved', Dt, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
     // a defaulted answer never counts: a one-way door never has a default, so it can't be defaulted
     assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'x?', '--default', 'yes'], sup).err, /a one-way door has no --default/);
     git(['worktree', 'remove', '--force', wt('bill-02-vault')]);
@@ -3171,8 +3173,6 @@ http.createServer((req, res) => {
     const tk = { title: 'shared gate', feature: 'billing', component: 'bill', kind: 'build', size: 'S', risk: 'high', serves: ['BILL-S1'], depends_on: [], touches: ['billing/gate/**'], done_when: ['gate test passes in CI'], one_way_doors: ['move the proposal gate into a shared package'] };
     must(['ticket', 'add', 'bill-09-door', '--json', JSON.stringify(tk)], sup);
     // the owner's yes to a goal-level question asked as an owner-decision in class one-way-door
-    const Dc = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Move the proposal gate into a shared package?', recommendation: 'yes' });
-    must(['answer', Dc, 'yes']);
     // the same kind of question, defaulted by the supervisor; and one "answered" by lines the supervisor wrote
     const Dd = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Share the gate across apps?', recommendation: 'yes', default: 'yes' });
     hand({ op: 'set', id: Dd, status: 'defaulted' });
@@ -3189,6 +3189,9 @@ http.createServer((req, res) => {
     must(['answer', Dn, 'no']);
     const Dk = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, ticket: 'bill-02-vault', question: 'Vault the card fingerprints?', recommendation: 'yes' });
     must(['answer', Dk, 'yes']);
+    // answered last: a later answer on the goal's doors would outweigh it (constitution.md §4)
+    const Dc = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Move the proposal gate into a shared package?', recommendation: 'yes' });
+    must(['answer', Dc, 'yes']);
     const qs = json(must(['questions', '--json', '--all']));
     const st = (id) => qs.find((q) => q.id === id)?.status;
     assert.deepEqual([st(Dc), st(Dd), st(Df), st(Dp)], ['answered', 'defaulted', 'open', 'answered'], "only the owner's own line answers");
@@ -3233,25 +3236,30 @@ http.createServer((req, res) => {
     // the ticket-level path (the ticket's other door still open): a door asked for the ticket, the owner's pick of its marked choice, named in plan and review
     const Dtk = hand({ kind: 'owner-decision', class: 'one-way-door', ticket: 'bill-09-door', question: 'Purge the old gate logs?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Archive them 90 days', approves: true }, { label: 'no' }] });
     must(['answer', Dtk, '--choice', 'Archive them 90 days']);
-    assert.match(ap().err, new RegExp(`${Dtk} was answered "Archive them 90 days", a choice it marked "approves"`), 'unnamed, the ticket-level pick approves nothing');
+    // the goal's doors were answered before it: the ticket's door is approved only by citing its latest word
+    assert.match(ap().err, new RegExp(`answered by the owner more than once; the latest word is ${Dtk} `), 'bare: the latest word is named');
+    assert.match(ap('--approved', Dtk).err, new RegExp(`${Dtk} was answered "Archive them 90 days", a choice it marked "approves"`), 'unnamed, the ticket-level pick approves nothing');
     write(path.join(tdir, 'plan.md'), `# plan\n\n## TL;DR\n\n- move the gate into packages/gate\n- One-way door ${Dtk}: Archive them 90 days\n\n## Tasks\n\n- T1 gate\n`);
     const p3 = commit('bill-09-door: plan on the ticket door\'s pick');
     write(path.join(tdir, 'reviews/plan-1.md'), review('reviewer-a', p3).replace('\n\n|', `\n- One-way door ${Dtk}: Archive them 90 days\n\n|`));
     commit('plan review of the ticket door\'s pick');
-    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan on the ticket door pick ok'], sup);
+    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--approved', Dtk, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan on the ticket door pick ok'], sup);
     // asked again on the ticket-level path: while the re-ask is open the old pick approves nothing
     const Dtk2 = hand({ kind: 'owner-decision', class: 'one-way-door', ticket: 'bill-09-door', question: 'Purge the old gate logs?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Archive them 90 days', approves: true }, { label: 'no' }] });
-    assert.match(ap().err, /lists one-way doors/, 'an open re-ask of the ticket door voids its earlier pick');
+    assert.match(ap('--approved', Dtk).err, /not its recommendation \("yes"\) nor a choice it marked "approves"/, 'an open re-ask of the ticket door voids its earlier pick');
     must(['answer', Dtk2, '--choice', 'Archive them 90 days']);
-    assert.match(ap().err, new RegExp(`${Dtk2} was answered "Archive them 90 days", a choice it marked "approves"`), 'answered, the re-ask is the one the plan names');
+    assert.match(ap('--approved', Dtk2).err, new RegExp(`${Dtk2} was answered "Archive them 90 days", a choice it marked "approves"`), 'answered, the re-ask is the one the plan names');
+    assert.match(ap('--approved', Dtk).err, /not its recommendation \("yes"\) nor a choice it marked "approves"/, 'and the older pick approves nothing');
     must(['answer', Dt, 'yes']);
-    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
+    assert.match(ap('--approved', Dtk2).err, new RegExp(`${Dt} .*is a one-way door for bill-09-door and was answered "yes".*the owner's latest word on that door counts`), 'a later answer on the ticket\'s doors outweighs the pick');
+    must(['act', '--class', 'approve-plan', '--refs', 'bill-09-door', '--approved', Dt, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], sup);
     // another listed choice the door marked "approves": the owner's pick of it approves the plan built
     // on it, once the plan names it; a choice that declines ("no") never does
-    const Dx = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate now?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
-    must(['answer', Dx, '--choice', 'Keep it 30 days']);
+    // (the no first: answered after the pick, it would outweigh it, constitution.md §4)
     const Dz = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate tomorrow?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
     must(['answer', Dz, 'no']);
+    const Dx = hand({ kind: 'owner-decision', class: 'one-way-door', goal: G, question: 'Retire the old gate now?', recommendation: 'yes', choices: [{ label: 'yes' }, { label: 'Keep it 30 days', approves: true }, { label: 'no' }] });
+    must(['answer', Dx, '--choice', 'Keep it 30 days']);
     covers(Dx, Dz);
     assert.match(ap('--approved', Dz).err, /was answered "no", not its recommendation/, 'a declining choice approves nothing');
     assert.match(ap('--approved', Dx).err, new RegExp(`${Dx} was answered "Keep it 30 days", a choice it marked "approves" but not its recommendation: the plan approves only when it is built on that pick and both the plan and its latest approving plan review say so`), 'the plan must name the pick');
