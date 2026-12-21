@@ -26628,6 +26628,21 @@ function citeWordsGap(v, q, t, cited) {
   if (stripCf(cited).replace(/\s+/g, ' ').trim() !== typed) return `--cite is not the whole of what the owner typed on ${v.id}: quote all of it exactly, never a part (questions --id ${v.id})`;
   return null;
 }
+// The owner's latest word on a door counts (constitution.md §4): a one-way-door question for ticket t,
+// or for a goal its feature serves, that the owner answered after the answer an approve-plan cites (v),
+// with an answer that is not an agreement (a no, another choice, a pick of a marked alternative). The
+// latest such question, or null. Owner's words cited with --cite cover every door of the plan, so any
+// later door answer that isn't a yes outweighs them (refusing only means asking); a door answer cited
+// bare is outweighed by a later one on the same door (nearly the same question, as ask's re-ask check
+// reads it), asked for the ticket or the goal: a different door answered no beside it cancels nothing.
+function laterDoorNo(t, v, { sameDoor = false } = {}) {
+  const goals = features().get(t.feature)?.goals ?? [];
+  const after = Date.parse(v?.answered_at ?? '');
+  if (!Number.isFinite(after)) return null;
+  return questions().filter((q) => q.id !== v.id && isDoorQuestion(q) && (q.ticket ? q.ticket === t.id : goals.includes(q.goal)) && q.status === 'answered' && q.answered_by === 'owner' && Date.parse(q.answered_at ?? '') > after && !doorAgreed(q) && (!sameDoor || nearlySameQuestion(q.question, v.question)))
+    .sort((a, b) => String(b.answered_at).localeCompare(String(a.answered_at)))[0] ?? null;
+}
+const laterDoorNoWords = (t, v, later) => `${later.id} ${quoteData(capBytes300(later.question))} (one-way door ${later.ticket ? `for ${later.ticket}` : `for goal ${later.goal}`}) was answered ${quoteData(capBytes300(later.answer))} by the owner on ${String(later.answered_at).slice(0, 16)}, after ${v.id}'s answer: the owner's latest word on that door counts, and it is not a yes, so ${v.id} no longer approves ${t.id}'s plan; replan to their answer, or ask about the door again (constitution.md §4)`;
 // The owner's whole answer as an act citing part of it records it: whole up to 2000 bytes, else its sha256.
 const citedWhole = (v) => { const a = String(v.answer ?? ''); return Buffer.byteLength(a) <= 2000 ? `their whole answer: "${a}"` : `their whole answer is ${Buffer.byteLength(a)} bytes, sha256 ${sha256(a)}, in questions --id ${v.id}`; };
 // A decision an act may carry out: the supervisor's, and not corrected (decide again after a correction).
@@ -26894,6 +26909,8 @@ function cmdAct() {
     if (wordsCited) {
       const why = citeWordsGap(approval, logGet(approved), t, cited);
       if (why) die(why);
+      const later = laterDoorNo(t, approval);
+      if (later) die(laterDoorNoWords(t, approval, later));
     } else if (doorCited) {
       if (!doors.length) die(`${t.id} lists no one-way doors; ${approved} has nothing to cover`);
       if (approval.status !== 'answered') die(`${approved} was not answered by the owner; a one-way door needs the owner's answer, never a default`);
@@ -26910,6 +26927,8 @@ function cmdAct() {
         if (!goals.includes(approval.goal)) die(`${approved} answered a one-way door for goal ${approval.goal}, but ${t.id}'s feature ${t.feature} serves ${goals.join(', ') || 'no goal'}; an answer for another goal never covers this plan`);
         goalDoor = approved;
       }
+      const later = laterDoorNo(t, approval, { sameDoor: true });
+      if (later) die(laterDoorNoWords(t, approval, later));
     } else if (!wordsCited && doors.length && !questions().some((q) => isDoorQuestion(q) && q.ticket === t.id && q.status === 'answered' && doorAgreed(q))) {
       // the owner picked a marked alternative: that answer approves the plan built on it, once the
       // plan and its approving review name it (below); any one named pick approves, as any one agreed door does

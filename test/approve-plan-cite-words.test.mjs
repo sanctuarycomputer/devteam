@@ -26,7 +26,9 @@ test('approve-plan --cite takes only the owner\'s whole typed answer, about this
     const U = ticket('lf-03-other', 'lfg', ['another door']);
     let n = 60;
     const q = (o, a) => { n -= 1; return door({ ...OD, question: `How should question ${n} go?`, recommendation: 'Mint a new token', choices: [{ label: 'Mint a new token' }, { label: 'Use the old one', approves: true }, { label: 'Keep the test token', approves: false }, { label: 'No' }], ...o }, n, a); };
-    const words = q({ goal: G }, { answer: SAID, choice: null });
+    // the answer the positive cases cite: asked and answered through the real ask and answer
+    const words = F.ok(old, ['ask', '--question', 'How should the filing job reach the lead service?', '--recommendation', 'Mint a new token', '--choices', JSON.stringify([{ label: 'Mint a new token' }, { label: 'Use the old one' }]), '--goal', G, '--no-default', 'the owner decides this', '--stake', '1', '--urgency', '1'], { DEVTEAM_ROLE: 'supervisor' }).split('\n')[0].trim();
+    F.ok(old, ['answer', words, SAID, '--in-words']);
     bind(T, { words });
     refused(plan(T, words), /was asked in class \(none\), not approve-plan/, 'cited bare: still the class check');
     bind(T);
@@ -164,5 +166,67 @@ test('approve-plan --cite takes an owner decision asked and answered through the
     refused(plan(T, declined, 'but archive them weekly.'), /that pick is a no/, 'real: No plus words');
     ok(plan(T, inWords, SAID), 'real: words alone, whole');
     ok(plan(T, withPick, 'read-only, and only hourly.'), 'real: the recommendation plus words, the words');
+    const T2 = ticket('hc-02-more', 'hcg', ['the same token']);
+    bind(T2, { words: inWords });
+    ok(plan(T2, inWords, SAID), 'real: a second plan the same words cover (never used up)');
+  } finally { F.done(); }
+});
+
+// The owner's latest word on a door counts (constitution.md §4): older words, or an older door answer
+// cited bare, never outweigh a later no on the same door, asked for the ticket or for a goal its
+// feature serves. All through the real ask, answer and act.
+test('approve-plan --cite and a cited goal-level door are refused after a later no on the door', () => {
+  const { goal, feature, ticket, bind, plan, ask, refused, ok, F, old } = doorFixture('cite-words-later-no');
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const RATE = ['--stake', '1', '--urgency', '1'];
+  const GO = 'Go ahead and turn off the old email and file the leads.';
+  try {
+    const G = goal('Lead filing');
+    feature('lfg', [G]);
+    const decide = (question) => F.ok(old, ['ask', '--question', question, '--recommendation', 'Mint a new token', '--choices', JSON.stringify([{ label: 'Mint a new token' }, { label: 'No' }]), '--goal', G, '--no-default', 'the owner decides this', ...RATE], SUP).split('\n')[0].trim();
+    const door = (flags, question) => { const r = ask(flags, question); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0].trim(); };
+
+    // the owner's words first, then their No to the ticket's own door
+    const T = ticket('lf-01-file', 'lfg', ['turns off the old email for good']);
+    const words = decide('How should the lead filing go?');
+    F.ok(old, ['answer', words, GO, '--in-words']);
+    const no = door(['--ticket', T], 'Turn off the old email for good?');
+    F.ok(old, ['answer', no, 'No']);
+    refused(plan(T), /lists one-way doors/, 'bare: refused');
+    bind(T, { words });
+    refused(plan(T, words, GO), new RegExp(`${no} .*answered "No" by the owner.*after ${words}'s answer: the owner's latest word on that door counts`), 'older words after a later ticket-door No');
+
+    // a later yes on the door is no bar
+    const T3 = ticket('lf-03-yes', 'lfg', ['drops the old inbox']);
+    const yes = door(['--ticket', T3], 'Drop the old inbox for good?');
+    F.ok(old, ['answer', yes, 'Yes']);
+    bind(T3, { words });
+    ok(plan(T3, words, GO), 'older words with a later yes on the door');
+
+    // a later No to a door asked for the goal bars the words for every ticket under it
+    const T2 = ticket('lf-02-more', 'lfg', ['deletes the filed leads']);
+    const goalNo = door(['--goal', G], 'Delete filed leads after a week, for the whole lead filing goal?');
+    F.ok(old, ['answer', goalNo, 'No']);
+    bind(T2, { words });
+    refused(plan(T2, words, GO), new RegExp(`${goalNo} .*one-way door for goal ${G}.*answered "No"`), 'older words after a later goal-door No');
+
+    // goal level: a goal-level door answered yes, cited bare; a different door answered No beside it
+    // cancels nothing, the same door asked again for the ticket and answered No does
+    const H = goal('Inbox cleanup');
+    feature('icg', [H]);
+    const T4 = ticket('ic-01-clean', 'icg', ['empties the shared inbox']);
+    const SAME = 'Empty the shared inbox for good?';
+    const goalYes = door(['--goal', H], SAME);
+    F.ok(old, ['answer', goalYes, 'Yes']);
+    bind(T4, { goal: goalYes });
+    ok(plan(T4, goalYes), 'a goal-level yes, cited bare, before any later no');
+    const other = door(['--ticket', T4], 'Are the old export files removed from the bucket?');
+    F.ok(old, ['answer', other, 'No']);
+    ok(plan(T4, goalYes), 'a different door answered No later cancels nothing');
+    const again = ask(['--ticket', T4], SAME, '--new-because', 'the cleanup ticket now archives first');
+    assert.equal(again.status, 0, again.err);
+    const no4 = again.out.split('\n')[0].trim();
+    F.ok(old, ['answer', no4, 'No']);
+    refused(plan(T4, goalYes), new RegExp(`${no4} .*one-way door for ${T4}.*answered "No".*after ${goalYes}'s answer`), 'a goal-level yes after the same door, asked for the ticket, answered No');
   } finally { F.done(); }
 });
