@@ -68,6 +68,11 @@ test('merge --landed checks a ticket merged by hand where it landed, logs its ac
     // a plain merge says it is on main, and points at --landed
     assert.match(okIn(old, ['merge', 'console-01-a'], SUP), /already on trunk: nothing to merge, nothing logged \(merged outside merge\? merge console-01-a --landed/);
 
+    // console's merges held on purpose (merge hold): a plain merge is refused, --landed still runs (it lands nothing)
+    okIn(old, ['merge', 'hold', 'console', '--reason', 'a freeze for a scheduled run'], SUP);
+    const heldMerge = runIn(old, ['merge', 'console-01-a'], SUP);
+    assert.notEqual(heldMerge.status, 0);
+    assert.match(heldMerge.err, /console's merges are held until .*: a freeze for a scheduled run/);
     // C: a dry run checks and logs nothing; then --landed runs the gate at the head and logs the act
     assert.match(okIn(old, ['merge', 'console-01-a', '--landed', '--dry-run'], SUP), /passes every check where it landed .*merge console-01-a --landed would log its act/);
     assert.equal(acts('console-01-a').length, 0, 'a dry run logs nothing');
@@ -82,6 +87,8 @@ test('merge --landed checks a ticket merged by hand where it landed, logs its ac
     assert.match(act.what, new RegExp(`landed outside merge in ${m1.slice(0, 12)}, every check run after \\(merge --landed\\)`));
     assert.equal(act.repo, 'console');
     assert.ok(!mwm().some((x) => x.subject === 'console-01-a' || x.detail.includes(m1.slice(0, 12))), `the finding clears: ${JSON.stringify(mwm())}`);
+    assert.match(okIn(old, ['status']), /merge hold +console/, 'the hold is still in force: --landed lifted nothing');
+    okIn(old, ['merge', 'release', 'console'], SUP);
     // a second run logs nothing more
     assert.match(okIn(old, ['merge', 'console-01-a', '--landed'], SUP), /already on trunk: nothing to merge, nothing logged$/);
     assert.equal(acts('console-01-a').length, 1);
