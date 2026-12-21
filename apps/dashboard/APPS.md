@@ -136,7 +136,7 @@ Every call a page makes to its server is root-absolute: the dashboard's `/api/..
 
 ## Third-party code
 
-The pages load code from other origins today: the dashboard's `marked`, DOMPurify, Lucide, mermaid and xterm from jsdelivr, and the Geist fonts from Google Fonts. In the apps, a port either bundles each one (an exact-pinned `devDependency` in both apps, under the same 7-day cooldown, imported by the view) or names its origin in that route's policy beside `'self'` and the hashes. Never a loosening: no `'unsafe-inline'` or `'unsafe-eval'` in `script-src`, no scheme or wildcard source. A dependency the app adds is a change to this file's Layout (the same pins in both apps).
+The pages load code from other origins today: the dashboard's `marked`, DOMPurify, Lucide, mermaid and xterm from jsdelivr, and the Geist fonts from Google Fonts. In the apps, a port either bundles each one (an exact-pinned `devDependency` in both apps, under the same 7-day cooldown, imported by the view) or names its origin in that route's policy beside `'self'` and the hashes. A font or other static file may instead be vendored byte for byte, with its licence, under `public/` (the dashboard's Lucide and Geist, in `public/fonts/`, checked by `test/apps-icons-render.test.mjs`). Never a loosening: no `'unsafe-inline'` or `'unsafe-eval'` in `script-src`, no scheme or wildcard source. A dependency the app adds is a change to this file's Layout (the same pins in both apps).
 
 ## The compatibility surface
 
