@@ -328,7 +328,8 @@ const IMPORT_DOT = new RegExp(`${KEYWORD}import${GAP}\\.${GAP}(?:meta|[A-Za-z_$]
 const REEXPORT = new RegExp(`${KEYWORD}export${GAP}(?:\\*|\\{[^}]*\\}${GAP}from)`);
 // a dynamic import's whole argument, the text after its `(`: a node: name, or pathToFileURL(…).href (bare, `url.`
 // or `(await import('node:url')).`), then its `)`, so `import('node:fs' && './x')` is refused. The call's own
-// parentheses are counted past quoted strings.
+// parentheses are counted past quoted strings; a `/` outside a string (a comment, a regex) or a template's `${` could
+// hide a paren from that count, so either refuses (kit-1967 task-1 F1).
 function dynamicOk(arg) {
   if (/^\s*(['"])node:[\w/]+\1\s*\)/.test(arg)) return true;
   const m = arg.match(/^\s*(?:url\.|\(await import\('node:url'\)\)\.)?pathToFileURL\(/);
@@ -336,8 +337,9 @@ function dynamicOk(arg) {
   let depth = 1, i = m[0].length, q = null;
   for (; i < arg.length && depth > 0; i++) {
     const c = arg[i];
-    if (q) { if (c === '\\') i++; else if (c === q) q = null; }
+    if (q) { if (c === '\\') i++; else if (q === '`' && c === '$' && arg[i + 1] === '{') return false; else if (c === q) q = null; }
     else if (c === "'" || c === '"' || c === '`') q = c;
+    else if (c === '/') return false;
     else if (c === '(') depth++;
     else if (c === ')') depth--;
   }
