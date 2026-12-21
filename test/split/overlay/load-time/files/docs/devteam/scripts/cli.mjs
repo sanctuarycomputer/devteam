@@ -311,8 +311,10 @@ const DAY_MS = 86400000;
 const ENTRY_LINE = "export const ENTRY = fileURLToPath(new URL('../cli.mjs', import.meta.url));";
 const ENTRY_KEY = Symbol.for('devteam.entry');
 const lateHttp = !!process.getBuiltinModule;
-// the dynamic imports the join takes: import('node:…'), and import(pathToFileURL(…)) in its three spellings
-const DYNAMIC = /(?<![\w$.])import\s*\(/g;
+// the dynamic imports the join takes: import('node:…'), and import(pathToFileURL(…)) in its three spellings. Read
+// in the text as it is, strings and comments too, so a match there refuses (the safe side); `import (?` is a regex
+// group, never a call (lib/box-pins.mjs reads import lines with one)
+const DYNAMIC = /(?<![\w$.])import\s*\((?!\?)/g;
 const DYNAMIC_OK = /^\s*(?:'node:[\w/]+'|"node:[\w/]+"|(?:url\.)?pathToFileURL\(|\(await import\('node:url'\)\)\.pathToFileURL\()/;
 // The names a module exports at top level, read from its `export` lines: a function's or class's name; each name a
 // declaration on one line binds (`export const A = 1, B = f(2, 3)`, split at the commas outside brackets and quotes);
