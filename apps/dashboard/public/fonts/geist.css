@@ -1,0 +1,4 @@
+/* Geist and Geist Mono, served by the app itself (kit-1963): geist 1.10.0's variable fonts, the weights the
+   dashboard uses (400, 500, 600) and the rest, under SIL OFL 1.1 (LICENSE-geist.txt). */
+@font-face { font-family: 'Geist'; src: url('Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Geist Mono'; src: url('GeistMono-Variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }

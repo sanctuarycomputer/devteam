@@ -6,7 +6,7 @@
 // package.json and .gitignore say apps-src@2. On a built dashboard: / (index.html) loads none of the
 // design-system view's chunks and links nowhere to it, and holds the shell in place, in no hidden block.
 // In the tree (its CLI serves the built apps), with
-// Chrome, Node 24 and the dashboard installed: a scratch copy of the dashboard with the fixture
+// Chrome, Node 24 or later (before 24 it skips, in CI too) and the dashboard installed: a scratch copy of the dashboard with the fixture
 // components in src/shared/ui/, built by its own build script and served by the tree's dashboard server,
 // opened at /#design-system under emulated light and dark, and at / without the hash, /#design-systemx and
 // /index.html#design-system (the shell at each).
@@ -262,12 +262,14 @@ test('E2 / (index.html) holds the shell where it is drawn: no hidden block that 
 
 const KIT = path.join(ROOT, 'docs', 'devteam');
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
-const node24 = Number(process.versions.node.split('.')[0]) === 24;
+const before24 = Number(process.versions.node.split('.')[0]) < 24;
 const installed = fs.existsSync(path.join(DASH, 'node_modules', '.bin', 'next'));
 const skipChrome = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) serves the built apps (node test/split/apps-try.mjs test/apps-design-system.test.mjs)'
   : !canDrive ? 'no Chrome here'
-  : node24 && installed ? false
-  : process.env.CI ? false : `the scratch build needs Node 24 and apps/dashboard/node_modules (this is Node ${process.versions.node}${installed ? '' : ', not installed'})`;
+  // the apps build on Node 24 (APPS.md's Build): before 24 the scratch build skips, in CI too (the release check's
+  // Node 22 chrome jobs); on Node 24 or later in CI the case runs, so the dashboard must be installed
+  : before24 ? `the scratch build runs on Node 24 or later (apps/dashboard/APPS.md); this is Node ${process.versions.node}`
+  : installed || process.env.CI ? false : 'the scratch build needs apps/dashboard/node_modules (not installed)';
 
 // what the page did, kept on window.__w from before its first script: a boot of the shell (its gesture
 // blocker), errors, sockets, policy violations, every fetch, XHR and beacon its code asked for, and its
@@ -370,7 +372,7 @@ const WATCHDOG = 300000, F1_TIMEOUT = 240000, TEARDOWN_MAX = 30000, F2_WAIT = 10
 let f1Started = null;
 
 test('F1 in the tree: /#design-system from the dashboard server, light and dark: tokens, every entry under its anchor, the filter, the event list, nothing fetched, no socket, no poll, no error, no violation; an anchor scrolls to its entry; / mounts the shell, and so do /#design-systemx and /index.html#design-system', { skip: skipChrome, timeout: F1_TIMEOUT }, async (t) => {
-  assert.ok(node24 && installed, `in CI the tree's Chrome case runs: it needs Node 24 and apps/dashboard/node_modules (Node ${process.versions.node}, installed: ${installed})`);
+  assert.ok(installed, `on Node 24 or later in CI the tree's Chrome case runs: it needs apps/dashboard/node_modules (Node ${process.versions.node}, installed: ${installed})`);
   const later = cleanup(t);
   // once F1 is out of time its teardown has run, but its body goes on: it starts nothing after that
   const live = (what) => { if (t.signal.aborted) throw new Error(`F1 is out of time: not starting ${what}`); };

@@ -8,8 +8,8 @@ what the change did and what shows it in the app now: a check in `test/apps-smal
 to carry, or the ticket that ports it.
 
 A commit shown here has its entry in `../pages/<sha>.json`, naming this ticket. The three that other
-tickets port have their entries written by those tickets. `before.json` still lists all sixteen
-(ruling m-20261214-161257482).
+tickets port have their entries written by those tickets. `before.json` listed all sixteen
+until kit-1786 emptied it (ruling m-20261214-161257482).
 
 | PR | Commit | What it changed | Shown by | Verdict |
 |---|---|---|---|---|

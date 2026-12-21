@@ -8,6 +8,8 @@ changes an old page and leaves its app behind. The pages and their apps:
 | `index.html`, `canvas.html`, `browser.html`, `devteam-ui.js`, `devteam-ui.css` | `apps/dashboard` |
 | `hub.html` | `apps/hub` |
 
+The tree split from the kit, like the package, has none of the old pages and no `test/apps-carry-over.test.mjs` (the overlay's pages-docs area drops both); its tests are retired there. A change to `test/apps-carry-over.test.mjs` refreshes `source_sha256` in `test/split/ledger/tests/apps-carry-over.test.mjs.json` and `test/split/ledger/retired/apps-carry-over.test.mjs.json`: `test/split-pages-docs.test.mjs` P5 and P6 fail until it does.
+
 Do one of these in the same branch:
 
 1. **Change the app too**, in its `src/` or `public/`.
@@ -29,6 +31,6 @@ working tree.
 
 ## `before.json`
 
-The commits on main that changed an old page before this rule and have no entry in
-[the page ledger](../pages/README.md). No commit can be added to it. Take one out in the branch that adds its
-`test/split/ledger/pages/<commit>.json`.
+It held the commits on main that changed an old page before this rule and had no entry in
+[the page ledger](../pages/README.md). Each has its entry now, so the list is empty, and it stays empty: no
+commit can be added to it.

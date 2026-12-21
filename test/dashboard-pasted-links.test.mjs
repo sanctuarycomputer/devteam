@@ -47,6 +47,8 @@ const SKIPPED = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // a step that can't hang: past ms it fails, naming itself (a hang here once printed nothing but 'TAP version 13')
 const step = (what, ms, p) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: no end in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(t)); };
 const CMD_MS = 60000;
+// whether any process is left in group g (EPERM: one is, another user's)
+const groupAlive = (g) => { try { process.kill(-g, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 before(async () => {
   if (!canDrive) return;
@@ -115,7 +117,11 @@ after(async () => {
   if (!canDrive) return;
   await W.chrome?.close();
   await new Promise((r) => (W.hub ? W.hub.close(r) : r()));
-  W.dash?.stop();
+  // stop() waits for the dashboard to exit and its whole process group to be gone. In the tree every kit process
+  // keeps a compile cache under HOME (~/.cache/devteam/compile) and writes its entry as it exits normally, as the
+  // dashboard does on stop()'s SIGTERM: removing HOME before that raced it, and the rmdir failed ENOTEMPTY
+  await W.dash?.stop();
+  if (W.dash) assert.equal(groupAlive(W.dash.p.pid), false, "the dashboard's process group is gone before its HOME is removed");
   if (W.base) fs.rmSync(W.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
