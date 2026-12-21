@@ -8,6 +8,8 @@ changes an old page and leaves its app behind. The pages and their apps:
 | `index.html`, `canvas.html`, `browser.html`, `devteam-ui.js`, `devteam-ui.css` | `apps/dashboard` |
 | `hub.html` | `apps/hub` |
 
+The tree split from the kit, like the package, has none of the old pages and no `test/apps-carry-over.test.mjs` (the overlay's pages-docs area drops both); its tests are retired there. A change to `test/apps-carry-over.test.mjs` refreshes `source_sha256` in `test/split/ledger/tests/apps-carry-over.test.mjs.json` and `test/split/ledger/retired/apps-carry-over.test.mjs.json`: `test/split-pages-docs.test.mjs` P5 and P6 fail until it does.
+
 Do one of these in the same branch:
 
 1. **Change the app too**, in its `src/` or `public/`.
