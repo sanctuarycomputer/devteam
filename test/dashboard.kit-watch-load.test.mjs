@@ -58,14 +58,17 @@ function kwFixture(t, name) {
   execFileSync('git', [...KW_GIT, 'commit', '-qam', 'v0.0.2'], { cwd: clone });
   // The window, staged: a loader hook (--import) lets Node read the script, then pulls kit B (once,
   // KWL_MARK), then hands Node the bytes it read, so the process compiles and runs kit A while the
-  // files on disk, which cmdDashboard prints next, are kit B's.
+  // files on disk, which cmdDashboard prints next, are kit B's. In the package the entry may load the modules joined into
+  // one file under HOME's cache (devteam/one/<sha256>.mjs, kit-1960): Node reading that file is the same window.
   const mark = path.join(base, 'pulled');
   write(path.join(base, 'hook/loader.mjs'), `import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 export async function load(url, context, next) {
   const r = await next(url, context);
-  if ((process.env.KWL_FROM || process.env.KWL_WRITE) && url.startsWith('file:') && fs.realpathSync(fileURLToPath(url)) === process.env.KWL_SCRIPT) {
+  const p = url.startsWith('file:') ? fs.realpathSync(fileURLToPath(url)) : null;
+  const joined = !!p && p.startsWith(fs.realpathSync(process.env.HOME) + '/') && p.includes('/devteam/one/') && p.endsWith('.mjs');
+  if ((process.env.KWL_FROM || process.env.KWL_WRITE) && p && (p === process.env.KWL_SCRIPT || joined)) {
     let first = false;
     try { fs.writeFileSync(process.env.KWL_MARK, '', { flag: 'wx' }); first = true; } catch {}
     if (first && process.env.KWL_WRITE) {
