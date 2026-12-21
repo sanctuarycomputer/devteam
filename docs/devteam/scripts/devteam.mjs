@@ -26643,17 +26643,41 @@ function laterDoorNo(t, v, { sameDoor = false } = {}) {
     .sort((a, b) => String(b.answered_at).localeCompare(String(a.answered_at)))[0] ?? null;
 }
 // Owner's words cited with --cite are outweighed by the owner's later answer to any question about this
-// ticket (its ticket field, or blocks naming it), door or not, that isn't an agreement: their answer
-// matched the recommendation, or starts with Yes. Anything else (a No, another choice, words) counts
-// against the older words: refusing only means asking the owner again. The latest such question, or null.
+// ticket (its ticket field, or blocks naming it), door or not, or to a question for the cited question's
+// goal or a goal the ticket's feature serves (with no ticket of its own, nor blocks), that is not a plain
+// yes (citePlainYes). Anything else (a No, a "Yes, but…", a hold they picked, another choice, words)
+// counts against the older words: refusing only means asking the owner again. The latest one, or null.
+const citeNorm = (x) => stripCf(x).replace(/\s+/g, ' ').trim();
+// words that are a yes and nothing else: start with Yes, and no negation, hold or condition anywhere
+const citeYesWords = (x) => { const a = citeNorm(x); return recurringRegistry.saysYes(a) && !CITE_NEGATION.test(a) && !DECLINING_LABEL.test(a) && !doorPlainNo({ label: null, words: a }); };
+// words beside a pick carry nothing that takes it back: none, or no negation, hold or condition
+const citeNoQualifier = (x) => { const a = citeNorm(x); return !a || (!CITE_NEGATION.test(a) && !DECLINING_LABEL.test(a)); };
+// a later answer agrees only when it is a plain yes: words that are a yes alone, or the owner's pick of
+// the recommendation where that recommendation is itself a go-ahead (a choice the question marked
+// "approves", or a label with no hold, decline or negation in it), with nothing qualifying it beside it.
+// Picking a recommendation that holds ("Pause it") is the owner taking that hold, never a yes.
+function citePlainYes(q) {
+  const a = citeNorm(q.answer);
+  if (citeYesWords(a)) return true;
+  if (q.matched !== true || !q.recommendation) return false;
+  const rec = citeNorm(q.recommendation);
+  const lc = (x) => citeNorm(x).toLowerCase();
+  const c = (q.choices ?? []).find((x) => isObj(x) && lc(x.label) === lc(rec));
+  const go = !DECLINING_LABEL.test(rec) && c?.approves !== false && (c?.approves === true || (!CITE_NEGATION.test(rec) && !doorPlainNo({ label: rec, words: null })));
+  if (!go) return false;
+  const head = a.split(' — ')[0];
+  const beside = [lc(head) === lc(rec) ? a.slice(head.length).replace(/^\s*—\s*/, '') : a, q.in_words === false ? q.words : ''].join(' ');
+  return citeNoQualifier(beside);
+}
 function laterTicketNo(t, v) {
   const after = Date.parse(v?.answered_at ?? '');
   if (!Number.isFinite(after)) return null;
-  const agreed = (q) => q.matched === true || recurringRegistry.saysYes(q.answer);
-  return questions().filter((q) => q.id !== v.id && (q.ticket === t.id || asList(q.blocks ?? []).includes(t.id)) && q.status === 'answered' && q.answered_by === 'owner' && Date.parse(q.answered_at ?? '') > after && !agreed(q))
+  const goals = new Set([...(features().get(t.feature)?.goals ?? []), ...(v?.goal ? [v.goal] : [])]);
+  const about = (q) => q.ticket === t.id || asList(q.blocks ?? []).includes(t.id) || (!q.ticket && !asList(q.blocks ?? []).length && goals.has(q.goal));
+  return questions().filter((q) => q.id !== v.id && about(q) && q.status === 'answered' && q.answered_by === 'owner' && Date.parse(q.answered_at ?? '') > after && !citePlainYes(q))
     .sort((a, b) => String(b.answered_at).localeCompare(String(a.answered_at)))[0] ?? null;
 }
-const laterTicketNoWords = (t, v, later) => `${later.id} ${quoteData(capBytes300(later.question))} (about ${t.id}) was answered ${quoteData(capBytes300(later.answer))} by the owner on ${String(later.answered_at).slice(0, 16)}, after ${v.id}'s answer: the owner's latest word about this ticket counts, and it is not a yes, so ${v.id}'s words no longer approve ${t.id}'s plan; replan to their answer, or ask the owner again (constitution.md §4)`;
+const laterTicketNoWords = (t, v, later) => `${later.id} ${quoteData(capBytes300(later.question))} (about ${later.ticket === t.id || asList(later.blocks ?? []).includes(t.id) ? t.id : `goal ${later.goal}`}) was answered ${quoteData(capBytes300(later.answer))} by the owner on ${String(later.answered_at).slice(0, 16)}, after ${v.id}'s answer: the owner's latest word about this ticket or its goal counts, and it is not a plain yes, so ${v.id}'s words no longer approve ${t.id}'s plan; replan to their answer, or ask the owner again (constitution.md §4)`;
 const laterDoorNoWords = (t, v, later) => `${later.id} ${quoteData(capBytes300(later.question))} (one-way door ${later.ticket ? `for ${later.ticket}` : `for goal ${later.goal}`}) was answered ${quoteData(capBytes300(later.answer))} by the owner on ${String(later.answered_at).slice(0, 16)}, after ${v.id}'s answer: the owner's latest word on that door counts, and it is not a yes, so ${v.id} no longer approves ${t.id}'s plan; replan to their answer, or ask about the door again (constitution.md §4)`;
 // The owner's whole answer as an act citing part of it records it: whole up to 2000 bytes, else its sha256.
 const citedWhole = (v) => { const a = String(v.answer ?? ''); return Buffer.byteLength(a) <= 2000 ? `their whole answer: "${a}"` : `their whole answer is ${Buffer.byteLength(a)} bytes, sha256 ${sha256(a)}, in questions --id ${v.id}`; };
