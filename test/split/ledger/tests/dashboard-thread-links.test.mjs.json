@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-thread-links.test.mjs",
-  "ticket": "kit-1773-apps-port-thread-links-and-copy-link",
-  "sha256": "4b0172613aa9e800c8a0530fcbe1e887baf596cd67bc421a32bc16ab2769d5b0",
-  "source_sha256": "646e3714281f55110c28cdeda7ea543f026d3b1462e6dd31e080dabbc7c26400",
-  "note": "kit-1773-apps-port-thread-links-and-copy-link: C39 counts a leave by TL.open going to null, the card closed: the app calls its own tlLeave, which a wrap of window's never sees."
+  "ticket": "kit-1962-switch-release-check-last-unowned",
+  "sha256": "ca130c925de638fde6c8171b10ae69775dd9d8d035551a501f6a9d04cb9358b4",
+  "source_sha256": "fe0ac7f56341953eed13428227fdb9570b78a0c4ebdc6dac50343ea93b3796a5",
+  "note": "kit-1773-apps-port-thread-links-and-copy-link: C39 counts a leave by TL.open going to null, the card closed: the app calls its own tlLeave, which a wrap of window's never sees. kit-1962-switch-release-check-last-unowned: the after hook awaits the dashboard's stop and asserts its process group is gone before HOME is removed; the patch is unchanged."
 }

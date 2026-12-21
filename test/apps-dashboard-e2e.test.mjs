@@ -2,7 +2,7 @@
 // tab walk every page, redirect and peek kind, the threads panel and a viewer path, check the page globals the
 // tests read (spec §1), and find no error, no unhandled rejection, no console.error and no CSP violation.
 // Runs in the tree only (node test/split/apps-try.mjs test/apps-dashboard-e2e.test.mjs); elsewhere it skips,
-// saying why. In a tree with CI set, a Chrome it can't drive fails it instead.
+// saying why. In a tree with CI set, no Chrome fails it instead (before Node 22, no WebSocket: it skips).
 // Ports: +2 hub, +3 instance base (the dashboard is pinned with --port, so it scans nothing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,8 +20,12 @@ const KIT = path.join(ROOT, 'docs', 'devteam');
 // the tree: its CLI serves the built apps (as test/apps-design-system.test.mjs reads it)
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) serves the built dashboard app (node test/split/apps-try.mjs test/apps-dashboard-e2e.test.mjs)'
+  : noSocket ? noSocket
   : cantDrive && !process.env.CI ? cantDrive
   : false;
 
