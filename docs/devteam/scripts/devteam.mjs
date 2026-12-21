@@ -15544,6 +15544,11 @@ function cmdMerge() {
     if (flags.approved !== undefined) die(`merge --session takes no --approved: a session's PR never lands a protected path, whatever the answer; that change takes a ticket, or a chore with the owner's answer (merge --chore <slug> --approved <qid>)`);
     if (flags['no-gates']) die('merge --session takes no --no-gates: with no review, the gates (and CI, where the repo has it) are the whole check');
   }
+  // merge <id> --landed: a ticket a supervisor merged outside merge (both PRs of a change across two
+  // repos, by hand): every check merge runs, at the head that landed, onto the main it landed on; it
+  // lands nothing and logs the merge act only if they all pass (outsideLanding)
+  const landedOutside = flags.landed !== undefined;
+  if (landedOutside && (flags.landed !== true || !id || plan || chore || sessionT !== undefined)) die('usage: merge <ticket-id> --landed [--dry-run]: a ticket whose head is on its main already, merged outside merge; every check runs at that head and its act is logged only if they pass');
   const dry = !!flags['dry-run'];
   const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : sessionT ? `session/${sessionT}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug> | merge --session <t-id>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
   // A ticket merges in its own repo: its PR, gates, forge and merge method; plans and
@@ -15602,17 +15607,28 @@ function cmdMerge() {
   if (checkedMain && R.git(['merge-base', '--is-ancestor', sha, checkedMain]) !== null) {
     const cls0 = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
     const logged = logObjects('act').some((a) => a.class === cls0 && String(a.what ?? '').startsWith(`merged ${branch} at ${sha}`) && (a.repo ?? null) === (onR.repo ?? null));
-    const own = viaGit && !logged ? recurringRegistry.kitMergeOf((args) => R.git(args), checkedMain, sha, `${pr.title}\n\n${(pr.body ?? '').trim()}\n\nMerged ${branch} at ${sha}`, recurringRegistry.landingFile(R.name, branch, sha), R.root, mainBranch0) : null;
+    if (landedOutside && !logged) {
+      const L = outsideLanding(R, checkedMain, sha);
+      if (L.no) die(`${branch}${inR} at ${sha.slice(0, 12)}: ${L.no}; nothing logged`);
+      relanded = { tip: L.merge, onto: L.onto, outside: true };
+      out(`${branch}${inR} at ${sha.slice(0, 12)} landed outside merge in ${L.merge.slice(0, 12)}: checking it onto ${L.onto.slice(0, 12)}, the main it landed on, to log its landing`);
+      checkedMain = L.onto;
+      unpinCode = recurringRegistry.pinMain(R, L.onto);
+    }
+    const own = relanded ? null : viaGit && !logged ? recurringRegistry.kitMergeOf((args) => R.git(args), checkedMain, sha, `${pr.title}\n\n${(pr.body ?? '').trim()}\n\nMerged ${branch} at ${sha}`, recurringRegistry.landingFile(R.name, branch, sha), R.root, mainBranch0) : null;
     if (own?.noReflog) die(recurringRegistry.noReflog(`${branch}${inR} at ${sha.slice(0, 12)}: main's tip ${checkedMain.slice(0, 12)} is a landing merge recorded for this head onto ${own.unseen.slice(0, 12)}`, mainBranch0));
     if (own?.unseen) die(`${branch}${inR} at ${sha.slice(0, 12)}: main's tip ${checkedMain.slice(0, 12)} is a landing merge recorded for this head onto ${own.unseen.slice(0, 12)}, which this clone never saw as origin's ${mainBranch0}: not the kit's own landing; nothing logged (${own.lookalike}). Someone else made that merge and planted its record: verify from the start`);
     if (own?.lookalike && own.recorded) die(`${branch}${inR} at ${sha.slice(0, 12)}: main's tip ${checkedMain.slice(0, 12)} is a landing merge recorded for this head, but not the tree the kit's merge of its parents builds: not the kit's own landing; nothing logged (${own.lookalike}). Someone else made that merge, or planted its record: verify from the start`);
     if (own?.lookalike) die(`${branch}${inR} at ${sha.slice(0, 12)}: main's tip ${checkedMain.slice(0, 12)} has the kit's landing message and parents, but it isn't the landing merge the kit recorded for this head before its push: not the kit's own landing; nothing logged (${own.lookalike}). Someone else made that merge: verify from the start`);
-    if (!own) return out(`${branch}${inR} at ${sha.slice(0, 12)} is already on ${mainBranch0}: nothing to merge, nothing logged`);
-    relanded = { tip: checkedMain, onto: own.onto };
-    out(`${branch}${inR} at ${sha.slice(0, 12)} is on ${mainBranch0} in the kit's own landing merge ${checkedMain.slice(0, 12)}, with no act logged (a push that timed out, which origin took): checking it onto ${own.onto.slice(0, 12)}, the main it landed on, to log its landing`);
-    checkedMain = own.onto;
-    unpinCode = recurringRegistry.pinMain(R, own.onto);
+    if (!own && !relanded) return out(`${branch}${inR} at ${sha.slice(0, 12)} is already on ${mainBranch0}: nothing to merge, nothing logged${id && !logged ? ` (merged outside merge? merge ${id} --landed checks it where it landed and logs its act)` : ''}`);
+    if (own) {
+      relanded = { tip: checkedMain, onto: own.onto };
+      out(`${branch}${inR} at ${sha.slice(0, 12)} is on ${mainBranch0} in the kit's own landing merge ${checkedMain.slice(0, 12)}, with no act logged (a push that timed out, which origin took): checking it onto ${own.onto.slice(0, 12)}, the main it landed on, to log its landing`);
+      checkedMain = own.onto;
+      unpinCode = recurringRegistry.pinMain(R, own.onto);
+    }
   }
+  if (landedOutside && !relanded) die(`${branch}${inR} at ${sha.slice(0, 12)} is not on ${mainBranch0}: nothing landed outside merge to log; merge ${id} lands it`);
   // records in home: one pinned home commit, checked here and landed below. Decided once, at the
   // head, after fetching home's ticket/<id>, so records pushed from another clone count (home wins)
   if (id && tickets().has(id) && recordsHomeSetting(tickets().get(id))) gitRun(['fetch', '--quiet', 'origin', `+refs/heads/ticket/${id}:refs/remotes/origin/ticket/${id}`]);
@@ -16036,7 +16052,7 @@ function cmdMerge() {
   if (fails.length) report(fails, '');
   if (unpinCode) unpinCode();
   const recWords = rec ? `, records at ${rec.sha.slice(0, 12)} in home${rec.landed ? ' (landed already: only the code lands)' : ''}` : '';
-  if (dry) return out(`ok: ${branch} at ${sha.slice(0, 12)} would merge${inR}${recWords}`);
+  if (dry) return out(relanded?.outside ? `ok: ${branch} at ${sha.slice(0, 12)}${inR} passes every check where it landed (${relanded.tip.slice(0, 12)}): merge ${id} --landed would log its act${recWords}` : `ok: ${branch} at ${sha.slice(0, 12)} would merge${inR}${recWords}`);
   // a layout-2 pin: installed and verified into its folder in .kit before anything lands; current
   // switches to it right after the merge (below)
   if (pinned?.install === 'before') {
@@ -16163,7 +16179,7 @@ function cmdMerge() {
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
   const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
+  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${relanded?.outside ? `; landed outside merge in ${relanded.tip.slice(0, 12)}, every check run after (merge --landed)` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
@@ -16190,7 +16206,26 @@ function cmdMerge() {
       note('package-pin-skipped', `merge of ${branch} at ${sha.slice(0, 12)}: the install of ${p.name}@${p.version} after the merge failed (install): ${i.line}`, 'install');
     }
   }
-  out(`merged ${branch} at ${sha.slice(0, 12)}${inR} (${act.id})`);
+  out(relanded?.outside ? `logged the landing of ${branch} at ${sha.slice(0, 12)}${inR}, merged outside merge in ${relanded.tip.slice(0, 12)}: every check passed (${act.id})` : `merged ${branch} at ${sha.slice(0, 12)}${inR} (${act.id})`);
+}
+// merge <id> --landed: the commit on main's first-parent line that merged exactly this head, made
+// outside merge (a change across two repos whose PRs the supervisor merged by hand), as { merge, onto },
+// or { no } saying why it can't be checked. Only a two-parent merge of the head, onto a main that didn't
+// have it yet, whose tree is exactly what git's merge of its parents builds: the head checked is then
+// all it brought. A squash, a rebase, a push, or a merge with changes of its own is refused, never adopted.
+function outsideLanding(R, main, sha) {
+  const rows = (R.git(['rev-list', '--first-parent', '--parents', main]) ?? '').split('\n').map((l) => l.trim().split(' ')).filter((r) => r.length === 3 && r[2] === sha);
+  // the oldest: the merge that brought the head to main
+  const hit = rows.pop();
+  if (!hit) return { no: `it is on main, but no merge commit on main's first-parent line has it as its second parent (a squash, a rebase or a push to main): merge --landed checks only a merge of the exact head` };
+  const [merge, onto] = hit;
+  if (R.git(['merge-base', '--is-ancestor', sha, onto]) !== null) return { no: `main had it before ${merge.slice(0, 12)} merged it` };
+  const have = (R.git(['rev-parse', '--verify', '--quiet', `${merge}^{tree}`]) ?? '').trim();
+  const m = recurringRegistry.git([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', onto, sha], { cwd: R.root });
+  if (!m.ok) return { no: `git merge-tree of ${merge.slice(0, 12)}'s parents ${m.timedOut ? 'timed out' : 'failed or conflicts (it needs git 2.38 or later)'}, so what it landed can't be told from the head` };
+  const want = m.out.trim().split('\n')[0];
+  if (!have || have !== want) return { no: `${merge.slice(0, 12)}'s tree (${have.slice(0, 12) || 'unread'}) is not the merge of its parents (${want.slice(0, 12)}): it landed changes of its own beside the head, which no check read` };
+  return { merge, onto };
 }
 // ===== 7. trust =====
 
@@ -34503,7 +34538,7 @@ function collectMetrics(since, reviewsSince = 0) {
         // landed after its main was resolved, whatever its commit's date: its act may be later than the log read
         const M = mains.get(name);
         if (M && !onMain(name, M, sha)) continue;
-        add('high', 'merged-without-merge', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main at ${sha.slice(0, 12)} with no merge act: no gates, reviews or checks ran on it`, `check it now (check-pr${name === 'home' ? '' : ` --repo ${name}`} at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path`, { sev: 3 });
+        add('high', 'merged-without-merge', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main at ${sha.slice(0, 12)} with no merge act: no gates, reviews or checks ran on it`, `if you merged it yourself outside merge (a change across two repos, both PRs by hand), merge ${t.id} --landed runs every check merge runs at the head that landed and logs its act; otherwise check it now (check-pr${name === 'home' ? '' : ` --repo ${name}`} at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path`, { sev: 3 });
       }
       for (const [name, { R, sha: ref }] of mains) {
         // IT-1 widens it to any commit on main that no merge act landed: where every landing is a merge
@@ -71343,6 +71378,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
+  merge <ticket-id> --landed [--dry-run]   supervisor: a ticket merged outside merge (a merge commit of its exact head on its repo's main, nothing else in it): every check and gate at that head, onto the main it landed on; lands nothing, logs its merge act only if all pass
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's
   package pin <tag> | install [--version v] [--into dir] | status [--json]   the kit as an npm package, pinned on main
                                   pin <tag>: write the pin pair for that release (docs/devteam/package.json and package-lock.json) into this checkout, one of home's; it is main's pin once it lands
