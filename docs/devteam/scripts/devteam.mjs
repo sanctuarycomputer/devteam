@@ -15634,6 +15634,8 @@ function cmdMerge() {
   if (id && tickets().has(id) && recordsHomeSetting(tickets().get(id))) gitRun(['fetch', '--quiet', 'origin', `+refs/heads/ticket/${id}:refs/remotes/origin/ticket/${id}`]);
   const inHome = !!id && tickets().has(id) && recordsInHomeId(id, { at: sha });
   const rec = inHome ? pinRecords(id) : null;
+  // merge --landed lands nothing: records in home not on home's main yet are refused, never landed here
+  if (relanded?.outside && rec && !rec.problems && !rec.landed) die(`ticket/${id}${inR} at ${sha.slice(0, 12)} landed outside merge, but its records on home's ticket/${id} at ${rec.sha.slice(0, 12)} are not on home's main: merge --landed lands nothing, so it can't land them. Merge home's records PR from ticket/${id} at exactly ${rec.sha.slice(0, 12)} the way the code landed, then run merge ${id} --landed again: it checks the records there with the code; nothing logged`);
   const recordsLanded = () => logObjects('act').some((a) => a.class === 'merge-word' && String(a.what ?? '').startsWith(`merged home's ticket/${id} at ${rec.sha}: the records of ${id},`));
   // records landed by a push that timed out, with no act: adopted when home's main is exactly the
   // records merge the kit recorded before that push (final-13 F1, final-15 F1), and then checked, as
@@ -16178,8 +16180,18 @@ function cmdMerge() {
   // home resets exactly what it reset before (G1); another repo resets all of its own caches
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
   const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
+  // merge --landed logs under a lock, after reading the log again: two runs at once (each found no act
+  // when it began) log one act, and the second is refused
+  const landedLock = relanded?.outside ? path.join(runDir, 'landings', encodeURIComponent(R.name), `landed-${encodeURIComponent(id)}`) : null;
+  if (landedLock) fs.mkdirSync(path.dirname(landedLock), { recursive: true });
+  const logAct = (fn) => (landedLock ? withLock(landedLock, () => {
+    dropLogCache();
+    const had = logObjects('act').find((a) => a.class === cls && String(a.what ?? '').startsWith(`merged ${branch} at ${sha}`) && (a.repo ?? null) === (onR.repo ?? null));
+    if (had) die(`${branch}${inR} at ${sha.slice(0, 12)}: another run logged its landing meanwhile (${had.id}); nothing logged`);
+    return fn();
+  }) : fn());
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${relanded?.outside ? `; landed outside merge in ${relanded.tip.slice(0, 12)}, every check run after (merge --landed)` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
+  const act = logAct(() => appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${relanded?.outside ? `; landed outside merge in ${relanded.tip.slice(0, 12)}, every check run after (merge --landed)` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor'));
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
@@ -16220,6 +16232,14 @@ function outsideLanding(R, main, sha) {
   if (!hit) return { no: `it is on main, but no merge commit on main's first-parent line has it as its second parent (a squash, a rebase or a push to main): merge --landed checks only a merge of the exact head` };
   const [merge, onto] = hit;
   if (R.git(['merge-base', '--is-ancestor', sha, onto]) !== null) return { no: `main had it before ${merge.slice(0, 12)} merged it` };
+  // a submodule's pointer: the code behind it is in another repo, which no component, check or gate here
+  // reads (the kit only diffs a gitlink), so "every check" would not reach it
+  const raw = R.git(['diff-tree', '-r', '--raw', '--no-commit-id', '-z', onto, merge]);
+  if (raw === null) return { no: `can't read what ${merge.slice(0, 12)} changed` };
+  const gitlinks = [];
+  const parts = raw.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) if (/^:(160000 \d{6}|\d{6} 160000) /.test(parts[i])) gitlinks.push(parts[i + 1]);
+  if (gitlinks.length) return { no: `${merge.slice(0, 12)} changes the submodule pointer${gitlinks.length > 1 ? 's' : ''} ${gitlinks.slice(0, 5).join(', ')}: the code behind a submodule is in another repo that no check or gate here reads, so merge --landed can't vouch for it. Make that repo a linked repo component (its repo link with records "home"), so merge <id> lands its code there and checks it` };
   const have = (R.git(['rev-parse', '--verify', '--quiet', `${merge}^{tree}`]) ?? '').trim();
   const m = recurringRegistry.git([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', onto, sha], { cwd: R.root });
   if (!m.ok) return { no: `git merge-tree of ${merge.slice(0, 12)}'s parents ${m.timedOut ? 'timed out' : 'failed or conflicts (it needs git 2.38 or later)'}, so what it landed can't be told from the head` };
@@ -71378,7 +71398,7 @@ const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
   merge <ticket-id> | merge --plan <feature> | merge --chore <slug> [--approved qid [qid …]] [--decision d-id] [--no-gates] [--dry-run]   supervisor: verify, run gates at the head, merge, log the act
-  merge <ticket-id> --landed [--dry-run]   supervisor: a ticket merged outside merge (a merge commit of its exact head on its repo's main, nothing else in it): every check and gate at that head, onto the main it landed on; lands nothing, logs its merge act only if all pass
+  merge <ticket-id> --landed [--dry-run]   supervisor: a ticket merged outside merge (a merge commit of its exact head on its repo's main, nothing else in it): every check and gate at that head, onto the main it landed on; lands nothing, logs its merge act only if all pass; refuses records in home not landed yet, and a merge that moves a submodule pointer: no check reaches the code behind a submodule (make that repo a linked repo component with records "home")
   review-worktree <ticket-id> <sha> [--name suffix] | review-worktree --remove <path>   a final reviewer's detached worktree at exactly that sha, seeded like a worker's
   package pin <tag> | install [--version v] [--into dir] | status [--json]   the kit as an npm package, pinned on main
                                   pin <tag>: write the pin pair for that release (docs/devteam/package.json and package-lock.json) into this checkout, one of home's; it is main's pin once it lands
