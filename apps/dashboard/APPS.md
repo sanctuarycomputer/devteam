@@ -67,6 +67,8 @@ export function appPath(pathname?: string, base?: string): string; // pathname w
 
 `appPath()` takes `location.pathname` and `BASE_PATH` by default. It strips the base path only where it is a whole leading segment (`/next/view/canvas/x` → `/view/canvas/x`, `/next` and `/next/` → `/`, `/nextish` unchanged) and gives `/` for an empty path. So a check on the path, such as the viewer's `/view/artifact/` or the canvas's slug, holds under `/next` and at the root. A link the page writes into its own markup is root-relative, like `/api/...` (see API calls), or is made with Next's `<Link>`, which adds the base path.
 
+The one exception is the viewer's mark, `src/app/page.tsx`'s inline script (kit-1954): it runs before any module loads, so it reads `location.pathname` itself, by `appPath()`'s rule with the build's base path written in, and `test/app-viewer-first-paint.test.mjs` V5 holds it to that rule.
+
 ## The view stubs
 
 The contract creates each route's root view as a stub: `src/views/shell/`, `src/views/canvas/`, `src/views/browser/` (the dashboard) and `src/views/hub-shell/` (the hub). A stub's default export renders `<main className="view-stub" data-view="<view>"><h1><view></h1></main>`.
@@ -134,7 +136,7 @@ Every call a page makes to its server is root-absolute: the dashboard's `/api/..
 
 ## Third-party code
 
-The pages load code from other origins today: the dashboard's `marked`, DOMPurify, Lucide, mermaid and xterm from jsdelivr, and the Geist fonts from Google Fonts. In the apps, a port either bundles each one (an exact-pinned `devDependency` in both apps, under the same 7-day cooldown, imported by the view) or names its origin in that route's policy beside `'self'` and the hashes. Never a loosening: no `'unsafe-inline'` or `'unsafe-eval'` in `script-src`, no scheme or wildcard source. A dependency the app adds is a change to this file's Layout (the same pins in both apps).
+The pages load code from other origins today: the dashboard's `marked`, DOMPurify, Lucide, mermaid and xterm from jsdelivr, and the Geist fonts from Google Fonts. In the apps, a port either bundles each one (an exact-pinned `devDependency` in both apps, under the same 7-day cooldown, imported by the view) or names its origin in that route's policy beside `'self'` and the hashes. A font or other static file may instead be vendored byte for byte, with its licence, under `public/` (the dashboard's Lucide and Geist, in `public/fonts/`, checked by `test/apps-icons-render.test.mjs`). Never a loosening: no `'unsafe-inline'` or `'unsafe-eval'` in `script-src`, no scheme or wildcard source. A dependency the app adds is a change to this file's Layout (the same pins in both apps).
 
 ## The compatibility surface
 

@@ -16,6 +16,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { uiForms } from './lib/ui-forms.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 const MOVES = JSON.parse(read('test/fixtures/next-moves/moves.json')).moves;
@@ -71,7 +74,7 @@ const goal = (next_move, extra = {}) => ({ id: 'g-built', title: 'A goal', statu
 // the goal card's next line: the inside of its <p class="goal-next">, or null when it has none
 const cardLine = (api, g) => { const m = /<p class="goal-next">([\s\S]*?)<\/p>/.exec(api.goalCardHtml(g, R, [])); return m ? m[1] : null; };
 
-test('next-moves A14: the goal card, its drawer and the hold sentence render the goal\'s next move', async (t) => {
+test('next-moves A14: the goal card, its drawer and the hold sentence render the goal\'s next move', { skip: NO_STRIP }, async (t) => {
   const api = page();
   await t.test('the owner is You, and the words link the question in ref', () => {
     const line = cardLine(api, goal(move('goal:g-20261114-101500000-supervisor')));

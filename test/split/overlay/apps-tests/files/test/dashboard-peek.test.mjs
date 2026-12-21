@@ -12,6 +12,9 @@ import { kit, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { warmChrome } from './lib/chrome-warm.mjs';
 import { peekPage, frameSeed, RECORD, drawerTransform, isOpen, atRest, isClosed } from './lib/dashboard-peek-fixture.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // apps-tests (kit-997): the dashboard's code is the app's now (apps/dashboard), not one page. The three dashboard tests
 // drive the dashboard the kit serves, unchanged. The shell-fixture case fills the fixture as dashboard-shell's port does
@@ -72,7 +75,7 @@ test('rows and cards: a dbTable row opens its record on the shell fixture', { sk
 // Every label an opener draws has a tooltip (spec §2.2): the row labels the openers and ATTR pass, in
 // the app's sources (props.ts, autonomy's and peek-kinds' modules, stripped), each in KEY_TIPS (peeks' state). A label with no
 // entry would draw a key with no title, which the peek test above also catches on the fixture's peeks.
-test('every opener label has a tip in KEY_TIPS', async () => {
+test('every opener label has a tip in KEY_TIPS', { skip: NO_STRIP }, async () => {
   const KEY_TIPS = (await import(pathToFileURL(path.join(LIB, 'views', 'peeks', 'state.js')).href)).peeksState.KEY_TIPS;
   // the sources the two cuts read: props.ts (ATTR_COMMON to the peeks block's comment), then autonomy's module that
   // holds openSensor, from there on, and peek-kinds' modules in path order but the one holding the Mermaid comment, which

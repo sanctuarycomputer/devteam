@@ -1,7 +1,7 @@
 diff --git a/test/planner-asks-owner.fix-26.test.mjs b/test/planner-asks-owner.fix-26.test.mjs
 --- a/test/planner-asks-owner.fix-26.test.mjs
 +++ b/test/planner-asks-owner.fix-26.test.mjs
-@@ -9,9 +9,25 @@
+@@ -9,9 +9,28 @@
  import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
@@ -16,6 +16,9 @@ diff --git a/test/planner-asks-owner.fix-26.test.mjs b/test/planner-asks-owner.f
 +const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
 +const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
 +const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 +const appState = (ctx) => Object.assign(ctx, {
 +  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
 +  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
@@ -27,16 +30,19 @@ diff --git a/test/planner-asks-owner.fix-26.test.mjs b/test/planner-asks-owner.f
  
  const planRef = `planner:${FEAT}`;
  const DAY = 86400000;
-@@ -148,7 +164,7 @@
+@@ -146,9 +165,9 @@ test("planner-asks-1 round 26 (final AB N1, N2): withdraw's act in the owner's w
+   });
+ });
  
- test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited turn by its words, escaped and cut at 80, the same in both; a pending turn line wraps", async () => {
+-test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited turn by its words, escaped and cut at 80, the same in both; a pending turn line wraps", async () => {
++test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited turn by its words, escaped and cut at 80, the same in both; a pending turn line wraps", { skip: NO_STRIP }, async () => {
    const vm = await import('node:vm');
 -  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
 +  const src = appText('views/peeks/props.ts');
    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
    const ctx = vm.createContext({ esc, who: (x) => `WHO(${x})` });
    vm.runInContext(`${dashLine(src, 'turnRef')}\n;globalThis.api = { turnRef };`, ctx);
-@@ -159,17 +175,12 @@
+@@ -159,17 +178,12 @@ test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited tur
    assert.equal(turnRef({ type: 'act', text: 'x' }), null);
    assert.equal(turnRef(undefined), null);
    // the act's About list and What it cites use it, in the page and the alpha app

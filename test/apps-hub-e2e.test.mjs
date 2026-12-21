@@ -5,7 +5,7 @@
 // project's tab frames that project's dashboard. Nothing goes wrong on the way: no error, unhandled rejection,
 // console.error or CSP violation, in the hub's document or the harness's own record.
 // Runs in the tree only (node test/split/apps-try.mjs test/apps-hub-e2e.test.mjs); elsewhere it skips, saying why.
-// In a tree with CI set, a Chrome it can't drive fails it instead.
+// In a tree with CI set, no Chrome fails it instead (before Node 22, no WebSocket: it skips).
 // Ports: PORTS the hub (lib/kit.mjs sets DEVTEAM_HUB_PORT to it, which the gateway reads at import), PORTS + 1 and + 2
 // the two dashboards (the instance block from PORTS + 1), the gateway on a free port outside both; never 4320 or 4321.
 // Teardown: each stop bounded at 15 s, last started first, so one that hangs can't hold the file.
@@ -26,8 +26,12 @@ const KIT = path.join(ROOT, 'docs', 'devteam');
 const HUB_APP = path.join(KIT, 'apps', 'hub');
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(HUB_APP, 'csp-hashes.json'));
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) and gateway serve the built hub app (node test/split/apps-try.mjs test/apps-hub-e2e.test.mjs)'
+  : noSocket ? noSocket
   : cantDrive && !process.env.CI ? cantDrive
   : false;
 
