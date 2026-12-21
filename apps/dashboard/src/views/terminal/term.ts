@@ -6,6 +6,7 @@ import { termWords } from '../../lib/terminal-words';
 import { pageHello } from '../library';
 import { esc } from '../shell';
 import { expose } from '../../shared/compat';
+import { BASE_PATH } from '../../shared/paths';
 import { $ } from '../shell/page';
 import { viewer } from '../shell/state';
 import { thDraw } from '../threads-panel';
@@ -66,16 +67,16 @@ export async function termToken() {
   thDraw();
   termRedraw();
 }
-// xterm.js and its CSS, once, on the first open: integrity-checked from jsdelivr. A failure (offline, blocked, a bad
+// xterm.js and its CSS, once, on the first open: integrity-checked, from the app's own vendor/xterm/ under the base path (kit-1966). A failure (offline, blocked, a bad
 // hash) is remembered: the tabs show the plain screen with typing off.
 export function termLib() {
   if (TERM.lib) return TERM.lib;
   TERM.lib = (new Promise((ok: Loose, no: Loose) => {
     const css = document.createElement('link');
-    css.rel = 'stylesheet'; css.href = TERM_LIB.css; css.integrity = TERM_LIB.cssSri; css.crossOrigin = 'anonymous';
+    css.rel = 'stylesheet'; css.href = BASE_PATH + TERM_LIB.css; css.integrity = TERM_LIB.cssSri; css.crossOrigin = 'anonymous';
     document.head.append(css);
     const s = document.createElement('script');
-    s.src = TERM_LIB.js; s.integrity = TERM_LIB.jsSri; s.crossOrigin = 'anonymous';
+    s.src = BASE_PATH + TERM_LIB.js; s.integrity = TERM_LIB.jsSri; s.crossOrigin = 'anonymous';
     s.onload = () => (typeof (globalThis as Loose).Terminal === 'function' ? ok((globalThis as Loose).Terminal) : no(new Error('no Terminal')));
     s.onerror = () => no(new Error('the terminal library did not load'));
     document.head.append(s);
