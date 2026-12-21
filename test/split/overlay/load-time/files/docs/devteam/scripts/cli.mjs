@@ -3,7 +3,7 @@
 // check, the re-exec guard, then the modules (imported only now, so a worktree whose modules can't load still
 // reaches main's kit), init() and the dispatch. Only node: built-ins above the imports.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
@@ -299,23 +299,52 @@ function keepCompiled() {
 // that. The join takes only what it can prove is the same program: each module after the ones it imports (Node's own
 // order); a relative import, `import { a, b } from './x.mjs'`, dropped, each name one its module exports at top
 // level; the node: imports, one line per name; ENTRY, the only import.meta, read from what this file sets; a dynamic
-// import only of a node: name or a pathToFileURL(…) URL. Anything else is refused. Where Node has process.getBuiltinModule, node:http is the same late stand-in the hook gives.
+// import only of a node: name or a pathToFileURL(…) URL; no `export … from`. Anything else is refused. Where Node has process.getBuiltinModule, node:http is the same late stand-in the hook gives.
 // The joined file is kept in devteam/one in this user's cache (ownCacheFolder), named by a hash of what it was joined
 // from, its first line the hash of the rest and its second that name; one that is a link, not this user's alone, or
 // whose hash doesn't match is not run. Written to a temp name and renamed. The 8 used most recently are kept. On any
 // refusal, or a joined file that doesn't load, the modules load as before, and a line says why, once for each reason.
 // DEVTEAM_ONE_FILE=off loads the modules and says nothing.
-const JOIN = 2; // 2: dynamic imports checked (final-1 #1), so no file joined before is used
+const JOIN = 3; // 3: every spelling of import( and import.meta checked, and export … from (kit-1967), so no file joined before is used
 const ONE_KEEP = 8;
 const DAY_MS = 86400000;
 const ENTRY_LINE = "export const ENTRY = fileURLToPath(new URL('../cli.mjs', import.meta.url));";
 const ENTRY_KEY = Symbol.for('devteam.entry');
 const lateHttp = !!process.getBuiltinModule;
 // the dynamic imports the join takes: import('node:…'), and import(pathToFileURL(…)) in its three spellings. Read
-// in the text as it is, strings and comments too, so a match there refuses (the safe side); `import (?` is a regex
-// group, never a call (lib/box-pins.mjs reads import lines with one)
-const DYNAMIC = /(?<![\w$.])import\s*\((?!\?)/g;
-const DYNAMIC_OK = /^\s*(?:'node:[\w/]+'|"node:[\w/]+"|(?:url\.)?pathToFileURL\(|\(await import\('node:url'\)\)\.pathToFileURL\()/;
+// in the text as it is, strings and comments too, so a match there refuses (the safe side). Between `import` and
+// its `(` or `.` JS allows any spaces and comments (kit-1967; an escaped `import` or `meta` is a SyntaxError);
+// before it, a name's character or one `.` (a property: `a.import(`) means it isn't the keyword, while `...` (a
+// spread) still is. `import (?` is a regex group, never a call (lib/box-pins.mjs reads import lines with one).
+// GAP reads one way only, so a text that fails it fails at once: a space, a block comment to its first `*/`, or a
+// line comment to its line's end (never part of it, which a comment holding `//` would let be read many ways)
+const GAP = String.raw`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029]))*`;
+const KEYWORD = String.raw`(?<![\w$])(?<!(?:^|[^.])\.)`;
+const DYNAMIC = new RegExp(`${KEYWORD}import${GAP}\\((?!\\?)`, 'g');
+// import.meta, and any import.<name>( (import.source( is a dynamic import on Node 24); only a call, so prose ending a
+// sentence with "import." in a comment (lib/package.mjs) is no match
+const IMPORT_DOT = new RegExp(`${KEYWORD}import${GAP}\\.${GAP}(?:meta|[A-Za-z_$][\\w$]*${GAP}\\()`);
+// a re-export (`export * from`, `export { … } from`): joined, its module would be looked for in the cache folder
+const REEXPORT = new RegExp(`${KEYWORD}export${GAP}(?:\\*|\\{[^}]*\\}${GAP}from)`);
+// a dynamic import's whole argument, the text after its `(`: a node: name, or pathToFileURL(…).href (bare, `url.`
+// or `(await import('node:url')).`), then its `)`, so `import('node:fs' && './x')` is refused. The call's own
+// parentheses are counted past quoted strings; a `/` outside a string (a comment, a regex) or a template's `${` could
+// hide a paren from that count, so either refuses (kit-1967 task-1 F1).
+function dynamicOk(arg) {
+  if (/^\s*(['"])node:[\w/]+\1\s*\)/.test(arg)) return true;
+  const m = arg.match(/^\s*(?:url\.|\(await import\('node:url'\)\)\.)?pathToFileURL\(/);
+  if (!m) return false;
+  let depth = 1, i = m[0].length, q = null;
+  for (; i < arg.length && depth > 0; i++) {
+    const c = arg[i];
+    if (q) { if (c === '\\') i++; else if (q === '`' && c === '$' && arg[i + 1] === '{') return false; else if (c === q) q = null; }
+    else if (c === "'" || c === '"' || c === '`') q = c;
+    else if (c === '/') return false;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+  }
+  return depth === 0 && /^\.href\s*\)/.test(arg.slice(i));
+}
 // The names a module exports at top level, read from its `export` lines: a function's or class's name; each name a
 // declaration on one line binds (`export const A = 1, B = f(2, 3)`, split at the commas outside brackets and quotes);
 // each name of a one-line object pattern (`export const { a, b: c, d = 1 } = …`). A declaration that goes on past its
@@ -411,17 +440,19 @@ function joinModules(scripts) {
     }
     body.push(text.slice(at));
     const kept = body.join('');
-    const metas = kept.includes('import.meta') ? [...kept.matchAll(/^.*import\.meta.*$/gm)].map((x) => x[0]) : [];
     const isState = rel(file) === path.join('lib', 'state.mjs');
-    if (metas.some((l) => !(isState && l === ENTRY_LINE))) refuse(`${rel(file)} reads import.meta`);
+    // what is joined: ENTRY's own line, in state.mjs, read from what this file sets; any import.<name> left is refused
+    const joinedBody = isState ? kept.split(`\n${ENTRY_LINE}\n`).join(`\n${`export const ENTRY = globalThis[Symbol.for('devteam.entry')];`}\n`) : kept;
+    if (IMPORT_DOT.test(joinedBody)) refuse(`${rel(file)} reads import.meta or another import.<name>`);
+    if (REEXPORT.test(kept)) refuse(`${rel(file)}: a re-export the join doesn't take: ${kept.slice(kept.search(REEXPORT)).split('\n')[0].slice(0, 60)}`);
     // a dynamic import resolves against the file it is in, so joined a relative one would look in the cache folder,
     // after the import succeeded: only a node: name or an absolute URL (pathToFileURL) is taken, anywhere in the text
     for (const d of kept.matchAll(DYNAMIC)) {
-      const arg = kept.slice(d.index + d[0].length, d.index + d[0].length + 120);
-      if (!DYNAMIC_OK.test(arg)) refuse(`${rel(file)}: a dynamic import the join doesn't take: import(${arg.split('\n')[0].slice(0, 60)}`);
+      const arg = kept.slice(d.index + d[0].length, d.index + d[0].length + 400);
+      if (!dynamicOk(arg)) refuse(`${rel(file)}: a dynamic import the join doesn't take: import(${arg.split('\n')[0].slice(0, 60)}`);
     }
     for (const d of deps) visit(d);
-    order.push({ file, text, bytes, body: isState ? kept.split(`\n${ENTRY_LINE}\n`).join(`\n${`export const ENTRY = globalThis[Symbol.for('devteam.entry')];`}\n`) : kept });
+    order.push({ file, text, bytes, body: joinedBody });
   };
   try {
     visit(path.join(scripts, 'lib', 'state.mjs'));
@@ -494,7 +525,7 @@ function oneFile() {
   // before the join reads them (less a microsecond, so rounding never dates it later). An edit after that read lands
   // in that tick or later, so its ctime is at or after the note's date, and the note is racy, on a coarse clock too.
   const join = () => {
-    const t = path.join(folder, `.${path.basename(note)}.${process.pid}.tmp`);
+    const t = tempName(folder, path.basename(note));
     let dated = null;
     try { fs.writeFileSync(t, '', { flag: 'wx', mode: 0o600 }); dated = fs.statSync(t, { bigint: true }).mtimeNs; } catch {}
     try { j = joinModules(scripts); } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
@@ -535,10 +566,13 @@ function oneFile() {
   write(folder, file(), j);
   return { file: file(), folder, key };
 }
+// a temp file's path: its pid and random bytes, so one a crash left (a container starts each CLI at one pid) is never
+// this start's (kit-1967); the trim takes it after a day
+function tempName(folder, name) { return path.join(folder, `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`); }
 // the joined text, by a temp file renamed into place; then the trim: the ONE_KEEP used most recently, temp files a day
 // old, notes (said-, fails-, kit-) a month old
 function write(folder, file, j) {
-  const t = path.join(folder, `.${path.basename(file, '.mjs')}.${process.pid}.tmp`);
+  const t = tempName(folder, path.basename(file, '.mjs'));
   fs.writeFileSync(t, j.text(), { flag: 'wx', mode: 0o600 });
   fs.renameSync(t, file);
   try { fs.unlinkSync(path.join(folder, `fails-${path.basename(file).slice(0, 16)}`)); } catch {} // a new file, a new chance
@@ -574,9 +608,10 @@ if (process.env.DEVTEAM_ONE_FILE !== 'off') {
       globalThis[Symbol.for('devteam.start')] = 'one';
     } catch (e) {
       init = dispatch = undefined;
-      // only the file's own text failing (a syntax error, or a throw while it loads) marks it; a file another start's
-      // trim took, or one that can't be read, is joined or read again next time
-      const own = fs.existsSync(one.file) && !['ENOENT', 'EACCES', 'EISDIR', 'ERR_MODULE_NOT_FOUND'].includes(e?.code);
+      // only the file's own text failing (a syntax error, or a throw while it loads) marks it. An error with a code is
+      // the system's or Node's (a file another start's trim took, one that can't be read, EMFILE, ENOMEM: kit-1967),
+      // and may not happen again, so the file is joined or read again next time
+      const own = typeof e?.code !== 'string';
       if (own) { try { fs.writeFileSync(path.join(one.folder, `fails-${one.key.slice(0, 16)}`), '', { mode: 0o600 }); } catch {} }
       sayOnce(`${one.file} did not load (${String(e?.message ?? e).split('\n')[0]})`, one, 'load');
     }
