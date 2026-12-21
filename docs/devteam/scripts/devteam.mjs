@@ -32317,14 +32317,15 @@ function gateStats(runs, graphNames = new Map()) {
 // (5-minute) or 2x (1-hour). Claude list prices; settings.model_prices overrides or adds models.
 const MODEL_PRICES = {
   'claude-fable-5-2': [8, 40, 0.025], 'claude-mythos-5-2': [8, 40, 0.025], 'claude-fable-5-1': [10, 50, 0.025], 'claude-mythos-5-1': [10, 50, 0.025], 'claude-fable-5': [10, 50, 0.1], 'claude-mythos-5': [10, 50, 0.1],
-  'claude-opus-5-5': [4, 20, 0.05], 'claude-opus-5': [5, 25, 0.1], 'claude-opus-4-8': [5, 25, 0.1], 'claude-opus-4-7': [5, 25, 0.1], 'claude-opus-4-6': [5, 25, 0.1],
-  'claude-sonnet-5-5': [2, 10, 0.1], 'claude-sonnet-5': [2, 10, 0.1], 'claude-sonnet-4-6': [3, 15, 0.1],
+  'claude-opus-5-6': [4, 20, 0.05], 'claude-opus-5-5': [4, 20, 0.05], 'claude-opus-5': [5, 25, 0.1], 'claude-opus-4-8': [5, 25, 0.1], 'claude-opus-4-7': [5, 25, 0.1], 'claude-opus-4-6': [5, 25, 0.1],
+  'claude-sonnet-5-6': [2, 10, 0.05], 'claude-sonnet-5-5': [2, 10, 0.05], 'claude-sonnet-5': [2, 10, 0.1], 'claude-sonnet-4-6': [3, 15, 0.1],
   'claude-haiku-5-5': [0.1, 0.5, 0.1, { over: 100000, input: 0.5, output: 2.5 }], 'claude-haiku-4-5': [1, 5, 0.1],
 };
 // Fast mode (a response whose usage says "speed": "fast") costs a multiple of the standard rates,
 // cache rates included. A model with no multiple here or in its settings.model_prices entry
 // (fast_multiple) is unpriced when fast, so its fast spend is said, not counted at standard rates.
-const FAST_MULTIPLE = { 'claude-fable-5-2': 2, 'claude-mythos-5-2': 2, 'claude-opus-5-5': 2, 'claude-opus-5': 2, 'claude-opus-4-8': 2 };
+// Opus 5.6 runs fast only on Google Cloud, at 2x; Sonnet 5.6 has no fast mode.
+const FAST_MULTIPLE = { 'claude-fable-5-2': 2, 'claude-mythos-5-2': 2, 'claude-opus-5-6': 2, 'claude-opus-5-5': 2, 'claude-opus-5': 2, 'claude-opus-4-8': 2 };
 const modelKey = (m) => String(m ?? '').toLowerCase().replace(/\[.*$/, '').replace(/^(anthropic\.|us\.anthropic\.)/, '').replace(/[-@]\d{8}$/, '');
 const byModelKey = (table, k) => table[k] ?? table[Object.keys(table).filter((x) => k.startsWith(x)).sort((a, b) => b.length - a.length)[0]];
 function priceFor(model, speed) {

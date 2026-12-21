@@ -102,6 +102,11 @@ test('smaller model: same version one family down', () => {
   assert.equal(smallerModel('claude-gpt-9', priced), null, 'an unknown family');
   assert.equal(smallerModel('claude-opus-9-9', [...priced, 'claude-sonnet-9-9']), 'claude-sonnet-9-9');
   assert.equal(modelWords('claude-sonnet-5-5'), 'Sonnet 5.5');
+  const priced56 = ['claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+  assert.equal(smallerModel('claude-opus-5-6', priced56), 'claude-sonnet-5-6');
+  assert.equal(smallerModel('claude-fable-5-2', priced56), 'claude-opus-5-6', 'the newest priced opus is 5.6');
+  assert.equal(modelWords('claude-opus-5-6'), 'Opus 5.6');
+  assert.equal(modelWords('claude-sonnet-5-6'), 'Sonnet 5.6');
 });
 
 test('smaller-model condition and effect', (t) => {
