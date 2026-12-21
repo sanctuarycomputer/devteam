@@ -205,7 +205,8 @@ test('ask refuses nearly the same door, stops neutrally on a named one, lists th
     assert.match(after.err, new RegExp(`The owner answered ${R} .*another way \\("No"\\): the no stands`), 'the newer answer is said');
     assert.equal(pasteable(after), null, 'a plain no is not asked again');
     bind(T3, { goal: Q2 });
-    ok(plan(T3, Q2), 'and approve-plan takes what it took before');
+    // the same door asked again (--new-because naming it) and answered No: the owner's latest word counts (constitution.md §4)
+    refused(plan(T3, Q2), new RegExp(`${R} .*the same one-way door for ${T3}.*answered "No".*the owner's latest word on that door counts`), 'and approve-plan no longer takes the older Yes');
 
     // W2, website xxix-460 and stacks-426: the ticket's door is text with no id. The goal's agreed doors are listed, never refused on
     const G3 = goal('Lead API');
