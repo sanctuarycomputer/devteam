@@ -27,7 +27,7 @@ export function doorFixture(name) {
     return id;
   };
   // the plan and its approving review as committed now, with the goal-level door and the pick they name
-  const bind = (id, { goal: gd, pick } = {}) => {
+  const bind = (id, { goal: gd, pick, words } = {}) => {
     const w = path.join(old, '.worktrees', id);
     const tdir = path.join(w, 'docs/devteam/project/tickets', id);
     const picked = pick ? `- One-way door ${pick[0]}: ${pick[1]}\n` : '';
@@ -35,12 +35,12 @@ export function doorFixture(name) {
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan`], w);
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w, encoding: 'utf8' }).trim();
-    write(path.join(tdir, 'reviews/plan-1.md'), `# plan review\n\n- Reviewer: reviewer-a\n${picked}${gd ? `- Goal-level door: ${gd} covers this plan\n` : ''}\nVerdict: APPROVE ${sha}\n`);
+    write(path.join(tdir, 'reviews/plan-1.md'), `# plan review\n\n- Reviewer: reviewer-a\n${picked}${gd ? `- Goal-level door: ${gd} covers this plan\n` : ''}${words ? [words].flat().map((w) => `- Owner's words: ${w} cover this plan\n`).join('') : ''}\nVerdict: APPROVE ${sha}\n`);
     g(['add', '-A'], w);
     g(['commit', '-q', '--allow-empty', '-m', `${id}: plan review`], w);
   };
   // act --class approve-plan, citing q, or bare
-  const plan = (id, q) => F.run(old, ['act', '--class', 'approve-plan', ...(q ? ['--approved', q] : []), '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
+  const plan = (id, q, cite) => F.run(old, ['act', '--class', 'approve-plan', ...(q ? ['--approved', q] : []), ...(cite !== undefined ? ['--cite', cite] : []), '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
   // a line as the kit would have written it agoMs ago
   const hand = (by, o, agoMs) => {
     const d = new Date(Date.now() - agoMs);
@@ -65,6 +65,8 @@ export function doorFixture(name) {
     assert.ok(cmd, `${why}: no ask to paste\n${r.err}`);
     const printed = execFileSync('bash', ['-c', `printf '%s\\0' ${cmd}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
     const argv = printed.map((x) => (x.startsWith('<write') && rec ? rec : x.startsWith('<reword') && question ? question : x));
+    // the recommendation the supervisor writes goes into the choices marked "approves", as the refusal says
+    if (rec) { const i = argv.indexOf('--choices'); if (i >= 0) argv[i + 1] = JSON.stringify([...JSON.parse(argv[i + 1]), { label: rec, approves: true }]); else argv.push('--choices', JSON.stringify([{ label: rec, approves: true }, { label: 'No' }])); }
     if (rec || question) refused(F.run(old, printed, SUP), /this still has a <…> the kit left for you to write/, `${why}: unfilled`);
     const asked = F.run(old, argv, SUP);
     assert.equal(asked.status, 0, `${why}: the pasted ask\n${cmd}\n${asked.err}`);
@@ -72,5 +74,5 @@ export function doorFixture(name) {
   };
   const refused = (r, re, why) => { assert.notEqual(r.status, 0, `${why}: ${r.out}`); assert.match(r.err, re, `${why}: ${r.err}`); };
   const ok = (r, why) => { assert.equal(r.status, 0, `${why}: ${r.err}`); return firstId(r.out); };
-  return { F, old, goal, feature, ticket, bind, plan, door, ask, view, pointsAt, pasteable, paste, refused, ok };
+  return { F, old, goal, feature, ticket, bind, plan, door, hand, ask, view, pointsAt, pasteable, paste, refused, ok };
 }

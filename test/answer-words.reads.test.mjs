@@ -79,7 +79,7 @@ test('the answer line records the pick beside the words, and words alone wait fo
   } finally { F.done(); }
 });
 
-test('a door answered in words approves its plan only once read; a pick approves it at once', () => {
+test('a door answered in words approves no plan, read or not; a bare Yes pick approves it at once', () => {
   const F = monoFixture('answer-words-door');
   const { old, g } = F;
   try {
@@ -103,14 +103,22 @@ test('a door answered in words approves its plan only once read; a pick approves
     const r = plan(A, QA);
     assert.notEqual(r.status, 0, r.out);
     assert.match(r.err, /not its recommendation/);
+    // a door's yes is the owner's own (constitution.md §4 rule B): a bare Yes, or their pick of a marked
+    // choice; the supervisor's reading of their words is never one
     F.ok(old, ['answer', QA, '--read', 'Yes', '--cite', 'yes, go ahead', '--class', 'one-way-door'], SUP);
     const a = plan(A, QA);
-    assert.equal(a.status, 0, a.err);
+    assert.notEqual(a.status, 0, a.out);
+    assert.match(a.err, /nor a plain Yes/);
     const B = 'api-02-pick';
     const QB = door(B, 'Drop the legacy invoices table after the export lands?');
     F.ok(old, ['answer', QB, 'go', '--choice', 'Yes']);
     const b = plan(B, QB);
-    assert.equal(b.status, 0, b.err);
+    assert.notEqual(b.status, 0, 'a pick of Yes with words beside it is no bare Yes');
+    const C = 'api-03-yes';
+    const QC = door(C, 'Drop the legacy refunds table after the export lands?');
+    F.ok(old, ['answer', QC, '--choice', 'Yes']);
+    const c = plan(C, QC);
+    assert.equal(c.status, 0, c.err);
   } finally { F.done(); }
 });
 
