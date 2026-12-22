@@ -732,9 +732,9 @@ test('C27: the parity parts get test.yml\'s tools and switches: the same pinned 
 });
 
 const job = (name) => { const m = new RegExp(`^  ${name}:\\n((?:    .*\\n|\\s*\\n)*)`, 'm').exec(stress); return m ? m[1] : null; };
-test('C10: test-stress runs parity daily and on PRs touching test/split, apps, package.json, devteam.mjs or an old page; stress never on a PR; test.yml has no parity', () => {
+test('C10: test-stress runs parity daily and on PRs touching test/split, apps, package.json or devteam.mjs; stress never on a PR; test.yml has no parity', () => {
   const on = /^on:\n((?:  .*\n)+)/m.exec(stress)?.[1] ?? '';
-  assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json', 'docs\/devteam\/scripts\/devteam\.mjs', 'docs\/devteam\/dashboard\/index\.html', 'docs\/devteam\/dashboard\/hub\.html', 'docs\/devteam\/dashboard\/canvas\.html', 'docs\/devteam\/dashboard\/browser\.html', 'docs\/devteam\/dashboard\/devteam-ui\.js', 'docs\/devteam\/dashboard\/devteam-ui\.css'\]\n/m);
+  assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json', 'docs\/devteam\/scripts\/devteam\.mjs'\]\n/m);
   assert.match(on, /^  schedule:/m);
   // what each event starts, from the jobs' own conditions (parity-test and parity-report need parity-build)
   const starts = (event_name, inputs = {}) => ['stress', 'release', 'parity-build', 'rehearsal'].filter((j) => new Function('github', 'inputs', `return !!(${/^    if: (.*)$/m.exec(job(j))[1]})`)({ event_name }, inputs));

@@ -2,7 +2,7 @@
 
 A kit a project copies into `docs/devteam/` and owns. It runs a supervised fleet of coding-agent sessions that takes broad goals, turns them into a graph of tickets, and plows through it with [superpowers](https://github.com/obra/superpowers), under one owner, with adversarial review before every merge and a loop that keeps improving the fleet itself.
 
-Thirteen files: three governance docs, three process docs, one schema, one script, one dashboard and its two helpers for review pages, the hub page that lists every instance on the machine, and a gitleaks config for the kit's own log. Once adopted, agents are routed by a section `init` adds to the project's `AGENTS.md`; there is no second README.
+What's in it: the governance docs, the process docs, one schema, the CLI (a launcher, its entry and its modules), two web apps (the dashboard, with its two helpers for review pages, and the hub, which lists every instance on the machine), and a gitleaks config for the kit's own log. Once adopted, agents are routed by a section `init` adds to the project's `AGENTS.md`; there is no second README.
 
 ```
 docs/devteam/
@@ -16,10 +16,11 @@ docs/devteam/
   scripts/devteam.mjs          the shim every command runs: it starts scripts/cli.mjs (node, no dependencies)
   scripts/cli.mjs              the CLI's entry: the Node check, the guard, and each command's dispatch
   scripts/lib/<module>.mjs     the CLI's code, one module per domain (lib/dashboard/ and lib/hub/ for the servers)
-  dashboard/index.html         the owner's page
-  dashboard/devteam-ui.css     the dashboard's look, for an agent's review page (served to it, nothing else)
-  dashboard/devteam-ui.js      a review page's bridge to the dashboard, and a few components
-  dashboard/hub.html           the machine's page listing every running instance (http://127.0.0.1:4320)
+  apps/dashboard/              the owner's page, built; its review/ holds devteam-ui.css (the dashboard's look, for an agent's
+                               review page) and devteam-ui.js (a review page's bridge to the dashboard, and a few components)
+  apps/hub/                    the machine's page listing every running instance (http://127.0.0.1:4320), built
+                               (both come in the release package, not in git: their sources are apps/dashboard/ and apps/hub/
+                               at the root of the kit's repo)
   gitleaks.toml                gitleaks' default rules, plus the allowlist the log's source_key needs (a project's .gitleaks.toml extends it)
   project/                     this project's content; upstream never touches it
     settings.md                only what this project changes
