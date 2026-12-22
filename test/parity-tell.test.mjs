@@ -1,4 +1,4 @@
-// The parity tell (kit-1784): a pull request that changes devteam.mjs or an old page runs the parity
+// The parity tell (kit-1784): a pull request that changes devteam.mjs runs the parity
 // jobs, and parity-tell notes which failing tests its report adds to main's last one in its history, by
 // file, each with its first error line, or says in one line that it adds none. It never blocks a merge,
 // and it can't write or read a secret: the workflow's text is checked here. A pull request that reaches
@@ -11,7 +11,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OLD_PAGES } from './split/parity.mjs';
 import { LIST_CAP, REPORT_MAX, added, annotation, main, note, readReport } from './split/parity-tell.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
@@ -45,10 +44,13 @@ const PR = { parity: 1, sha: 'p'.repeat(40), split: { ok: true }, missing_parts:
   F(A, 'a1'), F(A, 'twin'), F(A, 'twin', { error: 'E twin', error_at: `${A}:7` }), F(A, 'a2', { error: 'E2: expected 1', error_at: `${A}:12` }),
   F(B, 'b1', { why: 'runs at the source, absent in the tree' }), F(B, null, { why: 'not in the tree' }), F(C, 'c1') ] };
 
-// ---- done-when 1: a PR that changes an old page or devteam.mjs gets the note ----
-test('T1: test-stress runs on a pull request that changes devteam.mjs or any old page, and parity-tell runs after its report on every pull request', () => {
+// ---- done-when 1: a PR that changes devteam.mjs gets the note ----
+test('T1: test-stress runs on a pull request that changes devteam.mjs, its paths name no deleted file and no CLI module, and parity-tell runs after its report on every pull request', () => {
   const paths = /^  pull_request:\n    paths: \[(.*)\]\n/m.exec(stress)?.[1]?.split(',').map((s) => s.trim().replace(/^'|'$/g, '')) ?? [];
-  for (const p of ['docs/devteam/scripts/devteam.mjs', ...OLD_PAGES]) assert.ok(paths.includes(p), `pull_request paths name ${p}`);
+  assert.ok(paths.includes('docs/devteam/scripts/devteam.mjs'), 'pull_request paths name devteam.mjs');
+  for (const p of paths) assert.ok(fs.existsSync(path.join(root, p.replace(/\/\*\*$/, ''))), `pull_request paths name ${p}, which is gone`);
+  // since C1 a commit is its own split tree, so parity on a CLI module's change would compare it with itself (kit-1971)
+  assert.deepEqual(paths.filter((p) => /^docs\/devteam\/scripts\/(?!devteam\.mjs$)/.test(p)), [], 'pull_request paths name no CLI module');
   for (const p of ['test/split/**', 'apps/**', 'package.json']) assert.ok(paths.includes(p), `pull_request paths keep ${p}`);
   assert.ok(job('parity-tell'), 'job parity-tell');
   assert.match(tell, /^    needs: \[parity-build, parity-report\]$/m, 'it runs after the report');
@@ -282,7 +284,7 @@ test('T8: never a false all-clear or false news: a tree not built compares nothi
   assert.equal(main(['--nope'], { out: { write() {} } }), 0);
 });
 
-// ---- done-when 4 (ruling d-20261216-062736623): a PR that reaches parity only through devteam.mjs or an old page gets parity jobs that tell, never gate ----
+// ---- done-when 4 (ruling d-20261216-062736623): a PR that reaches parity only through devteam.mjs gets parity jobs that tell, never gate ----
 const TELLS_B = "steps.scope.outputs.tells_only == 'true'", TELLS_N = "needs.parity-build.outputs.tells_only == 'true'";
 // a step's continue-on-error and limit, as GitHub would read them with tells_only true or false
 const evalStep = (s, cond, tells) => {
