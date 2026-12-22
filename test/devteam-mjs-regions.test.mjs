@@ -112,14 +112,17 @@ const cmdSpan = () => {
   return s;
 };
 
-// [key, handler text] from the COMMANDS table: from /* commandGroups start */ when there is one,
-// else from `const COMMANDS = {`, up to the `};` that ends COMMANDS, directly above /* dispatch start */.
+// [key, handler text] from the COMMANDS table, in its order, each `...COMMANDS_*` spread opened in place.
+// COMMANDS and its groups are consts in the single file; in the split tree init() assigns some (kit-891).
+const COMMANDS_DECL = /^(?:const )?(COMMANDS) = \{$/m;
 function commandPairs(text) {
-  const g = text.indexOf('/* commandGroups start */');
-  const a = g >= 0 ? g : text.indexOf('const COMMANDS = {');
-  const b = text.indexOf('\n};\n/* dispatch start */', a);
-  assert.ok(a >= 0 && b > a, 'COMMANDS ends directly above /* dispatch start */');
-  const table = blank(text.slice(a, b + 3), { strings: false });
+  const open = (re, what) => {
+    const s = declSpan(text, re);
+    assert.ok(s, `devteam.mjs declares ${what}`);
+    return blank(text.slice(s.from, s.to), { strings: false })
+      .replace(/\.\.\.(COMMANDS_\w+)/g, (_, n) => `\n${open(new RegExp(`^(?:const )?(${n}) = \\{$`, 'm'), n)}\n`);
+  };
+  const table = open(COMMANDS_DECL, 'COMMANDS');
   const pairs = [];
   for (const m of table.matchAll(/(?:^\s*|,\s*)(?:'([\w-]+)'|([A-Za-z]\w*)):\s/gm)) {
     let k = m.index + m[0].length, d = 0;
@@ -171,6 +174,9 @@ const dt = (root, env, args, script = path.join(root, 'docs/devteam/scripts/devt
 let mainMemo = null;
 let mainTmp = null;
 after(() => { if (mainTmp) fs.rmSync(mainTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+// Main has nothing to compare with once its regions are split (kit-322), or once its devteam.mjs is the
+// package's launcher, which has no COMMANDS (package.json devteam.layout 2, kit-1969).
+const mainSplit = (text) => text.includes('/* helpSections start */') || !COMMANDS_DECL.test(text);
 function mainKit() {
   if (mainMemo) return mainMemo;
   const tmp = (mainTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-regions-main-')));
@@ -186,7 +192,7 @@ function mainKit() {
   const script = path.join(tmp, 'x', 'docs', 'devteam', 'scripts', 'devteam.mjs');
   if (!fs.existsSync(script)) return (mainMemo = { skip: 'origin/main not readable' });
   const text = cliRead(fs.readFileSync, fs, script, 'utf8');
-  if (text.includes('/* helpSections start */')) return (mainMemo = { skip: 'main already split' });
+  if (mainSplit(text)) return (mainMemo = { skip: 'main already split' });
   return (mainMemo = { script, text });
 }
 
@@ -307,6 +313,7 @@ test('A4: COMMANDS is spread from one COMMANDS_* const per group, in commandGrou
     }
   }
   assert.ok(where.size, 'the groups hold commands');
+  assert.deepEqual(commandPairs(SRC).map(([k]) => k).sort(), [...where.keys()].sort(), 'the reader opens every group (kit-1970)');
 });
 
 test('A5: the COMMANDS pairs are main\'s, in main\'s order', (t) => {
@@ -315,6 +322,17 @@ test('A5: the COMMANDS pairs are main\'s, in main\'s order', (t) => {
   const was = commandPairs(M.text);
   assert.ok(was.length > 50, 'main has its COMMANDS pairs');
   assert.deepEqual(commandPairs(SRC), was);
+});
+
+test('A5b: a launcher main is skipped, a single-file main is compared (kit-1970)', () => {
+  // read past cliRead: the launcher's own bytes, as mainKit reads main's
+  assert.equal(mainSplit(fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8')), true, 'the launcher is a split main');
+  const now = commandPairs(SRC);
+  assert.ok(now.length > 50, 'the kit has its COMMANDS pairs');
+  const single = `const COMMANDS = {\n${now.map(([k, h]) => `  '${k}': ${h},`).join('\n')}\n};\n/* dispatch start */\n`;
+  assert.equal(mainSplit(single), false, 'a single-file main is not skipped');
+  assert.equal(mainSplit(`/* helpSections start */\n${single}`), true, 'a main with the kit-322 marker is a split main');
+  assert.deepEqual(commandPairs(single), now);
 });
 
 test('A6: dispatch: an unknown command, whoami and ready', (t) => {
