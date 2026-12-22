@@ -16,8 +16,8 @@ name: test-stress
 # (-f rehearsal_at=<sha> rehearses another commit); either runs nothing else. Each failing case is an error
 # annotation and a line of the job summary.
 # The parity jobs (parity@1, test/split/parity.mjs) run daily on main and on pull requests that touch
-# test/split/, apps/ or the root package.json, devteam.mjs or one of the old pages (parity's OLD_PAGES),
-# and on no other pull request: they build the cutover
+# test/split/, apps/ or the root package.json, or the launcher devteam.mjs, and on no other pull request
+# (not on the CLI's modules: a split commit's tree is its own checkout): they build the cutover
 # tree, run test.yml's Node 24 parts in it beside the same parts at the commit, and keep the report
 # (parity.json, parity.md) as the run's parity-report artifact. Until the tree is at 1:1 the report job
 # is red by design. The stress and parity jobs are never required: test.yml is the gate.
@@ -27,7 +27,7 @@ name: test-stress
 # so a fork's pull request can use it for neither, and it never fails, so it never blocks a merge.
 on:
   pull_request:
-    paths: ['test/split/**', 'apps/**', 'package.json', 'docs/devteam/scripts/devteam.mjs', 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/dashboard/canvas.html', 'docs/devteam/dashboard/browser.html', 'docs/devteam/dashboard/devteam-ui.js', 'docs/devteam/dashboard/devteam-ui.css']
+    paths: ['test/split/**', 'apps/**', 'package.json', 'docs/devteam/scripts/devteam.mjs']
   # the rehearsal job only: no other job runs on a push
   push:
     branches: [main]
@@ -509,7 +509,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # tells_only (kit-1784): true on a pull request that changes none of test/split/, apps/ or the root
-    # package.json, so reaches parity only through devteam.mjs or an old page. Then the parity jobs tell and
+    # package.json, so reaches parity only through devteam.mjs. Then the parity jobs tell and
     # never gate: every step after the scope, here, in parity-test and in parity-report, carries
     # continue-on-error and a limit that, summed, stays under its job's, so no check of theirs is red (the
     # merge gate refuses a red check). On any other run, false: the jobs gate as before.
