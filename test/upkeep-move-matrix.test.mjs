@@ -1,7 +1,8 @@
-// The --move guard (reviews 15 and 17): across the ops in force (none, a pause, a move, a pause issued
-// again after a goal ran), goals run mid-op, goals holding themselves, park and drain, the supervisor and
-// the owner, a --move that exits 0 is always a real move holding Upkeep; one that can't be refuses and
-// writes nothing. Its own file: the matrix is long.
+// The --move guard (reviews 15 and 17): across the ops in force (none, a pause, a move), goals run
+// mid-op, goals holding themselves, park and drain, the supervisor and the owner, a --move that exits 0 is
+// always a real move holding Upkeep; one that can't be refuses and writes nothing. Its own file: the matrix
+// is long. The pause issued again after a goal ran is upkeep-move-matrix-ops.test.mjs (kit-1968: each
+// part under CI's file and shard limits).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -44,7 +45,9 @@ test('every --move that succeeds is a real move holding Upkeep; one that cannot 
     const advance = (h) => { for (const f of fs.readdirSync(F.logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(F.logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * 3600000).toISOString(); return JSON.stringify(o); }).join('\n')); } };
     // the op(s) in force: none, a pause, a move, or a pause issued again after a goal ran (review 17 F1:
     // the goals go on the new op, Upkeep's marker stays on the first)
-    const priors = ['none', 'park', 'drain', 'park --move', 'drain --move', 'park/run/park', 'drain/run/drain', 'park/run/drain', 'drain/run/park'];
+    // cases 1-60 of the one matrix; the pause issued again after a goal ran (61-108) is in
+    // upkeep-move-matrix-ops.test.mjs
+    const priors = ['none', 'park', 'drain', 'park --move', 'drain --move'];
     let n = 0;
     for (const prior of priors) {
       for (const ran of [false, true]) {
