@@ -6,6 +6,7 @@ import path from 'node:path';
 import { hasTmux, json, until } from './lib/kit.mjs';
 import { findings, fixture, memory, UNDER } from './lib/recovery-fixture.mjs';
 import { BUSY, IDLE, IDLE_MS, WAKE, acts, ageHeld, heldFor, idleOut, keysOf, setting, suspended, tick, waiting } from './lib/kit-1205-suspend-idle-sessions.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // a planner's own request to the supervisor, unanswered: a planner's messages go to its monthly file
 // in run/log (logFileFor), not its plan file, which only its branch holds
@@ -16,7 +17,7 @@ const plannerAsks = (F, feature) => {
 };
 const settingRaw = (F, k, v) => {
   const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"${k}": ${JSON.stringify(v)},\n  "project":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"${k}": ${JSON.stringify(v)},\n  "project":`));
   execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm setting'], { cwd: F.root });
 };
 

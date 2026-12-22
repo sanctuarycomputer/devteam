@@ -28,11 +28,12 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
 const KIT = path.join(ROOT, 'docs', 'devteam');
-const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+const read = (...p) => cliRead(fs.readFileSync, fs, path.join(...p), 'utf8');
 // code without its comments, for the source checks (no string in these files holds // or /*)
 const code = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 
@@ -55,7 +56,7 @@ test('S1 the source: early.ts is a use of instrumentation-client that only keeps
   // one caller each: bootTerminal() from client.tsx's effect, takeEarly() from bootTerminal()
   const callers = (name) => {
     const out = [];
-    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.tsx?$/.test(e.name)) { const n = (code(fs.readFileSync(f, 'utf8')).match(new RegExp(`(?<!function )\\b${name}\\(`, 'g')) ?? []).length; if (n) out.push(`${path.relative(DASH, f).split(path.sep).join('/')}:${n}`); } } };
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.tsx?$/.test(e.name)) { const n = (code(cliRead(fs.readFileSync, fs, f, 'utf8')).match(new RegExp(`(?<!function )\\b${name}\\(`, 'g')) ?? []).length; if (n) out.push(`${path.relative(DASH, f).split(path.sep).join('/')}:${n}`); } } };
     walk(path.join(DASH, 'src'));
     return out;
   };
@@ -217,7 +218,7 @@ test('C1 framed by a hub that posts only on the frame\'s load, the built dashboa
     const file = path.join(OUT, decodeURIComponent(rel));
     if (!file.startsWith(OUT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return void res.end(); }
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
-    res.end(fs.readFileSync(file));
+    res.end(cliRead(fs.readFileSync, fs, file));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   later(() => new Promise((r) => server.close(r)));

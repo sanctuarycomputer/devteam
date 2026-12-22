@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { PORTS, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { cleanup, fakeApp, landArtifact, soonIn, VIEWER_MOCK } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELAY_ENV = { DEVTEAM_RELAY_PORTS: `${PORTS + 62}-${PORTS + 79}` };
@@ -91,10 +92,10 @@ test('a viewer tab draws the viewer, never the dashboard first (kit-1954)', { sk
 });
 
 // The mark's source, read from page.tsx: no Chrome needed, so these run wherever the suite does.
-const PAGE = () => fs.readFileSync(path.join(ROOT, 'apps/dashboard/src/app/page.tsx'), 'utf8');
+const PAGE = () => cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps/dashboard/src/app/page.tsx'), 'utf8');
 
 test("V4 the app's mark tests the path with viewerOf's own pattern", () => {
-  const own = /const m = (\/\^.*\$\/)\.exec\(pathname\);/.exec(fs.readFileSync(path.join(ROOT, 'apps/dashboard/src/lib/shell-page.ts'), 'utf8'))?.[1];
+  const own = /const m = (\/\^.*\$\/)\.exec\(pathname\);/.exec(cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps/dashboard/src/lib/shell-page.ts'), 'utf8'))?.[1];
   assert.ok(own, "viewerOf's pattern read");
   // the mark is a template literal: each \ in the pattern is written \\ there
   assert.ok(PAGE().includes(`if(${own.replaceAll('\\', '\\\\')}.test(p))document.documentElement.classList.add('viewer')`), "V4 page.tsx's mark carries viewerOf's pattern");

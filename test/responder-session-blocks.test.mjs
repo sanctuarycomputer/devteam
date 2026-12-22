@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, kit } from './lib/kit.mjs';
 import { NO_TMUX, SUP, plantedStart } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -25,7 +26,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
       fresh();
       fs.rmSync(F.claudeRan, { force: true });
       const sf = path.join(F.old, settingsRel);
-      const keep = fs.readFileSync(sf);
+      const keep = cliRead(fs.readFileSync, fs, sf);
       fs.writeFileSync(sf, `# Project settings\n\n\`\`\`json devteam\n${shape}\n\`\`\`\n`);
       F.g(['commit', '-qam', `settings: ${label}`], F.old);
       F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
@@ -45,7 +46,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
   await t.test("final-4 F1: a block as init writes it for a project on main (no main_branch) starts", () => {
     fresh();
     const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
+    const keep = cliRead(fs.readFileSync, fs, sf);
     const text = keep.toString();
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     // devteam.mjs cmdInit's block, with the owner's responder_command

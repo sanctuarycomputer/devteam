@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, line } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export { json, line };
 
@@ -22,7 +23,7 @@ export function project(name, settings = null) {
   const { old, ok } = F;
   if (settings) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     F.g(['add', '-A'], old); F.g(['commit', '-qm', 'settings'], old); F.g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);

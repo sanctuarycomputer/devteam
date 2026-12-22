@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -22,7 +23,7 @@ test('ask: an owner-action with --recommendation is refused, names the rule and 
   const { old, ok, run } = F;
   const liveDir = path.join(old, 'docs/devteam/run/log');
   // every byte of the live log (none yet is none): a refused ask writes no line of any type
-  const logBytes = () => !fs.existsSync(liveDir) ? '' : fs.readdirSync(liveDir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => `${f}\n${fs.readFileSync(path.join(liveDir, f), 'utf8')}`).join('\n');
+  const logBytes = () => !fs.existsSync(liveDir) ? '' : fs.readdirSync(liveDir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => `${f}\n${cliRead(fs.readFileSync, fs, path.join(liveDir, f), 'utf8')}`).join('\n');
   const asked = () => json(ok(old, ['questions', '--json'])).length;
   const refused = (args, why) => {
     const before = logBytes();

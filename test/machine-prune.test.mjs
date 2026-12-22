@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, write } from './lib/kit.mjs';
 import { pruneFixture as setup, transcript, SUP, linux, key, age, alive, waitGone, pause, of, sid, yarn } from './lib/prune-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('each class is found by its rule, the report changes nothing, and --apply acts only on the SAFE ones', { skip: !linux && 'the process classes read /proc' }, () => {
   const F = setup('classes');
@@ -146,10 +147,10 @@ test('each class is found by its rule, the report changes nothing, and --apply a
     assert.ok(alive(liveAgent), 'an agent whose parent is alive is never stopped');
     assert.ok(alive(liveServer), 'a server under a live agent\'s scratch is only reported');
     assert.ok(fs.existsSync(path.join(home, '.claude', 'projects', key(busyDir), 'a1b2c3d4-live.jsonl')), 'transcripts are never touched');
-    const log = fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8').trim().split('\n');
+    const log = cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8').trim().split('\n');
     assert.equal(log.length, 2 * a.totals.safe, 'one line before each act, one after');
     assert.ok(log.some((l) => new RegExp(`stopped \\(SIGTERM\\) kit-test-leak \\S+ \\(pid ${leaked}\\)`).test(l)), log.join('\n'));
-    const st = json(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8'));
+    const st = json(cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-${F.port}.json`), 'utf8'));
     assert.equal(st.reclaimable_processes, 0, 'what --apply stopped is no longer reclaimable');
     assert.equal(st.reclaimable_bytes, 0, 'nor what it set aside');
     assert.deepEqual([a.totals.set_aside, a.totals.quarantined, a.totals.freed_bytes, a.totals.removed], [4, 4, 0, 0], 'set aside frees nothing yet');
@@ -215,18 +216,18 @@ test("Upkeep's prune duty: a built-in duty, daily per machine, and each project'
     const tick = (extra) => F.ok(old, ['observe-metrics'], { ...SUP, ...extra });
     const quiet = tick({});
     assert.ok(!/^prune/m.test(quiet), `no duty off the machine's hub port unless asked: ${quiet}`);
-    const stateAt = () => { try { return json(fs.readFileSync(F.stateFile, 'utf8')); } catch { return null; } };
+    const stateAt = () => { try { return json(cliRead(fs.readFileSync, fs, F.stateFile, 'utf8')); } catch { return null; } };
     // due: the tick starts it in the background and goes on; a second tick starts no other
     const first = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
     const pid = Number(/^prune \(daily\): running in the background \(pid (\d+), nice, idle IO\)/m.exec(first)?.[1]);
     assert.ok(pid > 1, first);
-    const lockOf = () => { try { return json(fs.readFileSync(path.join(home, '.devteam', `prune-run-${F.port}.json`), 'utf8')); } catch { return null; } };
+    const lockOf = () => { try { return json(cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-run-${F.port}.json`), 'utf8')); } catch { return null; } };
     const during = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
     assert.ok(!/running in the background/.test(during), `one at a time: ${during}`);
     for (let i = 0; i < 1200 && (!stateAt() || lockOf()); i++) pause(50);
     const st = stateAt();
-    assert.ok(st, `the run wrote its state at its end: ${fs.readFileSync(F.logFile, 'utf8').slice(-800)}`);
-    assert.match(fs.readFileSync(F.logFile, 'utf8'), /^prune \(daily, report only\): set aside 0, removed 0, stopped 0;/m, 'off a box it only reports');
+    assert.ok(st, `the run wrote its state at its end: ${cliRead(fs.readFileSync, fs, F.logFile, 'utf8').slice(-800)}`);
+    assert.match(cliRead(fs.readFileSync, fs, F.logFile, 'utf8'), /^prune \(daily, report only\): set aside 0, removed 0, stopped 0;/m, 'off a box it only reports');
     assert.ok(fs.existsSync(held.wt), 'report only: nothing removed');
     const told = /^prune: 1 thing on this machine needs you/m.test(during) ? during : tick({ DEVTEAM_PRUNE_DUTY: 'on' });
     assert.match(told, /^prune: 1 thing on this machine needs you/m);
@@ -249,7 +250,7 @@ test("Upkeep's prune duty: a built-in duty, daily per machine, and each project'
       assert.match(t1, new RegExp(`^prune \\(tick\\): stopped \\(SIGTERM\\) kit-test-leak \\S+ \\(pid ${leftover}\\)`, 'm'), t1);
       assert.ok(waitGone(leftover), 'the tick stopped the orphan');
       assert.ok(fs.existsSync(path.join(home, '.devteam', `prune-tick-${F.port}.json`)));
-      assert.match(fs.readFileSync(path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8'), /stopped \(SIGTERM\) kit-test-leak/);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-${F.port}.log`), 'utf8'), /stopped \(SIGTERM\) kit-test-leak/);
       const again = F.leak(path.join(F.tmp, 'dtr-Gone32'));
       const t2 = tick({ DEVTEAM_PRUNE_DUTY: 'on' });
       assert.ok(!/^prune/m.test(t2), `not again within 10 minutes: ${t2}`);

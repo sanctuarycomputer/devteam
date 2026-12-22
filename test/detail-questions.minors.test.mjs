@@ -8,6 +8,7 @@ import path from 'node:path';
 import { multiFixture } from './lib/kit.mjs';
 import { kit, ready } from './lib/detail-round11.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('detail questions: --no-change offered only where taken, true refusals, done-elsewhere and revert exits', () => {
   const F = seenIn(multiFixture('detail-minors', { home: true }));
@@ -61,7 +62,7 @@ test('detail questions: --no-change offered only where taken, true refusals, don
     // then checks that detail offers exactly those commands and that each is taken, every one from the same state
     // (the log is put back between them).
     const logDir = path.join(F.old, 'docs/devteam/run/log');
-    const snap = () => new Map(fs.readdirSync(logDir).map((f) => [f, fs.readFileSync(path.join(logDir, f), 'utf8')]));
+    const snap = () => new Map(fs.readdirSync(logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8')]));
     const restore = (m) => { for (const f of fs.readdirSync(logDir)) if (!m.has(f)) fs.rmSync(path.join(logDir, f)); for (const [f, c] of m) fs.writeFileSync(path.join(logDir, f), c); };
     const cmdsIn = (text, q) => text.split('\n').filter((l) => l.startsWith(`  detail ${q} `)).map((l) => l.trim());
     let fresh = 200;

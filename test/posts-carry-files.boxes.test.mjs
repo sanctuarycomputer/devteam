@@ -17,6 +17,7 @@ import path from 'node:path';
 import { dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { FRAMES, soonIn } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 const J = JSON.stringify;
@@ -49,7 +50,7 @@ function boxesFixture(t, later) {
   X.K = F.sup(['knowledge', 'add', '--kind', 'fact', '--statement', 'The build uses make', '--for-owner', '--plain', 'The project is built with one standard tool.']).match(/k-\S+/)[0];
   F.sup(['goal', 'impact', F.goal, '3', '--rationale', 'It moves revenue.']);
   X.D = JSON.parse(F.sup(['goal', 'show', F.goal])).impact.decision;
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   X.setsOf = (id) => lines().filter((l) => l.id === id && l.op === 'set');
   return X;
 }

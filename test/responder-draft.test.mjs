@@ -13,6 +13,7 @@ import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, kit } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RESPONDER = { DEVTEAM_ROLE: 'responder' };
@@ -174,7 +175,7 @@ test('D3: responder draft <slug> --new makes a fresh chore worktree with artifac
     assert.equal(at, fs.realpathSync(draftOf('fresh')));
     assert.equal(g(['rev-parse', '--abbrev-ref', 'HEAD'], at), 'chore-artifact-fresh');
     assert.equal(g(['rev-parse', 'HEAD'], at), g(['rev-parse', 'origin/main'], old), 'from origin/main');
-    const m = JSON.parse(fs.readFileSync(path.join(at, ARTS, 'fresh', 'artifact.json'), 'utf8'));
+    const m = JSON.parse(cliRead(fs.readFileSync, fs, path.join(at, ARTS, 'fresh', 'artifact.json'), 'utf8'));
     assert.equal(m.by, 'responder', 'the manifest says by responder');
     assert.equal(m.title, 'Fresh page');
     assert.ok(fs.existsSync(path.join(at, ARTS, 'fresh', 'index.html')), 'artifact new\'s page');
@@ -307,7 +308,7 @@ function swapFixture(name) {
   const w = path.join(old, '.worktrees', 'web-02-a');
   g(['worktree', 'add', '-q', '-b', 'ticket/web-02-a', w, 'origin/main'], old);
   const head = () => [g(['rev-parse', '--abbrev-ref', 'HEAD'], w), g(['rev-parse', 'HEAD'], w)];
-  const admin = /^gitdir: (.+)$/m.exec(fs.readFileSync(path.join(w, '.git'), 'utf8'))[1];
+  const admin = /^gitdir: (.+)$/m.exec(cliRead(fs.readFileSync, fs, path.join(w, '.git'), 'utf8'))[1];
   const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   const shim = path.join(F.base, 'shim');
   fs.mkdirSync(shim);
@@ -319,7 +320,7 @@ function swapFixture(name) {
     fs.writeFileSync(script, swap);
     const r = F.run(F.rw, ['responder', 'draft', 'demo'], { ...RESPONDER, PATH: `${shim}:${process.env.PATH}`, SWAP: script, SWAP_AT: String(at) });
     let fetches = 0;
-    try { fetches = fs.readFileSync(`${script}.count`, 'utf8').split('\n').filter(Boolean).length; } catch {}
+    try { fetches = cliRead(fs.readFileSync, fs, `${script}.count`, 'utf8').split('\n').filter(Boolean).length; } catch {}
     return { ...r, swapped: fs.existsSync(`${script}.done`), fetches };
   };
   return { F, w, head, admin, D, swapRun };
@@ -409,7 +410,7 @@ test('D5i: after its second check the responder fetches nothing more, so a swap 
 // checkout it lets through only the responder's process asking with { responder: true }; the flag
 // alone, or the responder without it, or another role in the responder's place, stays refused.
 test('D7: choreWorktree refuses every caller outside the main checkout but the responder asking as the responder', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('\nfunction choreWorktree(');
   const j = src.indexOf('\nfunction ', i + 1);
   assert.ok(i >= 0 && j > i, 'choreWorktree in devteam.mjs');
@@ -446,7 +447,7 @@ test('D6h: help lists responder draft', () => {
 });
 
 test('D6: the responder\'s section of supervisor.md says how to edit a draft, and how the supervisor lands it', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const at = doc.indexOf('\n## 13. The responder');
   assert.ok(at >= 0, 'supervisor.md has its section 13');
   const next = doc.indexOf('\n## ', at + 1);

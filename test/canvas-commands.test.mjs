@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { validate, staticPage } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ART = 'docs/devteam/project/artifacts';
@@ -22,7 +23,7 @@ function project(name, { forge = 'github' } = {}) {
   const F = fleetFixture(name);
   const { old, g } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
   g(['add', '-A'], old);
   g(['commit', '-qm', `forge ${forge}`], old);
   g(['push', '-q', 'origin', 'main'], old);
@@ -40,11 +41,11 @@ function project(name, { forge = 'github' } = {}) {
   const run = (args, cwd = old, role = ENV) => { const r = F.run(cwd, args, role); return { ...r, text: `${r.out}\n${r.err}` }; };
   const wt = path.join(old, '.worktrees', BR);
   const dir = path.join(wt, ART, 'demo');
-  const doc = () => JSON.parse(fs.readFileSync(path.join(dir, 'canvas.json'), 'utf8'));
+  const doc = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'canvas.json'), 'utf8'));
   const remoteTip = () => g(['ls-remote', 'origin', `refs/heads/${BR}`], old).split('\t')[0] || null;
   const mainTip = () => { g(['fetch', '-q', 'origin', 'main'], old); return g(['rev-parse', 'origin/main'], old); };
   const head = () => g(['rev-parse', 'HEAD'], wt);
-  const ghCalls = () => { try { return fs.readFileSync(ghLog, 'utf8'); } catch { return ''; } };
+  const ghCalls = () => { try { return cliRead(fs.readFileSync, fs, ghLog, 'utf8'); } catch { return ''; } };
   const landedMark = path.join(old, 'docs/devteam/run/canvas/demo.landed');
   const make = () => { const r = run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']); assert.equal(r.status, 0, `canvas new\n${r.text}`); return r; };
   // a session's edit: the page renamed, written, committed and pushed on the branch
@@ -67,7 +68,7 @@ function forgeGraph(P, tip, m) {
   const mp = P.g(['rev-parse', `${m}^1`], P.old);
   P.g(['-c', 'commitGraph.generationVersion=1', 'commit-graph', 'write', '--reachable'], P.old);
   const f = path.join(P.old, '.git', 'objects', 'info', 'commit-graph');
-  const b = fs.readFileSync(f);
+  const b = cliRead(fs.readFileSync, fs, f);
   assert.equal(b.toString('latin1', 0, 4), 'CGPH', 'a commit-graph');
   const chunks = {};
   for (let i = 0; i <= b[6]; i++) { const o = 8 + i * 12; chunks[b.toString('latin1', o, o + 4)] = Number(b.readBigUInt64BE(o + 4)); }
@@ -112,8 +113,8 @@ test('C1: canvas new makes chore-canvas-<slug> and its worktree with canvas.json
     const d = P.doc();
     assert.deepEqual(validate(d), [], 'C1b canvas.json is a valid canvas-doc@1');
     assert.equal(d.rev, 0, 'C1b at rev 0');
-    assert.equal(fs.readFileSync(path.join(P.dir, 'index.html'), 'utf8'), staticPage(d).html, 'C1b index.html is the static page of canvas.json');
-    const m = JSON.parse(fs.readFileSync(path.join(P.dir, 'artifact.json'), 'utf8'));
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(P.dir, 'index.html'), 'utf8'), staticPage(d).html, 'C1b index.html is the static page of canvas.json');
+    const m = JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.dir, 'artifact.json'), 'utf8'));
     assert.deepEqual([m.title, m.summary, m.by], ['Demo canvas', 'A canvas to test with', 'supervisor'], 'C1b artifact.json carries the title and summary');
     assert.equal(P.g(['status', '--porcelain'], P.wt), '', 'C1c nothing left uncommitted');
     assert.deepEqual(P.g(['show', '--name-only', '--format=', 'HEAD'], P.wt).split('\n').sort(), ['artifact.json', 'canvas.json', 'index.html'].map((f) => `${ART}/demo/${f}`), 'C1c the commit holds the three files');
@@ -245,7 +246,7 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
     assert.notEqual(asWorker.status, 0, 'C3e --owner is refused in an agent session');
     assert.ok(!fs.existsSync(P.wt), 'C3e and makes no worktree');
     const logDir = path.join(P.old, 'docs/devteam/run/log');
-    const opened = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'chore-start' && (l.refs ?? []).includes(BR)).length;
+    const opened = () => fs.readdirSync(logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'chore-start' && (l.refs ?? []).includes(BR)).length;
     const acts = opened();
     assert.ok(acts > 0, 'C3e the supervisor\'s new and reopen are logged as chore-start acts, so the count below can tell (task-1 F2)');
     const e3 = P.run(['canvas', 'edit', 'demo', '--owner'], P.old, { PATH: P.ENV.PATH });
@@ -552,13 +553,13 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     T.g(['config', 'filter.evil.clean', script('filter', 'cat\n')], T.old);
     const ran = T.run(['canvas', 'new', 'quiet', '--title', 'Quiet', '--summary', 'Quiet']);
     assert.equal(ran.status, 0, `C7n canvas new with hooks, an fsmonitor, a signing program and an attributes file set\n${ran.text}`);
-    const markOf = (n) => fs.existsSync(path.join(marks, n)) ? fs.readFileSync(path.join(marks, n), 'utf8') : '';
+    const markOf = (n) => fs.existsSync(path.join(marks, n)) ? cliRead(fs.readFileSync, fs, path.join(marks, n), 'utf8') : '';
     assert.equal(markOf('hooks'), '', 'C7n no hook runs');
     assert.equal(markOf('fsmonitor'), '', 'C7o no fsmonitor runs');
     assert.equal(markOf('gpg'), '', 'C7p no signing program runs');
     assert.equal(markOf('filter'), '', 'C7q no filter named by an attributes file runs');
     const quietWt = path.join(T.old, '.worktrees', 'chore-canvas-quiet');
-    assert.equal(T.g(['show', `${realTip('chore-canvas-quiet')}:${ART}/quiet/canvas.json`], T.org), fs.readFileSync(path.join(quietWt, ART, 'quiet', 'canvas.json'), 'utf8').replace(/\n$/, ''), 'C7q committed as written');
+    assert.equal(T.g(['show', `${realTip('chore-canvas-quiet')}:${ART}/quiet/canvas.json`], T.org), cliRead(fs.readFileSync, fs, path.join(quietWt, ART, 'quiet', 'canvas.json'), 'utf8').replace(/\n$/, ''), 'C7q committed as written');
     for (const k of ['core.fsmonitor', 'commit.gpgSign', 'gpg.program', 'core.attributesFile']) T.g(['config', '--unset', k], T.old);
     for (const h of ['post-checkout', 'pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) fs.rmSync(path.join(T.old, '.git', 'hooks', h));
     // a filter the tree's own .gitattributes names, defined by a session's config: it never runs (not even its
@@ -634,7 +635,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     // worktree_files names the main checkout's own cp/.gitattributes (written untracked below) and the tracked file
     // beside it: settings are main's committed ones, so this lands with the commit and is put back after
     const sf = path.join(T.old, 'docs/devteam/project/settings.md');
-    const sfWas = fs.readFileSync(sf, 'utf8');
+    const sfWas = cliRead(fs.readFileSync, fs, sf, 'utf8');
     assert.ok(sfWas.includes('"worktree_files": ["config/dev.key"]'), 'C7u the fixture names worktree_files');
     write(sf, sfWas.replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "docs/devteam/project/cp/.gitattributes", "docs/devteam/project/cp/t.txt"]'));
     T.g(['add', '-A', '.gitattributes', 'docs/devteam/project'], T.old);
@@ -691,7 +692,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     const midway = (label, slug, sub, n, key, val, re, undo = () => T.g(['config', '--unset', key], T.old)) => {
       fs.rmSync(gitLog, { force: true });
       const r = T.run(['canvas', 'new', slug, '--title', slug, '--summary', slug], T.old, { ...T.ENV, PATH: `${wrapBin}${path.delimiter}${T.ENV.PATH}`, TRIG_SUB: sub, TRIG_N: String(n), TRIG_KEY: key, TRIG_VAL: val });
-      const subs = fs.existsSync(gitLog) ? fs.readFileSync(gitLog, 'utf8') : '';
+      const subs = fs.existsSync(gitLog) ? cliRead(fs.readFileSync, fs, gitLog, 'utf8') : '';
       undo();
       assert.notEqual(r.status, 0, `${label}: refused\n${r.text}\n${subs}`);
       assert.match(subs, /TRIGGERED/, `${label}: the key was written midway\n${subs}`);
@@ -798,7 +799,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     write(zGlobal, `[credential]\n\thelper = !${script('z-cred')}\n[credential "https://example.invalid"]\n\thelper = store\n[http]\n\tproxy = http://127.0.0.1:9\n[http "https://u:SECRET-T19-5@example.invalid/"]\n\tsslCert = /nonexistent\n[include]\n\tpath = ${zInc}\n`);
     // and hooks planted in this checkout, which a commit or push here would run
     for (const h of ['pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) { write(path.join(T.old, '.git', 'hooks', h), `#!/bin/sh\necho ran >> '${path.join(marks, 'z-hook')}'\n`); fs.chmodSync(path.join(T.old, '.git', 'hooks', h), 0o755); }
-    const zRun = (args, more = {}) => { fs.rmSync(zLog, { force: true }); const r = T.run(['canvas', ...args], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal, ...more }); const calls = (fs.existsSync(zLog) ? fs.readFileSync(zLog, 'utf8') : '').split('\n').filter(Boolean).map((l) => { const [sub, cwd, u, nosys, glob, count, prompt, all] = l.split('\t'); return { sub, cwd, u, nosys, glob, count, prompt, all }; }); return { ...r, calls }; };
+    const zRun = (args, more = {}) => { fs.rmSync(zLog, { force: true }); const r = T.run(['canvas', ...args], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal, ...more }); const calls = (fs.existsSync(zLog) ? cliRead(fs.readFileSync, fs, zLog, 'utf8') : '').split('\n').filter(Boolean).map((l) => { const [sub, cwd, u, nosys, glob, count, prompt, all] = l.split('\t'); return { sub, cwd, u, nosys, glob, count, prompt, all }; }); return { ...r, calls }; };
     // the scratch folder is mkdtemp's, straight in the temp folder (the fixture's own folders may share the name)
     const scratchOf = (c) => (c.cwd.startsWith(T.base) ? null : /^(.*\/devteam-canvas-[A-Za-z0-9]{6})(\/|$)/.exec(c.cwd)?.[1] ?? null);
     const isOrigin = (u) => [T.org, `file://${T.org}`].includes(u);
@@ -825,7 +826,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.ok(!zed.calls.some((c) => c.sub === 'commit'), `C7z no commit in this checkout or its worktree: the scratch repository makes it\n${zed.calls.map((c) => c.all).join('\n')}`);
     assert.ok(zed.calls.some((c) => c.sub === 'commit-tree' && scratchOf(c)), 'C7z commit-tree in the scratch repository');
     const zWt = path.join(T.old, '.worktrees', 'chore-canvas-zed');
-    for (const f of ['canvas.json', 'artifact.json', 'index.html']) assert.equal(T.g(['show', `${realTip('chore-canvas-zed')}:${ART}/zed/${f}`], T.org), fs.readFileSync(path.join(zWt, ART, 'zed', f), 'utf8').replace(/\n$/, ''), `C7z origin holds ${f} as written`);
+    for (const f of ['canvas.json', 'artifact.json', 'index.html']) assert.equal(T.g(['show', `${realTip('chore-canvas-zed')}:${ART}/zed/${f}`], T.org), cliRead(fs.readFileSync, fs, path.join(zWt, ART, 'zed', f), 'utf8').replace(/\n$/, ''), `C7z origin holds ${f} as written`);
     assert.equal(T.g(['log', '-1', '--format=%an <%ae>', realTip('chore-canvas-zed')], T.org), `${T.g(['config', 'user.name'], T.old)} <${T.g(['config', 'user.email'], T.old)}>`, 'C7z committed as this checkout\'s user');
     // the user's helper entries copied into the scratch global config, and nothing else of it
     const copied = zed.calls.filter((c) => c.sub === 'config' && / --file \S*global\.gitconfig --add /.test(` ${c.all}`)).map((c) => c.all.split(' ')[4]);
@@ -883,7 +884,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     T.g(['config', '--unset', 'gc.auto'], T.old);
     T.g(['config', '--unset', 'gc.autoPackLimit'], T.old);
     assert.equal(gRun.status, 0, `C7z canvas new with gc.auto set\n${gRun.text}`);
-    const gLines = fs.readFileSync(gTrace, 'utf8').split('\n').filter((l) => /\bgit (maintenance|gc|prune|repack)\b/.test(l));
+    const gLines = cliRead(fs.readFileSync, fs, gTrace, 'utf8').split('\n').filter((l) => /\bgit (maintenance|gc|prune|repack)\b/.test(l));
     assert.deepEqual(gLines, [], 'C7z no maintenance, gc, repack or prune runs here');
     T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-zgc')], T.old);
     // the seed in a ref of the scratch repository (final-14b F2): the fetch from origin offers it, so only what's
@@ -897,8 +898,8 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     fs.rmSync(zLog, { force: true });
     const zHave = T.run(['canvas', 'new', 'zhave', '--title', 'Zhave', '--summary', 'Zhave'], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal, ZPACKET: zPacket });
     assert.equal(zHave.status, 0, `C7z canvas new after origin's main moved on\n${zHave.text}`);
-    const haves = (fs.existsSync(zPacket) ? fs.readFileSync(zPacket, 'utf8') : '').split('\n').filter((l) => /> have [0-9a-f]{40}/.test(l));
-    assert.ok(haves.length > 0, `C7z the fetch from origin offers what the seed brought\n${fs.existsSync(zPacket) ? fs.readFileSync(zPacket, 'utf8').split('\n').filter((l) => /fetch/.test(l)).slice(0, 40).join('\n') : 'no packet trace'}`);
+    const haves = (fs.existsSync(zPacket) ? cliRead(fs.readFileSync, fs, zPacket, 'utf8') : '').split('\n').filter((l) => /> have [0-9a-f]{40}/.test(l));
+    assert.ok(haves.length > 0, `C7z the fetch from origin offers what the seed brought\n${fs.existsSync(zPacket) ? cliRead(fs.readFileSync, fs, zPacket, 'utf8').split('\n').filter((l) => /fetch/.test(l)).slice(0, 40).join('\n') : 'no packet trace'}`);
     T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-zhave')], T.old);
     // a signal ends canvas mid-read (final-14 F2): the scratch folder still goes. A git on PATH holds the scratch
     // repository's first ls-remote; the run is sent SIGTERM there
@@ -944,7 +945,7 @@ test('C5: canvas show --json gives the document, its rev and where it is; canvas
     P.g(['config', '--unset', 'gc.auto'], P.old);
     P.g(['config', '--unset', 'gc.autoPackLimit'], P.old);
     assert.equal(gs.status, 0, `C5g show with gc.auto set\n${gs.text}`);
-    const gText = fs.readFileSync(gTrace, 'utf8');
+    const gText = cliRead(fs.readFileSync, fs, gTrace, 'utf8');
     assert.match(gText, /\bgit fetch\b.*chore-canvas-demo/, 'C5g show fetched the branch from origin');
     assert.deepEqual(gText.split('\n').filter((l) => /\bgit (maintenance|gc|prune|prune-packed|repack)\b/.test(l)), [], 'C5g no maintenance, gc, repack or prune runs in the main checkout');
     // a node, and one that isn't there

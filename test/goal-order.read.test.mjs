@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { firstId, goals, prio, prios, SUP, supLog } from './lib/kit-1202-goal-order.mjs';
 import { bareProject, dashboardOnFreePort, fleetFixture, json, line, PORTS, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('an order counts only as the owner read it: the context, live goals, once', () => {
   const F = fleetFixture('goal-order-read');
@@ -129,7 +130,7 @@ test('the dashboard posts a goal order as the owner; the hub does not take one',
   const show = (id) => JSON.parse(dt(['goal', 'show', id, '--json']).stdout).priority;
   assert.deepEqual([show(B), show(A)], [1, 2]);
   const logDir = path.join(root, 'docs/devteam/run/log');
-  const owned = fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'goal' && l.priority !== undefined && l.by === 'owner');
+  const owned = fs.readdirSync(logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'goal' && l.priority !== undefined && l.by === 'owner');
   assert.ok(owned.length >= 2 && owned.every((l) => l.channel === 'dashboard'), 'the owner, on the dashboard channel');
   for (const bad of [{ ids: 'x' }, { ids: [] }, { ids: ['not an id'] }, { ids: Array.from({ length: 51 }, () => A) }, {}]) assert.equal((await post(port, '/api/goal-order', bad)).status, 400, JSON.stringify(bad).slice(0, 60));
   // only ids reach argv: a flag the command itself would take (--owner) is refused by the action

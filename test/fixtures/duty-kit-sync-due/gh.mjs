@@ -7,6 +7,7 @@
 //   hang     answers nothing for 30 s, then exits 0 with no output: the kit's timeout has to kill it first
 //   garbage  prints text that isn't JSON and exits 0
 import fs from 'node:fs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const args = process.argv.slice(2);
 if (process.env.FAKE_GH_LOG) fs.appendFileSync(process.env.FAKE_GH_LOG, `${JSON.stringify(args)}\n`);
@@ -16,4 +17,4 @@ const mode = process.env.FAKE_GH_MODE ?? 'ok';
 if (mode === 'fail') process.exit(1);
 if (mode === 'hang') setTimeout(() => {}, 30000);
 else if (mode === 'garbage') process.stdout.write('not json at all\n');
-else process.stdout.write(fs.readFileSync(process.env.FAKE_GH_RELEASES, 'utf8'));
+else process.stdout.write(cliRead(fs.readFileSync, fs, process.env.FAKE_GH_RELEASES, 'utf8'));

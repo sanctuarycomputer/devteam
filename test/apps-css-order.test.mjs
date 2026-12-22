@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -22,7 +23,7 @@ const SRC = path.join(DASH, 'src');
 const VIEWS = path.join(SRC, 'views');
 const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const ENTRY = path.join(VIEWS, 'shell', 'regions.css');
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 const rel = (f) => path.relative(SRC, f).split(path.sep).join('/');
 // the views that are their own routes or pages, with their own stylesheets, outside the shell's cascade
 const OWN_PAGE = /^views\/(browser|canvas|design-system)\//;

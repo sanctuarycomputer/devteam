@@ -16,6 +16,7 @@ import { CLAUDE_RESUME, fixture, OFF, SID, SKIP, SUP, supervisorPane } from './l
 import { IDLE_MS, idleOut, setting, waiting } from './lib/kit-1205-suspend-idle-sessions.mjs';
 import { UNDER } from './lib/recovery-fixture.mjs';
 import { IDLE_SCREEN, RUNNING, T10, kit, linux, plantSession, plantSubagent, sessionHarness, slug, until } from './fixtures/sleep-races/harness.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the recovery fixture's kit commands, bounded (harness.mjs's kit)
 const runR = (F, args, extra) => { const r = kit(path.join(F.root, 'docs/devteam/scripts/devteam.mjs'), F.root, F.env(extra), args); return { status: r.status, stdout: r.out, stderr: r.err }; };
@@ -71,9 +72,9 @@ test('kit-1273: a thread session with a background subagent stays live; a late e
       write(path.join(ctl, 'prog'), prog);
       if (none) write(path.join(ctl, 'nosessions'), '');
       fs.rmSync(path.join(ctl, 'current.json'), { force: true });
-      const args = fs.readFileSync(path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length;
+      const args = cliRead(fs.readFileSync, fs, path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length;
       ok(['session', 'resume', '--thread', T], sup);
-      assert.ok(until(() => fs.readFileSync(path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length > args && /^> ?$/m.test(screenOf(T)), 30000), `${prog} up: ${screenOf(T)}`);
+      assert.ok(until(() => cliRead(fs.readFileSync, fs, path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length > args && /^> ?$/m.test(screenOf(T)), 30000), `${prog} up: ${screenOf(T)}`);
       settle(T);
       // a running subagent under a record the kit would read for a Claude pane: the stand-in's own
       // (a Codex or OpenCode one writes it too), or, with no record, one in a config dir it never reads
@@ -100,7 +101,7 @@ test('kit-1273: a thread session with a background subagent stays live; a late e
     const key = tmux(['display-message', '-p', '-t', windowOf(T), '#S:#W']).stdout.trim();
     const sent = path.join(F.old, 'docs/devteam/run/sent', `${encodeURIComponent(key)}.json`);
     let rec = {};
-    try { rec = JSON.parse(fs.readFileSync(sent, 'utf8')); } catch {}
+    try { rec = JSON.parse(cliRead(fs.readFileSync, fs, sent, 'utf8')); } catch {}
     fs.mkdirSync(path.dirname(sent), { recursive: true });
     fs.writeFileSync(sent, JSON.stringify({ ...rec, at: new Date(Date.now() + 1500).toISOString() }));
     assert.match(ok(['session', 'stop', '--thread', T], sup), /asleep/, 'an exited agent with a line just typed: its window closes');
@@ -120,7 +121,7 @@ test('kit-1273: a thread session with a background subagent stays live; a late e
     assert.match(ok(['session', 'stop', '--thread', T], sup), /asleep/);
     write(path.join(ctl, 'hold'), '');
     const before = launches(T);
-    const startsBefore = fs.readFileSync(path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length;
+    const startsBefore = cliRead(fs.readFileSync, fs, path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length;
     ok(['session', 'resume', '--thread', T], sup);
     const prompt = path.join(F.old, 'docs/devteam/run/prompts', `session-${T}.txt`);
     // the old agent's shell writes its mark now, inside the old 1 s slack after the new prompt file
@@ -135,7 +136,7 @@ test('kit-1273: a thread session with a background subagent stays live; a late e
     fs.writeSync(fd, 'go\n');
     fs.closeSync(fd);
     assert.ok(until(() => /while it starts/.test(keys()), 60000), 'typed once up');
-    assert.equal(fs.readFileSync(path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length, startsBefore + 1, 'the agent started once');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(ctl, 'args.txt'), 'utf8').split('\n').filter(Boolean).length, startsBefore + 1, 'the agent started once');
   });
   await t.test('C2b-suspend: worker suspend never suspends an agent whose record shows a background subagent running; once it ends it does', () => {
     const F = fixture('sleep-races-suspend');

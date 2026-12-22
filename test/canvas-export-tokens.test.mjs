@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as canvas from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'canvas');
-const readText = (name) => fs.readFileSync(path.join(FIX, name), 'utf8');
+const readText = (name) => cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8');
 const readFix = (name) => JSON.parse(readText(name));
 const ok = (r) => { assert.equal(r.ok, true, JSON.stringify(r.errors)); return r; };
 const fileOf = (r, name) => r.files.find((f) => f.name === name).text;

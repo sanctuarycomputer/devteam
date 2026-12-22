@@ -2,13 +2,33 @@
 // `artifact new --kind` writes, `artifact check` holds to those three, and dashboard-data passes on
 // with each artifact row, so the Library (kit-92) files it as Diagram or Docs. With no kind, an
 // artifact reads as before: no `kind` in its manifest, and Mock in the Library.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, fleetFixture, write } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
+
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
+const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
+const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
+  const L = POOL.shift();
+  if (!L) throw new Error('the pool of fresh library-items imports is spent');
+  L.wireLibrary({ shell, overviewState, libraryState: L.libraryState, ...seams });
+  return L;
+};
 
 const ARTIFACTS_REL = 'docs/devteam/project/artifacts';
 const manifestOf = (root, slug) => JSON.parse(fs.readFileSync(path.join(root, ARTIFACTS_REL, slug, 'artifact.json'), 'utf8'));
@@ -18,12 +38,9 @@ const drawn = (root, slug, extra) => {
   write(path.join(root, ARTIFACTS_REL, slug, 'artifact.json'), JSON.stringify({ v: 1, title: slug, summary: 'A page to point at', by: 'supervisor', for: [], ...extra }));
   write(path.join(root, ARTIFACTS_REL, slug, 'index.html'), page);
 };
-// The dashboard's library-items block run alone in vm, as dashboard-library.test.mjs runs it.
+// The dashboard's library-items block run alone (lib-dist's, wired with no page helper), as dashboard-library.test.mjs runs it.
 function library() {
-  const src = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
-  const block = (name) => src.slice(src.indexOf(`/* ${name} start */`), src.indexOf(`/* ${name} end */`) + `/* ${name} end */`.length);
-  const vctx = vm.createContext({ URL, URLSearchParams });
-  vm.runInContext(`${block('preview-cards')}\n${block('library-items')}\nthis.previewState = previewState; this.libraryItems = libraryItems; this.libraryKeep = libraryKeep;`, vctx);
+  const vctx = libraryLib();
   const ctx = { previewState: vctx.previewState, artHref: (s, at) => `#artifact/${at}/${s}`, artViewer: (s, at) => `/view/artifact/${s}?at=${at}`, pvViewer: (n) => `/view/preview/${n}`, fileHref: (l) => `#file?path=${l.path}` };
   return { items: (data) => JSON.parse(JSON.stringify(vctx.libraryItems(data, Date.now(), ctx))), keep: (x, f) => vctx.libraryKeep(x, f) };
 }

@@ -14,9 +14,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { bareProject, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FAKE = path.join(testDir, 'fixtures', 'salience', 'log');
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
 
 // one project for the file; each check replaces its whole live log
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'salience-contract-'));
@@ -179,7 +180,7 @@ for (const [name, t, re] of [
 test('salience C3: a tuning that is not an object is refused', () => refused(S(tuning('production_sensors')), /decision\.tuning must be object/));
 
 // ---- C4: the fake ----
-const fake = () => Object.fromEntries(fs.readdirSync(FAKE).filter((f) => f.endsWith('.jsonl')).map((f) => [f, fs.readFileSync(path.join(FAKE, f), 'utf8')]));
+const fake = () => Object.fromEntries(fs.readdirSync(FAKE).filter((f) => f.endsWith('.jsonl')).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(FAKE, f), 'utf8')]));
 const fakeLines = () => Object.values(fake()).flatMap((t) => t.split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 test('salience C4: log-check accepts the fake log in test/fixtures/salience/, setting nothing aside', () => {
   passes(fake());

@@ -37,6 +37,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, startDashboard, threadsFixture, until as listed, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { openPresence } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HUB = PORTS;
 const P = PORTS + 1;
@@ -365,7 +366,7 @@ async function presenceOn(p) {
   return (cf) => spans.some((r) => r.id === cf.scriptId && le(r.from, [cf.lineNumber, cf.columnNumber]) && le([cf.lineNumber, cf.columnNumber], r.to));
 }
 const LENS_FNS = (() => {
-  const src = fs.readFileSync(path.join(repo, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(repo, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
   const lens = src.slice(src.indexOf('const ARTIFACT_LENS = String.raw`'));
   const from = lens.indexOf('// --- where the pointer is'), to = lens.indexOf("// --- the viewer's questions");
   assert.ok(from > 0 && to > from, "the lens's pointer and place sections");
@@ -454,7 +455,7 @@ function longestRun(profile, isPres, events, mine) {
 // The browser's own DevTools socket (its port in the profile folder's DevToolsActivePort): calls, and its events
 async function browserLink(X) {
   if (X.link) return X.link;
-  const port = fs.readFileSync(path.join(path.dirname(X.chrome.tmp), 'DevToolsActivePort'), 'utf8').split('\n')[0].trim();
+  const port = cliRead(fs.readFileSync, fs, path.join(path.dirname(X.chrome.tmp), 'DevToolsActivePort'), 'utf8').split('\n')[0].trim();
   const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   const ws = new WebSocket(v.webSocketDebuggerUrl);
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('the browser socket')); });
@@ -520,8 +521,8 @@ function grow() {
   const stamp = `${at.toISOString().slice(0, 10).replaceAll('-', '')}-${at.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
   fs.appendFileSync(path.join(F.logDir, `zq9-e2e-${at.toISOString().slice(0, 7)}.jsonl`), `${J({ v: 1, id: `h-${stamp}-zq9-e2e`, type: 'phase', op: 'new', at: at.toISOString(), by: 'zq9-e2e', to: 'done' })}\n`);
 }
-const starts = () => fs.readFileSync(builds, 'utf8').split('\n').filter((l) => l.startsWith('start ')).map((l) => Number(l.slice(6)));
-const ends = () => fs.readFileSync(builds, 'utf8').split('\n').filter((l) => l.startsWith('end ')).map((l) => Number(l.slice(4)));
+const starts = () => cliRead(fs.readFileSync, fs, builds, 'utf8').split('\n').filter((l) => l.startsWith('start ')).map((l) => Number(l.slice(6)));
+const ends = () => cliRead(fs.readFileSync, fs, builds, 'utf8').split('\n').filter((l) => l.startsWith('end ')).map((l) => Number(l.slice(4)));
 // Ten seconds of five people moving at 15 a second on `anchor(i)`, Ann's mouse moving over `box` at 15 a second, the
 // log growing every 500 ms and each of the five reading /api/data every second, with a 1 ms CPU profile of each
 // session in `profiled` and the page's animation frames. What it measured: each profile's longest presence run, the
@@ -659,7 +660,7 @@ test("presence A33: the owner removes Bo; his socket closes and his face leaves 
   await until(() => a.ev(FACE('p-bo')), "Bo's face on Ann's page");
   await watch(a, 'left', `!${FACE('p-bo')}`);
   const closesBefore = await b.ev('window.__closes.length');
-  const rev = JSON.parse(fs.readFileSync(gw.state, 'utf8')).people.find((x) => x.id === 'p-bo').rev;
+  const rev = JSON.parse(cliRead(fs.readFileSync, fs, gw.state, 'utf8')).people.find((x) => x.id === 'p-bo').rev;
   const removed = await new Promise((resolve, reject) => {
     const body = Buffer.from(J({ id: 'p-bo', rev }));
     const host = `box.localhost:${gw.port}`;

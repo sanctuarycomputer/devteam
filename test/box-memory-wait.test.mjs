@@ -10,6 +10,7 @@ import path from 'node:path';
 import { line, write } from './lib/kit.mjs';
 import { TICKET, QUIET, MESSAGES, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
 import { count, git, isQuiet, keyChange } from './lib/kit-1205-box-memory-wait.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('quiet cycles start only the metrics child and fold no log; the key holds while nothing changes', async (t) => {
   const X = fixture('mw-quiet');
@@ -80,7 +81,7 @@ test('a wait a look ends starts no messages child for its report: the signals ar
     const { code, out } = await w.done;
     assert.equal(code, 0);
     assert.ok(out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${id} `), out);
-    const kids = new Set(fs.readFileSync(fold, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.cmd === 'messages').map((l) => l.pid));
+    const kids = new Set(cliRead(fs.readFileSync, fs, fold, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.cmd === 'messages').map((l) => l.pid));
     assert.equal(kids.size, 1, `only the startup snapshot's messages child, none for the report: ${kids.size}`);
     assert.match(out, /^signals since the last tick: /m, `the report still says the signals:\n${out}`);
     assert.doesNotMatch(out, /signals couldn't be read/, out);
@@ -92,7 +93,7 @@ test('a wait a look ends starts no messages child for its report: the signals ar
     const { code, out } = await w2.done;
     assert.equal(code, 0);
     assert.doesNotMatch(out, /a signal needs you/, `the line the look said woke the next wait as a signal:\n${out}`);
-    const marks = JSON.parse(fs.readFileSync(path.join(X.F.old, 'docs/devteam/run/wait-signals.json'), 'utf8'));
+    const marks = JSON.parse(cliRead(fs.readFileSync, fs, path.join(X.F.old, 'docs/devteam/run/wait-signals.json'), 'utf8'));
     assert.ok(Object.keys(marks.keys).includes('note:web'), `its report marks the signal: ${JSON.stringify(marks)}`);
     assert.match(out, /^ {4}\d\.\d\d {2}"note:web" {2}owed an answer by /m, `its report still shows the signal, never drops it:\n${out}`);
   } finally { w2.kill(); }

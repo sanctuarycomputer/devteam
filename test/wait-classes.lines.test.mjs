@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { orderProject } from './lib/graph-order.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const kitSchema = () => JSON.parse(fs.readFileSync(path.join(root, 'docs/devteam/schema/log.schema.json'), 'utf8'));
+const kitSchema = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/schema/log.schema.json'), 'utf8'));
 const stamp = (n) => `20261213-1200000${String(n).padStart(2, '0')}`;
 const SHA = 'a'.repeat(40);
 
@@ -34,7 +35,7 @@ test('C10: log-check takes claim lines (new and end, by the supervisor and by a 
   assert.equal(ok.status, 0, ok.said);
   assert.doesNotMatch(ok.said, /newer kit/, 'the kit knows the types');
   // claims.md's fake is lines log-check takes
-  const fake = /```jsonl\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(root, 'test/contracts/claims.md'), 'utf8'))[1].split('\n').map((l) => JSON.parse(l));
+  const fake = /```jsonl\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, path.join(root, 'test/contracts/claims.md'), 'utf8'))[1].split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(fake.map((l) => `${l.type} ${l.event}`), ['claim new', 'claim end', 'stack new', 'stack end']);
   const faked = F.checkWith(...fake.map((l) => ['supervisor', l]));
   assert.equal(faked.status, 0, faked.said);
@@ -68,7 +69,7 @@ test('C11: ticket set folds depends_why and refuses one naming a ticket not in d
 
 test('C12: an older kit (its schema without claim, stack and depends_why) sets the lines aside as a newer kit\'s, and an op "end" line would fail it', () => {
   const file = path.join(F.old, 'docs/devteam/schema/log.schema.json');
-  const was = fs.readFileSync(file);
+  const was = cliRead(fs.readFileSync, fs, file);
   try {
     const s = JSON.parse(was.toString());
     s.properties.type.enum = s.properties.type.enum.filter((t) => !['claim', 'stack'].includes(t));
@@ -93,13 +94,13 @@ test('C12: an older kit (its schema without claim, stack and depends_why) sets t
 });
 
 test('C14: the contract documents name every kind, event and cause the schema and the classifier use', () => {
-  const wc = fs.readFileSync(path.join(root, 'test/contracts/wait-class.md'), 'utf8');
+  const wc = cliRead(fs.readFileSync, fs, path.join(root, 'test/contracts/wait-class.md'), 'utf8');
   assert.match(wc, /wait-class@1/);
   const rows = wc.split('\n').filter((l) => l.startsWith('|'));
   for (const kind of ['dependency', 'claim', 'owner', 'hold', 'stack-base', 'order-edge', 'superseded-edge', 'missing-edge', 'footprint-guess', 'resolved-hold']) {
     assert.ok(rows.some((r) => r.includes(`| \`${kind}\` |`)), `wait-class.md has a row for ${kind}`);
   }
-  const cl = fs.readFileSync(path.join(root, 'test/contracts/claims.md'), 'utf8');
+  const cl = cliRead(fs.readFileSync, fs, path.join(root, 'test/contracts/claims.md'), 'utf8');
   for (const w of ['claims@1', 'stack@1', '`event`']) assert.ok(cl.includes(w), `claims.md names ${w}`);
   const s = kitSchema();
   // each cause in its own section's table: merged and superseded end both a claim and a stack

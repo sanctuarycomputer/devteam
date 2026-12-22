@@ -14,6 +14,7 @@ import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { MESSAGES, startWait, untilLine } from './lib/wait-trace.mjs';
 import { HERE, folds, foldFixture } from './fixtures/box-memory-wait-fold/build.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const PLAIN = MESSAGES.filter((a) => a !== '--with-wait-state');
 
@@ -28,8 +29,8 @@ const claim = () => {
 test('F2: the state child prints the open messages messages --json prints, the retro and recurring due state their commands give, and the plain run prints what main prints', () => {
   const plain = X.kit(PLAIN);
   assert.equal(plain.status, 0, plain.err);
-  assert.equal(plain.out, fs.readFileSync(path.join(HERE, 'expected-messages.json'), 'utf8'), 'messages --open --to supervisor --json, byte for byte as at main');
-  assert.equal(X.kit(PLAIN.slice(0, -1)).out, fs.readFileSync(path.join(HERE, 'expected-messages.txt'), 'utf8'), 'and its text, byte for byte as at main');
+  assert.equal(plain.out, cliRead(fs.readFileSync, fs, path.join(HERE, 'expected-messages.json'), 'utf8'), 'messages --open --to supervisor --json, byte for byte as at main');
+  assert.equal(X.kit(PLAIN.slice(0, -1)).out, cliRead(fs.readFileSync, fs, path.join(HERE, 'expected-messages.txt'), 'utf8'), 'and its text, byte for byte as at main');
   const r = X.kit(MESSAGES);
   assert.equal(r.status, 0, r.err);
   const s = JSON.parse(r.out);
@@ -97,14 +98,14 @@ test('F3: a fleet parked for a move keeps its claim\'s mark through the wait\'s 
   // own heartbeat too, so the claim is written again, with the fleet the wait passes
   const hf = path.join(X.F.old, 'docs/devteam/run/host-claim.json');
   const old = new Date(Date.now() - 11 * 60000);
-  fs.writeFileSync(hf, JSON.stringify({ ...JSON.parse(fs.readFileSync(hf, 'utf8')), checked: old.getTime(), at: old.toISOString() }));
+  fs.writeFileSync(hf, JSON.stringify({ ...JSON.parse(cliRead(fs.readFileSync, fs, hf, 'utf8')), checked: old.getTime(), at: old.toISOString() }));
   const ft = path.join(X.F.base, 'folds-f3.jsonl');
   const w = startWait(X, { DEVTEAM_TEST_FOLD_TRACE: ft });
   try {
     await untilLine(w, (l) => l.cycle >= 1, 'two snapshots');
     // first, so it is this check that fails while the heartbeat folds
     assert.deepEqual(folds(ft).filter((f) => f.pid === w.child.pid), [], 'no fold in the wait');
-    assert.ok(JSON.parse(fs.readFileSync(hf, 'utf8')).checked > Date.now() - 5 * 60000, 'the heartbeat ran');
+    assert.ok(JSON.parse(cliRead(fs.readFileSync, fs, hf, 'utf8')).checked > Date.now() - 5 * 60000, 'the heartbeat ran');
     const now = claim();
     assert.ok(now.at > was.at, `the claim was written again (${was.at} -> ${now.at})`);
     assert.equal(now.fleet, 'park', 'the claim still says the fleet moves');

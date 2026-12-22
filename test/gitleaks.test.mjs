@@ -10,9 +10,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const kit = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam');
-const config = fs.readFileSync(path.join(kit, 'gitleaks.toml'), 'utf8');
+const config = cliRead(fs.readFileSync, fs, path.join(kit, 'gitleaks.toml'), 'utf8');
 const hasGitleaks = spawnSync('gitleaks', ['version'], { encoding: 'utf8' }).status === 0;
 if (process.env.DEVTEAM_TEST_GITLEAKS === '1') assert.ok(hasGitleaks, 'DEVTEAM_TEST_GITLEAKS=1 but gitleaks is not on PATH');
 
@@ -105,7 +106,7 @@ const scan = (dir, args = []) => {
   const report = path.join(dir, '..', `${path.basename(dir)}-report.json`);
   const r = spawnSync('gitleaks', ['git', '.', '--no-banner', '--redact', '--report-format', 'json', '--report-path', report, ...args], { cwd: dir, encoding: 'utf8', timeout: 20_000 });
   assert.ok(r.status === 0 || r.status === 1, `gitleaks failed: ${r.stderr}`);
-  return JSON.parse(fs.readFileSync(report, 'utf8'));
+  return JSON.parse(cliRead(fs.readFileSync, fs, report, 'utf8'));
 };
 const repoWith = (root, name, lines, { extend = true } = {}) => {
   const dir = path.join(root, name);

@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { schema, validate, refusalOf } from './fixtures/browser/check.mjs';
 import { startSites } from './lib/sites.mjs';
 import { PORTS } from './lib/ports.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // GUARD_TEST_KIT points the file at a scratch copy of the kit (the final review's range mutation):
 // the script inside a copy of the whole docs/devteam tree (it reads ../schema), in a folder that is
@@ -109,7 +110,7 @@ async function startGuard({ env = {}, stub = false } = {}) {
     });
     child.once('exit', (code) => { clearTimeout(t); reject(new Error(`the guard exited ${code}: ${errText}`)); });
   });
-  const record = () => { try { return fs.readFileSync(recordFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const record = () => { try { return cliRead(fs.readFileSync, fs, recordFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const stop = () => new Promise((resolve) => {
     if (child.exitCode !== null) return resolve();
     child.once('exit', () => resolve());
@@ -628,7 +629,7 @@ test('a site\'s odd answer, a client that leaves early, a chunked body, an origi
 // daemon's (browserChromeArgs) and the note picture's (shotChromeArgs) flags are cut from the kit's
 // source with the list and run here, so no Chrome is needed. Spec: tickets/kit-913-shared-webrtc-walls
 // (home), W1 to W3.
-const WALL_SRC = fs.readFileSync(KIT, 'utf8');
+const WALL_SRC = cliRead(fs.readFileSync, fs, KIT, 'utf8');
 // One top-level declaration's text: a const's one line, or a function to its lone closing brace.
 function wallCut(decl) {
   const at = WALL_SRC.indexOf(`\n${decl}`);

@@ -13,12 +13,13 @@ import module from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NO_TYPES = process.features?.typescript ? false : 'this Node strips no TypeScript types (22.18+, 23.6+)';
 const test = (name, fn) => nodeTest(name, { skip: NO_TYPES }, fn);
 const VIEWS = 'apps/dashboard/src/views/', INDEX = 'docs/devteam/dashboard/index.html';
-const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(ROOT, f), 'utf8');
 const PAGE = fs.existsSync(path.join(ROOT, INDEX)) ? read(INDEX) : null;
 
 // from the line that starts with `from` to the first `to` after it

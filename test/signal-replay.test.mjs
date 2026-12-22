@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('signal-replay');
 after(() => F.done());
@@ -19,7 +20,7 @@ const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
 const commit = (t, args) => execFileSync('git', ['commit', '-q', ...args], { cwd: F.old, env: { ...process.env, GIT_AUTHOR_DATE: iso(t), GIT_COMMITTER_DATE: iso(t) } });
 const head = () => F.g(['rev-parse', 'HEAD'], F.old);
 const onMain = (t, edit) => {
-  const text = fs.readFileSync(SETTINGS, 'utf8'), m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/), j = JSON.parse(m[1]);
+  const text = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8'), m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/), j = JSON.parse(m[1]);
   edit(j);
   fs.writeFileSync(SETTINGS, text.replace(m[1], () => JSON.stringify(j, null, 2)));
   commit(t, ['-am', 'settings']);
@@ -454,7 +455,7 @@ test('salience R5: the same log prints the same report, up to its newest line; a
   assert.deepEqual([E.status, /the log has no line to read/.test(E.err)], [1, true], `an empty log: ${E.err}`);
   assert.match(W.run(['help']).out, /^ {2}signals --replay \[--days n\]/m);
   // a settings.md on main nothing can read: the check can't pass
-  const good = fs.readFileSync(SETTINGS, 'utf8');
+  const good = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8');
   fs.writeFileSync(SETTINGS, good.replace('```json devteam', '```json devteam\n{'));
   commit(NOW - DAY - HOUR / 2, ['-am', 'broken']);
   const broken = head();

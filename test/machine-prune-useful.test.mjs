@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { pruneFixture, transcript, linux, key, age, pause, of, where, sid, yarn, childOf, waitChild, IDLE } from './lib/prune-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
 const KEPT = { DEVTEAM_PRUNE_FACTS: JSON.stringify({ free_bytes: 200e9, total_bytes: 492e9 }) };
@@ -34,24 +35,24 @@ test('a tool cache goes as one batch: one id, one manifest line and log line, it
     assert.equal(r.length, 1, JSON.stringify(r));
     const [id] = ids();
     assert.match(r[0].done, new RegExp(`^set aside 10 of 12 \\(${id}\\)$`));
-    const line = JSON.parse(fs.readFileSync(path.join(seen, 'manifest.jsonl'), 'utf8').trim());
+    const line = JSON.parse(cliRead(fs.readFileSync, fs, path.join(seen, 'manifest.jsonl'), 'utf8').trim());
     assert.deepEqual([line.id, line.op, line.from, line.class, line.count, /^run-\d{14}-[0-9a-f]{4}$/.test(line.run)], [id, 'take', real, 'cache-tool-old', 12, true]);
-    assert.deepEqual(fs.readFileSync(path.join(seen, 'list.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).name).sort(), names);
-    assert.equal(fs.readFileSync(path.join(seen, 'ls'), 'utf8').trim().split('\n').length, 12, 'nothing moved before that');
-    const log = () => fs.readFileSync(F.logFile, 'utf8').split('\n').filter((l) => /about to set aside/.test(l));
+    assert.deepEqual(cliRead(fs.readFileSync, fs, path.join(seen, 'list.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).name).sort(), names);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(seen, 'ls'), 'utf8').trim().split('\n').length, 12, 'nothing moved before that');
+    const log = () => cliRead(fs.readFileSync, fs, F.logFile, 'utf8').split('\n').filter((l) => /about to set aside/.test(l));
     assert.equal(log().length, 1);
     assert.ok(log()[0].includes(`12 entries of ${real} (${id}), each named in ${path.join(F.quarantine, id, 'list.jsonl')}`));
     assert.deepEqual(there(), ['e03', 'e04']);
-    assert.match(fs.readFileSync(at('e03'), 'utf8'), /entry e03more/);
+    assert.match(cliRead(fs.readFileSync, fs, at('e03'), 'utf8'), /entry e03more/);
     assert.deepEqual(F.manifest().map((l) => [l.op, l.count]), [['take', 12], ['part', 10]]);
-    for (const p of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) try { if (fs.readFileSync(`/proc/${p}/cmdline`, 'utf8') === `tail\0-f\0${path.join(F.quarantine, id, 'item', 'e04')}\0`) F.spawned.push(Number(p)); } catch {}
+    for (const p of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) try { if (cliRead(fs.readFileSync, fs, `/proc/${p}/cmdline`, 'utf8') === `tail\0-f\0${path.join(F.quarantine, id, 'item', 'e04')}\0`) F.spawned.push(Number(p)); } catch {}
 
     // the list is one line; by its path, one entry; what is put back isn't taken again until it is written to
     const listed = restore().out.split('\n');
     assert.deepEqual([listed.length, /^run-\S+ {2}1 item, /.test(listed[0]), listed[1].includes(`${id} cache-tool-old`) && listed[1].includes(`10 entries of ${real}`)], [3, true, true], listed.join('\n'));
     assert.match(restore(at('e05')).out, /^put back .*\/e05$/);
     assert.match(restore(at('e05')).err, /nothing set aside has the id, path or run/);
-    assert.equal(fs.readFileSync(at('e05'), 'utf8'), 'entry e05');
+    assert.equal(cliRead(fs.readFileSync, fs, at('e05'), 'utf8'), 'entry e05');
     age(at('e03'), 9);
     assert.match(take()[0].done, /^set aside /);
     assert.deepEqual(there(), ['e04', 'e05'], 'e05 stays, e03 goes now it is quiet again');
@@ -61,7 +62,7 @@ test('a tool cache goes as one batch: one id, one manifest line and log line, it
     const all = restore(jest);
     assert.equal(all.status, 0, all.err);
     assert.deepEqual(there(), names);
-    assert.equal(fs.readFileSync(at('e05'), 'utf8'), 'written again', 'the newest of two');
+    assert.equal(cliRead(fs.readFileSync, fs, at('e05'), 'utf8'), 'written again', 'the newest of two');
     assert.match(restore().out, /^nothing is set aside$/);
     assert.deepEqual(take(), [], 'all were put back by hand');
 
@@ -106,7 +107,7 @@ test('what --restore put back is left alone until it is written to; its path res
     write(path.join(p, 'a', 'f.txt'), 'mine'); age(p, 3);
     assert.match(take()[0], /^set aside/);
     assert.equal(F.run(['machine', 'prune', '--restore', yarn(1)], KEPT, F.tmp).status, 0, 'a path as typed there');
-    assert.deepEqual([take(), take(), fs.readFileSync(path.join(p, 'a', 'f.txt'), 'utf8')], [[], [], 'mine']);
+    assert.deepEqual([take(), take(), cliRead(fs.readFileSync, fs, path.join(p, 'a', 'f.txt'), 'utf8')], [[], [], 'mine']);
     // a full run, which trims, a month later
     const mf = path.join(F.quarantine, 'manifest.jsonl');
     write(mf, `${F.manifest().map((l) => JSON.stringify({ ...l, at: hours(40 * 24) })).join('\n')}\n`);
@@ -187,7 +188,7 @@ test('processes of one parent are one line; a long test is named by its file; th
     const idle = `${process.execPath} -e 'setInterval(() => {}, 1000)'`;
     const reaper = F.start(base, 'sh', ['-c', `(true) & (true) & (true) & exec ${idle}`]);
     waitChild(reaper); pause(300);
-    const zombies = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((p) => { try { return new RegExp(`\\) Z ${reaper} `).test(fs.readFileSync(`/proc/${p}/stat`, 'utf8')); } catch { return false; } });
+    const zombies = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((p) => { try { return new RegExp(`\\) Z ${reaper} `).test(cliRead(fs.readFileSync, fs, `/proc/${p}/stat`, 'utf8')); } catch { return false; } });
     F.spawned.push(...zombies);
     const testRun = F.start(path.join(base, 'tests'), 'bash', ['-c', `exec -a "node test/run.mjs" ${idle} -- --file-timeout 1200 test/slow.test.mjs`]);
     // prune rounds a process's age to whole seconds and wants it over TEST_S (0): under 0.5 s it rounds
@@ -203,7 +204,7 @@ test('processes of one parent are one line; a long test is named by its file; th
     const work = path.join(base, 'work'); F.parented(work, claude);
     const tf = path.join(home, '.claude', 'projects', key(fs.realpathSync(work)), `${sid(1)}.jsonl`);
     transcript(tf, [{ user: 'go' }, { id: 'a', usage: { input_tokens: 5, output_tokens: 5 } }]);
-    const counted = () => { try { return Object.keys(JSON.parse(fs.readFileSync(path.join(home, '.devteam', `prune-tokens-${F.port}.json`), 'utf8')).files); } catch { return []; } };
+    const counted = () => { try { return Object.keys(JSON.parse(cliRead(fs.readFileSync, fs, path.join(home, '.devteam', `prune-tokens-${F.port}.json`), 'utf8')).files); } catch { return []; } };
     F.prune(['--quick', '--only', 'kit-test-leak,tmux-leak,watchman-root'], { DEVTEAM_PRUNE_SAMPLE_MS: '0' });
     assert.deepEqual(counted(), [], 'no transcript read');
     F.prune(['--quick', '--only', 'agent-unattended'], { DEVTEAM_PRUNE_SAMPLE_MS: '0' });

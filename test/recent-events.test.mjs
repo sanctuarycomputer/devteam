@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const PROBE = `
 const fs = require('node:fs');
@@ -57,7 +58,7 @@ const clear = async () => { for (const d of [live, main]) for (const f of fs.rea
 // each event in short: its kind, and its subject
 const short = (events) => events.map((e) => `${e.kind} ${e.ref.id ?? e.ref.url}`);
 // what the route did since the last call, and the bytes it read
-const did = () => { const l = fs.readFileSync(probe, 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x)); fs.writeFileSync(probe, ''); return l; };
+const did = () => { const l = cliRead(fs.readFileSync, fs, probe, 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x)); fs.writeFileSync(probe, ''); return l; };
 const bytes = (l, f = '') => l.filter((x) => x.read?.endsWith(f)).reduce((n, x) => n + x.n, 0);
 
 const T0 = Date.parse('2026-11-20T10:00:00.000Z');
@@ -213,7 +214,7 @@ test('recent A3: a later read takes only the appended bytes', async () => {
   append(SUP, `${cut.slice(0, -1)} `);
   assert.equal((await recent()).length, 5);
   await new Promise((r) => setTimeout(r, 50));
-  const full = fs.readFileSync(path.join(live, SUP), 'utf8');
+  const full = cliRead(fs.readFileSync, fs, path.join(live, SUP), 'utf8');
   put(SUP, full.slice(0, full.lastIndexOf('\n') + 1) + whole);
   assert.equal(fs.statSync(path.join(live, SUP)).size, Buffer.byteLength(full));
   assert.equal(short(await recent())[0], 'merged app-16-own', 'a cut line and one as long in its place');

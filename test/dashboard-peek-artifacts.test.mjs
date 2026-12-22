@@ -2,18 +2,35 @@
 // (peekArtifacts, peekArtSection) run alone in vm beside the library-items block it reuses, over
 // libraryFixture()'s /api/data parts; then the four peeks in real headless Chrome over a real dashboard on a
 // bare project whose /api/data is patched in the page with libraryFixture() (skipped where Chrome can't run).
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, bareProject, dashboardOnFreePort, dataPatchInit, libraryFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
+const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
+const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
+  const L = POOL.shift();
+  if (!L) throw new Error('the pool of fresh library-items imports is spent');
+  L.wireLibrary({ shell, overviewState, libraryState: L.libraryState, ...seams });
+  return L;
+};
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
@@ -36,7 +53,7 @@ function expected(ids) {
 
 // the page's own helpers the blocks call, stubbed so a value that isn't theirs shows
 function loadBlocks() {
-  const vctx = vm.createContext({ URL, URLSearchParams });
+  const vctx = libraryLib();
   const pre = `
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
     const psect = (title, html) => '<div class="card psect"><div class="card-head"><span class="grow">' + esc(title) + '</span></div><div class="psect-body">' + html + '</div></div>';
@@ -45,9 +62,10 @@ function loadBlocks() {
     const pvViewer = (n) => '/view/preview/' + n;
     const fileHref = (l) => '#file?path=' + l.path;
   `;
-  vm.runInContext(`${pre}\n${block(INDEX, 'preview-cards')}\n${block(INDEX, 'library-items')}\n${block(INDEX, 'peek-artifacts')}
-    this.libraryItems = libraryItems; this.peekArtifacts = peekArtifacts; this.peekArtSection = peekArtSection;
-    this.ctx = { previewState, artHref, artViewer, pvViewer, fileHref };`, vctx);
+  // the stubs, as the page's own: the blocks call them by name
+  const page = new Function(`${pre}\nreturn { esc, psect, artHref, artViewer, pvViewer, fileHref };`)();
+  vctx.wireLibrary(page);
+  vctx.ctx = { previewState: vctx.previewState, artHref: page.artHref, artViewer: page.artViewer, pvViewer: page.pvViewer, fileHref: page.fileHref };
   return vctx;
 }
 

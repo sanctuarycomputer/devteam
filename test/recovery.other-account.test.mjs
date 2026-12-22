@@ -12,6 +12,7 @@ import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { findings, fixture, MENU, OFF, ROOM, supervisorPane, UNDER } from './lib/recovery-fixture.mjs';
 import { ageHeld, heldFor, idleOut, setting, waiting } from './lib/kit-1205-suspend-idle-sessions.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const RULE = '─'.repeat(60);
 const BOX = ['', RULE, '> ', RULE, '  ⏵⏵ bypass permissions on'];
@@ -38,7 +39,7 @@ const cswap = (F, extra = {}) => ({ DEVTEAM_CSWAP: F.cswap, ...extra });
 const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString();
 // a worker whose last line is two hours old: past stale_after_minutes
 const quietWorker = (F, id) => { F.worker(id, { started: false }); F.logLine(id, { type: 'phase', from: null, to: 'build' }, hoursAgo(2)); };
-const calls = (F, name) => { const f = path.join(F.root, '.worktrees', name, '.claude-calls'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : []; };
+const calls = (F, name) => { const f = path.join(F.root, '.worktrees', name, '.claude-calls'); return fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').trim().split('\n').filter(Boolean) : []; };
 const record = (F, name) => path.join(F.root, 'docs/devteam/run/session-account', `${name}.json`);
 const began = (F, name, account) => write(record(F, name), JSON.stringify({ account, at: hoursAgo(1) }));
 const on = (email) => ({ ...ROOM, accounts: [{ ...ROOM.accounts[0], email }] });
@@ -124,8 +125,8 @@ test('A3: accounts-tick starts a session at the dialog fresh on its worktree, on
     assert.ok(acts(F).some((x) => /^made planner plan-p81 in \S+, started fresh: /.test(x)), 'A3: the planner made fresh');
     const obs = json(F.run(['log', '--type', 'observation', '--json']).stdout);
     assert.ok(obs.some((o) => o.kind === 'other-account-restarted' && o.subject === 'demo-80-dlg'), 'A3: observed');
-    assert.match(fs.readFileSync(path.join(F.root, 'docs/devteam/run/prompts/demo-80-dlg.txt'), 'utf8'), /belongs to another account/, 'A3: the fresh prompt says why');
-    assert.equal(json(fs.readFileSync(record(F, 'demo-80-dlg'), 'utf8')).account, 'a@x', 'A3: the account it started under');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/run/prompts/demo-80-dlg.txt'), 'utf8'), /belongs to another account/, 'A3: the fresh prompt says why');
+    assert.equal(json(cliRead(fs.readFileSync, fs, record(F, 'demo-80-dlg'), 'utf8')).account, 'a@x', 'A3: the account it started under');
     assert.equal(F.tick(cswap(F)), '', 'A3: once: its new agent shows no dialog');
   } finally { F.done(); }
 });
@@ -145,7 +146,7 @@ test('A4: after a restart, a session whose conversation began under another acco
     assert.deepEqual(F.relaunched().sort(), ['demo-91-same', 'demo-92-none'], 'A4: the others resumed, as today');
     assert.ok(acts(F).some((x) => /^made worker demo-90-other in \S+, started fresh: /.test(x)), 'A4: made, fresh');
     assert.ok(acts(F).some((x) => /^resumed worker demo-91-same in /.test(x)), 'A4: resumed');
-    assert.equal(json(fs.readFileSync(record(F, 'demo-90-other'), 'utf8')).account, 'b@x', 'A4: its new conversation is b@x\'s');
+    assert.equal(json(cliRead(fs.readFileSync, fs, record(F, 'demo-90-other'), 'utf8')).account, 'b@x', 'A4: its new conversation is b@x\'s');
   } finally { F.done(); }
 });
 

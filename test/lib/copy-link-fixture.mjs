@@ -23,6 +23,7 @@ import { PORTS, bareProject, dashboardOnFreePort, inboxFixture, libraryFixture }
 import { cleanup, openChrome } from './chrome.mjs';
 import { soonIn } from './dashboard-page.mjs';
 import { libraryMergeInit } from './dashboard-library-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const J = JSON.stringify;
 export const enc = encodeURIComponent;
@@ -43,7 +44,7 @@ export async function copyLinkFixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-copy-link-'));
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   // the hub's fake, before anything is told the hub's port
-  const fake = fs.readFileSync(new URL('../fixtures/hub-frame-fake.html', import.meta.url));
+  const fake = cliRead(fs.readFileSync, fs, new URL('../fixtures/hub-frame-fake.html', import.meta.url));
   const hub = http.createServer((req, res) => { if (req.url.startsWith('/hub-frame-fake.html')) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(fake); } else { res.writeHead(404); res.end(); } });
   const hubPort = await step('the hub fake listens', 10000, new Promise((ok, no) => { hub.once('error', (e) => no(new Error(`the hub fake could not listen: ${e.message}`))); hub.listen(0, '127.0.0.1', () => ok(hub.address().port)); }));
   later(() => new Promise((r) => hub.close(() => r())));
