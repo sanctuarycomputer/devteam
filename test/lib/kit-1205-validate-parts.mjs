@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/validate-parts.test.mjs and its split files share, moved verbatim from test/validate-parts.test.mjs
 // (kit-1205).
@@ -11,7 +12,7 @@ export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 // with ticket set; validate and ready are the supervisor's.
 export const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);

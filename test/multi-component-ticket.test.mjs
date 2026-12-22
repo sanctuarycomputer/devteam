@@ -7,11 +7,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, json, monoFixture, testDir, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ALL = ['api', 'web', 'ops'];
 const MULTI = 'api-01-runner-cap';
-const src = (f) => fs.readFileSync(path.join(kit, f), 'utf8');
+const src = (f) => cliRead(fs.readFileSync, fs, path.join(kit, f), 'utf8');
 
 // a fixture project with lines, the log fixture as its live log, and settings
 function project(name, settings = {}) {
@@ -19,7 +20,7 @@ function project(name, settings = {}) {
   F.lines(F.STD, settings);
   const live = path.join(F.old, 'docs/devteam/run/log');
   const log = (file, o) => { fs.mkdirSync(live, { recursive: true }); fs.appendFileSync(path.join(live, file), `${JSON.stringify({ v: 1, ...o })}\n`); };
-  for (const l of fs.readFileSync(path.join(testDir, 'fixtures/multi-component-ticket/supervisor-2026-12.jsonl'), 'utf8').split('\n').filter(Boolean)) log('supervisor-2026-12.jsonl', JSON.parse(l));
+  for (const l of cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures/multi-component-ticket/supervisor-2026-12.jsonl'), 'utf8').split('\n').filter(Boolean)) log('supervisor-2026-12.jsonl', JSON.parse(l));
   const body = (id, o = {}) => JSON.stringify({ title: id, feature: 'chores', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['api/x.rb', 'web/x.js'], done_when: ['its test passes in CI'], notes: 'n', ...o });
   const stamp = (ms) => new Date(ms).toISOString();
   return {
@@ -292,7 +293,7 @@ test('A9 a reader that knows one component has the first, and the log never gets
   try {
     await t.test('a set of another field writes no component, and log-check passes', () => {
       P.sup(['ticket', 'set', MULTI, '--json', '{"notes":"said again"}']);
-      const lines = fs.readFileSync(path.join(P.old, 'docs/devteam/run/log/supervisor-2026-12.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'ticket' && l.id === MULTI);
+      const lines = cliRead(fs.readFileSync, fs, path.join(P.old, 'docs/devteam/run/log/supervisor-2026-12.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === 'ticket' && l.id === MULTI);
       assert.equal(lines.length, 2);
       assert.ok(lines.every((l) => !('component' in l)));
       assert.equal(P.run(P.old, ['log-check']).status, 0);

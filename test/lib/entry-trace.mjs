@@ -14,6 +14,7 @@
 //   Linux (/proc); null where the process can't be read.
 import fs from 'node:fs';
 import path from 'node:path';
+import { cliRead } from './cli-source.mjs';
 
 const MARK = '// devteam-launcher: kit-package@1';
 const ENTRY = /\/docs\/devteam\/scripts\/(?:devteam|cli)\.mjs$/;
@@ -41,16 +42,16 @@ if (n > 8) { process.stderr.write('depth stop: ' + n + ' node processes deep\\n'
 
 export const readTrace = (file) => {
   let text = '';
-  try { text = fs.readFileSync(file, 'utf8'); } catch {}
+  try { text = cliRead(fs.readFileSync, fs, file, 'utf8'); } catch {}
   return text.split('\n').filter(Boolean).map((l) => { const [pid, script, launched] = l.split('\t'); return { pid: Number(pid), script, launched }; });
 };
 
 export const runningEntry = (pid) => {
   const held = () => new Map(fs.readdirSync(`/proc/${pid}/fd`).map((fd) => { try { return [fd, fs.readlinkSync(`/proc/${pid}/fd/${fd}`)]; } catch { return [fd, '']; } }).filter(([, p]) => ENTRY.test(p)));
   try {
-    const script = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(1).find((a) => a && !a.startsWith('-')) ?? null;
+    const script = cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').slice(1).find((a) => a && !a.startsWith('-')) ?? null;
     const at = script && path.resolve(fs.readlinkSync(`/proc/${pid}/cwd`), script);
-    if (!at || fs.readFileSync(at, 'utf8').split('\n')[1] !== MARK) return at;
+    if (!at || cliRead(fs.readFileSync, fs, at, 'utf8').split('\n')[1] !== MARK) return at;
     const first = held();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     const again = held();

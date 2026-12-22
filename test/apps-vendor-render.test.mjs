@@ -22,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
 import { startTermFake } from './fixtures/term-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
@@ -36,7 +37,7 @@ const SKIP_CHROME = !builtAt ? 'the dashboard isn\'t built here: run `npm ci --i
   : false;
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const sri = (b) => `sha384-${crypto.createHash('sha384').update(b).digest('base64')}`;
-const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+const read = (...p) => cliRead(fs.readFileSync, fs, path.join(...p), 'utf8');
 // the CDNs a page could load code from
 const CDN = /\b(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|cdn\.skypack\.dev)\b/;
 // today's integrity hashes for xterm.js and its CSS, as TERM_LIB pinned them on jsdelivr (5.5.0)
@@ -83,13 +84,13 @@ const VENDORED = {
 test('V2 the vendored files are the upstream packages\' own bytes, with their licences, under today\'s integrity', () => {
   const missing = Object.keys(VENDORED).filter((f) => !fs.existsSync(path.join(VENDOR, f)));
   assert.deepEqual(missing, [], 'apps/dashboard/public/vendor holds every vendored file');
-  const changed = Object.entries(VENDORED).filter(([f, h]) => sha256(fs.readFileSync(path.join(VENDOR, f))) !== h).map(([f]) => f);
+  const changed = Object.entries(VENDORED).filter(([f, h]) => sha256(cliRead(fs.readFileSync, fs, path.join(VENDOR, f))) !== h).map(([f]) => f);
   assert.deepEqual(changed, [], 'each is byte for byte the upstream file');
   const term = libOf('lib/terminal-defs.ts', 'TERM_LIB');
   assert.deepEqual([term?.jsSri, term?.cssSri], [XTERM_JS_SRI, XTERM_CSS_SRI], 'TERM_LIB keeps the integrity it had on jsdelivr');
-  assert.deepEqual([sri(fs.readFileSync(path.join(VENDOR, 'xterm/xterm.js'))), sri(fs.readFileSync(path.join(VENDOR, 'xterm/xterm.css')))], [XTERM_JS_SRI, XTERM_CSS_SRI], 'the vendored xterm.js and xterm.css hash to it');
+  assert.deepEqual([sri(cliRead(fs.readFileSync, fs, path.join(VENDOR, 'xterm/xterm.js'))), sri(cliRead(fs.readFileSync, fs, path.join(VENDOR, 'xterm/xterm.css')))], [XTERM_JS_SRI, XTERM_CSS_SRI], 'the vendored xterm.js and xterm.css hash to it');
   const mmd = libOf('views/peek-kinds/files.ts', 'MERMAID_LIB');
-  assert.equal(mmd?.sri, sri(fs.readFileSync(path.join(VENDOR, 'mermaid/mermaid.min.js'))), 'MERMAID_LIB.sri is the vendored mermaid.min.js\'s sha384');
+  assert.equal(mmd?.sri, sri(cliRead(fs.readFileSync, fs, path.join(VENDOR, 'mermaid/mermaid.min.js'))), 'MERMAID_LIB.sri is the vendored mermaid.min.js\'s sha384');
 });
 
 // a function of the kit's own, by its text: devteam.mjs here, or the split tree's module that holds it
@@ -98,7 +99,7 @@ const kitFunction = (name) => {
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) { if (e.name !== 'node_modules') walk(path.join(d, e.name)); } else if (e.name.endsWith('.mjs')) files.push(path.join(d, e.name)); } };
   walk(SCRIPTS);
   for (const f of files) {
-    const text = fs.readFileSync(f, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, f, 'utf8');
     const at = text.indexOf(`\nfunction ${name}(`);
     if (at < 0) continue;
     const end = text.indexOf('\n}\n', at);
@@ -133,10 +134,10 @@ const LOOK = `(() => {
 test('V3 under alphaCsp, the built dashboard opens the terminal and draws a Mermaid diagram, from its own origin, with no violation', { skip: SKIP_CHROME, timeout: 120000 }, async (t) => {
   const later = cleanup(t);
   const { alphaCsp, serveAppFiles } = new Function('fs', 'path', 'DASH_NEXT', `${kitFunction('alphaCsp')}\n${kitFunction('serveAppFiles')}\nreturn { alphaCsp, serveAppFiles };`)(fs, path, Symbol('next'));
-  const html = fs.readFileSync(path.join(builtAt, 'index.html'), 'utf8');
+  const html = cliRead(fs.readFileSync, fs, path.join(builtAt, 'index.html'), 'utf8');
   // the build's base path ('' at the root, '/next' for the alpha), as its own pages name their scripts
   const base = /(?:src|href)="([^"]*)\/_next\//.exec(html)?.[1] ?? '';
-  const hashes = JSON.parse(fs.readFileSync(path.join(builtAt, 'csp-hashes.json'), 'utf8')).pages;
+  const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(builtAt, 'csp-hashes.json'), 'utf8')).pages;
   const fake = await startTermFake({ lines: ['hello from the fake', 'second line'] });
   later(() => fake.close());
   let port = 0;

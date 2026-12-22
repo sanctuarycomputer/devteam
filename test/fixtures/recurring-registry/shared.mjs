@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { monoFixture, write, json } from '../../lib/kit.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const QID = /q-[0-9]+-[0-9]+-supervisor/;
@@ -23,7 +24,7 @@ export const chore = (extra = {}) => ({ kind: 'chore', title: 'Tidy branches', w
 // The jobs file as the kit writes it.
 export const jobsText = (j) => `${JSON.stringify(j, null, 2)}\n`;
 // a JSON file in a checkout: {} when it is missing or doesn't read
-export const jsonIn = (cwd, rel = JOBS) => { try { return JSON.parse(fs.readFileSync(path.join(cwd, rel), 'utf8')); } catch { return {}; } };
+export const jsonIn = (cwd, rel = JOBS) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(cwd, rel), 'utf8')); } catch { return {}; } };
 // fn gets the file's jobs and changes them in place or returns new ones; null deletes the file
 export const putJson = (cwd, rel, fn) => {
   const j = jsonIn(cwd, rel);

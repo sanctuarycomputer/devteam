@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { P, tmp, authenticator, gateway, cleared, bareProject, until } from './lib/kit-1211-gateway.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The same, with nothing standing in for the hub: a box's real hub behind the gateway. What the hub
 // refuses comes back as its own refusal, with its reason, never as "an older kit".
@@ -112,7 +113,7 @@ test("a goal's approval pressed through the gateway is recorded once", { timeout
     // pressed again: refused (nothing is up for approval), and still one decision and one answer
     const again = await goalDecide({ id: G1, verdict: 'approve' });
     assert.equal(again.status, 400, again.body);
-    const lines = fs.readdirSync(path.join(A, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(A, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const lines = fs.readdirSync(path.join(A, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(A, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     assert.equal(lines.filter((l) => l.type === 'goal' && l.op === 'set' && l.id === G1 && l.decision?.verdict === 'approve').length, 1, 'one decision');
     assert.equal(lines.filter((l) => l.type === 'question' && l.op === 'set' && l.id === Q && l.answer !== undefined).length, 1, 'one answer');
   } finally { if (d) { d.kill(); await new Promise((r) => { if (d.exitCode !== null || d.signalCode !== null) return r(); d.once('exit', r); }); } await gw.close(); }

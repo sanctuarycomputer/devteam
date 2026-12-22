@@ -21,10 +21,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // the suite's shared env scrub (through the module's ./kit.mjs), the box's neighbours, a box and the hub in Chrome
 import { u, sleep, STALE, ECHO, seen, TTYD, peopleFile, row, mint, seedInvite, ownerOf, rowOf, STALE_AT, box, hubAs, toast, sent, clickText, textOf, personSel } from './lib/kit-1207-people-page.mjs';
 import { canDrive } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
+const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-people-'));
@@ -51,11 +52,11 @@ async function gateway(name) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = path.join(tmp, tag);
-  const g = G.createGateway({ publicUrl, dir, ttydPort: TTYD, ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m) });
+  const g = G.createGateway({ publicUrl, dir, ttydPort: TTYD, ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m) });
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   // on: 'term', an instance's or a preview's name, else the box's own
   const origin = (on) => (on ? `http://${on}.${host}` : publicUrl);

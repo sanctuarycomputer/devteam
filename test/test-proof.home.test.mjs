@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { homeRecords, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const GATE = "test -f src/main.js && printf 'ok 1 - main\\n# tests 1\\n# pass 1\\n# fail 0\\n'";
 const F = recordsFixture('test-proof-home', { gates: { test: GATE } });
@@ -30,7 +31,7 @@ test('records in home: run in the link\'s checkout, the proof records the link\'
   assert.equal(r.status, 0, r.err);
   const files = fs.readdirSync(proofs);
   assert.equal(files.length, 2, files.join(' '));
-  const p = JSON.parse(fs.readFileSync(path.join(proofs, files.find((f) => f.endsWith('.json'))), 'utf8'));
+  const p = JSON.parse(cliRead(fs.readFileSync, fs, path.join(proofs, files.find((f) => f.endsWith('.json'))), 'utf8'));
   assert.equal(p.repo, 'console');
   assert.equal(p.sha, code, 'the link\'s commit, not home\'s');
   assert.equal(p.tree, g(['rev-parse', 'HEAD^{tree}'], w));

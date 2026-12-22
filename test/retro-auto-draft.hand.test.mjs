@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DAY, setup, stamp } from './lib/kit-1202-retro-auto-draft.mjs';
 import { line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('R5: a retro drafted by hand and merged, not yet closed, past midnight: still in hand, by its file on main and by its merge', () => {
   const T = setup('merged');
@@ -56,10 +57,10 @@ test('R7: a draft longer than any age is not taken over while it lives; one that
     // its lock 20 minutes old, as a real draft's gets: a second run still finds it held
     const old = new Date(Date.now() - 20 * 60000);
     fs.utimesSync(T.lockDir, old, old);
-    const owner = fs.readFileSync(path.join(T.lockDir, 'owner'), 'utf8');
+    const owner = cliRead(fs.readFileSync, fs, path.join(T.lockDir, 'owner'), 'utf8');
     assert.match(owner, new RegExp(`^${A.pid}:`));
     assert.equal(T.dt(['retro', '--auto']).out, 'no draft: another draft is running');
-    assert.equal(fs.readFileSync(path.join(T.lockDir, 'owner'), 'utf8'), owner, 'the lock still the first draft\'s');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(T.lockDir, 'owner'), 'utf8'), owner, 'the lock still the first draft\'s');
     // another take of the lock meanwhile (its owner died and a new draft took it): the first one,
     // woken, writes and commits nothing and leaves that lock where it is
     fs.writeFileSync(path.join(T.lockDir, 'owner'), `${process.pid}:another\n`);
@@ -67,7 +68,7 @@ test('R7: a draft longer than any age is not taken over while it lives; one that
     assert.ok(!fs.existsSync(path.join(T.wt, 'docs/devteam/project/retros', `${T.date}.md`)), 'no file written');
     assert.equal(T.acts().length, 0);
     assert.ok(!T.originRefs().includes(`refs/heads/${T.branch}`), 'nothing pushed');
-    assert.equal(fs.readFileSync(path.join(T.lockDir, 'owner'), 'utf8'), `${process.pid}:another\n`, 'the other take\'s lock kept');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(T.lockDir, 'owner'), 'utf8'), `${process.pid}:another\n`, 'the other take\'s lock kept');
     // a lock whose owner is dead is taken over, and the draft written
     const dead = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim();
     fs.writeFileSync(path.join(T.lockDir, 'owner'), `${dead}:gone\n`);
@@ -87,9 +88,9 @@ test('R8: a hand retro written while the kit drafts is never overwritten', async
     assert.equal(r.status, 0, r.err);
     const file = path.join(T.wt, 'docs/devteam/project/retros', `${T.date}.md`);
     fs.appendFileSync(file, '\nThe supervisor\'s Why.\n');
-    const mine = fs.readFileSync(file, 'utf8');
+    const mine = cliRead(fs.readFileSync, fs, file, 'utf8');
     assert.match(await A.release(), /no draft: a retro is in hand \(.*was written meanwhile\)/);
-    assert.equal(fs.readFileSync(file, 'utf8'), mine, 'the hand retro as the supervisor left it');
+    assert.equal(cliRead(fs.readFileSync, fs, file, 'utf8'), mine, 'the hand retro as the supervisor left it');
     assert.equal(T.acts().length, 0);
     assert.ok(!T.originRefs().includes(`refs/heads/${T.branch}`), 'nothing pushed');
   } finally { T.done(); }

@@ -2,32 +2,66 @@
 // the goal view's next_move (next-move@1, test/fixtures/next-moves/), and goalStateOf writes no next line for
 // a running goal. The page's own parts run under node:vm, read with the kit's parts reader (fileParts), with
 // the rest of the page stubbed: the line is judged as the HTML the page writes.
-import { test } from 'node:test';
+// Ported (kit-1110, the tests overlay): the page is the dashboard app now. nextMoveLine is the app's
+// lib-dist/lib/next-move-line.js (built from src/lib/next-move-line.ts); goalState, goalStateOf and goalCardHtml
+// are read from src/views/goals/cards.ts, and gpCard and GOAL_PEEK_SECTIONS from src/views/peek-kinds/goal-peek.ts,
+// with their types stripped (node:module's stripTypeScriptTypes) and `export ` dropped, and run under node:vm with
+// the same stubs, the modules' state objects (shell, goalsState, reviewState) stubbed with the values the page's
+// globals had. The cases are the source test's, unchanged.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
+import path from 'node:path';
 import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { uiForms } from './lib/ui-forms.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 const MOVES = JSON.parse(read('test/fixtures/next-moves/moves.json')).moves;
 const move = (subject) => { const m = MOVES.find((x) => x.subject === subject); assert.ok(m, `the fixture has ${subject}`); return structuredClone(m); };
 const NOW = Date.parse('2026-11-19T12:00:00.000Z');
-const PARTS = ['esc', 'next-move-line', 'goalState', 'goalStateOf', 'goalCardHtml', 'goal-peek'];
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SRC = path.join(ROOT, 'apps', 'dashboard', 'src');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const lib = (...p) => import(pathToFileURL(path.join(LIB, ...p)).href);
+const { nextMoveLine } = UNBUILT ? {} : await lib('lib', 'next-move-line.js');
+const { esc } = UNBUILT ? {} : await lib('lib', 'shell-page.js');
+// kit-1042: the string forms of src/shared/ui/ (badgeHtml, peekSectionHtml…), which the views' sources call, compiled by
+// test/lib/ui-forms.mjs and put in the sandbox; imported once, so its scratch folder goes at once
+const UI = UNBUILT ? null : await uiForms(path.join(ROOT, 'apps', 'dashboard'));
+UI?.close();
+
+// a module's declaration by name, types stripped: `export function <name>(` to its closing `}` at column 0, or
+// `export const <name>` to the line that ends it (`;` on its own line's end at column 0's statement)
+const stripped = (rel) => module.stripTypeScriptTypes(fs.readFileSync(path.join(SRC, rel), 'utf8'));
+function decl(src, name) {
+  const lines = src.split('\n');
+  const at = lines.findIndex((l) => l.startsWith(`export function ${name}(`) || l.startsWith(`export const ${name} `) || l.startsWith(`export const ${name}=`) || l.startsWith(`export const ${name}:`));
+  assert.ok(at >= 0, `the app declares ${name}`);
+  let end = at;
+  if (!/;\s*$/.test(lines[at]) || lines[at].startsWith('export function')) while (end < lines.length && !/^\}[;]?\s*$/.test(lines[end])) end++;
+  return lines.slice(at, end + 1).join('\n').replace(/^export /, '');
+}
 
 function page() {
-  const src = read('docs/devteam/scripts/devteam.mjs');
-  const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
-  const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const P = fileParts(read('docs/devteam/dashboard/index.html'), 'index.html');
-  const code = PARTS.map((name) => {
-    const places = P.places.get(name);
-    assert.ok(places?.length, `index.html has the part ${name}`);
-    return places.map(({ from, to }) => P.lines.slice(from - 1, to).join('\n')).join('\n');
-  }).join('\n');
+  const cards = stripped('views/goals/cards.ts'), peek = stripped('views/peek-kinds/goal-peek.ts');
+  const code = [decl(cards, 'goalState'), decl(cards, 'goalStateOf'), decl(cards, 'goalCardHtml'), decl(peek, 'gpCard'), decl(peek, 'GOAL_PEEK_SECTIONS')].join('\n');
   const ctx = vm.createContext({
-    DATA: { ooda: { goals: [] } }, VIEWER: false, FLEET: { data: null }, KEY_TIPS: {},
-    HOLD_STATE_WORDS: { parked: 'Parked', draining: 'Draining' }, holdState: (h) => (h.mode === 'park' ? 'parked' : 'draining'), fleetMoveReady: () => true,
+    ...UI?.forms,
+    esc, nextMoveLine: (mv, now = NOW) => nextMoveLine(mv, now),
+    shell: { DATA: { ooda: { goals: [] } } }, viewer: () => false, goalsState: { FLEET: { data: null } }, peeksState: { KEY_TIPS: {} },
+    reviewState: { HOLD_STATE_WORDS: { parked: 'Parked', draining: 'Draining' } }, holdState: (h) => (h.mode === 'park' ? 'parked' : 'draining'), fleetMoveReady: () => true,
     when: (iso) => String(iso), qlink: (id, text) => `<a class="linkish" href="#q/${encodeURIComponent(id)}">${text}</a>`,
-    planningFor: () => [], goalBlock: () => null, fileHref: () => '#file', subj: () => '', registryAttestLine: () => '',
+    planningFor: () => [], goalBlock: () => null, fileHref: () => '#file', subj: () => '', subjData: () => ({}), registryAttestLine: () => '',
     cardHead: () => '<div class="card-head"></div>', goalStepsOf: () => '<ol class="steps"></ol>',
     psect: (title, body) => `<div class="card psect"><h3>${title}</h3>${body}</div>`,
   });
@@ -40,7 +74,7 @@ const goal = (next_move, extra = {}) => ({ id: 'g-built', title: 'A goal', statu
 // the goal card's next line: the inside of its <p class="goal-next">, or null when it has none
 const cardLine = (api, g) => { const m = /<p class="goal-next">([\s\S]*?)<\/p>/.exec(api.goalCardHtml(g, R, [])); return m ? m[1] : null; };
 
-test('next-moves A14: the goal card, its drawer and the hold sentence render the goal\'s next move', async (t) => {
+test('next-moves A14: the goal card, its drawer and the hold sentence render the goal\'s next move', { skip: NO_STRIP }, async (t) => {
   const api = page();
   await t.test('the owner is You, and the words link the question in ref', () => {
     const line = cardLine(api, goal(move('goal:g-20261114-101500000-supervisor')));

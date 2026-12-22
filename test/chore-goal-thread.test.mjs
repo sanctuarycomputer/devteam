@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { dashboardOnFreePort, json, line, write } from './lib/kit.mjs';
 import { moveErrors, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -342,7 +343,7 @@ test('kit-176: resolving a thread an open chore names says the chore is still op
 });
 
 test('kit-176: supervisor.md says to start a thread\'s chore --for its thread id', () => {
-  const md = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
   assert.match(md, /when a thread's work is a chore, start it with `--for <thread id>`/, 'A17: supervisor.md says to start it --for <thread id>');
 });
 

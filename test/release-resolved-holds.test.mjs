@@ -14,6 +14,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PORTS, testDir } from './lib/kit.mjs';
 import { H, orderProject } from './lib/graph-order.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'rrh-home-'));
 process.env.HOME = HOME; // the fixture's runs take it from here
@@ -42,7 +43,7 @@ const add = (id, depends_on = []) => P.ticket(id, 'hi', [`src/${id}.js`], { serv
 const hold = (id, causes, more = []) => P.sup(['ticket', 'hold', id, '--reason', DONE, '--for', ...causes, ...more]);
 const show = (id) => JSON.parse(ok(['ticket', 'show', id]));
 // the live log, file by file
-const logFiles = () => { const d = path.join(F.old, 'docs/devteam/run/log'); return Object.fromEntries(fs.readdirSync(d).sort().map((f) => [f, fs.readFileSync(path.join(d, f), 'utf8')])); };
+const logFiles = () => { const d = path.join(F.old, 'docs/devteam/run/log'); return Object.fromEntries(fs.readdirSync(d).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8')])); };
 // the lines added to the log since a logFiles() read (each file only grows: checked in C4)
 const added = (was, now) => Object.entries(now).flatMap(([f, text]) => text.slice((was[f] ?? '').length).split('\n').filter(Boolean).map((l) => ({ file: f, raw: l, ...JSON.parse(l) })));
 

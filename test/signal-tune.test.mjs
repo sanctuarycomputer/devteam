@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('signal-tune');
 after(() => F.done());
@@ -22,7 +23,7 @@ const DEF = JSON.parse(F.ok(F.old, ['settings', '--json'])).salience;
 const sal = (o = {}) => ({ ...structuredClone(DEF), ...o });
 // main's settings as edit leaves them, committed and pushed
 const onMain = (edit) => {
-  const text = fs.readFileSync(SETTINGS, 'utf8'), m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/), j = JSON.parse(m[1]);
+  const text = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8'), m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/), j = JSON.parse(m[1]);
   edit(j);
   fs.writeFileSync(SETTINGS, text.replace(m[1], () => JSON.stringify(j, null, 2)));
   F.g(['commit', '-q', '--allow-empty', '-am', 'settings'], F.old);
@@ -52,7 +53,7 @@ function world(name) {
     // a later line on a record (op set), as an owner's correction writes it
     set: (by, type, id, body, t) => write(by, { id, type, op: 'set', ...body }, t),
     // every line in the log, as written
-    lines: () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []),
+    lines: () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []),
     tunings: () => W.lines().filter((o) => o.type === 'decision' && o.class === 'signal-tuning'),
     // the owner's ask on a key (0.67 alone); o sets its inputs
     ask: (key, t, o = {}) => W.put('owner', 'observation', { source: 'owner', subject: 'app', kind: 'ask', detail: 'make the form one page', source_key: key, ...o }, t),
@@ -180,7 +181,7 @@ const choreSettings = (run, v) => {
   const w = path.join(F.old, '.worktrees', 'pr-chore-settings');
   F.g(['fetch', '-q', 'origin'], F.old);
   F.g(['worktree', 'add', '-q', '-B', 'chore-settings', w, 'origin/main'], F.old);
-  const f = path.join(w, 'docs/devteam/project/settings.md'), text = fs.readFileSync(f, 'utf8'), m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/), j = JSON.parse(m[1]);
+  const f = path.join(w, 'docs/devteam/project/settings.md'), text = cliRead(fs.readFileSync, fs, f, 'utf8'), m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/), j = JSON.parse(m[1]);
   j.salience = v;
   fs.writeFileSync(f, text.replace(m[1], () => JSON.stringify(j, null, 2)));
   F.g(['commit', '-qam', 'settings'], w);
@@ -237,7 +238,7 @@ test("salience U1: signal tune is the supervisor's, reads from on main only, cap
   refused(W, r, /^devteam: signal tune: refused, as merge would refuse it; nothing written:$/m, 0);
   assert.match(r.text, /^  refused: settings salience\.act is 0\.3: /m, 'each failure on its own line');
   // from is main's value: an edit in the working tree that never reached main changes nothing
-  const text = fs.readFileSync(SETTINGS, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8');
   assert.ok(text.includes('"act": 0.4'), text);
   fs.writeFileSync(SETTINGS, text.replace('"act": 0.4', '"act": 0.45'));
   let first;

@@ -10,9 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, fleetFixture, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(kit, 'schema', 'log.schema.json'), 'utf8'));
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'schema', 'log.schema.json'), 'utf8'));
 const DOMAINS = SCHEMA.$defs.types.observation.properties.domain.enum;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -31,10 +32,10 @@ const tableKinds = (T) => [...new Set(Object.keys(T).map((k) => k.replace(/^(sen
 const F = fleetFixture('observation-domain');
 after(() => F.done());
 const logDir = path.join(F.old, 'docs/devteam/run/log');
-const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const lineOf = (id) => lines().find((l) => l.id === id);
 const SETTINGS = path.join(F.old, 'docs/devteam/project/settings.md');
-const settingsText = fs.readFileSync(SETTINGS, 'utf8');
+const settingsText = cliRead(fs.readFileSync, fs, SETTINGS, 'utf8');
 const block = settingsText.match(/```json devteam\s*\n([\s\S]*?)\n```/);
 // settings.md's block with these keys over it (the rest as init wrote it)
 const put = (o) => fs.writeFileSync(SETTINGS, settingsText.replace(block[1], () => JSON.stringify({ ...JSON.parse(block[1]), ...o }, null, 2)));
@@ -192,7 +193,7 @@ test('salience D4: the kit\'s writers write no domain but the detector pass\'s, 
   const { domainOf } = fns();
   // history: the salience fake's lines keep a written domain; with it taken off, the kit's lines get it from the table
   const fake = path.join(testDir, 'fixtures', 'salience', 'log');
-  const obs = fs.readdirSync(fake).flatMap((f) => fs.readFileSync(path.join(fake, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'observation').map((l) => ({ ...l, created_by: l.by }));
+  const obs = fs.readdirSync(fake).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(fake, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'observation').map((l) => ({ ...l, created_by: l.by }));
   for (const o of obs.filter((x) => x.domain)) assert.equal(domainOf(o, []), o.domain, `${o.id} keeps its written domain`);
   const bare = (o) => { const { domain, ...rest } = o; return rest; };
   const byKind = Object.fromEntries(obs.filter((o) => ['sensor', 'metrics', 'pane'].includes(o.detector)).map((o) => [`${o.detector} ${o.kind}`, domainOf(bare(o), [])]));

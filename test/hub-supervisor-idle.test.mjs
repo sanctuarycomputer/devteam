@@ -9,8 +9,24 @@ import http from 'node:http';
 import path from 'node:path';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { kit, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const HUB_APP = path.join(kit, 'apps', 'hub');
+const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(HUB_APP, 'index.html'), 'utf8');
+// The built hub's other files, as hub-stalled's tree copy serves them (kit-1768): a regular file under dir,
+// no '..' or NUL, by a type from its extension; else false, and the caller answers.
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(cliRead(fs.readFileSync, fs, file));
+  return true;
+}
 function hello(name, port, pulse = {}) {
   return {
     devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.57.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 },
@@ -22,7 +38,7 @@ async function listenOn(later, srv) {
   later(() => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }));
   return srv.address().port;
 }
-// a hub of the test's own: the real hub.html, and the instances the test lists; each instance's port
+// a hub of the test's own: the built hub app, and the instances the test lists; each instance's port
 // answers with an empty page
 async function fixtureHub(later, n) {
   const F = { list: [], ports: [] };
@@ -31,6 +47,7 @@ async function fixtureHub(later, n) {
     const u = new URL(q.url, 'http://x');
     if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
     if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: F.list })); }
+    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
     s.writeHead(404, { 'content-type': 'application/json' });
     s.end('{}');
   }));

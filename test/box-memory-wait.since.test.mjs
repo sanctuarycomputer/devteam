@@ -11,6 +11,7 @@ import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
 import { heldInPoll, nextWaitOut, ownerLine, pipeIn, returned } from './lib/kit-1205-box-memory-wait.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('an owner line a wait never read, its messages children all failing, is named by the next wait', async (t) => {
   const X = fixture('mw-unread-owner');
@@ -28,7 +29,7 @@ test('an owner line a wait never read, its messages children all failing, is nam
   assert.ok(`${first.out}${out}`.includes(`new line(s) from the owner: ${u} `), `one of the two waits names the owner's turn:\n${first.out}---\n${out}`);
 });
 
-const foldsOf = (file) => { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const foldsOf = (file) => { try { return cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 
 test('an owner line no snapshot read, the report\'s own messages child working, is named by the next wait', async (t) => {
   const X = fixture('mw-report-child');
@@ -93,7 +94,7 @@ test('an owner line written before a later first good snapshot, with no wait-sin
   const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '3', DEVTEAM_TEST_FOLD_TRACE: fold });
   let u;
   try {
-    await until(() => fs.existsSync(fold) && fs.readFileSync(fold, 'utf8').includes('"cmd":"messages"') || w.child.exitCode !== null, 'the first messages child');
+    await until(() => fs.existsSync(fold) && cliRead(fs.readFileSync, fs, fold, 'utf8').includes('"cmd":"messages"') || w.child.exitCode !== null, 'the first messages child');
     u = X.F.owner(['thread', 'say', T, 'before the base']).split('\n')[0];
     // the fourth messages child (the first that works) hadn't started: a turn it read would be named by a look
     const kids = new Set(foldsOf(fold).filter((l) => l.cmd === 'messages').map((l) => l.pid)).size;

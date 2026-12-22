@@ -13,6 +13,7 @@ import { threadsFixture, dashboardOnFreePort, write } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 import { fixture as sessionFixture, NO_TMUX, WORKER } from './lib/kit-1208-session-threads.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const RATE = ['--stake', '1', '--urgency', '1'];
 const idOf = (out) => out.split('\n')[0].trim();
@@ -49,7 +50,7 @@ test('A6d: an --after-parts --made refused under the lock keeps the partial, and
     const { T, id } = made(F, 'goal', { subject: PAGE });
     const O = idOf(F.owner(['thread', 'new', '--subject', JSON.stringify(item(`goal:${id}`)), '--', 'about that goal']));
     const file = path.join(F.old, 'docs/devteam/run/thread-working.json');
-    const partial = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8'))[T]?.partial : undefined);
+    const partial = () => (fs.existsSync(file) ? JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'))[T]?.partial : undefined);
     F.owner(['thread', 'reply', T, '--part', '1', 'p1'], F.SUP);
     assert.equal(partial(), 'p1');
     const before = F.snapLog();

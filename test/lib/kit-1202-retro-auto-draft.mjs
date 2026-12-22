@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { line, monoFixture, until } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const T_OUT = 120000;
@@ -28,10 +29,10 @@ function setup(name) {
   const wt = path.join(old, '.worktrees', branch);
   const originRefs = () => g(['ls-remote', '--heads', F.org], old).split('\n').filter(Boolean).map((l) => l.split('\t')[1]).sort();
   const originTip = (ref) => g(['rev-parse', ref], F.org);
-  const acts = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'chore-start');
+  const acts = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'chore-start');
   // main as it stands, here and on origin, and the main checkout's own tree
   const mainState = () => ({ local: g(['rev-parse', 'main'], old), origin: originTip('main'), head: g(['rev-parse', 'HEAD'], old), branch: g(['rev-parse', '--abbrev-ref', 'HEAD'], old), retros: fs.existsSync(path.join(old, 'docs/devteam/project/retros', `${date}.md`)) });
-  const draftLog = () => { try { return fs.readFileSync(path.join(old, 'docs/devteam/run/retro-draft/draft.log'), 'utf8'); } catch { return ''; } };
+  const draftLog = () => { try { return cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/retro-draft/draft.log'), 'utf8'); } catch { return ''; } };
   // Upkeep's hold, set as the owner: only a fleet move holds it (it is never paused, the owner's
   // 2026-11-30 ruling), so park and drain are a move of that kind, and run ends the move
   const hold = (mode) => {

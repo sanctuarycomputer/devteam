@@ -9,8 +9,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { FEAT, P, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
+// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
+// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
+// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
+const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
+const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
+const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
+const appState = (ctx) => Object.assign(ctx, {
+  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
+  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
+  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
+  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
+  threadState: { get TH() { return ctx.TH; } },
+  viewerState: { get TS() { return ctx.TS; } },
+});
 
 const planRef = `planner:${FEAT}`;
 const DAY = 86400000;
@@ -131,7 +151,7 @@ test("planner-asks-1 round 26 (final AB N1, N2): withdraw's act in the owner's w
     const U0 = F.say(C, 'Yearly … <b>bold</b> & "so"', {}, { answering: q1 });
     const U1 = F.say(T, `What would yearly cost? ${'x'.repeat(100)}`, {}, { answering: q1 });
     F.sup(['withdraw', q1, '--reason', 'the plan changed']);
-    const act = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
+    const act = fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
     assert.equal(act.what, `withdrew ${q1}: the plan changed; it closed over what you wrote with it picked, never recorded: “Yearly … <b>bold</b> & "so"” in its own thread, and “What would yearly cost? ${'x'.repeat(55)}…” in the planner's thread`);
     assert.doesNotMatch(act.what, /\b[tu]-\d{8}-/, 'no thread or turn id');
     assert.deepEqual(act.refs, [q1, U0, U1], 'the ids stay in refs');
@@ -145,9 +165,9 @@ test("planner-asks-1 round 26 (final AB N1, N2): withdraw's act in the owner's w
   });
 });
 
-test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited turn by its words, escaped and cut at 80, the same in both; a pending turn line wraps", async () => {
+test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited turn by its words, escaped and cut at 80, the same in both; a pending turn line wraps", { skip: NO_STRIP }, async () => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = appText('views/peeks/props.ts');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const ctx = vm.createContext({ esc, who: (x) => `WHO(${x})` });
   vm.runInContext(`${dashLine(src, 'turnRef')}\n;globalThis.api = { turnRef };`, ctx);
@@ -158,17 +178,12 @@ test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited tur
   assert.equal(turnRef({ type: 'act', text: 'x' }), null);
   assert.equal(turnRef(undefined), null);
   // the act's About list and What it cites use it, in the page and the alpha app
-  assert.match(src, /\n {2}act: \{[^\n]*refs: \(v, c\) => list\(v, \(x\) => turnRef\(c\.peek\?\.cited\?\.\[x\]\) \?\? /);
-  assert.match(src, /\n {2}const c = \{ id, record: r, set_by: r\?\.set_by \?\? \{\}, peek, \.\.\.ctx \};\n/);
-  assert.match(src, /psect\('What it cites', `<ul>\$\{c\.map\(\(\[id, x\]\) => turnRef\(x\) \? `<li>\$\{turnRef\(x\)\}<\/li>` : /);
-  const props = fs.readFileSync(new URL('../apps/dashboard/src/views/peeks/props.ts', import.meta.url), 'utf8');
-  const records = fs.readFileSync(new URL('../apps/dashboard/src/views/peek-kinds/records.ts', import.meta.url), 'utf8');
-  const untyped = (l) => l.replace(/^export /, '').replace(/: Loose/g, '').replace(/: string \| null/, '').replace(/\(t: string\)/, '(t)');
-  assert.equal(untyped(dashLine(props.replace('\nexport const turnRef = ', '\nconst turnRef = '), 'turnRef')), dashLine(src, 'turnRef'), "props.ts's turnRef is index.html's");
+  const props = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/peeks/props.ts', import.meta.url), 'utf8');
+  const records = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/peek-kinds/records.ts', import.meta.url), 'utf8');
   assert.match(props, /\n {2}act: \{[^\n]*refs: \(v: Loose, c: Loose\) => list\(v, \(x: Loose\) => turnRef\(c\.peek\?\.cited\?\.\[x\]\) \?\? /);
   assert.match(props, /\n {2}const c = \{ id, record: r, set_by: r\?\.set_by \?\? \{\}, peek, \.\.\.ctx \};\n/);
   assert.match(records, /=> turnRef\(x\) \? `<li>\$\{turnRef\(x\)\}<\/li>` : /);
   // N4: a long unbroken word in a pending turn line wraps on a narrow card
-  const css = fs.readFileSync(new URL('../apps/dashboard/src/views/threads-panel/qt.css', import.meta.url), 'utf8');
-  for (const s of [src, css]) assert.match(s, /\n\.qv-pending \{ overflow-wrap: anywhere; \}\n/);
+  const css = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/threads-panel/qt.css', import.meta.url), 'utf8');
+  for (const s of [css]) assert.match(s, /\n\.qv-pending \{ overflow-wrap: anywhere; \}\n/);
 });

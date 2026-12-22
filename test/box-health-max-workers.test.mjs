@@ -2,7 +2,7 @@
 // limit as a total of workers (CPU, memory, sustained Claude capacity, disk), the least of them and its
 // name, and words to raise it; machine health prints a max: line and the Overview a figure under the
 // lead. The room region runs here alone as test/box-health-room.test.mjs runs it, fed made-up parts;
-// the CLI asks a fake hub in this process; the page's block runs under node:vm. Every project, account
+// the CLI asks a fake hub in this process; the page's rules are the hub app's own module. Every project, account
 // and figure is made up. Its own file: the room, command and page tests read the contract's shared
 // fixtures, which stay as they are.
 import { test, before, after } from 'node:test';
@@ -12,12 +12,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS } from './lib/ports.mjs';
 import { SCRIPT, checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { STATES, MORE, answer } from './fixtures/box-health/contract/answer.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const { boxHealthProblem, poolProblem } = checks(src);
 const T0 = Date.parse('2031-03-04T05:00:00.000Z');
 const MIN = 60000, HOUR = 3600000, GB = 2 ** 30;
@@ -169,20 +170,13 @@ test('M5 machine health prints a max: line after room:, and none without max_wor
 });
 
 // ----- the Overview's figure -----
-function bhMax(a) {
-  const html = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'dashboard', 'hub.html'), 'utf8');
-  const block = html.slice(html.indexOf('/* box-memory start */'), html.indexOf('/* box-memory end */'));
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block}\n;globalThis.api = { bhMax, bhWorkersView, boxHealthAnswer };`, ctx);
-  return JSON.parse(JSON.stringify(ctx.api.bhMax(a)));
-}
-function pageApi() {
-  const html = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'dashboard', 'hub.html'), 'utf8');
-  const block = html.slice(html.indexOf('/* box-memory start */'), html.indexOf('/* box-memory end */'));
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block}\n;globalThis.api = { bhWorkersView, boxHealthAnswer };`, ctx);
-  return { view: (a) => JSON.parse(JSON.stringify(ctx.api.bhWorkersView(a))), answer: ctx.api.boxHealthAnswer };
-}
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+// the strip's rules: the hub app's own module (apps/hub/src/lib/hub-overview-box-health.ts, compiled by its build)
+const BOX_HEALTH = path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'lib', 'hub-overview-box-health.js');
+const RULES = fs.existsSync(BOX_HEALTH) ? await import(pathToFileURL(BOX_HEALTH).href) : null;
+const rules = () => { assert.ok(RULES, 'build apps/hub first (npm run build): no lib-dist/lib/hub-overview-box-health.js'); return RULES; };
+const bhMax = (a) => JSON.parse(JSON.stringify(rules().bhMax(a)));
+const pageApi = () => ({ view: (a) => JSON.parse(JSON.stringify(rules().bhWorkersView(a))), answer: rules().boxHealthAnswer });
 
 test('M6 the Overview names the bottleneck, the others with their numbers, today\'s workers, and the suggestions', () => {
   assert.deepEqual(bhMax(withMax(MAX)), {

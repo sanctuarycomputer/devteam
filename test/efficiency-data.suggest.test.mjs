@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { DAY, effFixture, HOUR, tooEarly, weekMoved } from './lib/kit-1202-efficiency-data.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const obs = (E, o, atMs) => E.hand('supervisor', { type: 'observation', source: 'supervisor', severity: 2, valence: -1, ...o }, atMs);
 
@@ -34,7 +35,7 @@ const byId = (sugg) => Object.fromEntries(sugg.map((s) => [s.id, s]));
 // model_prices is the owner's: it applies as origin/main has it, so the change lands there
 const setPrices = (E, prices) => {
   const f = path.join(E.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/("model_prices": \{[^]*?\},\s*)?"gates": \{\}/, `"model_prices": ${JSON.stringify(prices)}, "gates": {}`));
+  fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace(/("model_prices": \{[^]*?\},\s*)?"gates": \{\}/, `"model_prices": ${JSON.stringify(prices)}, "gates": {}`));
   E.g(['commit', '-qam', 'settings: model_prices'], E.old);
   E.g(['push', '-q', 'origin', 'main'], E.old);
 };
@@ -44,7 +45,7 @@ const thisWeekAt = (E, f) => E.thisMonday + Math.floor(E.span * f);
 
 // The family table, loaded from the script by itself (as coverageFns loads its block).
 function modelFns() {
-  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
   const i = src.indexOf('/* model families start */'), j = src.indexOf('/* model families end */');
   assert.ok(i >= 0 && j > i, 'the model families block in devteam.mjs');
   return vm.runInContext(`${src.slice(i, j)}\n;({ smallerModel, modelWords })`, vm.createContext({}));

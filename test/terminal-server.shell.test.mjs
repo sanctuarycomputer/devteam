@@ -8,6 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { dashboardOnFreePort, fleetFixture, sessionOf, until, write } from './lib/kit.mjs';
 import { hex, isGone, keysBody, keysTo, markPane, nothingTyped, openBody, pause, refusedWith, SAME, screenOf, screenUntil, sends, shellWindows, termFixture, tmuxOut, tokenOf, typedState, W } from './lib/terminal-server-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ---- the Shell (terminal@1 §9, §10) ----
 // a window of its own in `target` running a sleeper: its pane id
@@ -27,7 +28,7 @@ const leaks = (T, dash, marker) => {
   const bad = [];
   const holds = (buf) => needles.some((n) => buf.includes(Buffer.from(n, 'latin1')));
   if (holds(Buffer.from(dash.out(), 'utf8'))) bad.push('the dashboard output');
-  for (const d of ['docs/devteam/run', 'docs/devteam/project/log']) for (const f of filesUnder(path.join(T.root, d))) if (holds(fs.readFileSync(f))) bad.push(f);
+  for (const d of ['docs/devteam/run', 'docs/devteam/project/log']) for (const f of filesUnder(path.join(T.root, d))) if (holds(cliRead(fs.readFileSync, fs, f))) bad.push(f);
   return bad;
 };
 
@@ -106,7 +107,7 @@ test('terminal A6: the Shell is the lowest-id pane tagged with this root in this
   assert.ok(last.json?.lines?.includes('hi'), `a line exactly hi: ${last.text}`);
   if (process.platform === 'linux') {
     const pid = tmuxOut(T, ['display', '-p', '-t', pane, '#{pane_pid}']).trim();
-    const environ = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+    const environ = cliRead(fs.readFileSync, fs, `/proc/${pid}/environ`, 'utf8').split('\0');
     const names = environ.map((l) => l.split('=')[0]);
     for (const k of AGENT_ENV) assert.ok(!names.includes(k), `the Shell has no ${k}`);
     assert.ok(environ.includes(`TMUX_PANE=${pane}`), 'the Shell has its own TMUX_PANE');
@@ -295,8 +296,8 @@ test('terminal A7c: posts one at a time in arrival order, each seq taken once; a
   const left = buffers().split('\n').filter((n) => n.startsWith('devteam-term-'));
   assert.equal(left.length, 1, 'the buffer is still there');
   const dlog = path.join(T.root, 'docs/devteam/run/dashboard.log');
-  await until(() => fs.readFileSync(dlog, 'utf8').includes(left[0]), 'the buffer named in the log');
-  assert.ok(!fs.readFileSync(dlog, 'utf8').includes('secret-paste-T43'), 'never its text');
+  await until(() => cliRead(fs.readFileSync, fs, dlog, 'utf8').includes(left[0]), 'the buffer named in the log');
+  assert.ok(!cliRead(fs.readFileSync, fs, dlog, 'utf8').includes('secret-paste-T43'), 'never its text');
   assert.equal(spawnSync('tmux', ['delete-buffer', '-b', left[0]], { env: T.env }).status, 0);
   // B-2: a post whose client went while it waited its turn types nothing and leaves its seq free
   const gp = 'gone-client-page-0123456789';
@@ -320,7 +321,7 @@ test('terminal A7c: posts one at a time in arrival order, each seq taken once; a
   fs.rmSync(delay);
   assert.equal(String(await s.received(had + 1)).slice(had), 'G', 'only the first post typed');
   assert.equal(T.callSpans('send-keys').length, 1, 'one send-keys');
-  assert.match(fs.readFileSync(dlog, 'utf8'), /refused \/api\/term\/supervisor\/keys: the client went before its turn/);
+  assert.match(cliRead(fs.readFileSync, fs, dlog, 'utf8'), /refused \/api\/term\/supervisor\/keys: the client went before its turn/);
   const again = await keysTo(T, port, 'supervisor', { ...keysBody(tok, s.pane, 2, { data: hex('H') }), page: gp });
   assert.equal(again.json.taken, true, `its seq was not used: ${again.text}`);
   assert.equal(String(await s.received(had + 2)).slice(had), 'GH');

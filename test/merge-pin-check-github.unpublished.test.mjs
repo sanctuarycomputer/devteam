@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { setup } from './lib/kit-1204-merge-pin-check-github.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { ghPairOf, sync, ghPath, ghMain, FIXTURES } = await setup();
 
@@ -45,7 +46,7 @@ test('H6 unreachable or unpublished on GitHub is a skip for layout 1 and a refus
   const s = http.createServer((req, res) => {
     const v = ['0.101.0', '1.0.0'].find((x) => req.url === ghPath(x));
     if (!v) { res.writeHead(429, { 'content-type': 'application/json' }); return res.end('{"message":"rate limited"}\n'); }
-    const b = fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+    const b = cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': b.length });
     res.end(b);
   });

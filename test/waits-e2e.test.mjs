@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { addTicket, moveErrors, phase, project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json, line, review, testDir, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -72,7 +73,7 @@ function e2eProject(name) {
   // the forge's answer for a PR or a run: pr-<n>.json or run-<id>.json
   P.answer = (name_, j) => fs.writeFileSync(path.join(bin, 'answers', `${name_}.json`), JSON.stringify(j));
   // every gh call the kit made, for onlyForge: the fake answers these three and fails anything else
-  P.ghCalls = () => { const f = path.join(bin, 'calls.log'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []; };
+  P.ghCalls = () => { const f = path.join(bin, 'calls.log'); return fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean) : []; };
   // observe-metrics in a process of its own, bounded like the frozen reads (P.at): a walk that never
   // ends fails the test in 120 s, not at the runner's watchdog
   P.tick = () => {
@@ -162,7 +163,7 @@ const ORDER = [
 const covered = new Set();
 
 // the clear-wait acts the kit wrote when it released a hold (kit-1691)
-const clearWaits = (P) => { const d = path.join(P.F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).flatMap((x) => fs.readFileSync(path.join(d, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'clear-wait'); };
+const clearWaits = (P) => { const d = path.join(P.F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).flatMap((x) => cliRead(fs.readFileSync, fs, path.join(d, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'clear-wait'); };
 
 // One seed's log: what is open, and how to close each item. Writes through hand lines in the kit's
 // shapes, git commits for merges and chore branches, and the fake forge's answers.
@@ -401,7 +402,7 @@ test('waits A25: the incidents: a drain whose question was answered, a ticket he
     assert.match(m.words, /^Release the drain: .*Which carrier first\?.* is done$/);
     assert.equal(m.holder, 'supervisor');
     // the goal moves that run wrote for the hub and the dashboard (run/cache/next-moves.json) read it
-    const cached = json(fs.readFileSync(path.join(old, 'docs/devteam/run/cache/next-moves.json'), 'utf8'));
+    const cached = json(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/cache/next-moves.json'), 'utf8'));
     assert.ok(cached.at >= before, `the cache is that run's: ${cached.at} before ${before}`);
     assert.equal(cached.moves.find((x) => x.subject === `goal:${G}`)?.move, 'release', `that observe-metrics run wrote Release the drain: ${JSON.stringify(cached.moves.find((x) => x.subject === `goal:${G}`))}`);
     look(P, Date.now(), 'A25 drain');
