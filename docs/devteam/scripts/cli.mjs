@@ -177,7 +177,14 @@ function guard() {
   }
   // an install sits inside main's work tree, but it is main's kit, not a copy, so it skips this check
   if (!installed && top && cmd && !['help', '--help'].includes(cmd) && real(path.join(top, 'docs', 'devteam', 'scripts')) !== real(path.dirname(self))) {
-    process.stderr.write(`devteam: this kit (${self}) is not its checkout's own (${path.join(top, 'docs', 'devteam')}): a copy inside another repo can't run against that repo's home; give the copy a repo of its own (git init)\n`);
+    // npm's copy of the package (npm i, npx) gets the way a project runs the kit, not git init: node_modules/<name>/ is
+    // the last node_modules on this file's real path (pnpm's store too). Never one in a .kit/, the install step's folder
+    const at = path.relative(real(top), me).split(path.sep).join('/');
+    const fromNpm = /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/@][^/]*\/docs\/devteam\/scripts\/cli\.mjs$/.test(at) && !/(?:^|\/)docs\/devteam\/\.kit\//.test(at);
+    const why = fromNpm
+      ? `a package in node_modules is not how a project runs the kit, and would bypass the version it pins. The kit is installed by the project's own ${path.join(top, 'docs', 'devteam', 'scripts', 'devteam.mjs')} (a sync of the kit, or its package install command): run that file instead`
+      : "a copy inside another repo can't run against that repo's home; give the copy a repo of its own (git init)";
+    process.stderr.write(`devteam: this kit (${self}) is not its checkout's own (${path.join(top, 'docs', 'devteam')}): ${why}\n`);
     process.exit(1);
   }
   if (!inProject) return;
