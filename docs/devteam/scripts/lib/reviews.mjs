@@ -149,6 +149,9 @@ export function parseReview(file, text) {
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, doors, doorPicks,
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
+    // a "- Records:" line that names no full sha (a short one, or words beside it): no fill-in can
+    // fix it (fillInOnly adds the line only where the record had none), so check-ticket says so
+    recordsMalformed: /^-[ \t]*Records:/m.test(text) && !(recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw)),
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
     date: Number.isFinite(dateMs) && dateMs <= Date.now() + 5 * 60000 ? dateMs : null,
@@ -800,7 +803,8 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
     if (r.verdict === 'CHANGES') fails.push(`${r.file}: the latest final review in its track says CHANGES`);
     else if (r.verdict !== 'APPROVE') fails.push(`${r.file}: no verdict line (Verdict: APPROVE|CHANGES <sha>)`);
     else if (!codeHolds(r.sha)) fails.push(`${r.file}: its verdict is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at ${sha?.slice(0, 12)}: a verdict holds at its own commit, or at a later head whose only changes are newly added review records`);
-    else if (H && !r.records) fails.push(`${r.file}: no "- Records: <full sha>" line; a review of a ticket whose records are in home names the home commit of the records it reviewed. Add that line to the record on home's ticket/${id}, naming the home commit the reviewer read, from before the record was committed (the records SHA its - Reviewed: line gives, say), never the branch head; added so, it keeps the verdict. Push it there before the records land: once they are on home's main by hand, merge ${id} --landed can't log them`);
+    else if (H && r.recordsMalformed) fails.push(`${r.file}: its "- Records:" line names no full 40-character SHA; a review of a ticket whose records are in home names the home commit of the records it reviewed. A record's own lines can't be corrected in place, so a new final pass in its track, with the line right, takes its place`);
+    else if (H && !r.records) fails.push(`${r.file}: no "- Records: <full sha>" line; a review of a ticket whose records are in home names the home commit of the records it reviewed. Add that line to the record on home's ticket/${id} before the records land, naming the home commit the reviewer read, from before the record was committed (the records SHA its - Reviewed: line gives, say), never the branch head; added so, it keeps the verdict`);
     else if (!recordsHold(r)) fails.push(`${r.file}: its records verdict is at ${r.records.slice(0, 12)}, which does not hold at home's ${recSha.slice(0, 12)}: the records changed since the review in more than newly added review records`);
   }
   // A cited test proof (quality.md §3) is evidence for the verdict only as test-proof verify would

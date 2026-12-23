@@ -57,9 +57,9 @@ test('records in home: a final without "- Records:" is refused with the fix, and
     const written = homeRecords(F, id, { 'reviews/final-1b.md': text });
     const out = check().out;
     assert.match(out, /final-1b\.md: no "- Records: <full sha>" line/);
-    assert.match(out, new RegExp(`Add that line to the record on home's ticket/${id}, naming the home commit the reviewer read, from before the record was committed`));
+    assert.match(out, new RegExp(`Add that line to the record on home's ticket/${id} before the records land, naming the home commit the reviewer read, from before the record was committed`));
     assert.match(out, /never the branch head; added so, it keeps the verdict/);
-    assert.match(out, new RegExp(`once they are on home's main by hand, merge ${id} --landed can't log them`));
+    assert.doesNotMatch(out, /--landed/);
     // the trap: naming the branch head, where the record already exists, is no fill-in, so it is refused
     const wrong = homeRecords(F, id, { 'reviews/final-1b.md': `- Records: ${written.sha}\n${text}` });
     const refused = check();
@@ -74,5 +74,36 @@ test('records in home: a final without "- Records:" is refused with the fix, and
     assert.doesNotMatch(after.out, /no "- Records:/);
     g(['fetch', '-q', 'origin'], old);
     assert.ok(g(['show', `origin/ticket/${id}:${T}/reviews/final-1b.md`], old).startsWith(`- Records: ${r.head}`));
+  } finally { F.done(); }
+});
+
+test('records in home: a malformed "- Records:" line is told apart, and needs a new final pass', () => {
+  const F = recordsFixture('records-line-malformed');
+  const { old, g, runIn } = F;
+  const id = 'console-01-a';
+  try {
+    const r = readyInHome(F, id);
+    const check = () => runIn(old, ['check-ticket', id]);
+    // back to the records as the finals left them (this fixture's own branch only)
+    const back = () => { g(['reset', '-q', '--hard', r.head], r.rw); g(['push', '-q', '--force', 'origin', `ticket/${id}`], r.rw); };
+    for (const line of [`- Records: ${r.head.slice(0, 7)}`, `- Records: home ${r.head}`]) {
+      homeRecords(F, id, { 'reviews/final-1b.md': `${line}\n${review('reviewer-c', r.code)}` });
+      const out = check().out;
+      assert.match(out, /final-1b\.md: its "- Records:" line names no full 40-character SHA/, line);
+      assert.match(out, /a new final pass in its track, with the line right, takes its place/, line);
+      assert.doesNotMatch(out, /final-1b\.md: no "- Records: <full sha>" line/, line);
+      // correcting the line in place is no fill-in: the records verdicts no longer hold
+      homeRecords(F, id, { 'reviews/final-1b.md': `- Records: ${r.head}\n${review('reviewer-c', r.code)}` });
+      const fixedInPlace = check();
+      assert.notEqual(fixedInPlace.status, 0, fixedInPlace.out);
+      assert.match(fixedInPlace.out, /its records verdict is at \w{12}, which does not hold/);
+      back();
+    }
+    // a new pass in the track, with the line right, takes its place
+    homeRecords(F, id, { 'reviews/final-1b.md': `- Records: home ${r.head}\n${review('reviewer-c', r.code)}` });
+    assert.match(check().out, /final-1b\.md: its "- Records:" line names no full/);
+    homeRecords(F, id, { 'reviews/final-2b.md': `- Records: ${r.head}\n${review('reviewer-c', r.code)}` });
+    const after = check();
+    assert.equal(after.status, 0, after.out);
   } finally { F.done(); }
 });

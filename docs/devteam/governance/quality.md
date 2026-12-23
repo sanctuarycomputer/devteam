@@ -117,7 +117,7 @@ A ticket whose records are in home (its code in a linked repo, its records on ho
 - Reviewed: 3f2a…e91c in the linked repo, records at 08fc…a147 in home
 ```
 
-The line names the commit the reviewer read, from before the record itself was committed (the records SHA its `- Reviewed:` line gives, for example), never the branch head that holds the record. A record written without the line can have it added later on home's `ticket/<id>`. That is a fill-in, which keeps the verdict, but only when it names a commit where the record did not exist yet. It also has to happen before the records land: once both PRs are merged by hand, no later commit can add it.
+The line names the commit the reviewer read, from before the record itself was committed (the records SHA its `- Reviewed:` line gives, for example), never the branch head that holds the record. A record written without the line can have it added on home's `ticket/<id>` before the records land: that is a fill-in, which keeps the verdict, when it names a commit where the record did not exist yet. A `- Records:` line that names no full 40-character SHA (a short one, or words beside it) can't be corrected in place, since only a missing line may be filled in: a new final pass in that track, with the line right, takes its place.
 
 A plan review for a ticket whose one-way door the owner answered at goal level (a `one-way-door` question asked with `--goal`, not `--ticket`) checks that the plan does nothing the answer didn't cover and, if so, says it on its own line: `- Goal-level door: <qid> covers this plan`. `act --class approve-plan --approved <qid>` refuses unless the latest approving plan review has that line for that qid; a plan that goes further needs its own `one-way-door` question for the ticket.
 
