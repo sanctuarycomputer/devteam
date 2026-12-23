@@ -93,8 +93,6 @@ project/reviews/<design-slug>/design-<pass>[<track>].md       design (on the pla
 `<track>` is empty for the first independent review, `b`, `c` for further ones (`final-1.md`, `final-1b.md`). The file has a `- Reviewer:` line, a `- Date:` line (when the review was made, UTC: `2026-11-20T19:40Z`, so `metrics` can tell this week's first passes from all time and show whether a change to how specs and plans are written worked), a findings table (each Finding opens with one category word and a colon, so findings can be counted by kind: `weak-check` (passes when broken, or never seen red), `code-fact` (wrong about code or tools), `undecided` (an open choice the spec or plan leaves), `defect` (wrong behaviour), `contradicts` (disagrees with the spec, a contract or another doc), `coverage` (no check), `harness` (flaky or unsafe test), `untraced` (no task owns it), `tldr` (the TL;DR doesn't match the plan), `touches` (outside the ticket's touches) or `other` (none of these); each finding's id a capital prefix and a number: `F1`, `R2`, `CR3`, or per pass, `F4-1`) with a `Disposition` column the reviewer leaves empty and the author fills in with `devteam.mjs dispose <ticket> <record.md> <F-id> "<disposition>"`, which keeps the row's shape (`fixed`, `wont-fix <reason>` with the reviewer's agreement, `disputed` goes to the supervisor, `wrong` means the reviewer agrees it was a false positive), and the verdict as its last line with the full 40-character SHA:
 
 
-A ticket whose records are in home (its code in a linked repo, its records on home's `ticket/<id>`) has one more line in each final review record: `- Records: <full sha>`, the home commit of the records the reviewer read. The verdict names the code's commit in the linked repo; this line names the records' commit in home, and it must hold at the records head by the same rule. `check-ticket`, `merge` and `merge --landed` refuse a final without it. A record written without it can have it added on home's `ticket/<id>` (a fill-in, which keeps the verdict), but only before the records land: once both PRs are merged by hand, no later commit can add it.
-
 ```markdown
 # Final review, pass 1
 
@@ -109,6 +107,17 @@ A ticket whose records are in home (its code in a linked repo, its records on ho
 
 Verdict: APPROVE 3f2a9c1e0d7b4a6f8c2e1d0b9a8f7e6d5c4b3a2e
 ```
+
+A ticket whose records are in home (its code in a linked repo, its records on home's `ticket/<id>`) has one more line in each final review record: `- Records: <full sha>`, the home commit of the records the reviewer read. The verdict names the code's commit in the linked repo, and this line names the records' commit in home. That commit must hold at the records head by the same rule. `check-ticket`, `merge` and `merge --landed` refuse a final without it.
+
+```markdown
+- Reviewer: reviewer-b (fresh subagent, claude-opus)
+- Date: 2026-11-20T19:40Z
+- Records: 08fc4e37ef2c671724b0312a007428463aced147
+- Reviewed: 3f2a…e91c in the linked repo, records at 08fc…a147 in home
+```
+
+The line names the commit the reviewer read, from before the record itself was committed (the records SHA its `- Reviewed:` line gives, for example), never the branch head that holds the record. A record written without the line can have it added later on home's `ticket/<id>`. That is a fill-in, which keeps the verdict, but only when it names a commit where the record did not exist yet. It also has to happen before the records land: once both PRs are merged by hand, no later commit can add it.
 
 A plan review for a ticket whose one-way door the owner answered at goal level (a `one-way-door` question asked with `--goal`, not `--ticket`) checks that the plan does nothing the answer didn't cover and, if so, says it on its own line: `- Goal-level door: <qid> covers this plan`. `act --class approve-plan --approved <qid>` refuses unless the latest approving plan review has that line for that qid; a plan that goes further needs its own `one-way-door` question for the ticket.
 

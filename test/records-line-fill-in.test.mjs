@@ -54,12 +54,20 @@ test('records in home: a final without "- Records:" is refused with the fix, and
     assert.equal(check().status, 0, check().out);
     // a second final, written the way a reviewer forgets the line: the records reviewed only in prose
     const text = `- Reviewed: console ${r.code}, records home ${r.head}\n${review('reviewer-c', r.code)}`;
-    homeRecords(F, id, { 'reviews/final-1b.md': text });
+    const written = homeRecords(F, id, { 'reviews/final-1b.md': text });
     const out = check().out;
     assert.match(out, /final-1b\.md: no "- Records: <full sha>" line/);
-    assert.match(out, new RegExp(`Add that line to the record on home's ticket/${id}, naming the home commit the reviewer read \\(adding it later keeps the verdict\\)`));
+    assert.match(out, new RegExp(`Add that line to the record on home's ticket/${id}, naming the home commit the reviewer read, from before the record was committed`));
+    assert.match(out, /never the branch head; added so, it keeps the verdict/);
     assert.match(out, new RegExp(`once they are on home's main by hand, merge ${id} --landed can't log them`));
-    // the line added after the review: a fill-in, so the verdict holds and the ticket checks clean
+    // the trap: naming the branch head, where the record already exists, is no fill-in, so it is refused
+    const wrong = homeRecords(F, id, { 'reviews/final-1b.md': `- Records: ${written.sha}\n${text}` });
+    const refused = check();
+    assert.notEqual(refused.status, 0, refused.out);
+    assert.match(refused.out, /final-1b\.md: its records verdict is at \w{12}, which does not hold at home's \w{12}/);
+    g(['reset', '-q', '--hard', written.sha], wrong.rw);
+    g(['push', '-q', '--force', 'origin', `ticket/${id}`], wrong.rw);
+    // the line added after the review, naming the records the reviewer read: a fill-in, so the verdict holds
     homeRecords(F, id, { 'reviews/final-1b.md': `- Records: ${r.head}\n${text}` });
     const after = check();
     assert.equal(after.status, 0, after.out);
