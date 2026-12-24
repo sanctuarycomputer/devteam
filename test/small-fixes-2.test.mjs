@@ -10,8 +10,8 @@ import { threadsFixture } from './lib/kit.mjs';
 
 const LIB = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'apps', 'dashboard', 'lib-dist');
 // with no lib-dist/, the page's case skips locally and fails under CI. It fails in the case, never at the top of
-// the file: the parity run (test/split/parity.mjs) builds the apps in its tree and not at its source, and lists a
-// file that dies there before its tests
+// the file, so the other case still runs: the parity run (test/split/parity.mjs) lists a file that dies at its source
+// before its tests, as this one would where the app didn't build there
 const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
 
 test('kit-1531 W1: a refused --at names every form taken, origin:<branch> among them', () => {

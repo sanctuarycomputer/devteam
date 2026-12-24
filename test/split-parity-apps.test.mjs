@@ -49,7 +49,7 @@ console.log(JSON.stringify({ stale: [] }));
 `);
   return { repo, split, sha: git(repo, 'rev-parse', 'HEAD'), work: path.join(tmp, `${name}-work`) };
 }
-// the source's build waits 1.5 s, so its time can't pass for the tree's or for a made-up one
+// the source's build waits 1.5 s, so a time kept for it that is under that was never measured
 const BUILD = `import fs from 'node:fs';
 if (process.cwd().includes('/source/')) await new Promise((r) => setTimeout(r, 1500));
 fs.mkdirSync('out', { recursive: true }); fs.mkdirSync('lib-dist', { recursive: true });
