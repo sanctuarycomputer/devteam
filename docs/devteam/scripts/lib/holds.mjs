@@ -694,6 +694,15 @@ export function readyData({ planAhead = false } = {}) {
   }
   return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
+// The tickets a merge of id just made ready to build: ready's build rows (readyData, so held, parked,
+// goal-held and running tickets are left out as ready leaves them) that depend on id. merge names them
+// with their start command, so the supervisor starts them at once instead of at its next ready read.
+export function freedBy(id, data = readyData()) {
+  return data.rows.filter((r) => r.mode === 'build' && (data.ts.get(r.id)?.depends_on ?? []).includes(id));
+}
+// merge's lines for them: one per ticket, its start command, and the running ticket it waits for when
+// its touches overlap one (overlaps_active, as ready says it)
+export const freedLines = (rows) => rows.map((r) => `now ready: ${r.id} (start it: worker ${r.id}${r.overlaps_active ? `, once ${r.overlaps_active.join(', ')} merges: their touches overlap` : ''})`);
 export function cmdReady() {
   const ts = tickets();
   const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
