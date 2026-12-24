@@ -673,8 +673,11 @@ export function packagePin(kitDir, tag, { sync = null } = {}) {
 //  - differs is a medium finding (a tampering signal) for each tag whose latest check it is, whatever
 //    package_source says and however old it is: only a later pin of that tag quiets it (ruling
 //    m-20261129-222112453), or an ack.
-// It reads only the log and main's settings, as package pin and merge read package_source
-// (settingsAt(mainRef()), a local git read): no npm, no network.
+// It reads only the log and main's settings, with local git reads (no npm, no network):
+// settingsAt(mainRef()), and packageSourceAt(mainRef()) for whether they set package_source. Package pin
+// and merge take package_source from packageSourceAt too, one read for whether it is set and its value:
+// unset means GitHub's release, or npm's once npm has the same one (kit-1975). When that read fails, they
+// refuse a new pin (kit-1976); here it counts as unset.
 export function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); const s = m && settingsAt(m, { orNull: true }); return s ? { ...s, package_source: packageSourceAt(m)?.set ? s.package_source : null } : { ...SETTINGS_DEFAULTS, package_source: null }; })()) {
   const latest = new Map();
   let pinned = null, check = null;
