@@ -144,5 +144,6 @@ test('D14 a launcher sync with main\'s own pin needs no package_source, so it me
   const failing = sourceReads(I, 'show');
   const m = I.dt([...S.args, '--approved', I.answered(), '--dry-run'], failing.env);
   assert.equal(m.status, 0, `D14 checked by its own form (${m.out})`);
+  assert.match(m.out, /pin: \S+ \(layout 2\) is the registry's, with its provenance; it installs before the merge/, 'D14 verified in full');
   assert.match(failing.reads(), /^show/, 'D14 the read did fail');
 });
