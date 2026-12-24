@@ -114,6 +114,7 @@ import { seenPlaces } from '../log-sync.mjs';
 import { sendLine } from '../sessions.mjs';
 import { sessionFloorFresh } from '../panes.mjs';
 import { sessionLineTaken } from '../panes.mjs';
+import { sessionOverdue } from '../responder.mjs';
 import { sessionPathProblem } from '../answers.mjs';
 import { sessionThreadOf } from '../log.mjs';
 import { sessionTurnAt } from '../threads.mjs';
@@ -1121,11 +1122,19 @@ export function cmdThread() {
     if (plannerThreads(threadLog().objects).has(t.id)) notePlannerSeen();
     const v = threadViewOf(t.id, threadLog().objects);
     // A session that may reply, reading an owner's newest turn, has picked it up; the show never
-    // fails for it (the pickup takes no lock it would wait on).
+    // fails for it (the pickup takes no lock it would wait on). The supervisor reading a turn routed to
+    // the responder or a session hasn't, until that one is overdue and the turn is its to take (kit-1604).
+    const theirs = (u) => {
+      const { objects } = threadLog();
+      const h = objects.get(openHandoffs(objects).get(t.id));
+      if (h && h.created_at > objects.get(u.id)?.created_at) return false; // handed to it since
+      const late = u.routed_to === 'responder' ? responderOverdue(objects) : u.routed_to === 'session' ? sessionOverdue(u.routed_session, objects) : null;
+      return late !== null && !late.some((o) => o.thread === t.id);
+    };
     try {
       const by = sessionBy();
       const last = v.turns[v.turns.length - 1];
-      if (by && replyWriter() && ['supervisor', 'responder'].includes(process.env.DEVTEAM_ROLE) && v.status === 'open' && last?.by === 'owner') markThreadWorking(t.id, { by, stage: 'picked-up', turn: last.id }, { pickup: true });
+      if (by && replyWriter() && ['supervisor', 'responder'].includes(process.env.DEVTEAM_ROLE) && v.status === 'open' && last?.by === 'owner' && !(by === 'supervisor' && theirs(last))) markThreadWorking(t.id, { by, stage: 'picked-up', turn: last.id }, { pickup: true });
     } catch {}
     // IT-2: the thread's spots, numbered; --shot <n> draws one (spotShot) and prints only that
     const spots = viewSpots(v);
