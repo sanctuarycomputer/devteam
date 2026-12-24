@@ -812,7 +812,7 @@ export function runPart({ root, part, files, tmp, concurrency }) {
 export function isClean(r) {
   return !!r.split.ok && !!r.verify?.clean && r.stale.length === 0 && r.missing_parts.length === 0 && r.failing.length === 0 && (r.not_compared ?? []).length === 0
     && r.differing.every((d) => d.accepted) && r.unported_vm.length === 0 && !!r.startup?.ok
-    && (r.apps === 'no apps yet' || r.apps.every((a) => a.ok))
+    && [r.apps, r.source_apps ?? 'no apps yet'].every((apps) => apps === 'no apps yet' || apps.every((a) => a.ok))
     && !r.page_commits.why && r.page_commits.unacknowledged.length === 0 && r.page_commits.unported.length === 0
     // a retired test is never 1:1, and a stale entry is a failure until it is reviewed again (parity-retired@1)
     && (r.retired ?? []).length === 0 && (r.retired_stale ?? []).length === 0;
@@ -849,6 +849,7 @@ export function summary(r) {
   // each side's files that passed only on a retry; a report made before kit-1953 has none
   const retried = ['tree', 'source'].flatMap((side) => (r.retried?.[side] ?? []).map((x) => ({ side, ...x })));
   L.push(`- Passed only on a retry (information only): ${retried.filter((x) => x.side === 'tree').length} in the tree, ${retried.filter((x) => x.side === 'source').length} at the source`);
+  if (r.apps_seconds) L.push(`- Apps built: ${[['at the source', r.source_apps, r.apps_seconds.source], ['in the tree', r.apps, r.apps_seconds.tree]].map(([at, apps, secs]) => (apps === 'no apps yet' ? `no apps yet ${at}` : `${apps.filter((a) => a.ok).length} of ${apps.length} ${at} in ${secs.toFixed(0)} s`)).join(', ')}`);
   if (r.pages === 'no apps yet') L.push('- Pages: no apps yet');
   else for (const p of r.pages) L.push(`- Page ${p.page}: ${p.weight ? `own ${kb(p.weight.own)} vs today ${kb(p.weight.today)} (${pct(p.weight.own_ratio)}), runtime ${kb(p.weight.runtime)}, whole ${pct(p.weight.whole_ratio)}; first data ${typeof p.time === 'object' ? `${p.time.app_ms.toFixed(0)} ms vs today ${p.time.today_ms.toFixed(0)} ms (${pct(p.time.ratio)})` : p.time}` : p.why} (reported, never failing)`);
   const pc = r.page_commits;
@@ -868,7 +869,7 @@ export function summary(r) {
   sec('Passed only on a retry, information only', retried, (x) => `- \`${x.file}\` ${where(x.side)}: first run ${x.first}${x.tests.length ? `: ${x.tests.join('; ')}` : ''}${x.listed ? '' : ' (not listed for it in test/flaky.json)'}`);
   sec('Differing tests not accepted', r.differing.filter((d) => !d.accepted), (d) => `- \`${d.file}\` (${d.change}): ${d.why}`);
   sec('Unported node:vm tests', r.unported_vm, (f) => `- \`${f}\``);
-  if (r.apps !== 'no apps yet') sec('Apps not built', r.apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
+  for (const [title, apps] of [['Apps not built', r.apps], ['Apps not built at the source', r.source_apps ?? 'no apps yet']]) if (apps !== 'no apps yet') sec(title, apps.filter((a) => !a.ok), (a) => `- ${a.app}: ${a.why.split('\n')[0]}`);
   sec('Unacknowledged page commits', pc.unacknowledged, (c) => `- ${c.commit} (${c.pages.join(', ')})`);
   sec('Acknowledged, not ported', pc.unported, (c) => `- ${c.commit}: ${c.open.map((o) => `${o.page} → ${o.ticket}`).join(', ')}`);
   // the summary job appends parity.md to the step's summary, which GitHub caps at 1 MiB: past 512 KiB it is
@@ -951,10 +952,17 @@ export async function build({ sha, repo, splitDir, work, startupRuns, files, spl
     result.startup.cache = startupCache({ source, tree, runs: Math.min(startupRuns, CACHE_RUNS), tmp: work });
     snapshot(tree, `parity: the tree at ${sha}`, origin);
     result.verify = vj ? { clean: !!vj.clean, problems: vj.report.flatMap((r) => r.problems) } : { clean: false, problems: [`verify exited ${v.status}: ${tail(v.stderr, 10)}`] };
-    result.apps = buildApps({ tree, home });
+  }
+  // each side is committed before its apps are built: what a build writes is never in the commit, as in test.yml's checkout
+  snapshot(source, `parity: the source at ${sha}`, origin);
+  if (built) {
+    // the apps, by the same commands on both sides, so a test that needs a built app runs on both (kit-1986)
+    result.apps_seconds = {};
+    const timed = (side, root) => { const t0 = performance.now(); const apps = buildApps({ tree: root, home }); result.apps_seconds[side] = (performance.now() - t0) / 1000; return apps; };
+    result.apps = timed('tree', tree);
+    result.source_apps = timed('source', source);
     result.pages = await pages({ source, tree, apps: result.apps });
   }
-  snapshot(source, `parity: the source at ${sha}`, origin);
   writeJson(path.join(work, 'build.json'), result);
   return result;
 }
@@ -1013,6 +1021,8 @@ export async function report({ sha, repo, work, mainRef = 'origin/main' }) {
   // the files that passed only on a retry, per side: information only, never in isClean or failing (kit-1953)
   r.retried = { source: all.source.retried, tree: all.tree.retried };
   r.apps = b.apps ?? 'no apps yet';
+  r.source_apps = b.source_apps ?? 'no apps yet';
+  r.apps_seconds = b.apps_seconds ?? null;
   r.pages = b.pages ?? 'no apps yet';
   r.page_commits = pageCommits({ git, mainline, read, hist });
   r.counts = { stale: r.stale.length, failing: r.failing.length, not_compared: r.not_compared.length, differing_not_accepted: r.differing.filter((d) => !d.accepted).length, unported_vm: r.unported_vm.length, unacknowledged_page_commits: r.page_commits.unacknowledged.length, unported_page_commits: r.page_commits.unported.length, retired: r.retired.length, retired_split_tool: r.retired.filter((x) => x.split_tool).length, retired_stale: r.retired_stale.length, left_out: r.left_out.length };
