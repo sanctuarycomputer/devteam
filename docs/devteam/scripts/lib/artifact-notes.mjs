@@ -289,9 +289,9 @@ export function artifactRecipient(at, slug) {
 export const noteState = (v) => (v.check ? 'to check' : v.handed ? `with ${v.handed.to}` : 'open');
 // The slug and --at a notes command takes.
 export function artifactNotesArgs(sub, slug) {
-  if (!LINK_ID.test(slug ?? '')) die(`usage: artifact ${sub} <slug> [--at main|<worktree>|tree:<id>] [--json]: a slug is lowercase words joined by - (mock-checkout)`);
+  if (!LINK_ID.test(slug ?? '')) die(`usage: artifact ${sub} <slug> [--at main|<worktree>|tree:<id>|origin:<branch>] [--json]: a slug is lowercase words joined by - (mock-checkout)`);
   const at = flags.at === undefined ? 'main' : flagStr('at') ?? '';
-  if (!ARTIFACT_AT.test(at)) die('--at is main, a worktree name, or tree:<id>');
+  if (!ARTIFACT_AT.test(at)) die('--at is main, a worktree name, tree:<id> or origin:<branch>');
   return { slug, at };
 }
 // The files dropped with a turn, a line each: the name is whatever the file was called.
@@ -509,11 +509,13 @@ export function cmdArtifact() {
   // artifact describe <slug> [--at main|<worktree>|tree:<id>]: what a viewer shows of it (its title,
   // its fingerprint) and main's, for "changed since"; the dashboard's /api/view runs it
   if (sub === 'describe') {
-    const slugName = args[0] ?? die('usage: artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]');
+    const slugName = args[0] ?? die('usage: artifact describe <slug> [--at main|<worktree>|tree:<id>|origin:<branch>] [--json]');
     const at = flagStr('at') ?? 'main';
-    if (!LINK_ID.test(slugName) || !ARTIFACT_AT.test(at)) die('artifact describe: a slug, and --at main, a worktree name or tree:<id>');
+    if (!LINK_ID.test(slugName) || !ARTIFACT_AT.test(at)) die('artifact describe: a slug, and --at main, a worktree name, tree:<id> or origin:<branch>');
     // exit 3: nothing there, which /api/view tells apart from describe failing
-    const src = artifactAt(at, slugName) ?? die(`${slugName}: no artifact at ${at}`, 3);
+    let src;
+    try { src = artifactAt(at, slugName, { strict: true }); } catch (e) { if (!e?.code) throw e; die(`${slugName}: could not read the files at ${at} (${e.code})`); }
+    if (!src) die(`${slugName}: no artifact at ${at}`, 3);
     const d = describeArtifact(slugName, at, src);
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();

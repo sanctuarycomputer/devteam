@@ -319,6 +319,19 @@ test('focus 2 focus 5 a deleted exterior.md, and a branch with no merge base', w
     const k = W.checkPr('chore-bare', W.g(['rev-parse', 'HEAD'], w));
     assert.doesNotMatch(k.text, /exterior\.md/, `focus 5 no exterior line\n${k.text}`);
   });
+  await check('focus 5 an orphan that added exterior.md and deleted it: check-pr reads every version in its history', () => {
+    const w = inWt(W, 'orph');
+    writeIn(w, EXT, ZENTRIX);
+    commitIn(W, w, 'names a client');
+    fs.rmSync(path.join(w, EXT));
+    const sha = commitIn(W, w, 'and takes it back');
+    W.g(['push', '-q', 'origin', 'orph-bare:chore-back'], w);
+    write(path.join(W.old, 'docs/devteam/run/pr/chore-back.md'), '# chore-back: x\n\n## One-way doors\n\nNone.\n');
+    const k = W.checkPr('chore-back', sha);
+    assert.equal(k.status, 1, `focus 5 check-pr refuses\n${k.text}`);
+    assert.match(k.text, /"Zentrix Labs" \(a ### heading\) is not named whole/, `focus 5 the deleted version is read\n${k.text}`);
+    assert.doesNotMatch(k.text, /no merge base with main: exterior/, 'focus 5 nothing at the head to check the contract of');
+  });
 }));
 
 test('final-1 F1 F2 every fenced block and every version are read', withProject('exterior-final1', { strategy: STRATEGY_PLAIN, visibility: 'public' }, async (W, check) => {
