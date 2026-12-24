@@ -6,6 +6,7 @@
 // hand-over is the real server's. Skipped where Chrome can't be driven, as the kit's other Chrome tests are.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { J, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
 import { notes, HTML, AT, ROW, withFrame } from './fixtures/artifact-notes-viewer/kit.mjs';
@@ -20,7 +21,15 @@ const KEY_M = `m:${M}`, KEY_OPEN = 'open:pricing:plan-pricing';
 // A box's words as typing puts them: the value, then the input event typing fires, so a compound box grows to its text
 // at once (cbGrow) and not on the frame after some later redraw, which can move its Send under a press (kit-1602)
 const fill = (sel, words) => `(() => { const b = document.querySelector(${J(sel)}); b.value = ${words}; b.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
-const region = (name) => { const a = HTML.indexOf(`/* ${name} start */`), b = HTML.indexOf(`/* ${name} end */`); return a < 0 || b < a ? null : HTML.slice(a, b); };
+// (kit-1469, the apps tree: the app's sources. note-rounds is its region in viewer/notes/index.ts; the layer is every
+// file of the views that hold index.html's threads-layer functions, thread/ and threads-panel/)
+const VIEWS = new URL('../apps/dashboard/src/views/', import.meta.url);
+const viewText = (dir) => fs.readdirSync(new URL(`${dir}/`, VIEWS)).filter((f) => /\.tsx?$/.test(f)).sort().map((f) => fs.readFileSync(new URL(`${dir}/${f}`, VIEWS), 'utf8')).join('\n');
+const region = (name) => {
+  if (name === 'threads-layer') return viewText('thread') + viewText('threads-panel');
+  const src = fs.readFileSync(new URL('viewer/notes/index.ts', VIEWS), 'utf8');
+  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`); return a < 0 || b < a ? null : src.slice(a, b);
+};
 
 test('one thread per hand-over: the Threads tab rows, the round card, the pins, the stepper and the count (kit-939)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
   const X = await notes(t, 'artifact-note-rounds-viewer');
@@ -166,6 +175,11 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // notes in no round (canvas notes) keep the dock's pin order, after the rounds' notes
     const loose = await V.p.ev(`(() => { const keep = TL.threads; try { const b = avNotes()[0]; const mk = (id, node, at) => ({ ...b, id, round: undefined, status: 'open', created_at: at, subject: { ...b.subject, anchor: { node } } }); TL.threads = [...keep, mk('t-loose-new', 'n2', '2099-01-02T00:00:00.000Z'), mk('t-loose-old', 'n1', '2099-01-01T00:00:00.000Z')]; const ids = avNotes().map((t) => t.id); return [ids.filter((id) => id.startsWith('t-loose-')), ids.slice(-2)]; } finally { TL.threads = keep; } })()`);
     assert.deepEqual(loose, [['t-loose-old', 't-loose-new'], ['t-loose-old', 't-loose-new']], 'notes in no round follow the rounds\' notes, in pin order');
+    // a note on a canvas is in no round (kit-665; kit-1469's check): a node's, and one on an artifact the Library says is a canvas
+    const node = await V.p.ev(`(() => { const b = TL.threads.find((t) => t.id === ${J(N.trial)}); return [nrKey(b), nrKey({ ...b, subject: { ...b.subject, anchor: { node: 'n1' } } })]; })()`);
+    assert.deepEqual(node, [KEY_M, null], 'a canvas node\'s note is in no round');
+    const canvas = await V.p.ev(`(() => { const b = TL.threads.find((t) => t.id === ${J(N.trial)}); const lib = DATA.library.artifacts; const was = nrKey({ ...b, subject: { ...b.subject, slug: 'canvas-x' } }); DATA.library.artifacts = [...lib, { slug: 'canvas-x', at: b.subject.at, canvas: true }]; try { return [was === null ? null : 'keyed', nrKey({ ...b, subject: { ...b.subject, slug: 'canvas-x' } })]; } finally { DATA.library.artifacts = lib; } })()`);
+    assert.deepEqual(canvas, ['keyed', null], 'a note on a canvas is in no round');
     // a thread in no round: its card has no "Note n of N"
     const other = await V.p.ev('TL.threads.find((t) => t.status === \'open\' && !nrKey(t))?.id ?? null');
     assert.ok(other, 'setup: an open thread in no round');

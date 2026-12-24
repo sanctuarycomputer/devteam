@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -22,7 +23,7 @@ const SRC = path.join(DASH, 'src');
 const VIEWS = path.join(SRC, 'views');
 const INDEX = path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html');
 const ENTRY = path.join(VIEWS, 'shell', 'regions.css');
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 const rel = (f) => path.relative(SRC, f).split(path.sep).join('/');
 // the views that are their own routes or pages, with their own stylesheets, outside the shell's cascade
 const OWN_PAGE = /^views\/(browser|canvas|design-system)\//;
@@ -134,11 +135,16 @@ test('O6 next.config.mjs sets Turbopack\'s cssChunking to graph, with a comment 
   assert.match(note, /apps-css-order\.test\.mjs O5/, 'the comment names the test that guards it');
 });
 
+// the app's vendored font and icon sheets (apps/dashboard/public/fonts/, kit-1963): <base>/fonts/<name>.css, the base
+// one segment or none. They are third-party and outside the regions' cascade, as the CDN links they replaced were, so
+// builtPage leaves them out (lucide.css restates chrome.css's [class^="icon-"] rule, which would move its anchor); O7
+// holds the skip to them
+const vendoredFonts = (href) => /^(?:\/[^/_][^/]*)?\/fonts\/[^/]+\.css$/.test(href);
 // the built / (its stylesheets, in document order, as one list of selectors), the dashboard's sources (the shell's
 // cascade: browser, canvas and design-system aside) and each source selector's count among them
 const builtPage = () => {
   const html = read(path.join(builtAt, 'index.html'));
-  const links = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)].map((m) => m[1]);
+  const links = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)].map((m) => m[1]).filter((h) => !vendoredFonts(h));
   assert.ok(links.length, 'the built / links its stylesheets');
   const built = selectors(links.map((h) => read(path.join(builtAt, h.replace(/^\//, '')))).join('\n'));
   const files = walk(SRC).filter((f) => !OWN_PAGE.test(rel(f)));
@@ -150,8 +156,9 @@ const builtPage = () => {
   const anchors = (sels) => sels.filter((s) => inSources.get(s) === 1 && onPage.get(s)?.length === 1).map((s) => onPage.get(s)[0]);
   return { built, files, inSources, onPage, anchors };
 };
-// the regions that have no anchor by nature: devteam-ui tokens holds only :root, written in other sheets too
-const UNANCHORED = ['devteam-ui tokens'];
+// the regions that have no anchor by nature: devteam-ui tokens holds only :root, written in other sheets too, and
+// css-loop-tabs holds no rule, in index.html either since kit-340 (kit-1772)
+const UNANCHORED = ['devteam-ui tokens', 'css-loop-tabs'];
 
 test('O4 on the built /, each region\'s rules come after every rule of the region before it, and no rule is there twice', { skip: builtAt ? false : NOT_BUILT }, () => {
   const { files, inSources, onPage, anchors } = builtPage();
@@ -186,4 +193,19 @@ test('O5 on the built /, each file the entry imports, a component\'s own CSS inc
     if (Math.max(...at) > Math.min(...bt)) wrong.push(`${b} begins before ${a} ends on the built /`);
   }
   assert.deepEqual(wrong, [], 'the built / holds the entry\'s files in the entry\'s order');
+});
+
+test('O7 the built page leaves out only the app\'s vendored /fonts/ stylesheets', () => {
+  const skipped = ['/fonts/lucide.css', '/fonts/geist.css', '/next/fonts/lucide.css', '/next/fonts/geist.css'];
+  const kept = ['/_next/static/chunks/0a1b.css', '/_next/static/fonts/a.css', '/next/_next/static/chunks/0a1b.css', '/fonts/sub/a.css',
+    '/fonts-x/a.css', '/a/b/fonts/a.css', '/fonts/a.css.map', '/fonts/a.cssx', 'https://cdn.jsdelivr.net/fonts/a.css', '//fonts.example/fonts/a.css'];
+  assert.deepEqual(skipped.filter((h) => !vendoredFonts(h)), [], 'each vendored sheet\'s href, at the root and under a base, is left out');
+  assert.deepEqual(kept.filter((h) => vendoredFonts(h)), [], 'no other href is');
+  if (!builtAt) return;
+  // on the built /: the hrefs left out are the vendored sheets, files of the export's fonts/; the rest are the build's own
+  const html = read(path.join(builtAt, 'index.html'));
+  const all = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)].map((m) => m[1]);
+  const out = all.filter((h) => vendoredFonts(h));
+  assert.ok(out.every((h) => fs.existsSync(path.join(builtAt, 'fonts', path.basename(h)))), `every sheet left out is a file of the export's fonts/: ${out.join(', ')}`);
+  assert.deepEqual(all.filter((h) => !vendoredFonts(h) && !/\/_next\/static\//.test(h)), [], 'every sheet kept is the build\'s own, under _next/static/');
 });

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line, monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -21,9 +22,9 @@ function setup(name) {
   const B = first(ok(old, ['goal', 'add', '--title', 'Beta', '--owner']));
   const logDir = path.join(old, 'docs/devteam/run/log');
   const files = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl'));
-  const lines = () => files().flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
+  const lines = () => files().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
   // time passes: every line's at moved back h hours
-  const shift = (h) => { for (const f of files()) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * H).toISOString(); return JSON.stringify(o); }).join('\n')); } };
+  const shift = (h) => { for (const f of files()) { const p = path.join(logDir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * H).toISOString(); return JSON.stringify(o); }).join('\n')); } };
   const hand = (by, o) => fs.appendFileSync(path.join(logDir, `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`), line({ type: 'goal', op: 'set', at: new Date().toISOString(), by, ...(by === 'owner' ? { channel: 'cli' } : {}), ...o }));
   const show = (id) => json(ok(old, ['goal', 'show', id, '--json']));
   const upMode = () => show('upkeep').hold_view?.mode ?? 'run';

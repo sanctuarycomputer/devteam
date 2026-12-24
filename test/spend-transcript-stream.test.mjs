@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('spend: a transcript bigger than the read limit parses as a stream, the same as whole, and resumes where it stopped', () => {
   const F = fleetFixture('spend-stream');
@@ -52,14 +53,14 @@ test('spend: a transcript bigger than the read limit parses as a stream, the sam
 
     // resumed: a parse saves where it stopped; what is appended after it is read from there
     fresh(small);
-    const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))[sup];
+    const saved = JSON.parse(cliRead(fs.readFileSync, fs, cacheFile, 'utf8'))[sup];
     assert.equal(saved.resume?.off, fs.statSync(sup).size, 'the parse saved the offset it read to');
     // the last message's next line (the same id: counted once), then a new message, and a line still
     // being written (no newline yet)
     fs.appendFileSync(sup, `${msg('m59', 60000, 'third block')}\n${msg('n1', 7)}\n${msg('n2', 11).slice(0, 40)}`);
     const resumed = cost(small);
     assert.equal(resumed['claude-opus-4-7'].output_tokens, expected + 7, 'the appended message counted, the boundary one once');
-    const after = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))[sup];
+    const after = JSON.parse(cliRead(fs.readFileSync, fs, cacheFile, 'utf8'))[sup];
     assert.equal(after.resume, undefined, 'a line still being written saves no resume point');
     fs.appendFileSync(sup, `${msg('n2', 11).slice(40)}\n`);
     fs.appendFileSync(cx, `${tc(15000)}\n`);
@@ -69,13 +70,13 @@ test('spend: a transcript bigger than the read limit parses as a stream, the sam
     assert.equal(grown['claude-sonnet-4-6'].output_tokens, 15000);
     // the resumed parse read only the tail: with the saved records emptied it has just the new one
     fs.appendFileSync(sup, `${msg('n3', 13)}\n`);
-    const c = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    const c = JSON.parse(cliRead(fs.readFileSync, fs, cacheFile, 'utf8'));
     for (const k of Object.keys(c[sup].byCwd)) c[sup].byCwd[k] = [];
     fs.writeFileSync(cacheFile, JSON.stringify(c));
     assert.equal(cost(small)['claude-opus-4-7'].output_tokens, 13, 'only the appended line was read');
     // a saved offset whose start no longer matches (another file in its place): parsed whole again
     fs.appendFileSync(sup, `${msg('n4', 17)}\n`);
-    const d = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    const d = JSON.parse(cliRead(fs.readFileSync, fs, cacheFile, 'utf8'));
     d[sup].resume.head = 'not-this-file';
     fs.writeFileSync(cacheFile, JSON.stringify(d));
     assert.equal(cost(small)['claude-opus-4-7'].output_tokens, expected + 48, 'a different start: parsed whole, nothing doubled');

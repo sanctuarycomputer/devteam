@@ -68,7 +68,7 @@ export type ShellPage = { id: string; title: string; group: string; icon: string
 export type TabPane = { innerHTML: string };
 export type ThreadsTab = { id: string; label: string; count?(): number | string | null; render?(el: TabPane): void; disabled?: boolean };
 export type ThreadsTabItem = { id: string; label: string; count: number | string | null; disabled: boolean };
-export type ThreadsTabs = { register(tab: ThreadsTab): void; list(): ThreadsTabItem[]; render(id: string, el: TabPane): boolean };
+export type ThreadsTabs = { register(tab: ThreadsTab): void; list(): ThreadsTabItem[]; render(id: string, el: TabPane, opts?: { onError?: (message: string) => void }): boolean };
 
 /** The router's table (the page's own: src/lib/shell-routes.ts's SHELL_ROUTES). */
 export type ShellRoutes = {
@@ -299,11 +299,16 @@ export const threadsTabs: ThreadsTabs = (() => {
     list(): ThreadsTabItem[] {
       return tabs.map((t) => { let n = null; try { n = t.count ? t.count() : null; } catch { n = null; } return { id: t.id, label: t.label, count: n, disabled: !!t.disabled }; });
     },
-    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working
-    render(id: string, el: { innerHTML: string }): boolean {
+    // one tab's pane: a tab whose render throws shows its error, and the panel keeps working. With onError the
+    // page shows it (kit-739: a flash) and the shell writes nothing; without, the pane gets the red line
+    render(id: string, el: { innerHTML: string }, { onError }: { onError?: (message: string) => void } = {}): boolean {
       const t = tabs.find((x) => x.id === id);
       if (!t || t.disabled || !t.render) { el.innerHTML = ''; return false; }
-      try { t.render(el); return true; } catch (e) { el.innerHTML = `<p class="err">${escHtml(`${t.label} could not draw: ${e && e.message ? e.message : e}`)}</p>`; return false; }
+      try { t.render(el); return true; } catch (e) {
+        const m = `${t.label} could not draw: ${e && e.message ? e.message : e}`;
+        if (typeof onError === 'function') onError(m); else el.innerHTML = `<p class="err">${escHtml(m)}</p>`;
+        return false;
+      }
     },
   };
 })();

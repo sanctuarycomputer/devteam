@@ -8,8 +8,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, until, write } from './lib/kit.mjs';
 import { isGone, JSON_TYPE, pause, SAME, screenOf, screenUntil, termFixture, tmuxOut } from './lib/terminal-server-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const DT_SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const DT_SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 // one top-level declaration's source: a function to its closing brace, a const to its line's end
 const fnSrc = (name) => { const i = DT_SRC.indexOf(`function ${name}(`); assert.ok(i >= 0, name); return DT_SRC.slice(i, DT_SRC.indexOf('\n}\n', i) + 2); };
 const constSrc = (name) => { const i = DT_SRC.indexOf(`\nconst ${name} = `); assert.ok(i >= 0, name); return DT_SRC.slice(i + 1, DT_SRC.indexOf('\n', i + 1) + 1); };
@@ -87,8 +88,8 @@ test('terminal fixture: a stand-in pane is marked, takes send-keys bytes, and th
   const s = T.standIn({ lines: ['stand-in ready'] });
   const run = path.join(T.root, 'docs/devteam/run');
   assert.match(s.pane, /^%\d+$/);
-  assert.equal(fs.readFileSync(path.join(run, 'supervisor-pane'), 'utf8').trim(), s.pane);
-  assert.equal(fs.readFileSync(path.join(run, 'supervisor-pane-role'), 'utf8').trim(), s.pane);
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(run, 'supervisor-pane'), 'utf8').trim(), s.pane);
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(run, 'supervisor-pane-role'), 'utf8').trim(), s.pane);
   const sent = spawnSync(T.wrapper, ['send-keys', '-t', s.pane, '-H', '61'], { env: T.dashEnv(), encoding: 'utf8' });
   assert.equal(sent.status, 0, sent.stderr);
   assert.equal(String(await s.received(1)), 'a');
@@ -459,7 +460,7 @@ test('terminal A8: twenty screen GETs share one read; a failed read is 500, a mi
   isGone(sg.json, 'shell');
   fs.rmSync(fail);
   // a failed read is no refusal (T3-4)
-  const dlog = fs.readFileSync(path.join(T.root, 'docs/devteam/run/dashboard.log'), 'utf8');
+  const dlog = cliRead(fs.readFileSync, fs, path.join(T.root, 'docs/devteam/run/dashboard.log'), 'utf8');
   assert.match(dlog, /tmux failed/);
   assert.doesNotMatch(dlog, /refused \/api\/term\/(supervisor|shell)\/(screen|history)/);
   // a held read: the dashboard answers meanwhile
@@ -496,8 +497,8 @@ test('terminal A5b: a refusal before the body drains at most 4 x CAP; a client g
     setTimeout(() => { r.destroy(); setTimeout(resolve, 300); }, 300);
   });
   const log = path.join(T.root, 'docs/devteam/run/dashboard.log');
-  await until(() => /refused \/api\/term\/supervisor\/keys: the client went before its body ended/.test(fs.readFileSync(log, 'utf8')), 'the abort logged');
-  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /far over the cap/);
+  await until(() => /refused \/api\/term\/supervisor\/keys: the client went before its body ended/.test(cliRead(fs.readFileSync, fs, log, 'utf8')), 'the abort logged');
+  assert.doesNotMatch(cliRead(fs.readFileSync, fs, log, 'utf8'), /far over the cap/);
   assert.equal((await T.req(port, 'GET', '/api/term/token', { headers: SAME })).status, 200, 'the dashboard still answers');
 });
 

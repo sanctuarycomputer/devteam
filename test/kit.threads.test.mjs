@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Threads, on a project of their own: the chain's log clock runs into 2100, and a thread's rules
 // compare when the owner and the supervisor last spoke. One fixture; the subtests run in order.
@@ -105,7 +106,7 @@ test('threads: records and the thread commands', async (t) => {
     const IN_PANE = { TMUX: 'x', TMUX_PANE: '%4242' };
     const OWN = { TMUX: 'x', TMUX_PANE: '%7' };
     const markFile = path.join(F.old, 'docs/devteam/run/supervisor-pane-role');
-    const noted = (file = paneFile) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+    const noted = (file = paneFile) => (fs.existsSync(file) ? cliRead(fs.readFileSync, fs, file, 'utf8') : null);
     const target = (env) => F.owner(['whoami'], env).match(/^DEVTEAM_SUPERVISOR=(.*)$/m)[1];
     try {
       // a role-less command is the supervisor's, but it claims no pane: the owner's own terminal is role-less too
@@ -188,7 +189,7 @@ test('threads: subjects', async (t) => {
       F.owner(['thread', 'resolve', T]);
     }
     assert.match(F.fails(['thread', 'new', 'x', '--subject', JSON.stringify({ kind: 'artifact', slug: 'pricing-mock', at: 'main', anchor: { rect: { x: { y: 1 }, y: 0, w: 0, h: 0 } } })]), /--subject: a subject nests at most 2 deep/, 'nothing deeper than a rect');
-    for (const at of [`tree:${'a'.repeat(41)}`, 'tree:abc', '../main', 'a/b', '-x', '.x', 'x'.repeat(101), '']) assert.match(F.fails(['thread', 'new', 'x', '--subject', art(at)]), /--subject: at is main, a worktree name, or tree:<id>|at is \d+ bytes/, JSON.stringify(at));
+    for (const at of [`tree:${'a'.repeat(41)}`, 'tree:abc', '../main', 'a/b', '-x', '.x', 'x'.repeat(101), '']) assert.match(F.fails(['thread', 'new', 'x', '--subject', art(at)]), /--subject: at is main, a worktree name, tree:<id> or origin:<branch>|at is \d+ bytes/, JSON.stringify(at));
   });
 
   await t.test("a subject never keeps a box's capability, in whatever encoding the page wrote it: a marker in its place", () => {

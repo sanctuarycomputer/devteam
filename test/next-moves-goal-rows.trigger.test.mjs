@@ -49,6 +49,7 @@ test('next-moves A6: the trigger case: an owner-read goal all merged is asked wh
   });
   await t.test('once a ticket is added for the re-plan: the lead ticket\'s move (G16)', () => {
     P.ticket('ch-62-replan', 'ownerread');
+    P.sup(['ticket', 'set', 'ch-62-replan', '--json', JSON.stringify({ notes: `The fix for ${Q}` })]);
     const m = goalMove(P, G);
     assert.equal(m.via, 'ticket:ch-62-replan');
   });

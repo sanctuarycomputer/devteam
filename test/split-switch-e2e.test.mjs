@@ -221,7 +221,7 @@ function instance(name, { pin = null } = {}) {
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, name);
   singleScript(path.join(root, 'docs/devteam')); // its kit too is from before the launcher
-  editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0' }));
+  editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0', package_source: 'npm' }));
   if (pin) for (const [f, text] of Object.entries(pairOf(pin))) fs.writeFileSync(path.join(root, 'docs/devteam', f), text);
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);

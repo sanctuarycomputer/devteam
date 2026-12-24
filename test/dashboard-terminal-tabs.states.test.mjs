@@ -37,7 +37,7 @@ test('terminal A13: on a box the not-running state links the Terminal page', { s
 });
 
 test('terminal A13: with the xterm.js script blocked the tab shows the plain screen and sends no keys', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
-  const R = await open(t, { hash: '#overview?th=supervisor', fake: { lines: ['plain \x1b[1mbold\x1b[0m'] }, setup: (p) => p.send('Network.setBlockedURLs', { urls: ['*@xterm/xterm*'] }) });
+  const R = await open(t, { hash: '#overview?th=supervisor', fake: { lines: ['plain \x1b[1mbold\x1b[0m'] }, setup: (p) => p.send('Network.setBlockedURLs', { urls: ['*@xterm/xterm*', '*/vendor/xterm/*'] }) });
   const box = `document.querySelector('.term-box[data-term="supervisor"]')`;
   try { await R.soon(`${box}?.querySelector('.term-plain:not([hidden])')?.textContent.trimEnd() === 'plain bold'`, 'the plain screen'); } catch (e) { throw new Error(`${e.message}: ${await R.p.ev(`JSON.stringify({ lib: String(TERM.lib), html: ${box}?.innerHTML.slice(0, 900) })`).catch((x) => x.message)}`); }
   assert.match(await R.p.ev(`${box}.querySelector('.term-hint').textContent`), /typing is off/);

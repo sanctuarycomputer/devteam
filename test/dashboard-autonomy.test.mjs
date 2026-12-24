@@ -112,7 +112,7 @@ test('the Autonomy pages (part 1 of 4: the counts and Trust)', { skip: canDrive 
     await load(autonomyFixture(), '#overview');
     const get = (route, pick) => p.ev(`fetch(${JSON.stringify(route)}).then((r) => r.json()).then((d) => ${pick})`);
     assert.equal(await get('/api/data', 'd.autonomy.decisions.score.this_week'), 64);
-    assert.equal(await get('/api/data', 'd.awareness.score.this_week'), 71);
+    assert.equal(await get('/api/data', 'd.orientation.score.this_week'), 71);
     assert.equal(await get('/api/data', 'd.sensors.length'), 3);
     // metrics merged one level: the fixture's findings, the server's cost kept
     assert.equal(await get('/api/data', 'd.metrics.findings.length'), 2);
@@ -475,7 +475,7 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
     await load(autonomyFixture(), '#awareness');
     await awDrawn();
     assert.equal(await p.ev("document.querySelectorAll('#awareness .card').length"), 1);
-    assert.equal(await p.ev("[...document.querySelector('#awareness .card .card-head').childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim()"), 'Awareness Score');
+    assert.equal(await p.ev("[...document.querySelector('#awareness .card .card-head').childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim()"), 'Orientation Score');
     assert.deepEqual(await texts('#awareness .card .sec .lbl'), ['Score', 'Suggestions']);
     const score = await awSec('Score');
     assert.match(score, /\b71%/);
@@ -530,20 +530,21 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
 
   await t.test("where an Awareness suggestion's thread lives", async () => {
     await load(autonomyFixture(), '#awareness');
-    assert.equal(await p.ev("tWhere({ kind: 'page', view: '#awareness?suggestion=aw-x' })"), 'Awareness');
+    assert.equal(await p.ev("tWhere({ kind: 'page', view: '#awareness?suggestion=aw-x' })"), 'Orientation');
     assert.equal(await p.ev("tWhere({ kind: 'page', view: '#efficiency?suggestion=eff-x' })"), 'Efficiency');
   });
 
   await t.test('plain words', async () => {
     await load(autonomyFixture(), '#awareness');
     await awDrawn();
-    const words = await p.ev("document.getElementById('awareness').textContent");
+    const words = await p.ev("(() => { const c = document.getElementById('awareness').cloneNode(true); c.querySelector('.card-head')?.remove(); return c.textContent; })()");
+    assert.match(await p.ev("document.querySelector('#awareness .card-head').textContent"), /^\s*Orientation Score/);
     assert.doesNotMatch(words, /informed|orient|debt/i);
   });
 
   await t.test('no awareness', async () => {
     const fx = autonomyFixture();
-    fx.patch.awareness = null;
+    fx.patch.orientation = null;
     await load(fx, '#awareness');
     await awDrawn();
     for (const l of ['Score', 'Suggestions']) assert.equal(await awSec(l), 'None', `${l} says None`);

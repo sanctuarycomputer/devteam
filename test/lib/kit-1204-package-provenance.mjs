@@ -21,6 +21,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { bareProject } from './kit.mjs';
 import { editKit, kitFileOf } from './kit-line.mjs';
 import { startFakeRegistry, FIXTURES, NAME, FORGERIES, GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-provenance-'));
@@ -44,7 +45,7 @@ export function setup() {
       commit: '0342fe5797edd558c58098033220fb27a2542a28',
     },
   };
-  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
+  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
 
   // upstream: a repo whose main holds v0.101.0's commit and whose side branch holds v0.100.0's; v1.0.0 is
   // not tagged. The registry's statements name these commits (its { commits } option).
@@ -84,7 +85,7 @@ export function setup() {
     // settings.md's upstream_repo, committed (and pushed to main unless { push: false })
     const upstreamRepo = (value, { push = true } = {}) => {
       const sf = path.join(root, 'docs/devteam/project/settings.md');
-      const txt = fs.readFileSync(sf, 'utf8');
+      const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
       const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
       const j = JSON.parse(m[1]);
       j.upstream_repo = value;
@@ -120,7 +121,7 @@ export function setup() {
     const port = await new Promise((resolve, reject) => { child.stdout.once('data', (b) => resolve(String(b).trim())); child.once('exit', (c) => reject(new Error(`bundle server exited ${c}`))); });
     return {
       url: `http://127.0.0.1:${port}/`,
-      asked: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean),
+      asked: () => cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean),
       close: () => new Promise((resolve) => { child.once('exit', resolve); child.stdin.end(); }),
     };
   }

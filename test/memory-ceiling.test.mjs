@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, hasTmux } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const G = 1024 ** 3;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -30,7 +31,7 @@ test('a new worker waits while the machine\'s memory is over the ceiling; a resu
   const findings = (env) => json(ok(old, ['metrics', '--json'], env)).findings;
   const settings = (patch) => {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
   };

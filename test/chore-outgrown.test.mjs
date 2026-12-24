@@ -11,10 +11,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, gitShim, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJECT = 'docs/devteam/project';
-const kitSrc = (rel) => fs.readFileSync(new URL(`../docs/devteam/${rel}`, import.meta.url), 'utf8');
+const kitSrc = (rel) => cliRead(fs.readFileSync, fs, new URL(`../docs/devteam/${rel}`, import.meta.url), 'utf8');
 
 // the chores the fixture holds: { slug: { relative path: line count } }
 const CHORES = {
@@ -51,7 +52,7 @@ const on = (slug, all) => all.filter((f) => f.subject === `chore:${slug}`);
 // a setting on main's settings.md (metrics reads it there), or the key taken out with undefined
 function setting(key, value) {
   const sf = path.join(F.old, PROJECT, 'settings.md');
-  const text = fs.readFileSync(sf, 'utf8').replace(new RegExp(`, ${JSON.stringify(key)}: [^,}\\n]*`), '');
+  const text = cliRead(fs.readFileSync, fs, sf, 'utf8').replace(new RegExp(`, ${JSON.stringify(key)}: [^,}\\n]*`), '');
   fs.writeFileSync(sf, value === undefined ? text : text.replace('"forge": "git"', `"forge": "git", ${JSON.stringify(key)}: ${JSON.stringify(value)}`));
   F.g(['commit', '-qam', `settings: ${key}`], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -118,7 +119,7 @@ test('a chore merged into main raises nothing', () => {
 
 test('the diff is read by observe-metrics with the chore facts, never by metrics', () => {
   assert.match(tickCalls, /^diff .*--numstat/m, 'observe-metrics reads the chore diff');
-  const facts = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/cache/chores.json'), 'utf8'));
+  const facts = JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/cache/chores.json'), 'utf8'));
   const code = facts.open.find((x) => x.slug === 'code');
   assert.ok(code && code.changes, `the chore facts carry the diff: ${JSON.stringify(code)}`);
   spy.reset();
@@ -171,7 +172,7 @@ test('a chore_max_lines off its shape reads as 400; a cache without changes rais
   assert.deepEqual(on('notes', outgrown()), [], 'a negative value reads as 400, so 10 lines under project/ does not raise');
   // a cache an older kit wrote: no changes on its entries
   const f = path.join(F.old, 'docs/devteam/run/cache/chores.json');
-  const facts = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const facts = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
   for (const x of facts.open) delete x.changes;
   fs.writeFileSync(f, JSON.stringify(facts));
   assert.deepEqual(outgrown(), [], 'no changes, no finding');

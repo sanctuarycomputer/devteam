@@ -8,11 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { merge, normalDoc, apply, validate, PROPS } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, 'fixtures', 'canvas');
 const IMAGES = new Set(fs.readdirSync(path.join(fixtures, 'images')));
-const load = (name) => JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf8'));
+const load = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixtures, name), 'utf8'));
 const EVERY = load('doc-every-type.json');
 const MINIMAL = load('doc-minimal.json');
 

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const H = 3600000;
 const DAY = 24 * H;
@@ -78,7 +79,7 @@ test('model_tiers: plans against builds, built here and unpriced left out, misse
     // the tiers' models: a default, merged per tier, and a value off its shape falls back with a warning
     assert.deepEqual(JSON.parse(F.sup(['settings', '--get', 'model_tiers'])), { fast: 'sonnet', strong: 'opus' });
     const sp = path.join(F.old, 'docs/devteam/project/settings.md');
-    const base = fs.readFileSync(sp, 'utf8');
+    const base = cliRead(fs.readFileSync, fs, sp, 'utf8');
     const withTiers = (v) => fs.writeFileSync(sp, base.replace(/```json devteam\s*\n\{/, `\`\`\`json devteam\n{ "model_tiers": ${JSON.stringify(v)},`));
     withTiers({ fast: 'haiku' });
     assert.deepEqual(JSON.parse(F.sup(['settings', '--get', 'model_tiers'])), { fast: 'haiku', strong: 'opus' }, 'a partial override keeps the other tier');

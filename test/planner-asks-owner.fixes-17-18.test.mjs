@@ -4,10 +4,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
-import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
+// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
+// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
+// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
+const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
+const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
+const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
+const appState = (ctx) => Object.assign(ctx, {
+  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
+  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
+  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
+  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
+  threadState: { get TH() { return ctx.TH; } },
+  viewerState: { get TS() { return ctx.TS; } },
+});
+// kit-1762: the fixture's pageChip (test/lib/planner-asks-fixture.mjs), on the app's text and state
+async function pageChip(vm) {
+  const src = appText(...CHIP_FILES);
+  return (questions) => {
+    const ctx = appState(vm.createContext({ DATA: { questions }, TL: freshTL() }));
+    vm.runInContext(`${CHIP_PARTS(src)}\n;globalThis.api = { tlChip, tlChipRaw, tlChipMove, tlChipHeld, tlChipBack, tlChipSent, tAnswering };`, ctx);
+    return ctx;
+  };
+}
 
 test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow chip', async (t) => {
   const F = fixture('planner-asks-r17');
@@ -169,7 +198,7 @@ test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow chip', a
 
   // the dashboard's chip (tlChipRaw, tlChip, tlChipMove, tlChipHeld, tlChipBack, tlChipSent, tAnswering), run alone
   // with the page's DATA and TL (pageChip, shared with fix 18's cases)
-  await t.test('page: the chip is narrow (J2, J3/I F1, J5, the stale tab); fix 18: it stays after a send', async () => {
+  await t.test('page: the chip is narrow (J2, J3/I F1, J5, the stale tab); fix 18: it stays after a send', { skip: NO_STRIP }, async () => {
     const vm = await import('node:vm');
     const load = await pageChip(vm);
     const Q = (id, h = 'a'.repeat(32), status = 'open') => ({ id, status, question: `${id}?`, asked_by: P, answering_hash: h, hash: 'b'.repeat(16) });
@@ -246,7 +275,7 @@ test('planner-asks-1 fix 18: the chip stays until recorded, no second decision f
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
       let done = false;
-      const ls = fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
+      const ls = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
       if (done) { fs.writeFileSync(p, ls.join('\n')); return; }
     }
     assert.fail(`no ${op} line of ${id}`);
@@ -364,7 +393,7 @@ test('planner-asks-1 fix 18: the chip stays until recorded, no second decision f
     assert.deepEqual([c2.id, c2.choices], [q2, undefined]);
   });
 
-  await t.test('page (L F2): a dismissal is kept for its naming; a newer naming of the question brings the chip back; the pick between questions named back to back', async () => {
+  await t.test('page (L F2): a dismissal is kept for its naming; a newer naming of the question brings the chip back; the pick between questions named back to back', { skip: NO_STRIP }, async () => {
     const vm = await import('node:vm');
     const load = await pageChip(vm);
     const Q = (id, h = 'a'.repeat(32)) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
@@ -392,20 +421,20 @@ test('planner-asks-1 fix 18: the chip stays until recorded, no second decision f
   // tlSend itself, cut out of index.html with the chip functions, its page helpers stubbed: press is the test's,
   // which runs the send's build and apply, then the server's answer (onOk) or a refusal (undo, as press runs it
   // on a refusal or a network error)
-  await t.test('page (K F3): tlSend sends the chip, holds it in flight, gives it back with the words on a refusal, and spends the button\'s only once the server took it; a changed chip is never spent', async () => {
+  await t.test('page (K F3): tlSend sends the chip, holds it in flight, gives it back with the words on a refusal, and spends the button\'s only once the server took it; a changed chip is never spent', { skip: NO_STRIP }, async () => {
     const vm = await import('node:vm');
-    const src = fs.readFileSync(DASH, 'utf8');
+    const src = appText(...CHIP_FILES);
     const Q = (id, h = 'a'.repeat(32)) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
     const page = (threads, open) => {
       const els = { 'tl-c-text': { value: '' }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: open ?? 'new' }, hidden: false } };
       const presses = [];
-      const ctx = vm.createContext({
+      const ctx = appState(vm.createContext({
         DATA: { questions: [Q('q-1')] }, TL: { ...freshTL(), threads, open, pend: [], seq: 0, typed: {} }, TS: {}, TH: { adopt: null, i: null },
         tlEl: (id) => els[id], sendable: () => ({ files: [] }), tBytes: (x) => String(x).length, T_TURN_MAX: 1e6, T_ENCODED_MAX: 1e6, tTooLong: () => 'too long', filesWords: () => '',
         tPendingTurn: (text, at, files) => ({ id: null, by: 'owner', at, text, refs: [], question: null, pending: true, files: files ?? [] }), tHad: () => 0, tLine: (x) => String(x ?? ''), T_TITLE_MAX: 100,
         tsFrame: () => null, press: (key, o) => presses.push(o), takeAttach: () => null, lsDel() {}, unflash() {}, tlDraftKey: (k) => k, tlBytes() {}, qvRef: () => null, headU: () => null, uDrop() {},
         tlRelay() {}, tlDraw() {}, tlDraftSet() {}, putAttach() {}, moveAttach() {}, tlRefresh() {}, tPendId: () => null,
-      });
+      }));
       vm.runInContext(`var tlFresh = 0;${CHIP_PARTS(src)}${dashFn(src, 'tlSend')}\n;globalThis.api = { tlSend, tlChip };`, ctx);
       return { ctx, els, presses, send: (words) => { els['tl-c-text'].value = words; ctx.api.tlSend(); return presses.at(-1); } };
     };

@@ -11,6 +11,7 @@ import http from 'node:http';
 import { kit } from './lib/kit.mjs';
 import { startFakeRegistry, NAME, GITHUB_REPO, packName, releaseUrl } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-pin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { scratch, PAIR, GIT, packagePinPair, instance, expected, tgzOf, assetPath, ghPair, onMain, ghInstance, ghAsked, dtAsync, craft, packServer } = await setup();
 
@@ -97,7 +98,8 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
   try {
     const env = reg.env(I.clean);
     const npmPair = (await expected(reg, '0.101.0')).pair;
-    // github in the working tree only: npm, as today
+    // npm on main, github in the working tree only: npm
+    onMain(I, { package_source: 'npm' });
     I.settle('package_source', 'github');
     let asked = ghAsked(reg).length;
     let r = I.dt(['package', 'pin', 'v0.101.0'], env);
@@ -136,15 +138,15 @@ test('G4 package_source and upstream_repo are read from main\'s settings, never 
     assert.match(r.stdout, /package pin v0\.101\.0: pinned @sanctuarycomputer\/devteam@0\.101\.0 \(layout 1, sha512-[A-Za-z0-9+/]{12}…\) in docs\/devteam\/package\.json and package-lock\.json\n?$/, 'G4 the npm form\'s line is today\'s');
     const o = I.observations().filter((x) => x.kind === 'package-pinned' && x.subject === 'package:v0.101.0').pop();
     assert.equal(o?.detail, 'package pin v0.101.0: pinned @sanctuarycomputer/devteam@0.101.0, layout 1', 'G4 the npm form\'s package-pinned detail is today\'s');
-    // package_source unset on main: the default, npm, asking GitHub nothing
+    // package_source unset on main: worked out from both (kit-1975), here npm's, which has GitHub's bytes
     const U = instance('g4-unset');
-    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
+    const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, path.join(U.root, 'docs/devteam/project/settings.md'), 'utf8'))[1];
     assert.equal('package_source' in JSON.parse(block), false, 'G4 a fresh instance\'s main sets no package_source');
     asked = ghAsked(reg).length;
     r = U.dt(['package', 'pin', 'v0.101.0'], reg.env(U.clean));
     assert.equal(r.status, 0, `G4 main unset: exit 0 (${r.stderr})`);
-    assert.deepEqual(U.pair(), npmPair, 'G4 package_source unset: the npm form');
-    assert.equal(ghAsked(reg).length, asked, 'G4 package_source unset asks GitHub nothing');
+    assert.deepEqual(U.pair(), npmPair, 'G4 package_source unset, npm has the release: the npm form');
+    assert.ok(ghAsked(reg).length > asked, 'G4 package_source unset asks GitHub for the release');
   } finally { await reg.close(); }
 });
 
@@ -154,6 +156,8 @@ test('G8 a package_source that is neither github nor npm, or an upstream_repo th
   try {
     const env = reg.env(I.clean);
     const cases = [
+      // first, while main sets no package_source: its release comes from upstream_repo too (kit-1975)
+      [{ upstream_repo: 'a/b/c' }, /main's upstream_repo is "a\/b\/c", not <owner>\/<repo>/],
       [{ package_source: 'gitlab' }, /package_source/],
       [{ package_source: 'GitHub' }, /package_source/],
       [{ package_source: null }, /package_source/],

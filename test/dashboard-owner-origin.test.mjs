@@ -14,6 +14,7 @@ import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { innerDecl, kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -40,8 +41,8 @@ async function fixture(t, name, offset) {
   // every log line, from both log folders
   const logDirs = [path.join(root, 'docs/devteam/run/log'), path.join(root, 'docs/devteam/project/log')];
   const logFiles = () => logDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(d, f)) : []));
-  const logHash = () => crypto.createHash('sha256').update(logFiles().sort().map((f) => `${f}\0${fs.readFileSync(f, 'utf8')}`).join('\0')).digest('hex');
-  const lines = () => logFiles().flatMap((f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const logHash = () => crypto.createHash('sha256').update(logFiles().sort().map((f) => `${f}\0${cliRead(fs.readFileSync, fs, f, 'utf8')}`).join('\0')).digest('hex');
+  const lines = () => logFiles().flatMap((f) => cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   return { root, dt, dash, port, B, Q, Q2, G, T, logHash, lines, later };
 }
 

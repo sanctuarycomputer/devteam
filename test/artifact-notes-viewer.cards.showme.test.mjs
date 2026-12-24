@@ -3,14 +3,21 @@
 // each file is well under its watchdog at CI's chrome concurrency. Skipped where Chrome can't be driven, as the kit's
 // other Chrome tests are.
 // kit-1209: split from test/artifact-notes-viewer.cards.test.mjs (A14)
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { J, FRAMES, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
 import { ROW, withFrame } from './fixtures/artifact-notes-viewer/kit.mjs';
 import { cardsWorld } from './lib/kit-1209-artifact-notes-viewer.cards.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
+// kit-1005: the page's script runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's views;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const WORLD = oneWorld(async (t) => { const w1 = await cardsWorld(t); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
 test('the viewer: Hand over, the stepper, the cards, the picture and Show me (part 2 of 2: A11-A21): A14', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {

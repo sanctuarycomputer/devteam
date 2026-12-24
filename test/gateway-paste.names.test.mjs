@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { sleep, SHOT, LOGO, IMG, PATH, STAMPED, READ, image, text, each } from './lib/kit-1211-gateway-paste.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 each('rules', [
   // kit-691's D1, the text box's rule: a name is the whole line, a path ending in it, or one word ending in an extension
@@ -47,7 +48,7 @@ each('names', [
   }],
   ['a BMP is redrawn as PNG, under its own name', async (p) => {
     const at = await image(p, { files: [['scan.bmp', 'image/bmp', 'bmp']] }, /^scan\.png$/);
-    const png = fs.readFileSync(at);
+    const png = cliRead(fs.readFileSync, fs, at);
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'PNG bytes');
     const pixels = await p.ev(`(async () => { const b = await createImageBitmap(new Blob([Uint8Array.from(atob('${png.toString('base64')}'), (c) => c.charCodeAt(0))])); const c = document.createElement('canvas'); c.width = b.width; c.height = b.height; const x = c.getContext('2d'); x.drawImage(b, 0, 0); return [b.width, b.height, ...x.getImageData(0, 0, b.width, b.height).data]; })()`);
     assert.deepEqual(pixels, [2, 1, 255, 0, 0, 255, 0, 0, 255, 255], 'the same picture');

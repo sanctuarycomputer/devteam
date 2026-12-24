@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, hasTmux, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const G = 1024 ** 3;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -29,12 +30,12 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
   const ticket = (id, extra = {}) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'], ...extra })], SUP);
   const settings = (patch) => {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
   };
   const stateFile = path.join(old, 'docs/devteam/run/auto-start.json');
-  const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, stateFile, 'utf8'));
   // the tick's clocks, moved back: every ready ticket seen ready on every tick for 10 minutes
   const age = () => { const s = state(); for (const t of Object.values(s.tickets)) { t.first -= 10 * 60000; } fs.writeFileSync(stateFile, JSON.stringify(s)); };
   const autoActs = () => json(ok(old, ['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && a.for === 'auto-start');
@@ -53,7 +54,7 @@ test('auto-start: off starts nothing; on, a stable ready ticket starts once ther
       const back = new Date(Date.now() - 20 * 60000).toISOString();
       for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) {
         const p = path.join(logDir, f);
-        fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l ? JSON.stringify({ ...JSON.parse(l), at: back }) : l)).join('\n'));
+        fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l ? JSON.stringify({ ...JSON.parse(l), at: back }) : l)).join('\n'));
       }
     };
     backdate();

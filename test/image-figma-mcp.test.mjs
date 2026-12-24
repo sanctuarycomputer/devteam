@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
-const df = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile'), 'utf8');
+const df = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile'), 'utf8');
 const block = /# figma-mcp start\n([\s\S]*?)# figma-mcp end/.exec(df)?.[1];
 
 function box() {
@@ -28,7 +29,7 @@ esac
     assert.ok(fs.existsSync(path.join(home, 'ran')), 'the boot went on past the block');
     fs.rmSync(path.join(home, 'ran'));
   };
-  const calls = () => (fs.existsSync(path.join(home, 'calls')) ? fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n') : []);
+  const calls = () => (fs.existsSync(path.join(home, 'calls')) ? cliRead(fs.readFileSync, fs, path.join(home, 'calls'), 'utf8').trim().split('\n') : []);
   return { home, boot, calls, done: () => fs.rmSync(home, { recursive: true, force: true }) };
 }
 
@@ -47,7 +48,7 @@ test('added once, with the login left to the owner; a server they removed stays 
   try {
     B.boot();
     assert.deepEqual(B.calls(), ['mcp get figma', 'mcp add --transport http --scope user figma https://mcp.figma.com/mcp']);
-    assert.match(fs.readFileSync(path.join(B.home, 'box.log'), 'utf8'), /added-to-log/, "the add's output goes to box.log");
+    assert.match(cliRead(fs.readFileSync, fs, path.join(B.home, 'box.log'), 'utf8'), /added-to-log/, "the add's output goes to box.log");
     fs.rmSync(path.join(B.home, 'has-figma'));
     B.boot();
     assert.equal(B.calls().length, 2, 'the mark holds: no second add');
@@ -65,7 +66,7 @@ test('one already there is left alone, and a failed add is noted and tried at th
   try {
     F.boot({ NO_ADD: '1' });
     assert.ok(!fs.existsSync(path.join(F.home, '.box/figma-mcp')));
-    assert.match(fs.readFileSync(path.join(F.home, 'notes'), 'utf8'), /could not add the Figma MCP/);
+    assert.match(cliRead(fs.readFileSync, fs, path.join(F.home, 'notes'), 'utf8'), /could not add the Figma MCP/);
     F.boot();
     assert.ok(fs.existsSync(path.join(F.home, '.box/figma-mcp')), 'the next boot adds it');
   } finally { F.done(); }
@@ -84,7 +85,7 @@ test('a figma from another scope is not counted, and an unwritable .box never st
     fs.mkdirSync(path.join(R.home, '.box'));
     fs.chmodSync(path.join(R.home, '.box'), 0o555);
     R.boot();
-    assert.match(fs.readFileSync(path.join(R.home, 'notes'), 'utf8'), /could not mark the Figma MCP/);
+    assert.match(cliRead(fs.readFileSync, fs, path.join(R.home, 'notes'), 'utf8'), /could not mark the Figma MCP/);
     fs.chmodSync(path.join(R.home, '.box'), 0o755);
   } finally { R.done(); }
 });

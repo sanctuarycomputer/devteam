@@ -14,10 +14,11 @@ import { fileURLToPath } from 'node:url';
 import { PORTS } from './lib/ports.mjs';
 import { STATES, MORE, answer, respond } from './fixtures/box-health/contract/answer.mjs';
 import { checks } from './fixtures/box-health/contract/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const devteam = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const src = fs.readFileSync(devteam, 'utf8');
+const src = cliRead(fs.readFileSync, fs, devteam, 'utf8');
 const P = { hub: PORTS + 5, none: PORTS + 6 };
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-846-'));
 
@@ -307,7 +308,7 @@ test('D1: help lists machine health', async () => {
 });
 
 test('D2: operator.md, Checking in, names machine health and what each of its lines says', () => {
-  const doc = fs.readFileSync(path.join(root, 'docs', 'devteam', 'process', 'operator.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'process', 'operator.md'), 'utf8');
   const at = doc.indexOf('\n## Checking in\n');
   assert.ok(at >= 0, 'operator.md has Checking in');
   const end = doc.indexOf('\n## ', at + 1);
@@ -317,12 +318,23 @@ test('D2: operator.md, Checking in, names machine health and what each of its li
   for (const [label] of SECTIONS) assert.ok(part.includes(`\`${label}:\``), `Checking in says what the ${label}: line says`);
 });
 
-// In the cutover tree the CLI's IMAGE_RUNS is the override's own declaration (the apps-serve area put
-// it there), so there the check is that it is; on main, that the pin is the hash of main's.
+// In the split tree (package.json devteam.layout 2, kit-1776) the shipped lib/box-pins.mjs's IMAGE_RUNS is
+// the override's declaration less its first line, the `// override IMAGE_RUNS sha256:` pin the split takes
+// off, so there the check is that it is, read from what ships; on main, that the pin is the hash of main's.
+const SPLIT_TREE = (() => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
 test('I3: the apps-serve override of IMAGE_RUNS lists machineHealth and pins the hash of main\'s IMAGE_RUNS', async () => {
   const { findDecls, hash } = await import('./split/lib/overlay.mjs');
-  const o = fs.readFileSync(path.join(root, 'test', 'split', 'overlay', 'apps-serve', 'overrides', 'IMAGE_RUNS.mjs'), 'utf8');
+  const o = cliRead(fs.readFileSync, fs, path.join(root, 'test', 'split', 'overlay', 'apps-serve', 'overrides', 'IMAGE_RUNS.mjs'), 'utf8');
   assert.match(o, /'machineHealth'/, 'the override\'s parts list it');
+  if (SPLIT_TREE) {
+    const shipped = findDecls(cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'scripts', 'lib', 'box-pins.mjs'), 'utf8'), 'IMAGE_RUNS')[0]?.text ?? '';
+    const decl = findDecls(o, 'IMAGE_RUNS')[0]?.text ?? '';
+    const want = decl.replace(/^\/\/ override IMAGE_RUNS sha256:[0-9a-f]{64}\n/, '');
+    assert.ok(want && want !== decl, 'the override\'s declaration starts with its pin line');
+    assert.equal(shipped, want, 'the tree\'s IMAGE_RUNS is the override\'s, its pin line aside');
+    assert.match(shipped, /'machineHealth'/, 'and the shipped parts list machineHealth');
+    return;
+  }
   const pin = /^\/\/ override IMAGE_RUNS sha256:([0-9a-f]{64})/.exec(o)?.[1];
   const ours = findDecls(src, 'IMAGE_RUNS')[0]?.text ?? '';
   if (ours === (findDecls(o, 'IMAGE_RUNS')[0]?.text ?? null)) return;

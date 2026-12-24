@@ -14,9 +14,10 @@ import path from 'node:path';
 import { json, kit as KIT, write } from './lib/kit.mjs';
 import { checkSelf as refCheckSelf } from './fixtures/world2/check.mjs';
 import { P, SELF, STRAT, SELF_MD, STRATEGY, SRC, proj, withProject } from './lib/kit-1209-self.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const EXT = `${P}/exterior.md`;
-const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
+const world = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
 const V1 = world('self.md');
 const CASES = JSON.parse(world('invalid/cases.json')).filter((c) => c.file.startsWith('self-'));
 const V1_PARTS = { 'app/main.js': 'app\n', 'app/plugins/api.js': 'api\n', 'sync/server.js': 'sync\n', 'deploy/sync.yml': 'deploy\n' };
@@ -200,7 +201,7 @@ test('self-missing is high until the owner is asked about its next step, medium 
 });
 
 test('init\'s strategy template links self.md in its opening lines; on the template no self finding fires (DW5, DW6)', withProject('self-template', { strategy: null, self: null }, async (W, check) => {
-  const t = fs.readFileSync(path.join(W.old, STRAT), 'utf8');
+  const t = cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8');
   await check('C22 the template links self.md in its opening lines and asks for no description of the project', () => {
     const opening = t.split('\n').slice(0, 8).join('\n');
     assert.match(opening, /what it makes and its parts are in \[self\.md\]\(\.\/self\.md\); this page says why it exists/i, `C22 the opening says what is in self.md and what stays here\n${opening}`);
@@ -234,7 +235,7 @@ test('help and supervisor.md say it (DW1, DW4, DW7)', async (t) => {
     assert.match(help[1], /^ {2}self check {2,}the working tree's self\.md against self@2/, `C27 self check says it checks the draft against self@2\n${help[1]}`);
     assert.match(SRC, /chore pr <slug> --title t[^\n]*--names-checked/, 'C27 HELP_GOALS lists chore pr --names-checked');
   });
-  const sup = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
+  const sup = cliRead(fs.readFileSync, fs, path.join(KIT, 'process', 'supervisor.md'), 'utf8');
   const mon = /\n### Monitoring\n([\s\S]*?)\n## /.exec(sup)?.[1] ?? '';
   for (const [what, pattern] of [
     ['the order: a strategy-change linking self.md, then self.md, then exterior.md', /strategy-change linking `?self\.md`?[^.]*(lacks|doesn't link|restates)[\s\S]{0,300}then `?self\.md`?[\s\S]{0,200}then `?exterior\.md`?/],

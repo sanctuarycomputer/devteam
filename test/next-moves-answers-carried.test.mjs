@@ -11,12 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /* the next-move@1 checker, as test/next-moves.test.mjs has it */
 // The contract's closed lists, as the checker knows them.
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain'];
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung', 'chore', 'wait', 'chain', 'until'];
 // next-move@1 as kit-287 landed it, and the waits goal's additions (kit-570)
 const FIRST_SUBJECT_KINDS = ['goal:', 'ticket:', 'planner:', 'chore:'];
 const SUBJECT_KINDS = [...FIRST_SUBJECT_KINDS, 'follow-up:', 'thread:', 'answer:', 'duty:', 'record:'];
@@ -29,7 +30,7 @@ const FLAGS = [null, 'owed', 'stalled', 'none', 'waiting'];
 const RUNGS = [0, 1, 2];
 const CHORE_KEYS = ['branch', 'ahead', 'pr', 'for'];
 const WAIT_STATES = ['open', 'resolved', 'failed'];
-const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain');
+const ALWAYS = FIELDS.filter((f) => f !== 'chore' && f !== 'wait' && f !== 'chain' && f !== 'until');
 const LISTS = { fields: FIELDS, subject: SUBJECT_KINDS, holder: HOLDERS, 'ref.kind': REF_KINDS, quiet: QUIET, via: VIA_KINDS, flag: FLAGS, rung: RUNGS, chore: CHORE_KEYS, 'wait.state': WAIT_STATES };
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -309,11 +310,11 @@ test('next-moves A24: an owner\'s goal-met yes whose check failed is the supervi
 
 test('next-moves: each check this file names is a real test of its own, and no fixture or comment names one', () => {
   const name = new RegExp(`next-moves ${'A'}\\d+:`);
-  const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8').split('\n');
   const named = lines.filter((l) => name.test(l));
   assert.equal(named.length, 2, `${named.length} lines name a check`);
   for (const l of named) assert.match(l, new RegExp(`^test\\('next-moves ${'A'}24: .+', (async )?\\(t?\\) => \\{$`), `a check is named only as a test's own name, never skipped: ${l}`);
   // every fixture file, walking real directories only (a fixture may hold links and sockets)
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.isFile() ? [path.join(d, e.name)] : []));
-  for (const f of walk(path.join(here, 'fixtures'))) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), new RegExp(`next-moves ${'A'}24:`), `${path.relative(here, f)} names no check`);
+  for (const f of walk(path.join(here, 'fixtures'))) assert.doesNotMatch(cliRead(fs.readFileSync, fs, f, 'utf8'), new RegExp(`next-moves ${'A'}24:`), `${path.relative(here, f)} names no check`);
 });

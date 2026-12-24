@@ -18,11 +18,12 @@ import { fileURLToPath } from 'node:url';
 import { kit, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup } from './lib/chrome.mjs';
 import { harness, J, FRAMES, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(kit, '..', '..');
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const LENS = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(SRC)[1];
 const ANCESTOR = 'http://127.0.0.1:4321';
 
@@ -238,13 +239,23 @@ function subjectProblemOf(src) {
   vm.runInNewContext(`${head}\n${src.slice(from, to)}\n;globalThis.subjectProblem = subjectProblem;`, ctx);
   return ctx.subjectProblem;
 }
-// A release's kit source, from its tag; null when it can't be had. A shallow CI checkout has no tags, so the
+// A release's kit source, from its tag; null when it can't be had: its devteam.mjs, or, from v0.127.0 on, where
+// that is the package's launcher, cli.mjs and the modules in lib/, each `export` the split put before a
+// declaration taken off, so the rules read as they did in the single file. A shallow CI checkout has no tags, so the
 // one needed is fetched from origin into a private repo of its own, never into the checkout's .git: two
 // files fetching into one shallow clone at once fail on its shallow file (kit-220).
 function sourceAt(tag) {
+  const scripts = 'docs/devteam/scripts';
   const show = (cwd) => {
-    const r = spawnSync('git', ['show', `${tag}:docs/devteam/scripts/devteam.mjs`], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    return r.status === 0 ? r.stdout : null;
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      return r.status === 0 ? r.stdout : null;
+    };
+    const split = git('ls-tree', '-r', '--name-only', tag, `${scripts}/cli.mjs`, `${scripts}/lib/`);
+    if (split === null) return null;
+    const files = split.split('\n').filter((f) => f.endsWith('.mjs'));
+    if (!files.includes(`${scripts}/cli.mjs`)) return git('show', `${tag}:${scripts}/devteam.mjs`);
+    return git('show', ...files.map((f) => `${tag}:${f}`))?.replace(/^export /gm, '') ?? null;
   };
   if (spawnSync('git', ['rev-parse', '--verify', '-q', `${tag}^{commit}`], { cwd: REPO }).status === 0) return show(REPO);
   const url = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: REPO, encoding: 'utf8' }).stdout?.trim();
@@ -298,7 +309,7 @@ test('C8: a path with a #hash is a subject this kit and earlier releases accept;
 });
 
 test('C9: supervisor.md §9 Artifacts asks for a file or a #hash per view', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process/supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process/supervisor.md'), 'utf8');
   const sec = /\n### Artifacts: pages that show an idea\n([\s\S]*?)\n## /.exec(doc)?.[1] ?? '';
   assert.ok(sec, 'the section found');
   assert.ok(sec.includes('A page with more than one view gives each its own file or `#hash`, so pins follow it.'), 'the line on views');

@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'canvas');
-const read = (name) => fs.readFileSync(path.join(FIX, name), 'utf8');
+const read = (name) => cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8');
 
 for (const [doc, golden] of [['doc-every-type.json', 'static-every-type.html'], ['hostile.json', 'static-hostile.html']]) {
   test(`canvas static golden: staticPage(${doc}) is ${golden}, byte for byte`, () => {

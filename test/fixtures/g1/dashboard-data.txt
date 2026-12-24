@@ -144,7 +144,8 @@ exit 0
     "owner-setting": "Asking for a setting",
     "settings-edit": "Changing one of its own settings",
     "browser-handover": "Handing the browser to you for a login",
-    "clear-wait": "Clearing a wait that is not real"
+    "clear-wait": "Clearing a wait that is not real",
+    "merge-hold": "Holding a repo's merges on purpose"
   },
   "critical_path": [
     "g1-01-a",
@@ -435,7 +436,7 @@ exit 0
         "kind": "merged-without-merge",
         "subject": "g1-02-b",
         "detail": "g1-02-b reached main at <sha> with no merge act: no gates, reviews or checks ran on it",
-        "suggestion": "check it now (check-pr at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path",
+        "suggestion": "if you merged it yourself outside merge (a change across two repos, both PRs by hand), merge g1-02-b --landed runs every check merge runs at the head that landed and logs its act; otherwise check it now (check-pr at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path",
         "sev": 3
       },
       {
@@ -639,6 +640,345 @@ exit 0
     "suggestions": []
   },
   "awareness": {
+    "score": {
+      "this_week": 0,
+      "last_week": null
+    },
+    "parts": {
+      "signals": {
+        "count": 0,
+        "of": 0,
+        "share": null
+      },
+      "incidents": {
+        "count": 0,
+        "of": 0,
+        "share": null
+      },
+      "lessons": {
+        "count": 0,
+        "of": 1,
+        "share": 0
+      },
+      "starts": {
+        "count": 0,
+        "of": 0,
+        "share": null
+      }
+    },
+    "weeks": [
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": null,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      },
+      {
+        "score": 0,
+        "parts": {
+          "signals": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "incidents": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          },
+          "lessons": {
+            "count": 0,
+            "of": 1,
+            "share": 0
+          },
+          "starts": {
+            "count": 0,
+            "of": 0,
+            "share": null
+          }
+        }
+      }
+    ],
+    "suggestions": [
+      {
+        "id": "aw-lessons-unused",
+        "kind": "lessons",
+        "what": "Look at the lesson no session was given in 4 weeks",
+        "evidence": "1 of 1 lesson in force reached no session start in the last 28 days",
+        "effect": "Lessons sessions use: 0 of 1 → 0 of 0 once it is retired"
+      }
+    ]
+  },
+  "orientation": {
     "score": {
       "this_week": 0,
       "last_week": null
@@ -2453,7 +2793,38 @@ exit 0
       "value": [
         "gh pr merge*",
         "gh api*",
-        "git push*main*",
+        "git push* main*",
+        "git push*'main*",
+        "git push*\"main*",
+        "git push*:main*",
+        "git push*{main*",
+        "git push*,main*",
+        "git push*(main*",
+        "git push*=main*",
+        "git push*\\main*",
+        "git push*;main*",
+        "git push*|main*",
+        "git push*&main*",
+        "git push*}main*",
+        "git push*`main*",
+        "git push*)main*",
+        "git push*/main",
+        "git push*/main *",
+        "git push*/main'*",
+        "git push*/main\"*",
+        "git push*/main;*",
+        "git push*/main>*",
+        "git push*/main<*",
+        "git push*/main}*",
+        "git push*/main,*",
+        "git push*/main|*",
+        "git push*/main&*",
+        "git push*/main)*",
+        "git push*/main\\*",
+        "git push*/main`*",
+        "git push*/main$*",
+        "git push*/main{*",
+        "git push*heads/main*",
         "git push*--force*",
         "git push*-f *",
         "git push*+*"
@@ -2462,7 +2833,38 @@ exit 0
       "default": [
         "gh pr merge*",
         "gh api*",
-        "git push*main*",
+        "git push* main*",
+        "git push*'main*",
+        "git push*\"main*",
+        "git push*:main*",
+        "git push*{main*",
+        "git push*,main*",
+        "git push*(main*",
+        "git push*=main*",
+        "git push*\\main*",
+        "git push*;main*",
+        "git push*|main*",
+        "git push*&main*",
+        "git push*}main*",
+        "git push*`main*",
+        "git push*)main*",
+        "git push*/main",
+        "git push*/main *",
+        "git push*/main'*",
+        "git push*/main\"*",
+        "git push*/main;*",
+        "git push*/main>*",
+        "git push*/main<*",
+        "git push*/main}*",
+        "git push*/main,*",
+        "git push*/main|*",
+        "git push*/main&*",
+        "git push*/main)*",
+        "git push*/main\\*",
+        "git push*/main`*",
+        "git push*/main$*",
+        "git push*/main{*",
+        "git push*heads/main*",
         "git push*--force*",
         "git push*-f *",
         "git push*+*"
@@ -2982,11 +3384,11 @@ exit 0
       "key": "package_source",
       "group": "Upstream and releases",
       "name": "Kit package source",
-      "description": "where kit releases are installed from: npm, or GitHub's release files until npm is set up",
+      "description": "where kit releases are installed from; unset: GitHub's release files until npm has the same release, then npm by itself",
       "shown": "value",
-      "value": "npm",
+      "value": "github",
       "set": false,
-      "default": "npm",
+      "default": "github",
       "owner_only": "governance-edit"
     },
     {

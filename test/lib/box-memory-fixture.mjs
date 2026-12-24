@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fleetFixture } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // ---- DW4: the setup runner and the machine-wide slots, through `chore start` (and 2g) ----
 
@@ -19,7 +20,7 @@ const alive = (pid) => { try { process.kill(pid, 0); } catch { return false; } r
 const pgrep = (pat) => (spawnSync('pgrep', ['-f', pat], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean).map(Number).filter(alive);
 // a process's start time as the kit reads it: field 22 of /proc/<pid>/stat, or ps lstart off Linux
 function startOf(pid) {
-  try { const t = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return t.slice(t.lastIndexOf(')') + 2).split(' ')[19]; } catch {}
+  try { const t = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return t.slice(t.lastIndexOf(')') + 2).split(' ')[19]; } catch {}
   return (spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).stdout ?? '').trim() || null;
 }
 // written temp-then-rename, as the runner writes its own
@@ -30,7 +31,7 @@ function hold(dir, n, h) {
   fs.writeFileSync(path.join(tmp, 'holder.json'), JSON.stringify({ id: `test-${Math.random().toString(36).slice(2)}`, at: new Date().toISOString(), ...h }));
   fs.renameSync(tmp, path.join(dir, String(n)));
 }
-const readHolder = (dir, n) => { try { return JSON.parse(fs.readFileSync(path.join(dir, String(n), 'holder.json'), 'utf8')); } catch { return null; } };
+const readHolder = (dir, n) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, String(n), 'holder.json'), 'utf8')); } catch { return null; } };
 async function until(fn, ms, what) {
   const end = Date.now() + ms;
   for (;;) { const v = fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}`); await sleepMs(50); }
@@ -47,7 +48,7 @@ function slotFleet(name, setup) {
   const F = fleetFixture(name);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-home-'));
   const f = path.join(F.old, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   j.worktree_setup = setup(F);

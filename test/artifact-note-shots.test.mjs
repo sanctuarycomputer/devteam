@@ -11,11 +11,12 @@ import { spawnSync } from 'node:child_process';
 import { chromePath } from './lib/chrome.mjs';
 import { testDir, until } from './lib/kit.mjs';
 import { LENS, MARKERS, SRC, TMP, body, count, fake, region, said, seenFile, shotKit } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 test('C1c every test runs, and the file fails with no Chrome', () => {
   assert.ok(chromePath, 'no Chrome: install Chrome or Chromium, or set CHROME_PATH');
-  const own = ['artifact-note-shots.test.mjs', 'artifact-note-shots-page.test.mjs', 'fixtures/artifact-shots/kit.mjs', 'artifact-note-shots.frame.test.mjs', 'artifact-note-shots.draft.test.mjs', 'artifact-note-shots.unready.test.mjs', 'artifact-note-shots-page.clip.test.mjs', 'artifact-note-shots-page.spot.test.mjs'].flatMap((f) => fs.readFileSync(path.join(testDir, f), 'utf8').split('\n'));
+  const own = ['artifact-note-shots.test.mjs', 'artifact-note-shots-page.test.mjs', 'fixtures/artifact-shots/kit.mjs', 'artifact-note-shots.frame.test.mjs', 'artifact-note-shots.draft.test.mjs', 'artifact-note-shots.unready.test.mjs', 'artifact-note-shots-page.clip.test.mjs', 'artifact-note-shots-page.spot.test.mjs'].flatMap((f) => cliRead(fs.readFileSync, fs, path.join(testDir, f), 'utf8').split('\n'));
   const said = own.filter((l) => /skip|todo/i.test(l) && !/^\/\//.test(l)); // no-skip-check
   assert.deepEqual(said.filter((l) => !l.endsWith('// no-skip-check')), []); // no-skip-check
   assert.equal(own.filter((l) => l.endsWith('// no-skip-check')).length, 3); // no-skip-check
@@ -37,7 +38,10 @@ test('C14a one finder, the lens\'s own', () => {
   for (const d of ['const find = (a) =>', 'const hiddenEl =', 'const textOf =', 'const rectOf =']) assert.ok(finder.includes(d), `${d} in the finder's slice`);
   for (const d of ['const CAPS =', 'const cap =', 'const oneLine =', 'const num =', 'const unCap =']) assert.ok(LENS.slice(at[0], at[1]).includes(d), `${d} in the helpers' slice`);
   assert.ok(region(), 'the note-shots region');
-  assert.ok(/ARTIFACT_LENS\b/.test(body('shotSlice')) && body('shotScript').includes('shotSlice('), 'the shooter\'s script is cut from the lens');
+  // in the tree the CLI's source is its modules' (kit-893), where load-time (kit-891) declares shotScript `let shotScript;` and
+  // assigns it in init(): its definition is `shotScript = …` there in place of `const shotScript = …` (kit-1007)
+  const shotScript = body('shotScript') || (/^let shotScript;$/m.test(SRC) ? /\nshotScript = [\s\S]*?\n\}/.exec(SRC)?.[0] ?? '' : '');
+  assert.ok(/ARTIFACT_LENS\b/.test(body('shotSlice')) && shotScript.includes('shotSlice('), 'the shooter\'s script is cut from the lens');
   for (const d of ['find', 'hiddenEl', 'textOf']) assert.ok(!new RegExp(`(?:const|let|var|function) ${d}\\b`).test(region()), `the shooter has no ${d} of its own`);
 });
 

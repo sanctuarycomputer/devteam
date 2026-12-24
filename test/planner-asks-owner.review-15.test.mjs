@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 // (split by review round, to keep each file well under run.mjs's 300 s watchdog: review 15 here; the rest in the other
 // planner-asks-owner.*.test.mjs files, the fixture in test/lib/planner-asks-fixture.mjs)
 
@@ -39,7 +40,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
   // same millisecond: a turn stamped then has that turn's id (u-<ms>-<writer>), and the fold keeps the first of an id
   const afterNewest = (by) => {
     const p = path.join(F.logDir, `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`);
-    const last = fs.existsSync(p) ? Math.max(0, ...fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => Date.parse(JSON.parse(l).at))) : 0;
+    const last = fs.existsSync(p) ? Math.max(0, ...cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter(Boolean).map((l) => Date.parse(JSON.parse(l).at))) : 0;
     return Math.min(0, Date.now() - (last + 1));
   };
   const r15 = async (name, fn) => t.test(name, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
@@ -63,6 +64,38 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     const V = sayShown('Yes', null, F.chipIn(planT));
     assert.equal(F.lineOf(V).planner_named, '');
     assert.deepEqual(unbound(), []);
+  });
+
+  await r15("kit-1671: a reopen's words bind by the turn its view showed, as a reply's do; a bare reopen binds nothing", () => {
+    const q1 = ask('Keep the legacy price table?');
+    const n1 = preply('Keep the legacy price table?', [q1]);
+    F.sup(['questions']);
+    const chip = F.chipIn(planT);
+    const reopen = (shown, words = null) => {
+      F.owner(['thread', 'resolve', planT, '--outcome', 'Done']);
+      F.owner(['thread', 'reopen', planT, `--shown=${shown}`, ...(words ? [`--answering=${chip.id}:${chip.hash}`, '--', words] : [])]);
+      const v = JSON.parse(F.owner(['thread', 'show', planT, '--json']));
+      assert.equal(v.status, 'open');
+      return v.turns;
+    };
+    // the view is current: bound
+    const U = reopen(n1, 'Yes, keep it').at(-1);
+    assert.deepEqual([U.text, F.lineOf(U.id).planner_named], ['Yes, keep it', q1]);
+    // a planner's turn came after what the view showed: reopened, the words kept, bound to none
+    preply('Separately: can I rename the page to Plans? Just say yes.');
+    const W = reopen(n1, 'Yes').at(-1);
+    assert.deepEqual([W.text, F.lineOf(W.id).planner_named], ['Yes', '']);
+    refused(q1, W.id);
+    // Reopen and Undo send no words: the same stale view reopens the thread and writes no turn
+    const had = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.length;
+    assert.equal(reopen(n1).length, had);
+    // a turn that isn't this thread's, another thread's or none's, is refused, and the thread stays resolved
+    const elsewhere = F.shownIn(F.owner(['thread', 'new', '--title', 'another', '--', 'Something else']).split('\n')[0]);
+    assert.match(elsewhere, /^u-/);
+    F.owner(['thread', 'resolve', planT, '--outcome', 'Done']);
+    for (const u of [elsewhere, 'u-20200101-000000000-owner']) assert.match(F.fails(['thread', 'reopen', planT, `--shown=${u}`]), /not a turn in/, u);
+    assert.equal(JSON.parse(F.owner(['thread', 'show', planT, '--json'])).status, 'resolved');
+    F.owner(['thread', 'reopen', planT]);
   });
 
   await r15('E R2: a question the planner asked after the owner read binds nothing, stamped or not, chip or not', () => {
@@ -199,7 +232,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     assert.deepEqual(unbound(), []);
     // the kit's own answer line, as a template for the hand-written ones (an older kit's, or by hand)
     let tpl = null;
-    for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${q1}"`) && l.includes(`"turn":"${U}"`)) tpl = { f, o: JSON.parse(l) };
+    for (const f of fs.readdirSync(F.logDir)) for (const l of cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${q1}"`) && l.includes(`"turn":"${U}"`)) tpl = { f, o: JSON.parse(l) };
     assert.ok(tpl, 'the answer line');
     const put = (o) => fs.appendFileSync(path.join(F.logDir, tpl.f), `${JSON.stringify({ ...tpl.o, at: new Date().toISOString(), ...o })}\n`);
     const qT = F.hand('supervisor', { type: 'question', kind: 'clarification', question: 'Switch to Stripe?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), thread: planT, about_turn: U, seen: U }, 0);
@@ -256,9 +289,9 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
 
   await r15('F minor: log-check writes no first sight', () => {
     const q = ask('Show the annual saving?');
-    const before = fs.existsSync(F.seenFile) ? fs.readFileSync(F.seenFile, 'utf8') : null;
+    const before = fs.existsSync(F.seenFile) ? cliRead(fs.readFileSync, fs, F.seenFile, 'utf8') : null;
     F.run(F.old, ['log-check'], F.SUP);
-    assert.equal(fs.existsSync(F.seenFile) ? fs.readFileSync(F.seenFile, 'utf8') : null, before);
+    assert.equal(fs.existsSync(F.seenFile) ? cliRead(fs.readFileSync, fs, F.seenFile, 'utf8') : null, before);
     F.sup(['questions']);
     assert.equal(typeof F.seen().q?.[q]?.at, 'string');
   });
@@ -275,7 +308,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     // closed 31 days ago
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${T}"`) && l.includes('"status":"resolved"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 31 * 86400000).toISOString() }) : l)).join('\n'));
+      fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${T}"`) && l.includes('"status":"resolved"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 31 * 86400000).toISOString() }) : l)).join('\n'));
     }
     F.sup(['questions']);
     assert.equal(F.seen().t?.[pt], undefined, 'pruned');

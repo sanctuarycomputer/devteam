@@ -16,6 +16,13 @@
 // that fails on the text it was written on turns it red. It also asserts this file's split names no
 // conflict involving apps-serve or apps-tests, since every other check runs that tree (kit-1074).
 // A3 reads the overrides' text, not the split, and never skips (kit-1034).
+// In the split tree (package.json devteam.layout 2, kit-1776) the checkout is what ships: no split runs (not
+// even A1's), and there is no source project or server. The tree is HEAD's own files extracted (as split.mjs
+// hands a split commit back), with a project its own init makes; every answer a check held to the source's
+// is held to main's, written here as literals (DASH_ANSWERS, recorded from main's single file). At the source
+// the recorded answers are also asserted equal to them. A1 and K1 judge the split's report and patches, and B0
+// the old page's meta policy: they skip in the tree. K1 and B0 are retired by name (test/split/ledger/retired/);
+// A1 has no entry while it skips at the source too (a parity entry needs its test to run there).
 // Ports: +30/31 the hub and base, +32 the dashboard, +33 the browser view (the source's servers first,
 // stopped before the tree's start on the same ports); +60 the browser view started through the tree's devteam.mjs (M3)
 import { test, after } from 'node:test';
@@ -33,6 +40,8 @@ import { PORTS } from './lib/ports.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const splitSrc = path.join(root, 'test', 'split');
 const tool = path.join(splitSrc, 'split.mjs');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+const TOOL_ONLY = "the split tool's own check: it judges the split's report or the overlay's patches, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
 // package-launcher: the tree's devteam.mjs is the launcher (kit-966), which M1-M3 start
 const AREAS = ['load-time', 'pages-docs', 'apps-serve', 'apps-tests', 'package-launcher'];
 const MINE = ['apps-serve', 'apps-tests'];
@@ -65,7 +74,7 @@ function splitDirOf(name, areas) {
   for (const a of areas) if (fs.existsSync(path.join(splitSrc, 'overlay', a))) fs.cpSync(path.join(splitSrc, 'overlay', a), path.join(d, 'overlay', a), { recursive: true });
   return d;
 }
-const splitDir = splitDirOf('split', AREAS);
+const splitDir = SPLIT_TREE ? null : splitDirOf('split', AREAS);
 
 // ---- the source, as a project its own init made (the source's servers run from it) ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
@@ -75,39 +84,59 @@ const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 // killed past 180 s, as run() bounds a spawnSync, or when this process exits. It isn't one of kids: a
 // server start that fails kills those, and A1 must still read its split.
 const A1_OUT = path.join(tmp, 'split-a1.json'), A1_ERR = path.join(tmp, 'split-a1.err');
+let a1Exit = Promise.resolve({ status: null, signal: null, error: 'no A1 split in the split tree' });
+if (!SPLIT_TREE) {
 const a1Fds = [fs.openSync(A1_OUT, 'w'), fs.openSync(A1_ERR, 'w')];
 const a1Child = spawn(process.execPath, [tool, '--repo', root, '--split-dir', splitDirOf('split-a1', [...MINE, 'tests']), '--at', sha, '--out', path.join(tmp, 'tree-a1'), '--json'], { cwd: tmp, env: clean, detached: true, stdio: ['ignore', ...a1Fds] });
 for (const fd of a1Fds) fs.closeSync(fd);
 const killA1 = () => { try { process.kill(-a1Child.pid, 'SIGKILL'); } catch {} };
 process.on('exit', killA1);
-const a1Exit = new Promise((resolve) => {
+a1Exit = new Promise((resolve) => {
   const kill = setTimeout(killA1, 180000);
   a1Child.on('exit', (status, signal) => { clearTimeout(kill); resolve({ status, signal }); });
   // a spawn that fails never exits: A1 names the error (A1_SKIP needs status 0)
   a1Child.on('error', (e) => { clearTimeout(kill); resolve({ status: null, signal: null, error: String(e?.message ?? e) }); });
 });
-const SRCDIR = path.join(tmp, 'source');
-fs.mkdirSync(SRCDIR);
-const tar = run('git', ['-C', root, 'archive', sha], { encoding: 'buffer' });
-assert.equal(run('tar', ['-x', '-f', '-', '-C', SRCDIR], { input: tar.stdout, encoding: 'buffer' }).status, 0, 'the source extracts');
-assert.equal(git(SRCDIR, 'init', '-q', '-b', 'main').status, 0);
-commitAll(SRCDIR);
+}
 const homeOf = (name) => { const h = path.join(tmp, `home-${name}`); fs.mkdirSync(h, { recursive: true }); return h; };
 const envOf = (name) => ({ ...clean, HOME: homeOf(name), DEVTEAM_OWN_KIT: '1', DEVTEAM_HUB_PORT: String(HUB_PORT), DEVTEAM_PORT_BASE: String(PORT_BASE) });
-const made = run(process.execPath, ['docs/devteam/scripts/devteam.mjs', 'init'], { cwd: SRCDIR, env: envOf('init') });
-assert.equal(made.status, 0, `the source's init makes a project: ${made.stderr}`);
-commitAll(SRCDIR);
+// HEAD's files as git has them, extracted into dir
+const extractHead = (dir) => {
+  fs.mkdirSync(dir);
+  const tar = run('git', ['-C', root, 'archive', sha], { encoding: 'buffer' });
+  return tar.status !== 0 ? tar : run('tar', ['-x', '-f', '-', '-C', dir], { input: tar.stdout, encoding: 'buffer' });
+};
+const SRCDIR = path.join(tmp, 'source');
+if (!SPLIT_TREE) {
+  assert.equal(extractHead(SRCDIR).status, 0, 'the source extracts');
+  assert.equal(git(SRCDIR, 'init', '-q', '-b', 'main').status, 0);
+  commitAll(SRCDIR);
+  const made = run(process.execPath, ['docs/devteam/scripts/devteam.mjs', 'init'], { cwd: SRCDIR, env: envOf('init') });
+  assert.equal(made.status, 0, `the source's init makes a project: ${made.stderr}`);
+  commitAll(SRCDIR);
+}
 const PROJECT = ['.gitignore', '.gitleaks.toml', 'AGENTS.md', 'docs/devteam/project'];
 
 // ---- the tree at HEAD, the project files copied in, committed before any build is copied ----
 const TREE = path.join(tmp, 'tree');
-const splitRun = run(process.execPath, [tool, '--repo', root, '--split-dir', splitDir, '--at', sha, '--out', TREE, '--json'], { cwd: tmp });
+// in the tree, HEAD's files: no split.mjs runs
+const splitRun = SPLIT_TREE ? (() => { const x = extractHead(TREE); return { status: x.status, stdout: '{}', stderr: String(x.stderr ?? '') }; })() : run(process.execPath, [tool, '--repo', root, '--split-dir', splitDir, '--at', sha, '--out', TREE, '--json'], { cwd: tmp });
+// in the tree, an extract that fails names its error here, as the source's does above (task-3 F2)
+if (SPLIT_TREE) assert.equal(splitRun.status, 0, `HEAD extracts into the tree: ${splitRun.stderr}`);
 let J = {};
 try { J = JSON.parse(splitRun.stdout); } catch { /* A1 names it */ }
 const treeMade = splitRun.status === 0 && fs.existsSync(path.join(TREE, 'docs/devteam/scripts/cli.mjs'));
 if (treeMade) {
-  for (const f of PROJECT) fs.cpSync(path.join(SRCDIR, f), path.join(TREE, f), { recursive: true });
-  assert.equal(git(TREE, 'init', '-q', '-b', 'main').status, 0);
+  if (SPLIT_TREE) {
+    // the tree's own init makes its project, as the source's makes the source's
+    assert.equal(git(TREE, 'init', '-q', '-b', 'main').status, 0);
+    commitAll(TREE);
+    const own = run(process.execPath, ['docs/devteam/scripts/devteam.mjs', 'init'], { cwd: TREE, env: envOf('init') });
+    assert.equal(own.status, 0, `the tree's init makes a project: ${own.stderr}`);
+  } else {
+    for (const f of PROJECT) fs.cpSync(path.join(SRCDIR, f), path.join(TREE, f), { recursive: true });
+    assert.equal(git(TREE, 'init', '-q', '-b', 'main').status, 0);
+  }
   git(TREE, 'remote', 'add', 'origin', 'https://github.com/sanctuarycomputer/devteam.git');
   commitAll(TREE);
 }
@@ -161,6 +190,7 @@ const READS = {
   G1: () => driftBy('patch', 'gitignore.patch'),
   G2: () => driftBy('patch', 'box-image-yml.patch'),
   G3: () => driftBy('patch', 'test-yml.patch'),
+  G4: () => driftBy('patch', 'test-stress-yml.patch'),
   K: () => ['dashboard.kit-watch.test.mjs.patch', 'dashboard.kit-watch-pane.test.mjs.patch'].map((p) => driftBy('patch', p, 'apps-tests')).find(Boolean) ?? false,
 };
 // D, H, B, R, N, S all read the seam's three overrides and run the tree
@@ -382,11 +412,14 @@ if (treeMade && !MANIFEST_SKIP) {
   copyBuild();
   if (!READS.D()) {
     try {
-      for (const d of [SRCDIR, TREE]) writePreviewRecord(d);
-      // the source first, on the same ports (its own project: the tree's build is not in it)
-      const s = await startDashboard(SRCDIR, 'docs/devteam/scripts/devteam.mjs', 'source');
-      for (const q of REQS) SRC[keyOf(q.server, q.method, q.path, q.headers)] = answerOf(await req(PORT_OF[q.server], q.path, q));
-      await stopAll([s], [DASH_PORT, HUB_PORT]);
+      for (const d of SPLIT_TREE ? [TREE] : [SRCDIR, TREE]) writePreviewRecord(d);
+      // the source first, on the same ports (its own project: the tree's build is not in it); in the tree
+      // there is no source, and main's answers are DASH_ANSWERS
+      if (!SPLIT_TREE) {
+        const s = await startDashboard(SRCDIR, 'docs/devteam/scripts/devteam.mjs', 'source');
+        for (const q of REQS) SRC[keyOf(q.server, q.method, q.path, q.headers)] = answerOf(await req(PORT_OF[q.server], q.path, q));
+        await stopAll([s], [DASH_PORT, HUB_PORT]);
+      }
       await startTree();
     } catch (e) { startError = e; killKids(); }
   }
@@ -396,7 +429,7 @@ const started = () => { if (startError) throw new Error(`the servers didn't star
 // A1's split, started at the top, read here: after the servers start, so it runs beside all of the
 // file's setup. Awaiting it doesn't block the loop that drains the servers' pipes. A1_SKIP is rule D2
 // (above baseMoved)
-const a1Run = await a1Exit.then((x) => ({ ...x, stdout: fs.readFileSync(A1_OUT, 'utf8'), stderr: `${x.error ? `spawn: ${x.error}\n` : ''}${fs.readFileSync(A1_ERR, 'utf8')}` }));
+const a1Run = SPLIT_TREE ? { ...(await a1Exit), stdout: '', stderr: 'no A1 split in the split tree' } : await a1Exit.then((x) => ({ ...x, stdout: fs.readFileSync(A1_OUT, 'utf8'), stderr: `${x.error ? `spawn: ${x.error}\n` : ''}${fs.readFileSync(A1_ERR, 'utf8')}` }));
 let A1J = {};
 try { A1J = JSON.parse(a1Run.stdout); } catch { /* A1 names it */ }
 const A1_STALE = (A1J.overlay?.stale ?? []).filter((s) => MINE.includes(s.area));
@@ -407,12 +440,12 @@ const A1_CONFLICTS = (A1J.overlay?.conflicts ?? []).filter((c) => c.areas.some((
 const SHARED_CONFLICTS = (J.overlay?.conflicts ?? []).filter((c) => c.areas.some((a) => MINE.includes(a)));
 const A1_SKIP = MANIFEST_SKIP || (a1Run.status === 0 && A1_STALE.length > 0 && !A1_CONFLICTS.length && !SHARED_CONFLICTS.length && A1_DRIFT.every(Boolean) ? A1_DRIFT.join('; ') : false);
 
-test("A1: HEAD's split applies exactly apps-serve's items and, among apps-tests', kit-984's two patches; none of either stale, no conflict naming them", { skip: A1_SKIP }, () => {
+test("A1: HEAD's split applies exactly apps-serve's items and, among apps-tests', kit-984's two patches; none of either stale, no conflict naming them", { skip: (SPLIT_TREE && TOOL_ONLY) || A1_SKIP }, () => {
   assert.equal(splitRun.status, 0, `this file's split: ${splitRun.stderr}`);
   assert.deepEqual(SHARED_CONFLICTS, [], "this file's split: a conflict names apps-serve or apps-tests");
   assert.equal(a1Run.status, 0, `A1's split: ${a1Run.stderr}`);
   const j = JSON.parse(a1Run.stdout);
-  assert.deepEqual(area('apps-serve', j).applied, ['file docs/devteam/.npmignore', 'override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-yml.patch']);
+  assert.deepEqual(area('apps-serve', j).applied, ['file docs/devteam/.npmignore', 'override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-stress-yml.patch', 'patch test-yml.patch']);
   // apps-tests is shared: later ports add their own items, so A1 asks only for kit-984's
   for (const p of ['patch dashboard.kit-watch-pane.test.mjs.patch', 'patch dashboard.kit-watch.test.mjs.patch']) assert.ok(area('apps-tests', j).applied.includes(p), `apps-tests applies ${p}: ${area('apps-tests', j).applied.join(', ')}`);
   assert.deepEqual([...area('apps-serve', j).stale, ...area('apps-tests', j).stale], []);
@@ -470,7 +503,67 @@ test("A9: a dashboard route's script-src names jsdelivr once, after 'self' and t
 });
 
 // ---- the pages (servePage, pageVersion) ----
-const src = (server, p, headers) => { const a = SRC[keyOf(server, 'GET', p, headers)]; assert.ok(a, `the source answered ${server} ${p}`); return a; };
+// main's answers to REQS, { status, type, csp }: recorded from main's single file at the source (kit-1776,
+// main d8b54cf6), {HUB_PORT} the hub's port and {PORT_RANGE} the hub's 25 frame-src origins from PORT_BASE.
+// The page routes' policy is main's pageCsp() with no frames (dashBase) and the hub's its own (HUB_BASE).
+const DASH_ANSWERS = {
+  "dash GET /": {"status":200,"type":"text/html; charset=utf-8","csp":"frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:{HUB_PORT}"},
+  "dash GET /index.html": {"status":200,"type":"text/html; charset=utf-8","csp":"frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:{HUB_PORT}"},
+  "dash GET /view/artifact/kit-984-probe": {"status":200,"type":"text/html; charset=utf-8","csp":"frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:{HUB_PORT}"},
+  "dash GET /view/artifact/!": {"status":404,"type":"text/plain; charset=utf-8","csp":null},
+  "dash GET /view/preview/apps-serve": {"status":200,"type":"text/html; charset=utf-8","csp":"frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:{HUB_PORT}"},
+  "dash GET /view/preview/nonexistent-name": {"status":404,"type":"text/plain; charset=utf-8","csp":null},
+  "hub GET /": {"status":200,"type":"text/html; charset=utf-8","csp":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; frame-src {PORT_RANGE}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"},
+  "dash GET /review/preview/other.js": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /review/preview/devteam-ui.js": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /api/hello": {"status":200,"type":"application/json","csp":null},
+  "dash HEAD /api/hello": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /api/hello?x": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /api/hello?x": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /api/hi/": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /api/hi/": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /upload": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /upload": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /public/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /public/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /review/a/b/c": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /review/a/b/c": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /review/preview/": {"status":403,"type":"text/plain; charset=utf-8","csp":null},
+  "dash HEAD /review/preview/": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /view/artifact/x/": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /view/artifact/x/": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /artifact/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /artifact/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /public-manifest/x.txt": {"status":404,"type":"application/json","csp":null},
+  "dash HEAD /public-manifest/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /presence": {"status":400,"type":"text/plain; charset=utf-8","csp":null},
+  "dash HEAD /presence": {"status":400,"type":"text/plain; charset=utf-8","csp":null},
+  "dash GET /%61rtifact/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /%61rtifact/x.txt": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /%61pi/hello": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /%61pi/hello": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /API/hello": {"status":404,"type":"text/plain","csp":null},
+  "dash HEAD /API/hello": {"status":404,"type":"text/plain","csp":null},
+  "dash POST /logo.svg": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /api/data": {"status":200,"type":"application/json","csp":null},
+  "dash GET /upload/x": {"status":404,"type":"text/plain; charset=utf-8","csp":null},
+  "dash GET /nothing.js": {"status":404,"type":"text/plain","csp":null},
+  "dash GET /review/preview/ sec-fetch-dest=iframe sec-fetch-site=same-origin": {"status":400,"type":"text/plain","csp":null},
+  "hub GET /instances.json": {"status":200,"type":"application/json","csp":null},
+  "hub GET /nothing": {"status":404,"type":"text/plain; charset=utf-8","csp":null},
+};
+const PORT_RANGE = Array.from({ length: 25 }, (_, i) => `http://127.0.0.1:${PORT_BASE + i}`).join(' ');
+const fill = (a) => ({ ...a, csp: a.csp === null ? null : a.csp.split('{PORT_RANGE}').join(PORT_RANGE).split('{HUB_PORT}').join(String(HUB_PORT)) });
+// main's answer to a request: the literal; at the source the source server's recorded answer is also
+// asserted to be it, so a literal main moved fails here, naming it
+function mainOf(server, method, p, headers) {
+  const k = keyOf(server, method, p, headers);
+  assert.ok(DASH_ANSWERS[k], `a literal for ${k}`);
+  const m = fill(DASH_ANSWERS[k]);
+  if (!SPLIT_TREE) assert.deepEqual(SRC[k], m, `${k}: main's server gives the literal (update it if main moved)`);
+  return m;
+}
+const src = (server, p, headers) => mainOf(server, 'GET', p, headers);
 const readApp = (rel) => fs.readFileSync(path.join(APPS, rel));
 const scriptSrcs = (csp) => csp.split('; ').filter((d) => d.startsWith('script-src '));
 // one script-src, no 'unsafe-inline' in it
@@ -537,7 +630,7 @@ test('H1: the laptop hub serves the hub build\'s index.html under today\'s hub p
 });
 
 // needs no split: the checkout's browser.html against the override's copy of its base
-test("B0: the override's browser base is browser.html's meta policy, its hashes aside", () => {
+test("B0: the override's browser base is browser.html's meta policy, its hashes aside", { skip: SPLIT_TREE && "it reads docs/devteam/dashboard/browser.html, the old page the package doesn't have; B1 holds the shipped browser view's policy to the same base in the tree" }, () => {
   const meta = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(fs.readFileSync(path.join(root, 'docs/devteam/dashboard/browser.html'), 'utf8'))?.[1];
   assert.ok(meta, 'browser.html has a meta policy');
   const f = path.join(AREA_DIR, 'overrides', 'servePage.mjs');
@@ -611,7 +704,7 @@ test('S8 (pages): a hash that is not sha256-<44 base64> makes the page a 500, so
 // ---- the rest of the export (servePageAsset) ----
 const hubBase = () => src('hub', '/').csp;
 const dashBase = `frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB_PORT}`;
-const srcOf = (server, method, p, headers) => { const a = SRC[keyOf(server, method, p, headers)]; assert.ok(a, `the source answered ${server} ${method} ${p}`); return a; };
+const srcOf = mainOf;
 
 test("R3: the review helpers come from the build's review/, to a GET, as main serves them", { skip: skipFor('R3') }, async () => {
   started();
@@ -671,7 +764,8 @@ test('S1: the dashboard serves its build by alpha-serving.json at the root', { s
 test("S2: a dashboard route's page carries pageCsp()'s base with that route's hashes", { skip: skipFor('S2') }, async () => {
   started();
   // the base is main's pageCsp() as served, not a copy of it: /view/artifact/<id> is pageCsp() with no frames
-  assert.equal(src('dash', `/view/artifact/${LINK0}`).csp, dashBase, "the export's base is main's pageCsp()");
+  // (at the source only: in the tree src() is the literal, so this would hold a literal to a literal)
+  if (!SPLIT_TREE) assert.equal(src('dash', `/view/artifact/${LINK0}`).csp, dashBase, "the export's base is main's pageCsp()");
   const r = await req(DASH_PORT, '/threads/one/');
   assert.equal(r.status, 200);
   assert.match(r.headers['content-security-policy'], /' https:\/\/cdn\.jsdelivr\.net; style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com https:\/\/cdn\.jsdelivr\.net$/, "/threads/one/ names jsdelivr in script-src and the shell's style origins");
@@ -802,7 +896,8 @@ test("I2: IMAGE_RUNS names the hub app and the shared code as files, and serveAp
   const R = treeCall('box-pins.mjs', 'IMAGE_RUNS');
   assert.deepEqual(R.files, ['cloud/**', 'apps/hub/**', 'apps/dashboard/src/shared/**', 'docs/devteam/process/operator.md']);
   for (const p of ['servePage', 'servePageAsset', 'serveAppFiles', 'startHub']) assert.ok(R.parts.includes(p), p);
-  assert.deepEqual(sourceParts().filter((p) => !R.parts.includes(p)), [], "every part of main's");
+  // main's single file's parts, at the source only: in the tree the launcher has none to read
+  if (!SPLIT_TREE) assert.deepEqual(sourceParts().filter((p) => !R.parts.includes(p)), [], "every part of main's");
   assert.equal(R.parts.indexOf('serveAppFiles'), R.parts.indexOf('servePageAsset') + 1);
 });
 
@@ -821,30 +916,56 @@ test("G2: box-image.yml's paths name the hub app and the shared code, not hub.ht
   assert.doesNotMatch(line, /hub\.html/);
 });
 
-test("G3: test.yml builds the apps once in build-apps, and every kit shard places the build before its first test run", { skip: skipFor('G3') }, () => {
-  const lines = treeText('.github/workflows/test.yml').split('\n').filter((l) => !/^\s*#/.test(l));
-  // a top-level job's lines, from its name to the next job's
-  const job = (name) => {
-    const at = lines.findIndex((l) => l === `  ${name}:`);
-    assert.ok(at !== -1, `a job ${name}`);
-    const end = lines.findIndex((l, i) => i > at && /^  [\w-]+:$/.test(l));
-    return lines.slice(at, end === -1 ? undefined : end);
-  };
-  const b = job('build-apps').join('\n');
+// a workflow's lines in the tree, comments left out, and one top-level job's lines, from its name to the next job's
+const ymlLines = (rel) => treeText(rel).split('\n').filter((l) => !/^\s*#/.test(l));
+const jobOf = (lines, name) => {
+  const at = lines.findIndex((l) => l === `  ${name}:`);
+  assert.ok(at !== -1, `a job ${name}`);
+  const end = lines.findIndex((l, i) => i > at && /^  [\w-]+:$/.test(l));
+  return lines.slice(at, end === -1 ? undefined : end);
+};
+// build-apps builds each app once on Node 24 and hands its out/ and lib-dist/ on as apps-build
+function checkBuild(lines) {
+  const b = jobOf(lines, 'build-apps').join('\n');
   assert.match(b, /node-version: 24\b/);
   assert.match(b, /for d in apps\/\*\/; do .*npm ci --ignore-scripts && DEVTEAM_BASE_PATH= npm run build/);
   assert.match(b, /uses: actions\/upload-artifact@v4\n\s+with:\n\s+name: apps-build\n\s+path: \|\n\s+apps\/\*\/out\n\s+apps\/\*\/lib-dist\n/, 'the upload holds each out/ and lib-dist/, rooted at apps/');
-  const k = job('kit');
-  assert.ok(k.some((l) => /^    needs: build-apps$/.test(l)), 'kit needs build-apps');
+}
+// a job that runs the kit's tests needs build-apps, downloads apps-build, places each out/ (none placed
+// fails) and installs each app's dependencies (kit-1956), all before the first line that runs test/run.mjs
+function checkPlaced(lines, name) {
+  const k = jobOf(lines, name);
+  assert.ok(k.some((l) => /^    needs: build-apps$/.test(l)), `${name} needs build-apps`);
   const dl = k.findIndex((l) => /uses: actions\/download-artifact@v4/.test(l));
-  assert.ok(dl !== -1 && /name: apps-build/.test(k[dl + 2]), 'kit downloads apps-build');
+  assert.ok(dl !== -1 && /name: apps-build/.test(k[dl + 2]), `${name} downloads apps-build`);
   // back at apps/<app>/{out,lib-dist}, where the place step looks: without the path they land at the root
-  assert.match(k[dl + 3] ?? '', /^\s+path: apps$/, 'the download lands at apps/');
+  assert.match(k[dl + 3] ?? '', /^\s+path: apps$/, `${name}: the download lands at apps/`);
   const place = k.findIndex((l, i) => i > dl && /mv "\$d\/out" "docs\/devteam\/apps\/\$a"/.test(l));
-  assert.ok(place !== -1, 'a step places each out/ at docs/devteam/apps/<app>/');
-  assert.match(k[place + 1] ?? '', /\[ "\$n" -gt 0 \] \|\| \{ .*exit 1; \}/, 'placing none fails the step');
-  const firstTest = k.findIndex((l) => /^\s+(- )?run: .*test\/run\.mjs/.test(l));
-  assert.ok(firstTest !== -1 && place < firstTest, 'the build is placed before the first test step');
+  assert.ok(place !== -1, `${name}: a step places each out/ at docs/devteam/apps/<app>/`);
+  assert.match(k[place + 1] ?? '', /\[ "\$n" -gt 0 \] \|\| \{ .*exit 1; \}/, `${name}: placing none fails the step`);
+  // each app's own install, with no build after it (the build is build-apps')
+  const install = k.findIndex((l) => /for d in apps\/\*\/; do \[ -f "\$d\/package\.json" \] \|\| continue; \(cd "\$d" && npm ci --ignore-scripts\) \|\| exit 1; done$/.test(l));
+  assert.ok(install !== -1, `${name}: a step installs each app's dependencies (npm ci --ignore-scripts in apps/<app>/)`);
+  const firstTest = k.findIndex((l) => /test\/run\.mjs/.test(l));
+  assert.ok(firstTest !== -1, `${name} runs test/run.mjs`);
+  assert.ok(place < firstTest, `${name}: the build is placed before the first test run`);
+  assert.ok(install < firstTest, `${name}: the apps are installed before the first test run`);
+}
+
+test("G3: test.yml builds the apps once in build-apps, and every kit shard places the build and installs each app before its first test run", { skip: skipFor('G3') }, () => {
+  const lines = ymlLines('.github/workflows/test.yml');
+  checkBuild(lines);
+  checkPlaced(lines, 'kit');
+});
+
+test("G4: test-stress.yml builds the apps once in build-apps on the runs its stress and release jobs take, and its release and stress jobs place the build and install each app before their first test run", { skip: skipFor('G4') }, () => {
+  const lines = ymlLines('.github/workflows/test-stress.yml');
+  checkBuild(lines);
+  // the runs the stress and release jobs take: no pull request, no push (the rehearsal job's only), no rehearsal dispatch
+  // unless it is also a release check
+  assert.ok(jobOf(lines, 'build-apps').includes("    if: github.event_name != 'pull_request' && github.event_name != 'push' && (inputs.release_nodes || !inputs.rehearsal)"),
+    'build-apps runs on the runs its stress and release jobs take');
+  for (const name of ['release', 'stress']) checkPlaced(lines, name);
 });
 
 // ---- the kit-watch tests the tree changes (apps-tests), each with its ledger entry ----
@@ -865,7 +986,11 @@ const KW = {
       "  fs.mkdirSync(path.join(F.root, 'docs/devteam/apps/dashboard'), { recursive: true }); fs.appendFileSync(path.join(F.root, 'docs/devteam/apps/dashboard/index.html'), '<!-- c -->\\n');"],
   ],
 };
-test('K1: the tree changes only the kit-watch lines the spec names, and each test has its ledger entry', { skip: skipFor('K1') }, () => {
+test('K1: the tree changes only the kit-watch lines the spec names, and each test has its ledger entry', { skip: (SPLIT_TREE && TOOL_ONLY) || skipFor('K1') }, () => {
+  // the entry pins the text the parity run judges, the full split's, where the tests area has rewritten the
+  // test's reads too. A1's split has that area and this file's doesn't (kit-1941). A1 itself may skip, on
+  // another patch's drift; this doesn't.
+  assert.equal(a1Run.status, 0, `A1's split ended ${a1Run.signal ?? a1Run.status}: ${a1Run.stderr}`);
   for (const [f, changes] of Object.entries(KW)) {
     const head = run('git', ['-C', root, 'show', `${sha}:test/${f}`]).stdout;
     const tree = treeText(`test/${f}`);
@@ -875,7 +1000,7 @@ test('K1: the tree changes only the kit-watch lines the spec names, and each tes
     assert.deepEqual(diff, changes, `${f}: only the named lines change`);
     const entry = path.join(root, 'test/split/ledger/tests', `${f}.json`);
     assert.ok(fs.existsSync(entry), `${f}: a ledger entry`);
-    assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: 'kit-984-apps-serve', sha256: sha256(tree), source_sha256: sha256(head) });
+    assert.deepEqual(JSON.parse(fs.readFileSync(entry, 'utf8')), { file: `test/${f}`, ticket: 'kit-984-apps-serve', sha256: sha256(fs.readFileSync(path.join(tmp, 'tree-a1', 'test', f))), source_sha256: sha256(head) }, `${f}: its ledger entry, hashed on the tree with the tests area`);
   }
 });
 

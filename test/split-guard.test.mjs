@@ -357,6 +357,66 @@ test('G7c: a copy beside .kit/ whose path from .kit/ starts with .. (docs/devtea
   } finally { fs.rmSync(path.join(PROJ, 'docs/devteam/node_modules'), { recursive: true, force: true }); fs.rmSync(path.join(PROJ, 'docs/devteam/.kit'), { recursive: true, force: true }); }
 });
 
+// ---- kit-1972: npm's copy of the package, in a project's node_modules ----
+const COPY_RULE = (dir, top) => `devteam: this kit (${path.join(dir, SCRIPTS, 'cli.mjs')}) is not its checkout's own (${path.join(top, 'docs/devteam')}): a copy inside another repo can't run against that repo's home; give the copy a repo of its own (git init)\n`;
+const scratchRepo = (name) => { const d = path.join(tmp, name); fs.mkdirSync(d); git(d, 'init', '-q', '-b', 'main'); return d; };
+
+test("G7n: the package's bin in a repo's node_modules (npm i, npx) refuses every command but help, and names the project's own devteam.mjs, never git init", { skip }, () => {
+  const repo = scratchRepo('npm-repo');
+  const homes = [
+    [repo, path.join(repo, 'node_modules', ...NAME.split('/')), 'a repo with no project'],
+    [repo, path.join(repo, 'node_modules', 'devteam'), 'a package with no scope'],
+    [repo, path.join(repo, 'node_modules', '.pnpm', '@sanctuarycomputer+devteam@9.9.9', 'node_modules', ...NAME.split('/')), "pnpm's store"],
+    [repo, path.join(repo, 'packages', 'app', 'node_modules', ...NAME.split('/')), "a workspace's node_modules"],
+    [PROJ, path.join(PROJ, 'node_modules', ...NAME.split('/')), 'a project'],
+    [PROJ, path.join(PROJ, 'docs/devteam/node_modules', ...NAME.split('/')), "beside a project's pin (npm i in docs/devteam)"],
+  ];
+  try {
+    for (const [top, dir, what] of homes) {
+      copyKit(dir);
+      for (const args of [['whoami'], ['package', 'install'], ['nosuch-command']]) {
+        const r = cli(dir, args);
+        const said = `${what}, ${args.join(' ')}: ${r.err}`;
+        assert.equal(r.status, 1, said);
+        assert.equal(r.out, '', said);
+        assert.deepEqual(r.trace, [], `${said}: nothing ran`);
+        assert.ok(r.err.includes(`The kit is installed by the project's own ${path.join(top, SCRIPTS, 'devteam.mjs')} (a sync of the kit, or its package install command): run that file instead`), said);
+        assert.doesNotMatch(r.err, /git init/, said);
+      }
+    }
+    const link = path.join(repo, 'node_modules', '.bin', 'devteam');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.join('..', ...NAME.split('/'), SCRIPTS, 'cli.mjs'), link);
+    const b = spawnSync(process.execPath, [link, 'whoami'], { cwd: repo, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME, NODE_OPTIONS, DEVTEAM_HUB_PORT: String(ports.hub) } });
+    assert.equal(b.status, 1, b.stderr);
+    assert.match(b.stderr, /The kit is installed by the project's own /, 'through node_modules/.bin/devteam');
+    const h = help(homes[0][1]);
+    assert.equal(h.status, 0, h.err);
+    assert.match(h.out, /devteam <command>/, 'help still prints');
+  } finally { for (const d of ['node_modules', 'docs/devteam/node_modules']) fs.rmSync(path.join(PROJ, d), { recursive: true, force: true }); }
+});
+
+test("G7u: any other copy in a repo, and one in .kit/ that is not main's install, keep the copy rule's message, byte for byte", { skip }, () => {
+  const repo = scratchRepo('copy-repo');
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const homes = [
+    [repo, path.join(repo, 'vendor', 'devteam'), 'a vendored copy'],
+    [repo, path.join(repo, 'node_modules', 'some-package', 'fixtures', 'kit'), "a copy deeper in someone's package"],
+    [repo, path.join(repo, 'my_node_modules', 'devteam'), 'a folder whose name only ends in node_modules'],
+    [PROJ, path.join(kit, '9.9.9-0123456789ab', 'node_modules', '@someone', 'devteam'), "a package main doesn't pin, in .kit/"],
+  ];
+  try {
+    pinned(() => {
+      for (const [top, dir, what] of homes) {
+        copyKit(dir);
+        const r = cli(dir, ['whoami']);
+        assert.equal(r.err, COPY_RULE(dir, top), what);
+        assert.equal(r.status, 1, what);
+      }
+    });
+  } finally { fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
 test('G8: a marker naming any other path is ignored, and dropped: main\'s launcher runs, without it', { skip }, () => {
   for (const other of [path.join(WT_OLD, SCRIPTS, 'cli.mjs'), '/nowhere/cli.mjs']) {
     const r = help(WT_OLD, { DEVTEAM_LAUNCHED: other });

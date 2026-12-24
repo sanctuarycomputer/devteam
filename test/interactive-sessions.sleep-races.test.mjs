@@ -12,6 +12,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { hasTmux, threadsFixture } from './lib/kit.mjs';
 import { IDLE_SCREEN, RUNNING, kit, linux, sessionHarness, until } from './fixtures/sleep-races/harness.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('kit-1273: a thread session\'s sleep reads everything again under the lock, and its start is said', { skip: !hasTmux || !linux ? 'needs tmux and /proc' : false, timeout: 280000 }, async (t) => {
   const { F, cfg, ctl, fifo, sup, run, ok, slept, launches, notices, windowOf, screenOf, quietMs, current, state, keys, live, show, heldFor, up, withGap, tmux, waitingOn, setSettings, lines } = sessionHarness(t, 'sleep-races');
@@ -118,9 +119,9 @@ test('kit-1273: a thread session\'s sleep reads everything again under the lock,
     const key = tmux(['display-message', '-p', '-t', windowOf(T), '#S:#W']).stdout.trim();
     const sent = path.join(F.old, 'docs/devteam/run/sent', `${encodeURIComponent(key)}.json`);
     const r = await withGap(['session', 'stop', '--thread', T], async () => {
-      const look = Number(fs.readFileSync(path.join(F.base, 'gap.at'), 'utf8').trim());
+      const look = Number(cliRead(fs.readFileSync, fs, path.join(F.base, 'gap.at'), 'utf8').trim());
       let rec = {};
-      try { rec = JSON.parse(fs.readFileSync(sent, 'utf8')); } catch {}
+      try { rec = JSON.parse(cliRead(fs.readFileSync, fs, sent, 'utf8')); } catch {}
       fs.mkdirSync(path.dirname(sent), { recursive: true });
       fs.writeFileSync(sent, JSON.stringify({ ...rec, at: new Date(look - 500).toISOString() }));
     });
@@ -140,7 +141,7 @@ test('kit-1273: a thread session\'s sleep reads everything again under the lock,
     // a minute quiet, and the kit's last line into it (C1f plants one) a minute old: the tick's own filters
     const key = tmux(['display-message', '-p', '-t', windowOf(T), '#S:#W']).stdout.trim();
     const sent = path.join(F.old, 'docs/devteam/run/sent', `${encodeURIComponent(key)}.json`);
-    const sentAge = () => { try { return Date.now() - Date.parse(JSON.parse(fs.readFileSync(sent, 'utf8')).at); } catch { return Infinity; } };
+    const sentAge = () => { try { return Date.now() - Date.parse(JSON.parse(cliRead(fs.readFileSync, fs, sent, 'utf8')).at); } catch { return Infinity; } };
     assert.ok(until(() => quietMs(T) > 62000 && sentAge() > 62000, 120000), 'a minute quiet, nothing typed for a minute');
     const before = slept(T);
     const r = await withGap(['accounts-tick'], async () => {

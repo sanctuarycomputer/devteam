@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { firstId, RATE, SUP, YN } from './lib/answer-words-fixture.mjs';
 import { json, monoFixture, threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MEASURE = { description: 'memory per session', target: 10, unit: 'GB', direction: 'down', source: 'prod', check: 'echo 20' };
 const M1 = { title: 'All of it', target: 10, preconditions: [1], tickets: 2 };
@@ -105,7 +106,7 @@ test('a one-way door\'s answer approves the plan: it names its ticket or goal, a
       assert.equal(od.status, 0, `an owner-decision ${more[0]}\n${od.err}`);
     }
     // supervisor.md's worked door, as written there, passes
-    const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../docs/devteam/process/supervisor.md'), 'utf8');
+    const doc = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '../docs/devteam/process/supervisor.md'), 'utf8');
     const ex = doc.slice(doc.indexOf('devteam.mjs ask --kind one-way-door --class new-dependency'));
     const docChoices = JSON.parse(ex.match(/--choices '([\s\S]*?)' \\/)[1]);
     const docRec = ex.match(/--recommendation "([^"]+)"/)[1];

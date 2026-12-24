@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, kit, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const T = { timeout: 60000 };
@@ -65,7 +66,7 @@ function handLine(P, by, o, d = new Date(Date.now() + ++handN)) {
 
 // A section of a Markdown doc: from its heading to the next heading of the same level or higher.
 function section(file, heading) {
-  const lines = fs.readFileSync(path.join(kit, file), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, path.join(kit, file), 'utf8').split('\n');
   const at = lines.findIndex((l) => l.startsWith(heading));
   assert.ok(at >= 0, `${file} has "${heading}"`);
   const level = heading.match(/^#+/)[0].length;
@@ -313,7 +314,7 @@ test('hand-checks A16: observe never writes a hand check or its drop: goal hand-
 });
 
 test('hand-checks A9: every test here has a timeout and no fixed port', T, () => {
-  const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const tops = src.split('\n').filter((l) => /^test\(/.test(l));
   assert.ok(tops.length >= 9, `${tops.length} tests`);
   for (const l of tops) assert.match(l, /, T, /, `a timeout: ${l.slice(0, 80)}`);

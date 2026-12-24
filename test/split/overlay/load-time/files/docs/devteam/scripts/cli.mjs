@@ -3,7 +3,7 @@
 // check, the re-exec guard, then the modules (imported only now, so a worktree whose modules can't load still
 // reaches main's kit), init() and the dispatch. Only node: built-ins above the imports.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
@@ -177,7 +177,14 @@ function guard() {
   }
   // an install sits inside main's work tree, but it is main's kit, not a copy, so it skips this check
   if (!installed && top && cmd && !['help', '--help'].includes(cmd) && real(path.join(top, 'docs', 'devteam', 'scripts')) !== real(path.dirname(self))) {
-    process.stderr.write(`devteam: this kit (${self}) is not its checkout's own (${path.join(top, 'docs', 'devteam')}): a copy inside another repo can't run against that repo's home; give the copy a repo of its own (git init)\n`);
+    // npm's copy of the package (npm i, npx) gets the way a project runs the kit, not git init: node_modules/<name>/ is
+    // the last node_modules on this file's real path (pnpm's store too). Never one in a .kit/, the install step's folder
+    const at = path.relative(real(top), me).split(path.sep).join('/');
+    const fromNpm = /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/@][^/]*\/docs\/devteam\/scripts\/cli\.mjs$/.test(at) && !/(?:^|\/)docs\/devteam\/\.kit\//.test(at);
+    const why = fromNpm
+      ? `a package in node_modules is not how a project runs the kit, and would bypass the version it pins. The kit is installed by the project's own ${path.join(top, 'docs', 'devteam', 'scripts', 'devteam.mjs')} (a sync of the kit, or its package install command): run that file instead`
+      : "a copy inside another repo can't run against that repo's home; give the copy a repo of its own (git init)";
+    process.stderr.write(`devteam: this kit (${self}) is not its checkout's own (${path.join(top, 'docs', 'devteam')}): ${why}\n`);
     process.exit(1);
   }
   if (!inProject) return;
@@ -253,27 +260,37 @@ function quickImports() {
 // Otherwise there is no cache, and the start is only slower. A cache the caller chose or turned off
 // (NODE_COMPILE_CACHE, NODE_DISABLE_COMPILE_CACHE) is left so. The kit's folder carries the day it was last used, set
 // at most once a day, and the daily prune drops the kits used longest ago past 128 MiB (compileCacheTrim).
-function cacheFolder() {
+// A folder of the cache for this user alone (the compile cache's, kit-1754, and the one file's, kit-1960): under the
+// cache root, each of names made if missing, and each a real folder (lstat: never a link), this user's, 0700.
+// → { dir, st } (st: the last folder's lstat), or { refused: why }.
+function ownCacheFolder(names) {
   const me = process.getuid?.(), home = process.env.HOME;
-  if (me === undefined || !home || !path.isAbsolute(home)) return null;
+  if (me === undefined || !home || !path.isAbsolute(home)) return { refused: 'HOME is not an absolute path, or this system has no user ids' };
   const mine = (st) => st.isDirectory() && st.uid === me;
   const top = fs.realpathSync.native(home);
   const inHome = (p) => { try { const real = fs.realpathSync.native(p); return real.startsWith(top + path.sep) ? real : null; } catch { return null; } };
   const make = (p) => { try { fs.mkdirSync(p, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; } };
   const alone = (p) => { const st = fs.statSync(p); return mine(st) && !(st.mode & 0o022); };
   const aloneToHome = (p) => alone(p) && (p === top || aloneToHome(path.dirname(p)));
+  const notAlone = (p) => ({ refused: `the cache folder ${p} is not this user's alone` });
   const xdg = process.env.XDG_CACHE_HOME;
-  if (!alone(top)) return null; // before anything is made: under sudo with HOME kept, it is someone else's
+  if (!alone(top)) return notAlone(top); // before anything is made: under sudo with HOME kept, it is someone else's
   let dir = xdg && path.isAbsolute(xdg) ? inHome(xdg) : null;
   if (!dir) { make(path.join(top, '.cache')); dir = inHome(path.join(top, '.cache')); }
-  if (!dir || !aloneToHome(dir)) return null;
+  if (!dir || !aloneToHome(dir)) return notAlone(dir ?? path.join(top, '.cache'));
   let st;
-  for (const name of ['devteam', 'compile', createHash('sha256').update(fs.realpathSync.native(path.dirname(self))).digest('hex').slice(0, 16)]) {
+  for (const name of names) {
     dir = path.join(dir, name);
     make(dir);
     st = fs.lstatSync(dir);
-    if (!mine(st) || (st.mode & 0o777) !== 0o700) return null;
+    if (st.isSymbolicLink()) return { refused: `${dir} is a link` };
+    if (!mine(st) || (st.mode & 0o777) !== 0o700) return notAlone(dir);
   }
+  return { dir, st };
+}
+function cacheFolder() {
+  const { dir, st } = ownCacheFolder(['devteam', 'compile', createHash('sha256').update(fs.realpathSync.native(path.dirname(self))).digest('hex').slice(0, 16)]);
+  if (!dir) return null;
   if (!fs.readdirSync(dir, { withFileTypes: true }).every((e) => e.isDirectory())) return null;
   if (Math.abs(Date.now() - st.mtimeMs) > 86400000) fs.utimesSync(dir, new Date(), new Date());
   return dir;
@@ -283,17 +300,342 @@ function keepCompiled() {
   try { const dir = cacheFolder(); if (dir) module.enableCompileCache(dir); } catch {}
 }
 
+// One file (kit-1960). Loading some eighty modules costs every start: on Node 18 and 20, which have neither the hook
+// above nor a compile cache, half again as long as the single file did, and wherever the single file's compiled code is
+// kept (the tests' warm runner) a quarter to a third more. So the entry joins the modules into one ES module and imports
+// that. The join takes only what it can prove is the same program: each module after the ones it imports (Node's own
+// order); a relative import, `import { a, b } from './x.mjs'`, dropped, each name one its module exports at top
+// level; the node: imports, one line per name; ENTRY, the only import.meta, read from what this file sets; a dynamic
+// import only of a node: name or a pathToFileURL(…) URL; no `export … from`. Anything else is refused. Where Node has process.getBuiltinModule, node:http is the same late stand-in the hook gives.
+// The joined file is kept in devteam/one in this user's cache (ownCacheFolder), named by a hash of what it was joined
+// from, its first line the hash of the rest and its second that name; one that is a link, not this user's alone, or
+// whose hash doesn't match is not run. Written to a temp name and renamed. The 8 used most recently are kept. On any
+// refusal, or a joined file that doesn't load, the modules load as before, and a line says why, once for each reason.
+// DEVTEAM_ONE_FILE=off loads the modules and says nothing.
+const JOIN = 3; // 3: every spelling of import( and import.meta checked, and export … from (kit-1967), so no file joined before is used
+const ONE_KEEP = 8;
+const DAY_MS = 86400000;
+const ENTRY_LINE = "export const ENTRY = fileURLToPath(new URL('../cli.mjs', import.meta.url));";
+const ENTRY_KEY = Symbol.for('devteam.entry');
+const lateHttp = !!process.getBuiltinModule;
+// the dynamic imports the join takes: import('node:…'), and import(pathToFileURL(…)) in its three spellings. Read
+// in the text as it is, strings and comments too, so a match there refuses (the safe side). Between `import` and
+// its `(` or `.` JS allows any spaces and comments (kit-1967; an escaped `import` or `meta` is a SyntaxError);
+// before it, a name's character or one `.` (a property: `a.import(`) means it isn't the keyword, while `...` (a
+// spread) still is. `import (?` is a regex group, never a call (lib/box-pins.mjs reads import lines with one).
+// GAP reads one way only, so a text that fails it fails at once: a space, a block comment to its first `*/`, or a
+// line comment to its line's end (never part of it, which a comment holding `//` would let be read many ways)
+const GAP = String.raw`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029]))*`;
+const KEYWORD = String.raw`(?<![\w$])(?<!(?:^|[^.])\.)`;
+const DYNAMIC = new RegExp(`${KEYWORD}import${GAP}\\((?!\\?)`, 'g');
+// import.meta, and any import.<name>( (import.source( is a dynamic import on Node 24); only a call, so prose ending a
+// sentence with "import." in a comment (lib/package.mjs) is no match
+const IMPORT_DOT = new RegExp(`${KEYWORD}import${GAP}\\.${GAP}(?:meta|[A-Za-z_$][\\w$]*${GAP}\\()`);
+// a re-export (`export * from`, `export { … } from`): joined, its module would be looked for in the cache folder
+const REEXPORT = new RegExp(`${KEYWORD}export${GAP}(?:\\*|\\{[^}]*\\}${GAP}from)`);
+// a dynamic import's whole argument, the text after its `(`: a node: name, or pathToFileURL(…).href (bare, `url.`
+// or `(await import('node:url')).`), then its `)`, so `import('node:fs' && './x')` is refused. The call's own
+// parentheses are counted past quoted strings; a `/` outside a string (a comment, a regex) or a template's `${` could
+// hide a paren from that count, so either refuses (kit-1967 task-1 F1).
+function dynamicOk(arg) {
+  if (/^\s*(['"])node:[\w/]+\1\s*\)/.test(arg)) return true;
+  const m = arg.match(/^\s*(?:url\.|\(await import\('node:url'\)\)\.)?pathToFileURL\(/);
+  if (!m) return false;
+  let depth = 1, i = m[0].length, q = null;
+  for (; i < arg.length && depth > 0; i++) {
+    const c = arg[i];
+    if (q) { if (c === '\\') i++; else if (q === '`' && c === '$' && arg[i + 1] === '{') return false; else if (c === q) q = null; }
+    else if (c === "'" || c === '"' || c === '`') q = c;
+    else if (c === '/') return false;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+  }
+  return depth === 0 && /^\.href\s*\)/.test(arg.slice(i));
+}
+// The names a module exports at top level, read from its `export` lines: a function's or class's name; each name a
+// declaration on one line binds (`export const A = 1, B = f(2, 3)`, split at the commas outside brackets and quotes);
+// each name of a one-line object pattern (`export const { a, b: c, d = 1 } = …`). A declaration that goes on past its
+// line gives its first name alone, and anything else (a nested pattern, `export { … }`) none: what an import names
+// and this can't find is refused, never guessed, since joined a missing export would read another module's name.
+// The lines of text that start with word (at column 0): [line, its offset], by indexOf, which a module's size costs
+// little, unlike a split into lines or a multiline regex.
+function* linesStarting(text, word) {
+  const at = `\n${word}`;
+  let i = text.startsWith(word) ? 0 : text.indexOf(at) + 1;
+  while (i > 0 || (i === 0 && text.startsWith(word))) {
+    let end = text.indexOf('\n', i);
+    if (end < 0) end = text.length;
+    yield [text.slice(i, end), i];
+    const next = text.indexOf(at, end);
+    if (next < 0) return;
+    i = next + 1;
+  }
+}
+function exportedNames(text) {
+  const names = new Set();
+  const ID = /^\s*([A-Za-z_$][\w$]*)\s*(=|$)/;
+  // the parts of s at depth 0, split at commas; null when a bracket or a quote is still open at its end
+  const parts = (s) => {
+    const out = [];
+    let depth = 0, q = null, from = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
+      if (c === "'" || c === '"' || c === '`') q = c;
+      else if ('([{'.includes(c)) depth++;
+      else if (')]}'.includes(c)) depth--;
+      else if (c === ',' && depth === 0) { out.push(s.slice(from, i)); from = i + 1; }
+    }
+    if (q || depth !== 0) return null;
+    out.push(s.slice(from));
+    return out;
+  };
+  for (const [line] of linesStarting(text, 'export ')) {
+    let m = line.match(/^export (?:async\s+)?(?:function\s*\*?|class)\s*([A-Za-z_$][\w$]*)/);
+    if (m) { names.add(m[1]); continue; }
+    m = line.match(/^export (?:const|let|var) \{([^{}]*)\}\s*=/);
+    if (m) {
+      for (const p of m[1].split(',').map((s) => s.trim()).filter(Boolean)) { const n = p.split(':').pop().split('=')[0].trim(); if (/^[A-Za-z_$][\w$]*$/.test(n)) names.add(n); }
+      continue;
+    }
+    m = line.match(/^export (?:const|let|var) (.*)$/);
+    if (!m) continue;
+    const ps = parts(m[1].replace(/;\s*(\/\/.*)?$/, ''));
+    if (!ps) { const f = m[1].match(ID); if (f) names.add(f[1]); continue; }
+    for (const p of ps) { const f = p.match(ID); if (f) names.add(f[1]); }
+  }
+  return names;
+}
+// the modules from lib/state.mjs and lib/dispatch.mjs, each after what it imports → { key, text() } or { refused }
+function joinModules(scripts) {
+  const order = [], seen = new Set(), uses = [], bound = new Map();
+  const rel = (f) => path.relative(scripts, f);
+  const NAME = /^[A-Za-z_$][\w$]*$/;
+  const refuse = (why) => { throw Object.assign(new Error(why), { refusal: true }); };
+  const resolved = new Map(), resolveOnce = (dir, spec) => { const k = `${dir}\0${spec}`; let r = resolved.get(k); if (!r) resolved.set(k, (r = path.resolve(dir, spec))); return r; };
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    // only lib/: the kit's note (modulesNow) stats lib/**/*.mjs, so a module elsewhere could change unseen
+    if (path.relative(path.join(scripts, 'lib'), file).startsWith('..')) refuse(`${file} is outside lib/`);
+    let bytes;
+    try { bytes = fs.readFileSync(file); } catch (e) { refuse(`${rel(file)} can't be read (${e.code ?? e.message})`); }
+    const text = bytes.toString('utf8'), body = [], deps = []; // body: the text between the import lines
+    let at = 0;
+    for (const [line, index] of linesStarting(text, 'import')) {
+      if (!/^import[\s{]/.test(line)) continue;
+      body.push(text.slice(at, index));
+      at = index + line.length + 1;
+      const r = line.match(/^import \{([^}]*)\} from '(\.\.?\/[^']+\.mjs)';\s*$/);
+      if (r) {
+        const names = r[1].split(',').map((x) => x.trim()).filter(Boolean);
+        if (!names.every((x) => NAME.test(x))) refuse(`${rel(file)}: an import the join doesn't take: ${line.slice(0, 120)}`);
+        const target = resolveOnce(path.dirname(file), r[2]);
+        deps.push(target);
+        uses.push({ from: file, target, names });
+        continue;
+      }
+      const m = line.match(/^import (?:([A-Za-z_$][\w$]*)|\{([^}]*)\}) from '(node:[\w/]+)';\s*$/);
+      if (!m) refuse(`${rel(file)}: an import the join doesn't take: ${line.slice(0, 120)}`);
+      const pairs = m[1] ? [[m[1], 'default']] : m[2].split(',').map((x) => x.trim()).filter(Boolean).map((x) => { const p = x.split(/\s+as\s+/); return p.length === 2 ? [p[1], p[0]] : [p[0], p[0]]; });
+      for (const [local, imported] of pairs) {
+        if (!NAME.test(local) || !NAME.test(imported)) refuse(`${rel(file)}: an import the join doesn't take: ${line.slice(0, 120)}`);
+        const what = `${m[3]} ${imported}`;
+        if (bound.has(local) && bound.get(local) !== what) refuse(`${rel(file)}: ${local} is ${what} here and ${bound.get(local)} elsewhere`);
+        bound.set(local, what);
+      }
+    }
+    body.push(text.slice(at));
+    const kept = body.join('');
+    const isState = rel(file) === path.join('lib', 'state.mjs');
+    // what is joined: ENTRY's own line, in state.mjs, read from what this file sets; any import.<name> left is refused
+    const joinedBody = isState ? kept.split(`\n${ENTRY_LINE}\n`).join(`\n${`export const ENTRY = globalThis[Symbol.for('devteam.entry')];`}\n`) : kept;
+    if (IMPORT_DOT.test(joinedBody)) refuse(`${rel(file)} reads import.meta or another import.<name>`);
+    if (REEXPORT.test(kept)) refuse(`${rel(file)}: a re-export the join doesn't take: ${kept.slice(kept.search(REEXPORT)).split('\n')[0].slice(0, 60)}`);
+    // a dynamic import resolves against the file it is in, so joined a relative one would look in the cache folder,
+    // after the import succeeded: only a node: name or an absolute URL (pathToFileURL) is taken, anywhere in the text
+    for (const d of kept.matchAll(DYNAMIC)) {
+      const arg = kept.slice(d.index + d[0].length, d.index + d[0].length + 400);
+      if (!dynamicOk(arg)) refuse(`${rel(file)}: a dynamic import the join doesn't take: import(${arg.split('\n')[0].slice(0, 60)}`);
+    }
+    for (const d of deps) visit(d);
+    order.push({ file, text, bytes, body: joinedBody });
+  };
+  try {
+    visit(path.join(scripts, 'lib', 'state.mjs'));
+    visit(path.join(scripts, 'lib', 'dispatch.mjs'));
+    const exported = new Map(order.map((o) => [o.file, exportedNames(o.text)]));
+    for (const u of uses) for (const name of u.names) if (!exported.get(u.target)?.has(name)) refuse(`${rel(u.from)} imports ${name}, which ${rel(u.target)} does not export`);
+  } catch (e) {
+    if (e.refusal) return { refused: e.message };
+    throw e;
+  }
+  const h = createHash('sha256').update(`join ${JOIN} lateHttp ${lateHttp}\n`);
+  for (const o of order) h.update(`${rel(o.file)}\0`).update(o.bytes).update('\0');
+  const key = h.digest('hex');
+  const text = () => {
+    const head = [...bound].sort(([a], [b]) => (a < b ? -1 : 1)).map(([local, what]) => {
+      const [spec, imported] = what.split(' ');
+      if (spec === 'node:http' && imported === 'default' && lateHttp) return `const ${local} = new Proxy({}, { get: (_, k) => process.getBuiltinModule('node:http')[k], set: (_, k, v) => { process.getBuiltinModule('node:http')[k] = v; return true; }, has: (_, k) => k in process.getBuiltinModule('node:http') });`;
+      return imported === 'default' ? `import ${local} from '${spec}';` : `import { ${imported === local ? local : `${imported} as ${local}`} } from '${spec}';`;
+    });
+    const rest = Buffer.from([`// key ${key}`, `// the CLI's modules joined into one file (kit-1960, join ${JOIN}): ${order.map((o) => rel(o.file)).join(' ')}`, ...head, ...order.map((o) => o.body)].join('\n') + '\n');
+    return Buffer.concat([Buffer.from(`// sha256 ${createHash('sha256').update(rest).digest('hex')}\n`), rest]);
+  };
+  return { key, text };
+}
+// What the kit's modules are now, without reading them: a hash of each lib/**/*.mjs's path, size, inode and change
+// times (ns), as git's index tells a changed file. Any write moves a file's ctime, which no one can set back, and a
+// file renamed into place has another inode. Folders are walked by hand (readdirSync's recursive is Node 18.17+).
+// → { sig, newest }: newest is the latest ctime of any module, in ns (the note's racy test): a change to a module, its
+// text or its times, sets its ctime to now, and nothing sets it ahead, unlike an mtime (a skewed clock, an archive).
+function modulesNow(scripts) {
+  let newest = 0n;
+  const h = createHash('sha256').update(`join ${JOIN} lateHttp ${lateHttp}\n`), lib = path.join(scripts, 'lib');
+  const walk = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = dir + path.sep + e.name, r = rel + e.name;
+      if (e.isDirectory()) walk(p, r + '/');
+      else if (e.name.endsWith('.mjs')) { const st = fs.statSync(p, { bigint: true }); if (st.ctimeNs > newest) newest = st.ctimeNs; h.update(`${r}\0${st.size}\0${st.ino}\0${st.mtimeNs}\0${st.ctimeNs}\n`); }
+    }
+  };
+  walk(lib, '');
+  return { sig: h.digest('hex'), newest };
+}
+// the kit's note → null (none), { text, mtimeNs }, or { refused } when it is a link, not a file, or not this user's
+// alone (lstat), as the joined file is
+function ownNote(p) {
+  let st;
+  try { st = fs.lstatSync(p, { bigint: true }); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  if (st.isSymbolicLink()) return { refused: `${p} is a link` };
+  if (!st.isFile()) return { refused: `${p} is not a file` };
+  if (Number(st.uid) !== process.getuid() || (Number(st.mode) & 0o022)) return { refused: `${p} is not this user's alone` };
+  return { text: fs.readFileSync(p, 'utf8'), mtimeNs: st.mtimeNs };
+}
+// the joined file to import → { file, folder, key } or { refused, folder?, key? }. The kit's note (kit-<16 hex of its
+// scripts path>) holds what modulesNow gave when its key was last joined; while that holds, the key is the note's and
+// no module is read. Otherwise the modules are joined (the key is their content), and the note rewritten.
+function oneFile() {
+  const scripts = path.dirname(self);
+  const f = ownCacheFolder(['devteam', 'one']);
+  if (f.refused) return f;
+  const folder = f.dir, me = process.getuid();
+  const note = path.join(folder, `kit-${createHash('sha256').update(fs.realpathSync.native(scripts)).digest('hex').slice(0, 16)}`);
+  const now = modulesNow(scripts), held = ownNote(note);
+  if (held?.refused) return { ...held, folder };
+  const noted = (held?.text ?? '').match(/^([0-9a-f]{64}) ([0-9a-f]{64})\n$/);
+  // racy (git's rule): a module changed in the tick the note was written, or after, may not show in its stat, so
+  // the note holds only when it is newer than every module's change (its ctime)
+  const racy = !held || now.newest >= held.mtimeNs;
+  let j = null, key = noted && noted[1] === now.sig && !racy ? noted[2] : null;
+  // the note is dated by the kernel, as git's index is: by its temp file's mtime, made after the modules' stat and
+  // before the join reads them (less a microsecond, so rounding never dates it later). An edit after that read lands
+  // in that tick or later, so its ctime is at or after the note's date, and the note is racy, on a coarse clock too.
+  const join = () => {
+    const t = tempName(folder, path.basename(note));
+    let dated = null;
+    try { fs.writeFileSync(t, '', { flag: 'wx', mode: 0o600 }); dated = fs.statSync(t, { bigint: true }).mtimeNs; } catch {}
+    try { j = joinModules(scripts); } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
+    if (j.refused) { try { fs.unlinkSync(t); } catch {} return false; }
+    key = j.key;
+    try {
+      if (dated === null) throw new Error('no temp note');
+      const at = Number(dated / 1000n - 1n) / 1e6;
+      fs.writeFileSync(t, `${now.sig} ${key}\n`); fs.utimesSync(t, at, at); fs.renameSync(t, note);
+    } catch { try { fs.unlinkSync(t); } catch {} }
+    return true;
+  };
+  if (!key && !join()) return { ...j, folder };
+  const file = () => path.join(folder, `${key}.mjs`);
+  let st = null;
+  try { st = fs.lstatSync(file()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (!st && !j) { // the note's key has no file (trimmed): join, which may give another key
+    if (!join()) return { ...j, folder };
+    try { st = fs.lstatSync(file()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  if (st) {
+    if (st.isSymbolicLink()) return { refused: `${file()} is a link`, folder, key };
+    if (!st.isFile()) return { refused: `${file()} is not a file`, folder, key };
+    if (st.uid !== me || (st.mode & 0o022)) return { refused: `${file()} is not this user's alone`, folder, key };
+    // bytes, not text: line 1 is ASCII, and the hash is of the bytes after it
+    const bytes = fs.readFileSync(file()), nl = bytes.indexOf(10), head = bytes.subarray(0, nl).toString('latin1');
+    const keyLine = Buffer.from(`// key ${key}\n`);
+    if (head !== `// sha256 ${createHash('sha256').update(bytes.subarray(nl + 1)).digest('hex')}` || !bytes.subarray(nl + 1, nl + 1 + keyLine.length).equals(keyLine)) {
+      if (!j && !join()) return { ...j, folder, key };
+      write(folder, file(), j);
+      return { refused: `${file()} does not match its hash`, folder, key };
+    }
+    // a use moves the time once it is over an hour old: the trim keeps the ONE_KEEP used last, to the hour, and starts
+    // within the hour write nothing here
+    if (Date.now() - st.mtimeMs > 3600000) { try { fs.utimesSync(file(), new Date(), new Date()); } catch {} }
+    return { file: file(), folder, key };
+  }
+  write(folder, file(), j);
+  return { file: file(), folder, key };
+}
+// a temp file's path: its pid and random bytes, so one a crash left (a container starts each CLI at one pid) is never
+// this start's (kit-1967); the trim takes it after a day
+function tempName(folder, name) { return path.join(folder, `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`); }
+// the joined text, by a temp file renamed into place; then the trim: the ONE_KEEP used most recently, temp files a day
+// old, notes (said-, fails-, kit-) a month old
+function write(folder, file, j) {
+  const t = tempName(folder, path.basename(file, '.mjs'));
+  fs.writeFileSync(t, j.text(), { flag: 'wx', mode: 0o600 });
+  fs.renameSync(t, file);
+  try { fs.unlinkSync(path.join(folder, `fails-${path.basename(file).slice(0, 16)}`)); } catch {} // a new file, a new chance
+  const now = Date.now(), files = [];
+  for (const name of fs.readdirSync(folder)) {
+    const p = path.join(folder, name);
+    let st; try { st = fs.lstatSync(p); } catch { continue; }
+    if (/^[0-9a-f]{64}\.mjs$/.test(name)) { if (p !== file) files.push({ p, t: st.mtimeMs }); }
+    else if ((/^\..*\.tmp$/.test(name) && now - st.mtimeMs > DAY_MS) || (/^(said|fails|kit)-[0-9a-f]{16}$/.test(name) && now - st.mtimeMs > 30 * DAY_MS)) { try { fs.unlinkSync(p); } catch {} }
+  }
+  for (const { p } of files.sort((a, b) => b.t - a.t).slice(ONE_KEEP - 1)) { try { fs.unlinkSync(p); } catch {} }
+}
+// the line that says why, once for each reason (and joined file): a note in the folder, or in the temp folder when
+// the folder itself was refused
+function sayOnce(why, { folder, key } = {}, reason = why) {
+  const id = createHash('sha256').update(`${reason}\0${key ?? ''}\0${path.dirname(self)}\0${process.env.HOME ?? ''}`).digest('hex').slice(0, 16);
+  const note = folder ? path.join(folder, `said-${id}`) : path.join(os.tmpdir(), `devteam-one-said-${process.getuid?.() ?? 'x'}-${id}`);
+  try { fs.writeFileSync(note, '', { flag: 'wx', mode: 0o600 }); } catch { return; }
+  process.stderr.write(`devteam: started from the modules, not one file: ${why}\n`);
+}
+
 keepCompiled();
-const quick = quickImports();
+globalThis[ENTRY_KEY] = self;
 let init, dispatch;
-try {
-  ({ init } = await import('./lib/state.mjs'));
-  ({ dispatch } = await import('./lib/dispatch.mjs'));
-} catch (e) {
-  if (loadRetry) { try { fs.writeFileSync(loadRetry, '', { flag: 'wx' }); process.exit(LOAD_FAILED); } catch {} }
-  throw e;
-} finally {
-  quick?.deregister();
+if (process.env.DEVTEAM_ONE_FILE !== 'off') {
+  let one;
+  try { one = oneFile(); } catch (e) { one = { refused: `the one-file start failed (${String(e?.message ?? e).split('\n')[0]})` }; }
+  if (one.file && one.folder && fs.existsSync(path.join(one.folder, `fails-${one.key.slice(0, 16)}`))) one = { ...one, file: null, refused: `${one.file} did not load`, reason: 'load' };
+  if (one.file) {
+    try {
+      ({ init, dispatch } = await import(pathToFileURL(one.file).href));
+      if (typeof init !== 'function' || typeof dispatch !== 'function') throw new Error('it has no init or dispatch');
+      globalThis[Symbol.for('devteam.start')] = 'one';
+    } catch (e) {
+      init = dispatch = undefined;
+      // only the file's own text failing (a syntax error, or a throw while it loads) marks it. An error with a code is
+      // the system's or Node's (a file another start's trim took, one that can't be read, EMFILE, ENOMEM: kit-1967),
+      // and may not happen again, so the file is joined or read again next time
+      const own = typeof e?.code !== 'string';
+      if (own) { try { fs.writeFileSync(path.join(one.folder, `fails-${one.key.slice(0, 16)}`), '', { mode: 0o600 }); } catch {} }
+      sayOnce(`${one.file} did not load (${String(e?.message ?? e).split('\n')[0]})`, one, 'load');
+    }
+  } else sayOnce(one.refused, one, one.reason);
+}
+if (!init) {
+  globalThis[Symbol.for('devteam.start')] = 'modules';
+  const quick = quickImports();
+  try {
+    ({ init } = await import('./lib/state.mjs'));
+    ({ dispatch } = await import('./lib/dispatch.mjs'));
+  } catch (e) {
+    if (loadRetry) { try { fs.writeFileSync(loadRetry, '', { flag: 'wx' }); process.exit(LOAD_FAILED); } catch {} }
+    throw e;
+  } finally {
+    quick?.deregister();
+  }
 }
 
 await init();

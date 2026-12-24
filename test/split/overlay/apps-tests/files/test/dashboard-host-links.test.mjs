@@ -8,6 +8,9 @@ import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, testDir, json, dashboardOnFreePort, statusWithHost, threadsFixture } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
 // (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
@@ -33,7 +36,7 @@ const tsFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) =>
   .flatMap((e) => (e.isDirectory() ? tsFiles(path.join(d, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.d.ts') ? [path.join(d, e.name)] : []));
 const stripped = (f) => module.stripTypeScriptTypes(fs.readFileSync(f, 'utf8')).replace(/ +(?=[),])/g, '');
 const appTs = () => tsFiles(APP_SRC).map(stripped).join('\n');
-const html = appTs();
+const html = NO_STRIP ? '' : appTs();
 // overview's hello-pulse block is lib-dist/lib/overview-hello.js (kit-991), imported fresh for each use as the vm
 // context was fresh, and wired with what the context gave it
 let helloN = 0;
@@ -164,7 +167,7 @@ test('F1 on a project host, a Library naming another project builds no link', ()
   assert.equal(publicHere(onHost, lib, hello).project, 'alpha', 'the same name is kept');
 });
 
-test('A11b Restore all is offered wherever a link can name the project', () => {
+test('A11b Restore all is offered wherever a link can name the project', { skip: NO_STRIP }, () => {
   const { publicHere, canPublish } = load();
   assert.equal(canPublish(publicHere(onHost, { public: { project: null, root: '/r' } }, hello)), false, 'a project host with no project in settings');
   assert.equal(canPublish(publicHere(onHost, lib, hello)), true, 'a project host');
@@ -249,7 +252,7 @@ test('A14 previewHere and publicHere agree on every project-hosts@1 label', () =
   }
 });
 
-test('A12 /api/hello gives the page the name and port the helpers read', async (t) => {
+test('A12 /api/hello gives the page the name and port the helpers read', { skip: NO_STRIP }, async (t) => {
   const F = threadsFixture('host-links');
   const later = cleanup(t);
   later(() => F.done());

@@ -11,10 +11,11 @@ import { spawnSync } from 'node:child_process';
 import { fleetFixture } from './lib/kit.mjs';
 import { outsideRows } from './lib/outside-fake.mjs';
 import { kitProbe } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = new URL('..', import.meta.url);
-const SCHEMA = JSON.parse(fs.readFileSync(new URL('docs/devteam/schema/log.schema.json', root), 'utf8'));
-const EXAMPLE = fs.readFileSync(new URL('test/fixtures/outside/rows.jsonl', root), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, new URL('docs/devteam/schema/log.schema.json', root), 'utf8'));
+const EXAMPLE = cliRead(fs.readFileSync, fs, new URL('test/fixtures/outside/rows.jsonl', root), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const MEET = 'outside-google-meet-m202612', NOTES = 'outside-stacksbot-notion-m202612-2';
 const LINE_MAX = 4096;
 
@@ -342,5 +343,5 @@ test('C19 the fake: the same rows each time, ones the kit accepts, and the key s
   assert.equal(new Set(outsideRows(60).map((r) => r.id)).size, 60, 'C19: ids of their own');
   assert.deepEqual([...each('outsideRowProblems', rows), ...each('outsideRowProblems', outsideRows(60, { live: true }), { as: 'live' })].flat(), [], 'C19: every row passes');
   const slug = SCHEMA['x-outside'].source_key.slice(1, -1);
-  assert.ok(fs.readFileSync(new URL('docs/devteam/gitleaks.toml', root), 'utf8').includes(`[ \\t]*"${slug}[" \\t]$`), 'C19: source_key is the slug gitleaks.toml allowlists');
+  assert.ok(cliRead(fs.readFileSync, fs, new URL('docs/devteam/gitleaks.toml', root), 'utf8').includes(`[ \\t]*"${slug}[" \\t]$`), 'C19: source_key is the slug gitleaks.toml allowlists');
 });

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_TMUX, sleep, MIN, kitNow, start, E0 } from './lib/kit-1208-fast-threads.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('fast threads end to end (kit-107): E1, E2 and E16', { skip: NO_TMUX, timeout: 290000 }, async (t) => {
   const c = start(t, 'fast-threads-e2e');
@@ -39,7 +40,7 @@ test('fast threads end to end (kit-107): E1, E2 and E16', { skip: NO_TMUX, timeo
       assert.ok(h, `the stub's handoff is open after the responder's turn; stub log:\n${stubLog()}`);
       const left = Date.parse(h.created_at) + MIN - kitNow();
       const done = await w.woke(Math.max(left, 0) + 5000);
-      const at = done ? Number(fs.readFileSync(path.join(run, 'wait-since'), 'utf8')) : null;
+      const at = done ? Number(cliRead(fs.readFileSync, fs, path.join(run, 'wait-since'), 'utf8')) : null;
       assert.ok(at && at - Date.parse(h.created_at) <= MIN, `wait returned within 60 s of the handoff (${at ? at - Date.parse(h.created_at) : 'no'} ms): ${w.out}`);
       assert.match(w.out, new RegExp(`something needs you:\\n\\s+message ${h.id}`), 'it woke on the handoff');
       assert.match(F.sup(['messages', '--open', '--to', 'supervisor']), new RegExp(`${h.id} \\[handoff\\] from responder`), 'still open after the wait woke');

@@ -11,13 +11,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { startFakeRegistry, GITHUB_FAILURES, FIXTURES, NAME, LOG_NAME, packName, releaseUrl } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-github-contract.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { REPO, VERSIONS, tgzOf, sha256, download, REC, SLSA, pinnedRoot, tlogProof, setVerifies, bundleProblem, atmp, ghEnv, probe, asset, ghAsked, V, PACK, PACK_URL, BUNDLE_URL } = await setup();
 
 test('H1 test/fixtures/github-attestation/ holds a real attest-build-provenance bundle, and its shape is the one kit-install@2 reads', () => {
-  const src = JSON.parse(fs.readFileSync(path.join(REC, 'source.json'), 'utf8'));
+  const src = JSON.parse(cliRead(fs.readFileSync, fs, path.join(REC, 'source.json'), 'utf8'));
   assert.match(src.commands.join('\n'), /gh attestation download .* --repo cli\/cli --predicate-type https:\/\/slsa\.dev\/provenance\/v1/, 'H1 read with gh attestation download');
-  const lines = fs.readFileSync(path.join(REC, 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
+  const lines = cliRead(fs.readFileSync, fs, path.join(REC, 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
   assert.equal(lines.length, 1, 'H1 one bundle');
   const b = JSON.parse(lines[0]);
   assert.equal(b.mediaType, 'application/vnd.dev.sigstore.bundle.v0.3+json', 'H1 a v0.3 bundle');
@@ -88,7 +89,7 @@ test('F1 the fake GitHub serves each version\'s pack and <pack>.sigstore.json th
 test('F2 the fake\'s bundle is signed by the test CA, with a dsse entry, a SET over the global index, and an inclusion proof at a shard-local index with a signed checkpoint', async () => {
   const reg = await startFakeRegistry();
   try {
-    const root = JSON.parse(fs.readFileSync(reg.caFile, 'utf8'));
+    const root = JSON.parse(cliRead(fs.readFileSync, fs, reg.caFile, 'utf8'));
     assert.equal(root.rekor.name, LOG_NAME, 'F2 the trust root names the log');
     for (const v of VERSIONS) {
       const b = JSON.parse((await download(reg, releaseUrl(REPO, v, `${packName(NAME, v)}.sigstore.json`))).body);
@@ -108,7 +109,7 @@ test('F3 each GitHub failure, driven once, serves what it says', async () => {
   const reg = await startFakeRegistry();
   const v = '0.101.0', pack = packName(NAME, v);
   const packUrl = releaseUrl(REPO, v, pack), bundleUrl = releaseUrl(REPO, v, `${pack}.sigstore.json`);
-  const root = JSON.parse(fs.readFileSync(reg.caFile, 'utf8'));
+  const root = JSON.parse(cliRead(fs.readFileSync, fs, reg.caFile, 'utf8'));
   const statementOf = (b) => JSON.parse(Buffer.from(b.dsseEnvelope.payload, 'base64').toString('utf8'));
   const bundle = async () => JSON.parse((await download(reg, bundleUrl)).body);
   const asked = (n) => reg.requests().slice(n);
@@ -127,7 +128,7 @@ test('F3 each GitHub failure, driven once, serves what it says', async () => {
         assert.equal(leaf.subjectAltName, `URI:${w.repository}/${w.path}@${w.ref}`, `F3 ${name}: the SAN follows the statement`);
       });
     }
-    await drive('commit', async () => { const c = statementOf(await bundle()).predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit; const want = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'registry', 'provenance.json'), 'utf8'))[v].commit; assert.ok(/^[0-9a-f]{40}$/.test(c) && c !== want, 'F3 commit: another commit'); });
+    await drive('commit', async () => { const c = statementOf(await bundle()).predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit; const want = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', 'provenance.json'), 'utf8'))[v].commit; assert.ok(/^[0-9a-f]{40}$/.test(c) && c !== want, 'F3 commit: another commit'); });
     await drive('inclusion-proof', async () => assert.equal(bundleProblem(await bundle(), root, { version: v, bytes: tgzOf(v) }), 'the proof does not lead to its root hash', 'F3 inclusion-proof: the proof is broken'));
     await drive('checkpoint-key', async () => assert.equal(bundleProblem(await bundle(), root, { version: v, bytes: tgzOf(v) }), 'the checkpoint is not signed by the log\'s key', 'F3 checkpoint-key: another key'));
     await drive('checkpoint-root', async () => assert.equal(bundleProblem(await bundle(), root, { version: v, bytes: tgzOf(v) }), 'the checkpoint\'s root is not the proof\'s', 'F3 checkpoint-root: another root'));
@@ -323,7 +324,7 @@ test('A8 no request carries an Authorization header, every one says user-agent d
     assert.ok(asked.every((q) => q['user-agent'] === 'devteam'), 'A8 every request says user-agent devteam');
     const [r] = probe([asset(PACK_URL)], ghEnv(reg, { NODE_OPTIONS: `--require ${marker}` })).res;
     assert.equal(r.ok, true, 'A8 the marked run fetched');
-    const seen = fs.readFileSync(marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const seen = cliRead(fs.readFileSync, fs, marks, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.ok(seen.some((m) => /devteam\.mjs$/.test(m.argv[0] ?? '')), 'A8 the marker saw the CLI\'s process');
     assert.ok(!seen.some((m) => m.exec[0] === '-e' || m.argv.length === 0), 'A8 the child\'s environment is empty');
   } finally { await reg.close(); }

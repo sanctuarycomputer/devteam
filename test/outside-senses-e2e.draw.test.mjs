@@ -13,12 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const STRAT = `${P}/strategy.md`;
 const SELF = `${P}/self.md`;
 const EXT = `${P}/exterior.md`;
-const FIX = (f) => fs.readFileSync(new URL(`./fixtures/outside-e2e/${f}`, import.meta.url), 'utf8');
+const FIX = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/outside-e2e/${f}`, import.meta.url), 'utf8');
 const STRATEGY = FIX('strategy.md');
 const SELF_MD = FIX('self.md');
 const EXTERIOR_MD = FIX('exterior.md');

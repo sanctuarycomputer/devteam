@@ -9,10 +9,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { testDir, threadsFixture } from './lib/kit.mjs';
+import { cliSource } from './lib/cli-source.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block.
+// The tree builds lib-dist/; without it the two cases that read it (A8, A12) fail, saying so. No skip: canvas-contract
+// A1's skip rule allows none of this form in a canvas-*.test.mjs (kit-1115).
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  assert.ok(fs.existsSync(LIB), 'build apps/dashboard first (npm run build): apps/dashboard/lib-dist/ is missing');
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 const KIT = path.join(testDir, '..', 'docs', 'devteam');
-const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
-const PAGE = fs.readFileSync(path.join(KIT, 'dashboard', 'index.html'), 'utf8');
+const SRC = cliSource();
 const NOTES = path.join(testDir, 'fixtures', 'artifact-notes');
 // canvas-doc@1's own example of a pin's anchor (kit-651)
 const NOTE_ANCHOR = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures', 'canvas', 'note-anchor.json'), 'utf8'));
@@ -81,7 +94,8 @@ test('canvas-note-anchor A7: thread new records a node-anchored note as written,
   assert.match(said, /an anchor with a node has no selector/);
 });
 
-test('canvas-note-anchor A8: the page-element caps and their copies are unchanged, and none has a node', () => {
+test('canvas-note-anchor A8: the page-element caps and their copies are unchanged, and none has a node', async () => {
+  const { T_ANCHOR_CAPS } = await threadsCore();
   const PAGE_CAPS = { selector: 200, tag: 40, role: 40, text: 80, name: 80, html: 1024 };
   const literal = (src, re, what) => { const m = re.exec(src); assert.ok(m, `${what} found`); return JSON.parse(JSON.stringify(vm.runInNewContext(`(${m[1]})`))); };
   assert.deepEqual(literal(SRC, /^const ANCHOR_CAPS = (\{.*\});$/m, 'ANCHOR_CAPS'), PAGE_CAPS, 'ANCHOR_CAPS');
@@ -90,7 +104,7 @@ test('canvas-note-anchor A8: the page-element caps and their copies are unchange
   const lensCaps = literal(lens[1], /const CAPS = (\{[^}]*\});/, "the artifact lens's CAPS");
   assert.deepEqual(Object.fromEntries(Object.keys(PAGE_CAPS).map((k) => [k, lensCaps[k]])), PAGE_CAPS, "the artifact lens's anchor caps");
   assert.deepEqual(Object.keys(lensCaps), [...Object.keys(PAGE_CAPS), 'path', 'hash'], "the artifact lens's CAPS has only its own keys besides");
-  assert.deepEqual(literal(PAGE, /^const T_ANCHOR_CAPS = (\{.*\});$/m, 'T_ANCHOR_CAPS'), PAGE_CAPS, "index.html's T_ANCHOR_CAPS");
+  assert.deepEqual(JSON.parse(JSON.stringify(T_ANCHOR_CAPS)), PAGE_CAPS, "index.html's T_ANCHOR_CAPS");
 });
 
 test('canvas-note-anchor A9: every artifact-notes@1 fixture still passes log-check', (t) => {
@@ -121,10 +135,10 @@ test('canvas-note-anchor A11: pins on two layers of one canvas are two threads, 
 });
 
 // The two keys, each loaded by itself in vm, as test/thread-per-subject.test.mjs loads them
-test("canvas-note-anchor A12: subjectKey and the page's tKey (with tFrameSpot) key a node anchor as node:<id>, alike", () => {
+test("canvas-note-anchor A12: subjectKey and the page's tKey (with tFrameSpot) key a node anchor as node:<id>, alike", async () => {
   const line = (src, name) => { const m = src.match(new RegExp(`^const ${name} = .*;$`, 'm')); assert.ok(m, `${name} on one line`); return m[0]; };
   const subjectKey = vm.runInNewContext(`${line(SRC, 'subjectKey')}\nsubjectKey`, {});
-  const tKey = vm.runInNewContext(`${line(PAGE, 'tFrameSpot')}\n${line(PAGE, 'tKey')}\ntKey`, {});
+  const { tKey } = await threadsCore();
   for (const node of ['k3f9a2-1', 'k3f9a2-2', 'Layer 7 (hero) / title']) {
     const s = pin({ node });
     assert.equal(subjectKey(s), `artifact:checkout-canvas:index.html:node:${node}`, `subjectKey of ${node}`);

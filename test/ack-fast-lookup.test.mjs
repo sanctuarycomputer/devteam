@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, json, line, write } from './lib/kit.mjs';
 import { recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const MIN = 60000;
@@ -26,7 +27,7 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
   const { old, ok, run } = F;
   ok(old, ['ticket', 'add', 'ch-01-ready', '--json', JSON.stringify({ title: 'ready', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/**'], done_when: ['the tidy check passes'], notes: 'n' })], SUP);
   const FILE = path.join(old, 'docs/devteam/run/cache/findings.json');
-  const list = () => json(fs.readFileSync(FILE, 'utf8'));
+  const list = () => json(cliRead(fs.readFileSync, fs, FILE, 'utf8'));
   const raised = json(ok(old, ['metrics', '--json'], SUP)).findings;
   const live = raised.find((x) => x.kind === 'idle-capacity');
   assert.ok(live, 'the fixture raises idle-capacity');
@@ -41,7 +42,7 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
   let n = 0;
   const hand = (by, o, agoMs = 0) => { const d = new Date(Date.now() - agoMs); const at = d.toISOString(); fs.appendFileSync(path.join(logDir(old), `${by}-${at.slice(0, 7)}.jsonl`), line({ id: `o-${at.slice(0, 10).replace(/-/g, '')}-${String(++n).padStart(9, '0')}-${by}`, op: 'new', ...o, at, by })); };
   // each case starts from the same log and leaves it so
-  const snap = new Map(fs.readdirSync(logDir(old)).map((f) => [f, fs.readFileSync(path.join(logDir(old), f))]));
+  const snap = new Map(fs.readdirSync(logDir(old)).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir(old), f))]));
   const restore = () => { for (const f of fs.readdirSync(logDir(old))) if (snap.has(f)) fs.writeFileSync(path.join(logDir(old), f), snap.get(f)); else fs.rmSync(path.join(logDir(old), f), { force: true }); };
   const c = (name, fn) => t.test(name, () => { try { fn(); } finally { restore(); } });
 
@@ -59,7 +60,7 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
     put(16 * MIN);
     refused(ack(), 'an old list is not read');
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     try {
       write(sf, was.replace('"forge": "git"', '"forge": "git", "tick_minutes": 20'));
       put(16 * MIN);
@@ -77,8 +78,8 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
   });
   await c('A4 as many lines, one of them another: the full lookup', () => {
     put();
-    const f = fs.readdirSync(logDir(old)).map((x) => path.join(logDir(old), x)).find((x) => fs.readFileSync(x, 'utf8').includes('"id":"ch-01-ready"'));
-    const was = fs.readFileSync(f, 'utf8').split('\n');
+    const f = fs.readdirSync(logDir(old)).map((x) => path.join(logDir(old), x)).find((x) => cliRead(fs.readFileSync, fs, x, 'utf8').includes('"id":"ch-01-ready"'));
+    const was = cliRead(fs.readFileSync, fs, f, 'utf8').split('\n');
     const i = was.findIndex((l) => l.includes('"id":"ch-01-ready"'));
     const o = JSON.parse(was[i]);
     was[i] = JSON.stringify({ ...o, at: new Date(Date.parse(o.at) - 1).toISOString() });
@@ -140,7 +141,7 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
       fs.rmSync(FILE, { force: true });
       taken(run(old, ['ack', 'idle-capacity', String(live.subject), '--reason', 'checked'], { ...SUP, ...env, GIT_CALLS, PATH: `${bin}${path.delimiter}${process.env.PATH}` }), name);
       restore();
-      return fs.readFileSync(GIT_CALLS, 'utf8').length / 2;
+      return cliRead(fs.readFileSync, fs, GIT_CALLS, 'utf8').length / 2;
     };
     const at = calls('one-sha', {});
     const each = calls('live', { DEVTEAM_TEST_LIVE_READS: '1' });
@@ -160,7 +161,7 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
   });
   await c('A11 a move finding is written with its move\'s since', () => {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     try {
       write(sf, was.replace('"forge": "git"', '"forge": "git", "next_move_owed_minutes": 0'));
       // idle-capacity covers the ready ticket's move until it is set aside
@@ -182,8 +183,8 @@ test('A12 on a fleet of many tickets, ack runs no full lookup and answers in und
   fixtures.push(F);
   const { old, g, ticket } = F;
   ticket('console-00001-a');
-  const file = fs.readdirSync(logDir(old)).map((f) => path.join(logDir(old), f)).find((f) => fs.readFileSync(f, 'utf8').includes('"console-00001-a"'));
-  const proto = JSON.parse(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).find((l) => l.includes('"console-00001-a"') && l.includes('"op":"new"')));
+  const file = fs.readdirSync(logDir(old)).map((f) => path.join(logDir(old), f)).find((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes('"console-00001-a"'));
+  const proto = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).find((l) => l.includes('"console-00001-a"') && l.includes('"op":"new"')));
   const ids = Array.from({ length: N - 1 }, (_, i) => `console-${String(i + 2).padStart(5, '0')}-a`);
   const base = Date.now() - 5 * 864e5;
   fs.appendFileSync(file, ids.map((id, i) => line({ ...proto, v: undefined, id, title: id, at: new Date(base + i * 1000).toISOString() })).join(''));
@@ -209,7 +210,7 @@ test('A12 on a fleet of many tickets, ack runs no full lookup and answers in und
   const counted = (name, args) => {
     const dir = path.join(F.base, `calls-${name}`);
     const r = run(args, { NODE_V8_COVERAGE: dir });
-    const fns = fs.readdirSync(dir).flatMap((f) => json(fs.readFileSync(path.join(dir, f), 'utf8')).result).flatMap((x) => x.functions);
+    const fns = fs.readdirSync(dir).flatMap((f) => json(cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8')).result).flatMap((x) => x.functions);
     return { ...r, full: fns.filter((x) => x.functionName === 'collectMetrics').reduce((n, x) => n + x.ranges[0].count, 0) };
   };
   // the caches a running fleet keeps warm (each ticket's merge), warmed once

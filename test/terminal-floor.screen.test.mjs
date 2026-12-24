@@ -7,6 +7,7 @@ import { until, write } from './lib/kit.mjs';
 import { keysBody, keysTo, pause, screenOf, termFixture, tokenOf } from './lib/terminal-server-fixture.mjs';
 import { CLAUDE_RESUME, fixture as recoveryFixture, MENU, rateLimit, SID, SKIP, SUP, supervisorPane } from './lib/recovery-fixture.mjs';
 import { HELD_FLOOR, SCREEN, floorOf, holdLock, opt, plain, runDirOf, sendAsync, setFloor, setReadable, sup, tm, unsetOpt } from './lib/kit-1205-terminal-floor.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
 
@@ -28,7 +29,7 @@ test("terminal A7d: a floor that can't be recorded sends nothing, answers 503, a
 });
 
 test('terminal A7: every send-keys and paste-buffer in the kit runs under a typing lock', () => {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').split('\n');
+  const src = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').split('\n');
   // each top-level declaration's lines, by its name
   const starts = [];
   src.forEach((l, i) => { const m = /^(?:async )?function\*? (\w+)|^(?:const|let) (\w+) = /.exec(l); if (m) starts.push({ name: m[1] ?? m[2], i }); });
@@ -58,6 +59,22 @@ test('terminal A7 (K3-1): a floor on a pane whose agent exited is cleared, befor
   const r = T.run(['status']);
   assert.equal(r.status, 0, r.err);
   assert.equal(floorOf(T, s.pane), '', 'the floor cleared on a shell pane');
+  assert.equal(opt(T, s.pane, '@devteam-prompt-readable'), '', 'and the readable mark');
+  assert.doesNotMatch(r.out, /owner's line open/);
+});
+
+test('terminal A7 (K3-1): a floor on a dead pane kept by remain-on-exit is cleared, before the settle', async () => {
+  const T = termFixture('floor-dead-pane');
+  after(() => T.done());
+  const s = sup(T, SCREEN.ready);
+  setReadable(T, s.pane);
+  assert.equal(tm(T, ['set-option', '-w', '-t', s.pane, 'remain-on-exit', 'on']).status, 0);
+  process.kill(Number(opt(T, s.pane, 'pane_pid')), 'SIGKILL');
+  await until(() => opt(T, s.pane, 'pane_dead') === '1', 'a dead pane');
+  setFloor(T, s.pane, 'open', 0);
+  const r = T.run(['status']);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(floorOf(T, s.pane), '', 'the floor cleared on a dead pane');
   assert.equal(opt(T, s.pane, '@devteam-prompt-readable'), '', 'and the readable mark');
   assert.doesNotMatch(r.out, /owner's line open/);
 });
@@ -167,7 +184,7 @@ test('terminal A7 (K3-1): a prompt-readable mark goes when the pane is marked an
   const sock = `${T.env.TMUX_TMPDIR}/tmux-${process.getuid()}/default,1,0`;
   const r = T.run(['knowledge', 'add', '--kind', 'fact', '--statement', 'marks its pane'], { DEVTEAM_ROLE: 'supervisor', TMUX: sock, TMUX_PANE: other.pane });
   assert.equal(r.status, 0, r.err);
-  assert.equal(fs.readFileSync(path.join(runDirOf(T), 'supervisor-pane-role'), 'utf8').trim(), other.pane, 'the command marked its pane');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(runDirOf(T), 'supervisor-pane-role'), 'utf8').trim(), other.pane, 'the command marked its pane');
   assert.equal(opt(T, other.pane, '@devteam-prompt-readable'), '', 'prompt-readable cleared on the pane it marks');
   assert.equal(floorOf(T, other.pane), '', 'and the floor');
   // the marked pane at a shell: the screen route clears its prompt-readable
@@ -197,7 +214,7 @@ test("terminal A7: the supervisor's restart at a usage limit replaces nothing wh
   assert.doesNotMatch(tickNow(), /restarted the supervisor/);
   assert.equal(pid(), was, 'the pane\'s process is the same: nothing respawned over the owner\'s line');
   assert.deepEqual(F.claudeCalls(), [], 'no restart');
-  assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(fs.readFileSync(F.restartsFile, 'utf8')), 'no attempt spent');
+  assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8')), 'no attempt spent');
   // the line ended, but a writer holds the pane's lock: the restart waits for it (10 s) and replaces nothing
   tmx(['set-option', '-p', '-u', '-t', id, '@devteam-owner-floor']);
   const lock = path.join(F.root, 'docs/devteam/run', `type-lock-${id}`);

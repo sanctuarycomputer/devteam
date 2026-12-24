@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('dashboard-data: releases tagged in one second, each in its place and holding its own merges', { timeout: 300000 }, async (t) => {
   // every git call the fixture makes has one date, until the test moves it
@@ -42,7 +43,7 @@ test('dashboard-data: releases tagged in one second, each in its place and holdi
     fs.rmSync(path.join(old, 'docs/devteam/run/cache/git-facts.json'), { force: true });
     fs.rmSync(calls, { force: true });
     const p = json(ok(old, ['dashboard-data'], { DEVTEAM_ROLE: '', PATH: `${shim}${path.delimiter}${process.env.PATH}` })).progress;
-    return { tags: p.changelog.releases.map((r) => r.tag), at: p.changelog.releases.map((r) => r.at), rel: (id) => [...p.tickets, ...p.changelog.chores].find((x) => x.id === id).released_in, calls: fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
+    return { tags: p.changelog.releases.map((r) => r.tag), at: p.changelog.releases.map((r) => r.at), rel: (id) => [...p.tickets, ...p.changelog.chores].find((x) => x.id === id).released_in, calls: cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean) };
   };
 
   now(10);
@@ -80,7 +81,7 @@ test('dashboard-data: releases tagged in one second, each in its place and holdi
   const back = data();
   await t.test('a lower version made later on an older commit: still the newer release, its merges in the tag made first', () => assert.deepEqual([back.tags.slice(0, 2), back.rel('ss-06-f'), back.rel('ss-07-g')], [['v4.0.0', 'v5.0.0'], 'v5.0.0', 'v5.0.0']));
 
-  const sf = path.join(old, 'docs/devteam/project/settings.md'), was = fs.readFileSync(sf, 'utf8');
+  const sf = path.join(old, 'docs/devteam/project/settings.md'), was = cliRead(fs.readFileSync, fs, sf, 'utf8');
   assert.ok(was.includes('"components": {}'), 'the fixture has no components yet');
   fs.writeFileSync(sf, was.replace('"components": {}', '"components": { "k9s": { "release": { "tag": "k9s/v*" } }, "k10s": { "release": { "tag": "k10s/v*" } } }'));
   for (const [id, component] of [['kt-01-a', 'k10s'], ['kt-02-b', 'k10s'], ['kn-01-a', 'k9s']]) ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: `Ticket ${id}`, feature: 'ss-work', component, kind: 'build', size: 'S', risk: 'normal', serves: ['SS-S1'], depends_on: [], touches: ['src/**'], done_when: ['the ss test passes in CI'] })], SUP);

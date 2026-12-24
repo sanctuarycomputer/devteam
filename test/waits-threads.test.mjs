@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { addTicket, project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json, line, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -158,7 +159,7 @@ test('waits A17: a thread is followed through the work that names it, then propo
     const byPr = thread(P, 'PR note', { refs: ['pr:feature-x'] });
     assert.equal(threadMove(P, byPr.t), null, 'a page read has no PR list: the PR reads live, so no H3 from a guess');
     at(P, Date.now() + 3 * DAY, ['observe-metrics']);
-    const items = JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/untracked.json'), 'utf8')).items.map((x) => x.subject);
+    const items = JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.F.old, 'docs/devteam/run/cache/untracked.json'), 'utf8')).items.map((x) => x.subject);
     assert.ok(items.includes(`thread:${byPr.t}`), `the tick lists no such PR, so nothing live names the thread: ${JSON.stringify(items)}`);
   });
 });

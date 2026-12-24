@@ -21,6 +21,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PORTS, bareProject, startDashboard } from './kit.mjs';
 import { cleanup, openChrome } from './chrome.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const J = JSON.stringify;
 export const enc = encodeURIComponent;
@@ -110,7 +111,7 @@ function alphaRecords(alpha, env) {
   put('review/data.json', `${J({ rows: [{ id: 'g1' }] })}\n`);
   put('docs/notes/plan.md', '# The plan\n\nA file to peek at.\n');
   const sf = path.join(alpha, 'docs/devteam/project/settings.md');
-  const st = fs.readFileSync(sf, 'utf8');
+  const st = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(st);
   assert.ok(block, "settings.md's json devteam block");
   fs.writeFileSync(sf, st.replace(block[1], J({ ...JSON.parse(block[1]), sensors: { uptime: { kind: 'probe', probe: 'project/sensors/uptime.mjs' } } }, null, 2)));
@@ -194,8 +195,8 @@ export async function e2eFixture(t, { more = null } = {}) {
   // the browser's own endpoint: only it may make a browser context
   const profile = path.dirname(chrome.tmp);
   const portFile = path.join(profile, 'DevToolsActivePort');
-  await soon(() => fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').includes('\n'), 'DevToolsActivePort', 10000);
-  const [dport, wsPath] = fs.readFileSync(portFile, 'utf8').split('\n');
+  await soon(() => fs.existsSync(portFile) && cliRead(fs.readFileSync, fs, portFile, 'utf8').includes('\n'), 'DevToolsActivePort', 10000);
+  const [dport, wsPath] = cliRead(fs.readFileSync, fs, portFile, 'utf8').split('\n');
   const browser = await step('the browser endpoint', 10000, client(`ws://127.0.0.1:${dport}${wsPath}`));
   later(() => browser.close());
   const A = `http://127.0.0.1:${PORTS + 1}`;
