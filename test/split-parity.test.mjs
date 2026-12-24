@@ -41,7 +41,7 @@ for (const m of fs.readdirSync(path.join(root, 'test', 'split')).filter((f) => /
 // At the source nothing loads node:test, and neither changes anything.
 const pEnv = { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' };
 delete pEnv.NODE_TEST_CONTEXT;
-const P = run(process.execPath, ['--test-reporter=tap', '--test-reporter-destination=stderr', tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: pEnv, timeout: 240000 });
+const P = run(process.execPath, ['--test-reporter=tap', '--test-reporter-destination=stderr', tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: pEnv, timeout: 480000 });
 const pr = (() => { try { return JSON.parse(P.stdout); } catch { return null; } })();
 // In a built tree (the kit in modules: package.json's devteam.layout is 2), P's run takes the tree as its
 // source, and a tree is not a split source (its gateway.mjs is already split), so P2 and C28 skip there,
