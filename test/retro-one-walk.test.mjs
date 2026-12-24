@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, line, testDir, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const LIVE = { DEVTEAM_TEST_LIVE_READS: '1' };
@@ -74,9 +75,9 @@ function project() {
       cwd: old, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 240000,
       env: F.env({ ...SUP, ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GIT_CALLS: calls, ...(freeze ? { DEVTEAM_TEST_FREEZE_AT: freeze } : {}) }),
     });
-    const made = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : [];
+    const made = fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n').filter(Boolean) : [];
     let kept = {};
-    try { kept = JSON.parse(fs.readFileSync(facts, 'utf8')).e ?? {}; } catch {}
+    try { kept = JSON.parse(cliRead(fs.readFileSync, fs, facts, 'utf8')).e ?? {}; } catch {}
     return { status: r.status, out: r.stdout, err: r.stderr, calls: made, facts: Object.keys(kept) };
   };
   const merges = Number(g(['rev-list', '--count', '--merges', '--first-parent', 'main'], old));
@@ -127,11 +128,11 @@ test('retro reads which merge landed each ticket from one walk of main', async (
     drop();
     const live = kit(['retro'], { ...LIVE, ...TRACE }, frozen);
     assert.equal(live.status, 0, live.err);
-    const liveText = fs.readFileSync(path.join(wt, 'docs/devteam/project/retros', `${date}.md`), 'utf8');
+    const liveText = cliRead(fs.readFileSync, fs, path.join(wt, 'docs/devteam/project/retros', `${date}.md`), 'utf8');
     drop();
     const now = kit(['retro'], TRACE, frozen);
     assert.equal(now.status, 0, now.err);
-    const text = fs.readFileSync(path.join(wt, 'docs/devteam/project/retros', `${date}.md`), 'utf8');
+    const text = cliRead(fs.readFileSync, fs, path.join(wt, 'docs/devteam/project/retros', `${date}.md`), 'utf8');
     drop();
     assert.equal(text, liveText, 'the same draft written');
     assert.deepEqual(ancestorCalls(now.calls), [], 'no ancestor check');

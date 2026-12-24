@@ -9,7 +9,9 @@ import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import { kit, bareProject } from './kit.mjs';
+import { oldLayout } from './old-layout.mjs';
 import { startFakeRegistry, FIXTURES, NAME } from './fake-registry.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-merge-pin-'));
@@ -23,9 +25,9 @@ export function setup() {
   const g = (args, cwd) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const MARK = '// devteam-launcher: kit-package@1';
   const LAYOUT = { '0.99.0': 1, '0.100.0': 1, '0.101.0': 1, '1.0.0': 2 };
-  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
+  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
   const folderOf = (version) => `${version}-${Buffer.from(integrityOf(version).slice(7), 'base64').toString('hex').slice(0, 12)}`;
-  const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
   const packagePinPair = (() => {
     const a = SRC.indexOf('\nfunction packagePinPair(');
@@ -40,6 +42,8 @@ export function setup() {
     fs.mkdirSync(u);
     g(['init', '-q', '-b', 'main'], u);
     fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
+    // in the split tree the kit copied is the launcher: v0.100.0 and v0.101.0 are layout 1, so their kit is an old-layout one (kit-1859)
+    oldLayout(u);
     g(['add', '-A'], u);
     g(['commit', '-qm', 'v0.100.0'], u);
     g(['tag', '-a', 'v0.100.0', '-m', '0.100.0'], u);
@@ -47,7 +51,7 @@ export function setup() {
     g(['commit', '-qam', 'v0.101.0'], u);
     g(['tag', '-a', 'v0.101.0', '-m', '0.101.0'], u);
     const script = path.join(u, 'docs/devteam/scripts/devteam.mjs');
-    const lines = fs.readFileSync(script, 'utf8').split('\n');
+    const lines = cliRead(fs.readFileSync, fs, script, 'utf8').split('\n');
     lines[1] = MARK;
     fs.writeFileSync(script, lines.join('\n'));
     fs.appendFileSync(path.join(u, 'docs/devteam/governance/quality.md'), '\nA rule of v1.0.0.\n');
@@ -69,7 +73,7 @@ export function setup() {
   const settingsFile = (root) => path.join(root, 'docs/devteam/project/settings.md');
   const editSettings = (root, fn) => {
     const f = settingsFile(root);
-    const t = fs.readFileSync(f, 'utf8');
+    const t = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = /```json devteam\n([\s\S]*?)\n```/.exec(t);
     fs.writeFileSync(f, t.replace(m[1], JSON.stringify(fn(JSON.parse(m[1])), null, 2)));
   };
@@ -80,6 +84,8 @@ export function setup() {
     const base = scratch(name);
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
+    // main's own kit is the single file, as at the source, whatever mainPin names: in the split tree it is an old-layout one (kit-1859)
+    oldLayout(root);
     editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: mainBase, ...(upstream ? { upstream_repo: upstream } : {}) }));
     writePair(root, pairOf(mainPin));
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);

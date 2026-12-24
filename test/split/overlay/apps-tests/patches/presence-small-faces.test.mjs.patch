@@ -1,5 +1,5 @@
 diff --git a/test/presence-small-faces.test.mjs b/test/presence-small-faces.test.mjs
-index ea35c57..54e51ab 100644
+index ea35c57..f08ad11 100644
 --- a/test/presence-small-faces.test.mjs
 +++ b/test/presence-small-faces.test.mjs
 @@ -25,14 +25,14 @@ import { GOALS_READY, SIZES, measureAt } from './lib/measure.mjs';
@@ -50,3 +50,13 @@ index ea35c57..54e51ab 100644
    await p.send('Page.enable');
    await p.send('Runtime.enable');
    await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+@@ -604,7 +611,8 @@ test('presence A40: (l) a redraw keeps the faces', { skip: canDrive ? false : 'n
+ // Goals' own page holds no prose wider than the measure, so a paragraph of the page's own is added to each load: the prose
+ // check then judges the layout block's p rule with the faces live (a stack's width can't turn this check red: every stack sits
+ // in a clipping ancestor, which the overflow check skips)
+-const PROSE = `document.addEventListener('DOMContentLoaded', () => { const p = document.createElement('p'); p.id = 'small-prose'; p.textContent = 'Who is here shows on the links, the tabs and the rows. '.repeat(12); document.getElementById('goals').appendChild(p); });`;
++// kit-1773: added once Goals has drawn its tabs: React, as it hydrates, drops a paragraph added before it
++const PROSE = `document.addEventListener('DOMContentLoaded', () => { const up = setInterval(() => { if (!document.querySelector('#goals .tabbar [aria-selected="true"]')) return; clearInterval(up); const p = document.createElement('p'); p.id = 'small-prose'; p.textContent = 'Who is here shows on the links, the tabs and the rows. '.repeat(12); document.getElementById('goals').appendChild(p); }, 20); });`;
+ 
+ test('presence A42: the measure with small faces', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
+   const { t1 } = await fleet();

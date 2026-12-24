@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { P, SELF, STRAT, EXT, SELF_MD, EXTERIOR_MD, PARTS, STRATEGY_PLAIN, src, PLAIN_EXT, withProject, logLines, writeIn } from './lib/kit-1209-exterior.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture self.md as a plain draft (self@2, kit-862): its block gone, its parts linked; a draft
 // of version 1 is refused, though main's version 1 file still validates
@@ -93,7 +94,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
     refused('a longer word', 'Acme Storages');
     refused('a prefixed word', 'XAcme Storage');
     refused('a name nothing gives', 'Zentrix Labs');
-    W.writeTree(STRAT, `${fs.readFileSync(path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
+    W.writeTree(STRAT, `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
     W.writeTree(EXT, onePlain('Zentrix Labs'));
     const r = W.run(['exterior', 'check']);
     assert.equal(r.status, 1, `A12 refused: named only in the branch's strategy\n${r.text}`);
@@ -106,7 +107,7 @@ test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-
     assert.equal(r.status, 0, `A12 warned: prose naming Zentrix exits 0\n${r.text}`);
     assert.match(r.out, /^warn: exterior\.md: "Zentrix" \(word\)/m, 'A12 warned: the word Zentrix');
     assert.doesNotMatch(r.out, NOT_NAMED, 'A12 prose is never checked by the heading rule');
-    W.onMain({ [STRAT]: `${fs.readFileSync(path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
+    W.onMain({ [STRAT]: `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
     const a = run('Independent researchers', 'Zentrix customers are who it serves');
     assert.equal(a.status, 0, `A12 allowed: Zentrix with Zentrix in main's strategy\n${a.text}`);
     assert.doesNotMatch(a.out, /"Zentrix"/, `A12 allowed: no warning once main's strategy names Zentrix\n${a.out}`);
@@ -317,6 +318,19 @@ test('focus 2 focus 5 a deleted exterior.md, and a branch with no merge base', w
     write(path.join(W.old, 'docs/devteam/run/pr/chore-bare.md'), '# chore-bare: x\n\n## One-way doors\n\nNone.\n');
     const k = W.checkPr('chore-bare', W.g(['rev-parse', 'HEAD'], w));
     assert.doesNotMatch(k.text, /exterior\.md/, `focus 5 no exterior line\n${k.text}`);
+  });
+  await check('focus 5 an orphan that added exterior.md and deleted it: check-pr reads every version in its history', () => {
+    const w = inWt(W, 'orph');
+    writeIn(w, EXT, ZENTRIX);
+    commitIn(W, w, 'names a client');
+    fs.rmSync(path.join(w, EXT));
+    const sha = commitIn(W, w, 'and takes it back');
+    W.g(['push', '-q', 'origin', 'orph-bare:chore-back'], w);
+    write(path.join(W.old, 'docs/devteam/run/pr/chore-back.md'), '# chore-back: x\n\n## One-way doors\n\nNone.\n');
+    const k = W.checkPr('chore-back', sha);
+    assert.equal(k.status, 1, `focus 5 check-pr refuses\n${k.text}`);
+    assert.match(k.text, /"Zentrix Labs" \(a ### heading\) is not named whole/, `focus 5 the deleted version is read\n${k.text}`);
+    assert.doesNotMatch(k.text, /no merge base with main: exterior/, 'focus 5 nothing at the head to check the contract of');
   });
 }));
 

@@ -40,6 +40,8 @@ test('the Inbox in the panel (part 8 of 9: every control: the secrets, the overr
     const posted = (url, id) => soon(`window.__posts.find((x) => x.url === ${JSON.stringify(url)} && x.body?.id === ${JSON.stringify(id)})?.body`, `${url} posted for ${id}`);
     // timed out, it says what the card's error line says
     const gone = (id) => soon(`!document.querySelector(${JSON.stringify(IN(`[data-qcard="${id}"]`))})`, `${id}'s card left the Inbox`)
+      // the card leaves at the press (kit-734); the pane's Back and the Resolved rows move only with the draw of the answer
+      .then(() => soon(`FEED.d?.ooda?.answered?.some((q) => q.id === '${id}')`, `${id}'s answer drawn in the feed`))
       .catch(async (e) => assert.fail(`${e.message}; its error line: ${JSON.stringify(await p.ev(`document.getElementById('e-${id}')?.textContent ?? null`))}; its posts: ${JSON.stringify(await p.ev(`window.__posts.filter((x) => x.body?.id === '${id}').map((x) => [x.url, x.status, x.out])`))}`));
     await p.send('Page.bringToFront');
     // at 1440 (a peek opens beside the panel), whatever size an earlier subtest left
@@ -75,11 +77,13 @@ test('the Inbox in the panel (part 8 of 9: every control: the secrets, the overr
     await focusIn(IN(`textarea[data-q="${q5}"]`), "q5's note");
     await p.type('use the old key');
     await press(IN(`[data-reply="${q5}"]`), "q5's Reply");
-    assert.equal((await posted('/api/answer', q5)).answer, 'use the old key', 'the reply');
+    // Reply posts the note alone, never a pick (kit-1694)
+    { const b = await posted('/api/answer', q5); assert.deepEqual([Object.hasOwn(b, 'choice'), b.answer], [false, 'use the old key'], 'the reply: no choice key'); }
     await gone(q5);
     await show(`q:${q6}`, `q-${q6}`);
     await press(IN(`[data-cant="${q6}"]`), "q6's Can't right now");
-    assert.equal((await posted('/api/answer', q6)).answer, 'Can’t right now');
+    // Can't right now goes as the pick, the note apart (kit-1694)
+    { const b = await posted('/api/answer', q6); assert.deepEqual([b.choice, b.answer], ['Can’t right now', '']); }
     await gone(q6);
 
     // Overrule on the defaulted question's Answered card

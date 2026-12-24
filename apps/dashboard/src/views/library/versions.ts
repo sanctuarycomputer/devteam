@@ -1,6 +1,7 @@
 // kit-1002: the viewer bar's versions and actions (index.html's library-versions block). Its three statements that run
 // at load are in boot.ts.
 import { previewState, publicHere, publicLinks, publicState } from '../../lib/library-items';
+import { flash, unflash } from '../../shared/flash/flash';
 import { esc } from '../shell';
 import { $ } from '../shell/page';
 import { shell, viewer } from '../shell/state';
@@ -71,9 +72,23 @@ export async function avVersOpen() {
   list!.innerHTML = '<p class="av-pop-msg">Loading…</p>';
   avPop(list, true);
   const d = await avVersions(slug);
-  if (viewerState.AV?.slug !== slug || list!.hidden) return;
-  list!.innerHTML = !d ? '<p class="av-pop-msg">Versions could not be read</p>'
-    : d.versions.map((v: Loose) => { const at = avVersionAt(v); return `<button type="button" role="option" data-at="${esc(at)}" data-earlier="${v.kind === 'earlier' ? '1' : ''}" aria-selected="${at === viewerState.AV.at}">${esc(avVersionLabel(v))}</button>`; }).join('');
+  if (viewerState.AV?.slug !== slug) return;
+  // not read (kit-739): the list closes and an error flash above the viewer says so. Its Retry reads them again (the
+  // failed read is kept on AV.vers, so it is let go first) and opens the list after the press, which, outside the
+  // list, would otherwise close it at once; a read that works clears the flash
+  if (!d) {
+    avPop(list, false);
+    flash({ key: `versions:${slug}`, tone: 'error', clears: 'fix', at: 'viewer', text: 'Versions could not be read', action: { label: 'Retry', run: () => {
+      // the viewer that listed them is closed or shows another artifact: there is no list to read for, so the message goes
+      if (viewerState.AV?.slug !== slug) return void unflash(`versions:${slug}`);
+      viewerState.AV.vers = null;
+      return new Promise((r: Loose) => setTimeout(() => r(avVersOpen())));
+    } } });
+    return;
+  }
+  unflash(`versions:${slug}`);
+  if (list!.hidden) return;
+  list!.innerHTML = d.versions.map((v: Loose) => { const at = avVersionAt(v); return `<button type="button" role="option" data-at="${esc(at)}" data-earlier="${v.kind === 'earlier' ? '1' : ''}" aria-selected="${at === viewerState.AV.at}">${esc(avVersionLabel(v))}</button>`; }).join('');
   avVerDraw();
 }
 // a version picked: shown on the stage (showArtifact), its fingerprints from the Library's rows where it has one

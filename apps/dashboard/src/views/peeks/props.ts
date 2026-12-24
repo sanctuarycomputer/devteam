@@ -1,6 +1,8 @@
 // kit-997: the side peek's properties (index.html's peeks lines 5110-5362): the record types, the key tips, the
 // stored rows by type (ATTR), the sections and How it changes.
+import { PEEK_FAIL, fetchPeek, peekKey } from '../../lib/peeks-cache';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { flash, unflash } from '../../shared/flash/flash';
 import { buttonHtml } from '../../shared/ui/button';
 import { peekSectionHtml } from '../../shared/ui/peek-section';
 import { propsTableHtml } from '../../shared/ui/props-table';
@@ -157,10 +159,26 @@ export function storedRows(type: Loose, fields: Loose, docType: Loose, ctx: Loos
 export function attrs({ id, idTip, peek, type, docType, pick = null, prefix = '', computed = [], ctx = {}, noRecord = false, kind = peeksState.DRAWER.kind, rec = null, rename = {}, front = [] }: Loose) {
   const r = peek?.record ?? null;
   const fields = r ? (pick ? pick(r.fields) : r.fields) : null;
+  // a peek that failed to load (not "no such object"): its cards' empty states, and an error flash under the
+  // peek's head (kit-739) whose Retry reads it again; flashed again only when the error changes (said), cleared
+  // once it loads. Its key is the open peek's (#<kind>/<id>), so it moves to the page zone when the peek closes.
+  const said = ((attrs as Loose).said ??= new Map());
+  const dk = peeksState.DRAWER.kind, did = peeksState.DRAWER.id, dq = (peeksState.DRAWER as Loose).q || {}, key = `peek-load:${dk}/${did}`;
+  if (peek?.transient) {
+    if (said.get(key) !== peek.error) {
+      said.set(key, peek.error);
+      flash({ key, tone: 'error', clears: 'fix', at: 'peek', text: 'Could not load it just now.', detail: String(peek.error ?? ''), action: { label: 'Retry', run: async () => {
+        const pk = peekKey(dk, did, dq);
+        PEEK_FAIL.delete(pk);
+        await fetchPeek(dk, did, dq);
+        if (peeksState.PEEKS.has(pk)) { said.delete(key); unflash(key); }
+      } } });
+    }
+  } else if (peek !== undefined) { said.delete(key); unflash(key); }
   const c = { id, record: r, set_by: r?.set_by ?? {}, peek, ...ctx };
   const made = r && !pick ? [attrRow('Created', `${esc(when(r.created_at))} by ${esc(who(r.created_by))}`), r.updated_at ? attrRow('Last changed', `${esc(when(r.updated_at))} by ${esc(who(r.updated_by))}`) : null] : [];
   const stored = fields ? storedRows(type, fields, docType ?? type, c, prefix)
-    : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'could not load it just now' : 'not in the log'}</span>`)];
+    : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'None' : 'not in the log'}</span>`)];
   const idTipped = `${idTip ?? (tipFor('_', 'id') || peeksState.KEY_TIPS.ID)} Copy ID copies exactly this.`;
   let own = [attrRow('ID', `<code>${esc(id)}</code>`, idTipped), ...stored, ...made, howItChanges(kind, { id, ...(rec || {}), record: r })].filter(Boolean)
     .map((x: Loose) => (Object.hasOwn(rename, x[0]) ? [rename[x[0]], x[1], keyTip(rename[x[0]])] : x));

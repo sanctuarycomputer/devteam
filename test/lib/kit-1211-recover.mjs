@@ -5,11 +5,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { json, until } from './kit.mjs';
 import { OFF, SID, SKIP, STUB_SHELL, SUP, supervisorPane } from './recovery-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const asOwner = { DEVTEAM_ROLE: '', DEVTEAM_CSWAP: 'off', DEVTEAM_MACHINE_EPOCH: 'boot2' };
 export const recover = (F, args = [], env = {}) => F.run(['recover', ...args], { ...asOwner, ...env });
 export const upFile = (F) => path.join(F.root, 'docs/devteam/run/supervisor-up.json');
-export const upRecord = (F) => json(fs.readFileSync(upFile(F), 'utf8'));
+export const upRecord = (F) => json(cliRead(fs.readFileSync, fs, upFile(F), 'utf8'));
 // the supervisor up and seen by a tick on the first boot; its pane left open for the caller
 export const seenUp = async (F, { skip = false } = {}) => {
   const pane = supervisorPane(F, ['SUP-UP'], { prefix: 'DEVTEAM_ROLE=supervisor ', shell: true, args: skip ? SKIP : '' });

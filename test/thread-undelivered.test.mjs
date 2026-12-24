@@ -2,13 +2,26 @@
 // dashboard card's), is recorded machine-local (run/undelivered-turns.json), and, left unseen or
 // unanswered, raises a high finding that reaches someone other than the stalled supervisor
 // (hello's alert, which machine status prints for the box operator and the hub shows).
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { dashboardOnFreePort, hasTmux, kit, line, threadsFixture, until } from './lib/kit.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 const MIN = 60000;
 const NOT_DELIVERED = /^not delivered: no supervisor terminal took it, so the supervisor sees it only when it next checks; it last checked (\d+) min ago \((\d\d:\d\d) UTC\)$/;
@@ -224,13 +237,9 @@ test('machine status prints the alert for the box operator', { skip: hasTmux ? f
   assert.match(st.stdout, new RegExp(`^attention: undelivered: A message in a thread reached no supervisor and has waited 6 min \\(thread ${T}\\)`, 'm'), st.stdout + st.stderr);
 });
 
-// The card's line, as the page draws it: the threads-core block, in a vm, as dashboard.test.mjs loads it.
-test("the card says a turn wasn't delivered: from the send before it lands, from the server's record after, never from 'no pane now'", () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  const ctx = vm.createContext({ TextEncoder, URL });
-  vm.runInContext(`${src}\n;globalThis.api = { tCardState };`, ctx);
-  const { tCardState } = ctx.api;
+// The card's line, as the page draws it: threads-core's lib (lib-dist) wired alone, as dashboard.test.mjs loads it.
+test("the card says a turn wasn't delivered: from the send before it lands, from the server's record after, never from 'no pane now'", async () => {
+  const { tCardState } = await threadsCore();
   const now = Date.parse('2026-11-10T12:00:00Z');
   const iso = (min) => new Date(now - min * MIN).toISOString();
   const U = 'u-20261110-115700000-owner';

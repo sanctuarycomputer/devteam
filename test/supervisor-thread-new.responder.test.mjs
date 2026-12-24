@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture } from './lib/kit.mjs';
 import { logLines, lineOf, RESPONDER, askQ, supThread } from './lib/kit-1208-supervisor-thread-new.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INCIDENT = path.join(HERE, 'fixtures/supervisor-thread/incident.jsonl');
@@ -18,7 +19,7 @@ const INCIDENT = path.join(HERE, 'fixtures/supervisor-thread/incident.jsonl');
 test('kit-108 A14: the incident\'s shape: a turn right after the supervisor\'s pending turn, with no --re and no refs, is refused (u-20261114-205805044-supervisor)', () => {
   const F = threadsFixture('sup-thread-a14');
   try {
-    const rows = fs.readFileSync(INCIDENT, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const rows = cliRead(fs.readFileSync, fs, INCIDENT, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     // the thread, the owner's turn and the pending reply, as they were; the fourth is the incident's turn
     rows.slice(0, 3).forEach((r, i) => F.hand(r.by, r.line, 600000 - i * 60000));
     const incident = rows[3].line;
@@ -104,7 +105,7 @@ test('kit-108 A15b: the responder\'s open promise asks for the supervisor\'s tur
 });
 
 test('kit-108 A16: supervisor.md says how to start a thread, follow up a pending reply, and propose resolving its own (§6), and the responder\'s follow-up (§13)', () => {
-  const md = fs.readFileSync(path.join(HERE, '../docs/devteam/process/supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(HERE, '../docs/devteam/process/supervisor.md'), 'utf8');
   const section = (h) => { const i = md.indexOf(h); assert.ok(i >= 0, h); const j = md.indexOf('\n## ', i + 1); return md.slice(i, j < 0 ? undefined : j); };
   const s6 = section('## 6. Questions to the owner');
   assert.match(s6, /belongs to no open thread[^\n]*`DEVTEAM_ROLE=supervisor devteam\.mjs thread new --subject/);

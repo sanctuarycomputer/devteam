@@ -9,7 +9,22 @@ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
 
 const THREADS_OPTS = { view: '#no-such-view', inbox: '#no-such-inbox' };
-const PANEL_AT_REST = "document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'";
+// The page under the panel sliding. The three sizes are one document, so a resize from 1440 slides .main's
+// margin-right (the panel's room) from 380px to 0, and a box read mid-slide is narrower than its page lays it
+// out (kit-1720: Overview's "Goal added" rows at 720x800). Reading marginRight first makes the browser start a
+// slide the resize owes, so getAnimations() sees it.
+const PAGE_SLIDING = "(getComputedStyle(document.querySelector('.main')).marginRight, document.getAnimations().some((a) => a.transitionProperty === 'margin-right'))";
+// The panel open and still, and the page under it still.
+const PANEL_AT_REST = `document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none' && !${PAGE_SLIDING}`;
+// measureAt, saying so when what kept the page from being ready in measureAt's 15 s is a slide that never ended.
+const measureAtRest = async (p, url, o) => {
+  try {
+    return await measureAt(p, url, o);
+  } catch (e) {
+    if (await p.ev(PAGE_SLIDING).catch(() => false)) throw new Error(`.main's margin-right slide never ended, so nothing was measured: ${e.message}`);
+    throw e;
+  }
+};
 const THREADS_PAGES = (A, G) => [
   { hash: '#overview?th=open', ready: `${PANEL_AT_REST} && !!document.querySelector('#tl-list .th-row')` },
   { hash: `#overview?th=open&t=${A}`, ready: `${PANEL_AT_REST} && !!document.querySelector('#th-card-slot > #tl-card.in-panel') && !document.getElementById('tl-card').hidden` },
@@ -40,7 +55,7 @@ test('the dashboard measure: the Threads panel and a card at three sizes', { ski
   for (const pg of THREADS_PAGES(A, G)) {
     await p.send('Page.navigate', { url: 'about:blank' });
     for (let i = 0; i < 200 && (await p.ev('location.href').catch(() => '')) !== 'about:blank'; i++) await new Promise((r) => setTimeout(r, 50));
-    const res = await measureAt(p, url(pg.hash), { ready: pg.ready, ...pg.opts });
+    const res = await measureAtRest(p, url(pg.hash), { ready: pg.ready, ...pg.opts });
     for (const [at, fails] of Object.entries(res)) if (fails.length) failed[`${pg.hash} at ${at}`] = fails;
   }
   assert.deepEqual(failed, {});
@@ -55,8 +70,7 @@ test('the dashboard measure: the Threads panel and a card at three sizes', { ski
 // scrollbar's loss included) and makes it overflow visible: the Inbox's boxes are then judged at their real
 // width (prose, overflow, head-h, head-end; tab-motion the panel's tab bar). The width is reset before it is
 // read, since the three sizes are one document. The feed is judged under each filter, in both colour schemes, and with the long link's card and an answered card open. The
-// page under the panel is measured at rest: a resize from 1440 slides .main's margin-right (the panel's room)
-// to 0 below 900px, and a box read mid-slide is narrower than its page lays it out.
+// page under the panel is measured at rest (PANEL_AT_REST).
 // page-top runs at 1440x900 only. At 720x800 and 390x844 every shell page starts 104px below the bar on a
 // load at scrollY 0 (kit-87's nav row sits between the bar and the page at 900px and below:
 // o-20261116-110914358), and #settings?th=inbox names no element, so nothing scrolls it past the check as
@@ -73,8 +87,6 @@ const INBOX_READY = (filter, press = null) => `(() => {
   const cardOpen = ${press ? 'shown && !shown.hidden' : 'false'};
   if (TH.th !== ${JSON.stringify(filter)}) return false;
   if (!cardOpen && (document.querySelector('#th-pane .seg [data-thf="${filter}"]')?.getAttribute('aria-pressed') !== 'true' || !document.querySelector('#tl-list .th-row'))) return false;
-  getComputedStyle(document.querySelector('.main')).marginRight;
-  if (document.getAnimations().some((a) => a.transitionProperty === 'margin-right')) return false;
   if (!document.getElementById('th-inbox').textContent.includes(${JSON.stringify(LONG_LINK)})) return false;
   ${press ? `if (!cardOpen) { const row = document.querySelector(${JSON.stringify(press)}); if (row) row.click(); return false; }` : ''}
   const b = document.getElementById('th-body');
@@ -118,8 +130,8 @@ test('the dashboard measure: the Inbox in the panel at three sizes', { skip: can
     for (const pass of passes) {
       const url = `http://127.0.0.1:${port}/#settings?th=${pass.filter}`;
       const res = {
-        ...(await measureAt(p, url, { sizes: SIZES.slice(0, 1), ready: pass.ready, inbox: '#no-such-button' })),
-        ...(await measureAt(p, url, { sizes: SIZES.slice(1), ready: pass.ready, inbox: '#no-such-button', view: '#no-such-view' })),
+        ...(await measureAtRest(p, url, { sizes: SIZES.slice(0, 1), ready: pass.ready, inbox: '#no-such-button' })),
+        ...(await measureAtRest(p, url, { sizes: SIZES.slice(1), ready: pass.ready, inbox: '#no-such-button', view: '#no-such-view' })),
       };
       assert.deepEqual(Object.keys(res), SIZES.map(([w, h]) => `${w}x${h}`));
       for (const [at, fails] of Object.entries(res)) if (fails.length) failed[`${scheme}: #settings?th=${pass.filter} (${pass.name}) at ${at}`] = fails;

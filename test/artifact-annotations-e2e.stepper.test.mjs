@@ -9,6 +9,7 @@ import { J, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
 import { png } from './fixtures/artifact-annotations-e2e/stack.mjs';
 import { storyWorld, replayNotes, replayHandoff, replayMarks, replayPanel, WIN, stepAt } from './lib/kit-1209-artifact-annotations-e2e.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const WORLD = oneWorld(async (t) => { const w1 = await storyWorld(t); Object.assign(w1, await replayNotes(t, w1)); Object.assign(w1, await replayHandoff(t, w1)); Object.assign(w1, await replayMarks(t, w1)); Object.assign(w1, await replayPanel(t, w1)); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
@@ -41,7 +42,7 @@ test('artifact annotations, end to end: 7 (a)-(c)', { skip: canDrive ? false : '
       await V.soon(`(() => { const i = document.querySelector('#tl-card .tl-shot img'); return !!i && i.complete && i.naturalWidth > 0; })()`, `C7b (c) ${key}: the card's picture loaded`);
       await pressSel(V, '#tl-card .tl-shot img', 'IMG', { until: `!!document.getElementById('av-shot')`, check: `C7b (c) ${key}: a click on the picture opens #av-shot` });
       await V.soon(`!!document.getElementById('av-shot')`, `C7b (c) ${key}: a click on the picture opens #av-shot`);
-      const want = png(fs.readFileSync(shots[key].file)).w;
+      const want = png(cliRead(fs.readFileSync, fs, shots[key].file)).w;
       assert.ok(await V.settle(`(() => { const i = document.querySelector('#av-shot img'); return !!i && i.complete && i.naturalWidth === ${want}; })()`, 10000), `C7b (c) ${key}: #av-shot's image is ${want}px wide, the PNG's (it is ${await V.p.ev("document.querySelector('#av-shot img')?.naturalWidth")})`);
       await V.p.key('Escape');
       assert.ok(await V.settle(`!document.getElementById('av-shot')`, 3000), `C7b (c) ${key}: Escape closes #av-shot`);

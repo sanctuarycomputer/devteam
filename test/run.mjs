@@ -95,6 +95,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = fileURLToPath(import.meta.url);
 export const ROOT = fs.realpathSync(path.resolve(path.dirname(here), '..'));
@@ -106,7 +107,8 @@ export const ALONE = ['test/bounds.test.mjs', 'test/browser-handover.close.test.
 // ack-budget waits on real clocks (ack windows, a move's minute ticking over): about 310 s here.
 // dashboard-data-at-once waits on real builds and is load-sensitive: about 163 s on CI, up to 249 s
 // on a loaded box, with a worst case near 280 s (its moving-log subtest alone may take 300 s).
-export const LONG = { 'test/recurring-registry.test.mjs': 600, 'test/auto-start.e2e.test.mjs': 600, 'test/auto-start.flight.e2e.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/dashboard-data-at-once.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600, 'test/upkeep-move-ended.test.mjs': 900, 'test/upkeep-move-future.test.mjs': 900, 'test/upkeep-never-paused.test.mjs': 600 };
+// split-parity builds the real apps twice, once for each side of its parity run (kit-1986): 174 s at worst on CI with one build.
+export const LONG = { 'test/split-parity.test.mjs': 600, 'test/recurring-registry.test.mjs': 600, 'test/auto-start.e2e.test.mjs': 600, 'test/auto-start.flight.e2e.test.mjs': 600, 'test/ack-budget.test.mjs': 600, 'test/dashboard-data-at-once.test.mjs': 600, 'test/upkeep-move-matrix.test.mjs': 600, 'test/upkeep-move-matrix-moves.test.mjs': 600, 'test/upkeep-move-ended.test.mjs': 900, 'test/upkeep-move-future.test.mjs': 900, 'test/upkeep-never-paused.test.mjs': 600 };
 export const GROUPS = ['chain', 'alone', 'chrome', 'rest'];
 // test/flaky.json (above): the files a failure retries once, by name. Never more than this many.
 export const FLAKY_MAX = 20;
@@ -144,7 +146,7 @@ export function flakyList(json, today = new Date().toISOString().slice(0, 10)) {
   }
   return { retry, skipped };
 }
-export const readFlaky = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'flaky.json'), 'utf8')); } catch { return null; } };
+export const readFlaky = (root) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'test', 'flaky.json'), 'utf8')); } catch { return null; } };
 // The line a retried pass prints: never quiet, so a flake stays in sight.
 export const flakyLine = (file, first, entry) => `FLAKY: ${file} ${first}, then passed on its one retry (test/flaky.json: ${entry.reason})`;
 
@@ -337,13 +339,13 @@ export function timingsFor(timings, major) {
   return isMap(timings?.files) ? timings.files : {};
 }
 export const nodeMajor = (version = process.versions.node) => Number(version.split('.')[0]);
-const readTimings = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'test', 'timings.json'), 'utf8')); } catch { return {}; } };
+const readTimings = (root) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(root, 'test', 'timings.json'), 'utf8')); } catch { return {}; } };
 export function planRun(opts, root = ROOT, major = nodeMajor()) {
   const files = opts.files?.length ? opts.files : fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
   const fitTimes = opts.fit && !opts.fileTimeout ? readTimings(root).files : null;
   const fitted = isMap(fitTimes) ? fitTimes : {};
   const all = files.map((file) => {
-    const group = groupOf(file, fs.readFileSync(path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
+    const group = groupOf(file, cliRead(fs.readFileSync, fs, path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
     const recorded = isWeight(fitted[file]) ? fitted[file] : null;
     const timeout = timeoutOf(file, group, opts.fileTimeout ?? null, recorded);
     // fitted: what the timeout line and the stale check read; only where the fit set the watchdog
@@ -408,7 +410,7 @@ export function scratchDir() {
 
 // The marker lib/kit.mjs's isShim looks for: a shim is never taken for the real tmux.
 const MARK = 'tmux refused: TMUX_TMPDIR';
-const isShim = (f) => { try { return fs.readFileSync(f, 'utf8').includes(MARK); } catch { return false; } };
+const isShim = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').includes(MARK); } catch { return false; } };
 export function realTmux(PATH) {
   for (const d of (PATH ?? '').split(path.delimiter).filter(Boolean)) {
     const f = path.join(d, 'tmux');
@@ -435,7 +437,7 @@ export function ensureShim(shared, PATH) {
   // mkdir's mode is narrowed by the umask; the chmod sets it whole, so every runner makes the same dir
   try { fs.mkdirSync(dir, { mode: 0o755 }); fs.chmodSync(dir, 0o755); } catch (e) { if (e.code !== 'EEXIST') throw e; }
   if (!safe(dir) || (fs.existsSync(f) && !safe(f))) throw new UsageError(`unsafe shim at ${dir}: not this user's, or writable by others`);
-  if (fs.existsSync(f) && fs.readFileSync(f, 'utf8') === text) return dir;
+  if (fs.existsSync(f) && cliRead(fs.readFileSync, fs, f, 'utf8') === text) return dir;
   const tmp = path.join(dir, `.tmux-${process.pid}`);
   fs.writeFileSync(tmp, text);
   fs.chmodSync(tmp, 0o755);
@@ -501,7 +503,7 @@ export function freeLocks(shared, pids, alive = isAlive) {
   for (const n of names.filter((x) => x.endsWith('.lock'))) {
     const f = path.join(d, n);
     let owner;
-    try { owner = fs.readFileSync(f, 'utf8').trim(); } catch { continue; }
+    try { owner = cliRead(fs.readFileSync, fs, f, 'utf8').trim(); } catch { continue; }
     if (!want.has(owner) || alive(Number(owner))) continue;
     try { fs.rmSync(f); freed.push(Number(owner)); } catch {}
   }
@@ -764,7 +766,7 @@ export const PROC_STAT = '/proc/stat';
 export function cpuSample(file = PROC_STAT, platform = process.platform) {
   if (platform !== 'linux') return null;
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  try { text = cliRead(fs.readFileSync, fs, file, 'utf8'); } catch { return null; }
   const m = /^cpu((?: +\d+){4,})[ \t]*$/m.exec(text);
   if (!m) return null;
   const v = m[1].trim().split(/ +/).map(Number);

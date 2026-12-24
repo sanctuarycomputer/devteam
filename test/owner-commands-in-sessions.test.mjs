@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
 import { REFUSED } from './lib/kit-1205-owner-commands-in-sessions.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('every owner command refuses in a worker\'s or planner\'s session, and the owner\'s own terminal still writes (part 1 of 2: every command, with DEVTEAM_TICKET or DEVTEAM_FEATURE set)', async () => {
   const F = fleetFixture('owner-sessions');
@@ -57,7 +58,7 @@ test('every owner command refuses in a worker\'s or planner\'s session, and the 
     });
     const pool = async (jobs, n = 4) => { const res = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < jobs.length) { const k = i++; res[k] = await jobs[k](); } })); return res; };
     // every log file and its bytes: nothing logged means this is the same after a run
-    const snap = () => Object.fromEntries((fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).sort().map((f) => [f, fs.readFileSync(path.join(logDir, f), 'utf8')]));
+    const snap = () => Object.fromEntries((fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8')]));
     const T = 't-20260101-000000000-owner';
     const Q = 'q-20260101-000000001-supervisor';
     // each owner command that goes through ownerWriter, as it reaches it. early: the sessions in
@@ -164,7 +165,7 @@ test('a ticket/ or plan/ checkout is a session by its full branch ref, and a det
     const runAt = (cwd, args, env = {}) => { const r = spawnSync(process.execPath, [kitDT, ...args], { cwd, env: envOf(env), encoding: 'utf8', input: '', timeout: 120000 }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
     const okAt = (cwd, args, env) => { const r = runAt(cwd, args, env); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
     const logDir = path.join(old, 'docs/devteam/run/log');
-    const snap = () => Object.fromEntries((fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).sort().map((f) => [f, fs.readFileSync(path.join(logDir, f), 'utf8')]));
+    const snap = () => Object.fromEntries((fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8')]));
     const added = (before, after) => Object.keys(after).flatMap((f) => after[f].slice((before[f] ?? '').length).split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     const co = (name, ...how) => { const d = path.join(F.base, name); g(['worktree', 'add', '-q', ...how, d], old); return d; };
     const ambTicket = co('amb-ticket', '-b', 'ticket/web-1');

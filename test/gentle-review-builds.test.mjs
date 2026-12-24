@@ -11,15 +11,17 @@ import { spawnSync } from 'node:child_process';
 import { bareProject, fleetFixture, write, json, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { spawn } from 'node:child_process';
 import { runNode } from './lib/cli.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SETTINGS = 'docs/devteam/project/settings.md';
 const linux = process.platform === 'linux';
 const hasIonice = linux && spawnSync('ionice', ['-c2', '-n7', 'true']).status === 0;
-const ownNice = linux ? Number(fs.readFileSync('/proc/self/stat', 'utf8').split(') ')[1].split(' ')[16]) : 0;
+const ownNice = linux ? Number(cliRead(fs.readFileSync, fs, '/proc/self/stat', 'utf8').split(') ')[1].split(' ')[16]) : 0;
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -27,7 +29,7 @@ const editSettings = (dir, fn) => {
 };
 const kitOf = (r) => path.join(r, 'docs/devteam/scripts/devteam.mjs');
 const cli = (r, args, env = {}) => { const p = runNode(kitOf(r), args, { cwd: r, env: { ...process.env, ...env } }); return { status: p.status, text: `${p.stdout}\n${p.stderr}`, out: p.stdout }; };
-const gateLines = (r) => { const d = path.join(r, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'gate'); };
+const gateLines = (r) => { const d = path.join(r, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'gate'); };
 // A machine of the test's own: cpu.max for the cores, loadavg for the load, cpuinfo for the host's CPUs
 // the load is spread over (default: as many as the cores).
 function machine(base, { cores, load, cpus = cores }) {
@@ -47,7 +49,7 @@ const coresOf = (n) => Math.max(1, Math.min(HOST, n));
 const jobsOf = (n, load, cpus = n) => { const c = coresOf(n); const b = Math.max(1, Math.floor(c / 4)); const v = load > 2 * cpus ? Math.max(1, Math.ceil(b / 2)) : b; return v < c ? String(v) : ''; };
 // A project's files committed, so a gate there is not a run on uncommitted code (dirty).
 const commitAll = (r) => { for (const a of [['add', '-A'], ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x', '--allow-empty']]) spawnSync('git', a, { cwd: r }); };
-const seen = (out) => { const [nice, io, jobs, makeflags, ntc, pw, ptp] = fs.readFileSync(out, 'utf8').trim().split('|'); return { nice: Number(nice), io, jobs, makeflags, ntc, pw, ptp }; };
+const seen = (out) => { const [nice, io, jobs, makeflags, ntc, pw, ptp] = cliRead(fs.readFileSync, fs, out, 'utf8').trim().split('|'); return { nice: Number(nice), io, jobs, makeflags, ntc, pw, ptp }; };
 
 test('a gate runs at low CPU and IO priority by default, at normal priority when the settings say 0 and off, and plainly where nice and ionice refuse', { skip: !linux && 'reads /proc' }, () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-gentle-prio-'));
@@ -115,7 +117,7 @@ test('only node --test is told how many processes to start: a quarter of the cgr
     const node = path.join(shim, 'node');
     const env = (m) => ({ ...machine(base, m), PATH: `${shim}${path.delimiter}${process.env.PATH}` });
     const run = (e, ...argv) => { const g = cli(r, ['gate', 'test', '--', ...argv], e); assert.equal(g.status, 0, g.text); return gateLines(r).pop(); };
-    const args = () => fs.readFileSync(argsOut, 'utf8').trim();
+    const args = () => cliRead(fs.readFileSync, fs, argsOut, 'utf8').trim();
     const noEnv = (what) => { const s = seen(out); assert.deepEqual([s.jobs, s.makeflags, s.ntc, s.pw, s.ptp], ['', '', '', '', ''], `${what}: no JOBS, MAKEFLAGS, NODE_TEST_CONCURRENCY, PARALLEL_WORKERS or PARALLEL_TEST_PROCESSORS`); };
     const flag = (n) => (n ? `--test --test-concurrency=${n} a.test.mjs` : '--test a.test.mjs');
     // 12 cores (cpu.max, capped at the host's), load 1: 3 on a host with 12 or more
@@ -322,6 +324,10 @@ test('the load measure: pre-existing debt and runs on uncommitted code left out,
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+// A child of the kit runs its entry: devteam.mjs at the source, cli.mjs in the package. Its name, for project r's kit,
+// as a pattern.
+const entryName = (r) => path.basename(kitEntry(path.join(r, 'docs/devteam'))).replace('.', '\\.');
+
 // A nice on PATH that writes down what it runs, then runs it with the real one.
 function niceSpy(base) {
   const dir = path.join(base, 'spy');
@@ -329,7 +335,7 @@ function niceSpy(base) {
   const real = spawnSync('sh', ['-c', 'command -v nice'], { encoding: 'utf8' }).stdout.trim();
   write(path.join(dir, 'nice'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`);
   fs.chmodSync(path.join(dir, 'nice'), 0o755);
-  return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, said: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '') };
+  return { PATH: `${dir}${path.delimiter}${process.env.PATH}`, said: () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8') : '') };
 }
 
 test("the wait loop's children (metrics) run gently, and not when the settings say 0", { skip: !linux && 'nice on PATH' }, async () => {
@@ -342,11 +348,11 @@ test("the wait loop's children (metrics) run gently, and not when the settings s
       try { await until(() => /metrics --json/.test(spy.said()) || w.exitCode !== null, 'a metrics child'); } finally { w.kill('SIGKILL'); }
     };
     await wait();
-    assert.match(spy.said(), /^-n 10 .*devteam\.mjs metrics --json$/m, 'metrics ran under nice -n 10');
+    assert.match(spy.said(), new RegExp(`^-n 10 .*${entryName(r)} metrics --json$`, 'm'), 'metrics ran under nice -n 10');
     fs.rmSync(path.join(base, 'nice.log'));
     editSettings(r, (j) => { j.review_build_nice = 0; });
     const w = spawn(process.execPath, [kitOf(r), 'wait', '--minutes', '1'], { cwd: r, env: { ...process.env, DEVTEAM_ROLE: 'supervisor', PATH: spy.PATH, DEVTEAM_TEST_WAIT_CYCLE_MS: '200', DEVTEAM_TEST_WAIT_TRACE: path.join(base, 'trace.jsonl') }, stdio: 'ignore' });
-    try { await until(() => fs.existsSync(path.join(base, 'trace.jsonl')) && fs.readFileSync(path.join(base, 'trace.jsonl'), 'utf8').includes('metrics') || w.exitCode !== null, 'a traced cycle'); } finally { w.kill('SIGKILL'); }
+    try { await until(() => fs.existsSync(path.join(base, 'trace.jsonl')) && cliRead(fs.readFileSync, fs, path.join(base, 'trace.jsonl'), 'utf8').includes('metrics') || w.exitCode !== null, 'a traced cycle'); } finally { w.kill('SIGKILL'); }
     assert.doesNotMatch(spy.said(), /metrics/, 'review_build_nice 0: metrics at normal priority');
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
@@ -357,10 +363,10 @@ test("the dashboard's periodic children run gently; the first page's dashboard-d
   const spy = niceSpy(base);
   const { dash, port } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH });
   try {
-    await until(() => /devteam\.mjs hello --json/.test(spy.said()), 'a hello child under nice');
+    await until(() => new RegExp(`${entryName(r)} hello --json`).test(spy.said()), 'a hello child under nice');
     const res = await fetch(`http://127.0.0.1:${port}/api/data`);
     assert.equal(res.status, 200);
-    assert.match(spy.said(), /^-n 10 .*devteam\.mjs hello --json/m);
+    assert.match(spy.said(), new RegExp(`^-n 10 .*${entryName(r)} hello --json`, 'm'));
     assert.doesNotMatch(spy.said(), /dashboard-data/, 'the first build, with no page yet, ran at normal priority');
   } finally { await dash.stop(); fs.rmSync(base, { recursive: true, force: true }); }
 });
@@ -372,7 +378,7 @@ test("a dashboard-data build a page read waits on runs at normal priority, after
   // every build counts as quick (each read waits for its own) and none is reused
   const { dash, port } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH, DEVTEAM_DATA_QUICK_MS: '600000', DEVTEAM_DATA_REUSE_MS: '0', DEVTEAM_DATA_WAIT_MS: '600000' });
   try {
-    await until(() => /devteam\.mjs hello --json/.test(spy.said()), 'a hello child under nice: the spy works');
+    await until(() => new RegExp(`${entryName(r)} hello --json`).test(spy.said()), 'a hello child under nice: the spy works');
     const body = async () => { const res = await fetch(`http://127.0.0.1:${port}/api/data`); assert.equal(res.status, 200); return JSON.parse(await res.text()).generated_at; };
     const first = await body();
     let second = first;
@@ -385,10 +391,10 @@ test("a dashboard-data build a page read waits on runs at normal priority, after
 function findProc(text) {
   for (const pid of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
     let cmd = '';
-    try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch { continue; }
+    try { cmd = cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch { continue; }
     if (!cmd.includes(text) || cmd.includes('findProc')) continue;
     try {
-      const nice = Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[16]);
+      const nice = Number(cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[16]);
       return { pid, cmd, nice, io: spawnSync('ionice', ['-p', pid], { encoding: 'utf8' }).stdout.trim() };
     } catch { continue; }
   }
@@ -402,7 +408,8 @@ test("the dashboard's accounts tick, which can relaunch sessions (and start the 
   const { dash } = await dashboardOnFreePort(r, { ...process.env, PATH: spy.PATH, DEVTEAM_ACCOUNTS_MS: '300' });
   try {
     let seenTick = null;
-    const tag = `${path.join(r, 'docs/devteam/scripts/devteam.mjs')} accounts-tick`;
+    // the kit's children run its entry: scripts/devteam.mjs at the source, scripts/cli.mjs in the package
+    const tag = `${kitEntry(path.join(r, 'docs/devteam'))} accounts-tick`;
     await until(() => (seenTick = findProc(tag)), 'an accounts-tick child');
     assert.equal(seenTick.nice, ownNice, `accounts-tick ran at the dashboard's own niceness: ${JSON.stringify(seenTick)}`);
     if (hasIonice) assert.doesNotMatch(seenTick.io, /prio 7|idle/, 'and its IO class');

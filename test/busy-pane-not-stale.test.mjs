@@ -8,15 +8,11 @@
 // captured) and a stand-in tmux that always fails; no real tmux, no real agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { kitFns } from './lib/kit-code.mjs';
+import { kitFileOf } from './lib/kit-line.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
-const cut = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); const j = SRC.indexOf('\n}\n', i); return SRC.slice(i, j + 2); };
-const line = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); return SRC.slice(i, SRC.indexOf('\n', i + 1)); };
+const kit = fileURLToPath(new URL('../docs/devteam', import.meta.url));
 
 const STALE_AFTER = 30; // stale_after_minutes' default
 const S = { background_work_max_hours: 3 };
@@ -25,34 +21,20 @@ const IDLE = ['⏺ Done.', '❯', '? for shortcuts'];
 
 function load() {
   const tmuxCalls = [];
-  const ctx = vm.createContext({
+  const paneTails = new Map(), paneWaits = new Map(), bgWorkSeen = new Map();
+  // a stand-in tmux that always fails: every call is logged and answers nothing
+  const sh = (cmd, args) => { tmuxCalls.push([cmd, ...args]); return null; };
+  const K = kitFns(kit, ['backgroundWork', 'rootStuck', 'waitMove'], {
     SETTINGS_DEFAULTS: { background_work_max_hours: 3 },
     loadSettings: () => S,
-    paneTails: new Map(),
-    paneWaits: new Map(),
-    // a stand-in tmux that always fails: every call is logged and answers nothing
-    sh: (cmd, args) => { tmuxCalls.push([cmd, ...args]); return null; },
-  });
-  vm.runInContext(`
-    ${line('const PANE_BUSY')}
-    ${line('const PANE_SHELL')}
-    ${line('const PANE_WORKING')}
-    ${line('const paneBusy')}
-    ${line('const backgroundWorkProblem')}
-    ${line('const copiedMove')}
+    paneTails,
+    bgWorkSeen,
     // what paneWaitingIn reads when tmux fails: no pane, so nothing more; a tail already read is kept
-    function paneWaitingIn(window) { if (paneWaits.has(window)) return paneWaits.get(window); sh('tmux', ['capture-pane', '-p', '-t', window]); paneWaits.set(window, null); if (!paneTails.has(window)) paneTails.set(window, []); return null; }
+    paneWaitingIn(window) { if (paneWaits.has(window)) return paneWaits.get(window); sh('tmux', ['capture-pane', '-p', '-t', window]); paneWaits.set(window, null); if (!paneTails.has(window)) paneTails.set(window, []); return null; },
     // what paneWorkCpu answers on Linux when tmux fails: the pane can't be resolved, so no process of its own
-    function paneWorkCpu(window) { sh('tmux', ['display-message', '-p', '-t', window, '#{pane_pid}']); return false; }
-    const bgWorkSeen = new Map();
-    ${cut('function backgroundWorkHours(')}
-    ${cut('function pastBackgroundCap(')}
-    ${cut('function backgroundWork(')}
-    ${cut('function rootStuck(')}
-    ${cut('function waitMove(')}
-    ;globalThis.K = { backgroundWork, rootStuck, waitMove, paneTails, paneWaits, bgWorkSeen };
-  `, ctx);
-  return { ...ctx.K, tmuxCalls };
+    paneWorkCpu(window) { sh('tmux', ['display-message', '-p', '-t', window, '#{pane_pid}']); return false; },
+  }, ['PANE_SHELL', 'PANE_WORKING', 'backgroundWorkProblem', 'copiedMove', 'backgroundWorkHours', 'pastBackgroundCap']);
+  return { ...K, paneTails, paneWaits, bgWorkSeen, tmuxCalls };
 }
 
 // a worker's own move as the goal moves make it (T8: holder worker, words PHASE_WORDS[phase])
@@ -70,8 +52,8 @@ function goalBehind(K, id, phase, minutesSilent) {
 const read = (tail, wait = null) => { const K = load(); K.paneTails.set('kit-9-w', tail); K.paneWaits.set('kit-9-w', wait); return K; };
 
 test('the goal moves still put a silent worker in stale only when backgroundWork finds nothing (the rule goalBehind copies)', () => {
-  assert.ok(SRC.includes("w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) stale.add(id);"));
-  assert.ok(SRC.includes('ch.roots.set(d, { id: d, m, stuck: rootStuck(m, stale.has(d)) });'));
+  assert.ok(kitFileOf(kit, "w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) stale.add(id);"));
+  assert.ok(kitFileOf(kit, 'ch.roots.set(d, { id: d, m, stuck: rootStuck(m, stale.has(d)) });'));
 });
 
 test('a worker silent 45 min whose pane is at work (esc to interrupt) is at work: no stale-worker finding, no STALE', () => {

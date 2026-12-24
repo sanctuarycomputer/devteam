@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { threadsFixture, write, json, review } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SPEC = `# Spec
 
@@ -134,11 +135,11 @@ test('B2: what no review of a draft waits on still goes, and log-check holds the
     // review-request, with skipped and unchecked together, unchecked among the stages it covered (M10)
     const dir = path.join(F.old, 'docs/devteam/run/log');
     let file = null; let o = null;
-    for (const f of fs.readdirSync(dir)) for (const l of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) if (/"kind":"review-request"/.test(l) && /"by":"sb-02-free"/.test(l)) { file = path.join(dir, f); o = JSON.parse(l); }
+    for (const f of fs.readdirSync(dir)) for (const l of cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n')) if (/"kind":"review-request"/.test(l) && /"by":"sb-02-free"/.test(l)) { file = path.join(dir, f); o = JSON.parse(l); }
     assert.ok(o, "the worker's request is in the log");
     let n = 0;
     const tried = (edit) => {
-      const before = fs.readFileSync(file, 'utf8');
+      const before = cliRead(fs.readFileSync, fs, file, 'utf8');
       n++;
       const id = o.id.replace(/^(\w-\d{8}-\d{6})(\d{3})/, (_, h, ms) => `${h}${String((Number(ms) + 500 + n) % 1000).padStart(3, '0')}`);
       try { fs.appendFileSync(file, `${JSON.stringify(edit({ ...o, id }))}\n`); const r = F.run(F.old, ['log-check']); return { status: r.status, said: `${r.out}\n${r.err}` }; } finally { fs.writeFileSync(file, before); }
@@ -174,8 +175,8 @@ test('B3: a self-check that hangs is stopped at its time limit, whole, and fails
     assert.match(r.err, /selfcheck spec ran past its limit of 3 s and was stopped\. .*Unless it printed its result, nothing was recorded\. Run it again; if it stops again, tell the supervisor .*selfcheck_timeout_minutes/);
     assert.doesNotMatch(r.err, /never takes this long/, 'it claims no bound it was never measured against');
     // the hung git under it is stopped too (M8): no process left, or only a zombie waiting to be reaped
-    const pid = fs.readFileSync(pidFile, 'utf8').trim();
-    const alive = () => { try { return !/^\S+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+    const pid = cliRead(fs.readFileSync, fs, pidFile, 'utf8').trim();
+    const alive = () => { try { return !/^\S+ \(.*\) Z /.test(cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
     const until = Date.now() + 10000;
     while (alive() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     assert.equal(alive(), false, 'the hung read is stopped with it');
@@ -235,7 +236,7 @@ function hangingSelfcheck(F, commit, add, W, id) {
   const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
   return { child, pidFile, exited, err: () => err };
 }
-const gone = (pid) => { try { return /^\S+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; } };
+const gone = (pid) => { try { return /^\S+ \(.*\) Z /.test(cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8')); } catch { return true; } };
 const waitFor = async (f, ms) => { const until = Date.now() + ms; while (!f() && Date.now() < until) await new Promise((r) => setTimeout(r, 100)); return f(); };
 
 for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGKILL', null]]) {
@@ -244,8 +245,8 @@ for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGKILL', null]]
     try {
       const id = `sb-06-${sig.toLowerCase()}`;
       const h = hangingSelfcheck(F, commit, add, W, id);
-      assert.ok(await waitFor(() => fs.existsSync(h.pidFile) && fs.readFileSync(h.pidFile, 'utf8').trim(), 60000), 'the stand-in git was reached and hung');
-      const pid = Number(fs.readFileSync(h.pidFile, 'utf8').trim());
+      assert.ok(await waitFor(() => fs.existsSync(h.pidFile) && cliRead(fs.readFileSync, fs, h.pidFile, 'utf8').trim(), 60000), 'the stand-in git was reached and hung');
+      const pid = Number(cliRead(fs.readFileSync, fs, h.pidFile, 'utf8').trim());
       const t0 = Date.now();
       h.child.kill(sig);
       const r = await h.exited;
@@ -267,7 +268,7 @@ test('B7: selfcheck_timeout_minutes off its range fails validate', () => {
   const { F } = setup('scbr-setting');
   try {
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const base = fs.readFileSync(sf, 'utf8');
+    const base = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const said = (v) => {
       assert.ok(base.includes('"gates": {}'));
       fs.writeFileSync(sf, base.replace('"gates": {}', `"selfcheck_timeout_minutes": ${JSON.stringify(v)}, "gates": {}`));
@@ -297,7 +298,7 @@ test('B8: selfcheck reads the fleet\'s reviews as a read-only command does, a ba
     fs.chmodSync(path.join(bin, 'git'), 0o755);
     const r = F.run(F.old, ['selfcheck', 'spec', '--json'], W('sb-08-a', { PATH: `${bin}:${process.env.PATH}` }));
     assert.equal(json(r.out).ticket, 'sb-08-a', r.err);
-    const said = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
+    const said = cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean);
     // F1: before, one `git show <branch>:…/reviews/<file>` per record (278 of 288 s on a big fleet)
     const perRecord = said.filter((l) => /^show \S+:\S*\/reviews\/\S+\.md$/.test(l));
     assert.deepEqual(perRecord, [], 'no review record is read by a git of its own');
@@ -307,12 +308,12 @@ test('B8: selfcheck reads the fleet\'s reviews as a read-only command does, a ba
     const code = `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(mark)}, (process.env.DEVTEAM_SELFCHECK_RUN ?? 'parent') + '\\n');`;
     const k = spawnSync(process.execPath, [`--import=data:text/javascript,${encodeURIComponent(code)}`, path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'selfcheck', 'spec', '--json'], { cwd: F.old, env: F.env(W('sb-08-a')), encoding: 'utf8' });
     assert.equal(json(k.stdout).ticket, 'sb-08-a', k.stderr);
-    assert.deepEqual(fs.readFileSync(mark, 'utf8').split('\n').filter(Boolean), ['parent', 'child'], 'the child ran with the parent\'s --import');
+    assert.deepEqual(cliRead(fs.readFileSync, fs, mark, 'utf8').split('\n').filter(Boolean), ['parent', 'child'], 'the child ran with the parent\'s --import');
   } finally { F.done(); }
 });
 
 test('B4: worker.md §4 and supervisor.md say the request waits for the check, and the time limit', () => {
-  const doc = (rel) => fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam', rel), 'utf8');
+  const doc = (rel) => cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'docs/devteam', rel), 'utf8');
   const md = doc('process/worker.md');
   assert.match(md, /`send supervisor … --kind review-request` refuses while a spec or plan committed and not yet approved, or changed past the draft approved \(rulings aside\), has no passing self-check of that draft as committed now/);
   assert.match(md, /A request for the owner's review page \(`review ready: …`, below\) asks for no spec or plan review, so it isn't held to a check or counted as one/);

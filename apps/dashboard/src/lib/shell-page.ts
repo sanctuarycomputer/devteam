@@ -13,7 +13,7 @@ export const PAGES: readonly { id: string; title: string; group: string; icon: s
   { id: 'library', title: 'Library', group: 'project', icon: 'library' },
   { id: 'trust', title: 'Trust', group: 'autonomy', icon: 'shield-check' },
   { id: 'efficiency', title: 'Efficiency', group: 'autonomy', icon: 'zap' },
-  { id: 'awareness', title: 'Awareness', group: 'autonomy', icon: 'eye' },
+  { id: 'awareness', title: 'Orientation', group: 'autonomy', icon: 'eye' },
   { id: 'governance', title: 'Governance', group: 'autonomy', icon: 'scale' },
   { id: 'sensors', title: 'Sensors', group: 'autonomy', icon: 'activity' },
   { id: 'jobs', title: 'Jobs', group: 'autonomy', icon: 'calendar-clock' },

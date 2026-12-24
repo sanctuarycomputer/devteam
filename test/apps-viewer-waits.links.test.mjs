@@ -11,6 +11,7 @@ import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { J, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
 import { notes } from './fixtures/artifact-notes-viewer/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the viewer a p link opens: one press closes it, a routed stage keeps its page, an earlier version reads as picked (kit-273, kit-1586)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
   const { sub, tabOf, F } = await notes(t, 'apps-viewer-links');
@@ -18,7 +19,7 @@ test('the viewer a p link opens: one press closes it, a routed stage keeps its p
   const DIR = 'docs/devteam/project/artifacts/pricing';
   const tree = execFileSync('git', ['-C', F.old, 'rev-parse', `HEAD:${DIR}`], { encoding: 'utf8' }).trim();
   const index = path.join(F.old, DIR, 'index.html');
-  fs.writeFileSync(index, fs.readFileSync(index, 'utf8').replace('Start trial', 'Start the trial'));
+  fs.writeFileSync(index, cliRead(fs.readFileSync, fs, index, 'utf8').replace('Start trial', 'Start the trial'));
   F.g(['commit', '-qam', 'pricing: the button'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
   const P = encodeURIComponent('artifact/main/pricing');

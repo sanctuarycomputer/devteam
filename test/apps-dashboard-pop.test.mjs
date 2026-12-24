@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
@@ -87,7 +88,7 @@ test('G2c the Back gate: the views\' handlers in order, then a page entry\'s sta
   });
 
   await t.test('(5) the shell mounts Data before Attachments: their handlers register in that order', () => {
-    const src = fs.readFileSync(path.join(SRC, 'views', 'shell', 'index.tsx'), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(SRC, 'views', 'shell', 'index.tsx'), 'utf8');
     const d = src.indexOf('<Data />'), a = src.indexOf('<Attachments />');
     assert.ok(d >= 0 && a >= 0, 'views/shell/index.tsx mounts <Data /> and <Attachments />');
     assert.ok(d < a, '<Data /> comes before <Attachments />');
@@ -107,7 +108,7 @@ test('G2d no history write but through replaceEntry, and no popstate listener bu
   const found = [];
   for (const f of walk(SRC).filter((x) => /\.tsx?$/.test(x))) {
     const rel = path.relative(SRC, f);
-    strip(fs.readFileSync(f, 'utf8')).split('\n').forEach((line, i) => {
+    strip(cliRead(fs.readFileSync, fs, f, 'utf8')).split('\n').forEach((line, i) => {
       if (/\bhistory\.(replaceState|pushState)\(/.test(line)) found.push(`${rel.split(path.sep).join('/')}:${i + 1} writes history itself (use replaceEntry)`);
       if (rel !== GATE && /addEventListener\(\s*['"]popstate['"]/.test(line)) found.push(`${rel.split(path.sep).join('/')}:${i + 1} listens for popstate (use onPop)`);
     });

@@ -1,4 +1,4 @@
-// The parity tell (kit-1784): a pull request that changes devteam.mjs or an old page runs the parity
+// The parity tell (kit-1784): a pull request that changes devteam.mjs runs the parity
 // jobs, and parity-tell notes which failing tests its report adds to main's last one in its history, by
 // file, each with its first error line, or says in one line that it adds none. It never blocks a merge,
 // and it can't write or read a secret: the workflow's text is checked here. A pull request that reaches
@@ -11,8 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OLD_PAGES } from './split/parity.mjs';
 import { LIST_CAP, REPORT_MAX, added, annotation, main, note, readReport } from './split/parity-tell.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'parity-tell.mjs');
@@ -23,7 +23,7 @@ const write = (p, text) => { fs.mkdirSync(path.dirname(p), { recursive: true });
 const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
 const commit = (cwd, file, msg) => { write(path.join(cwd, file), `${msg}\n`); git(cwd, 'add', '-A'); git(cwd, 'commit', '-qm', msg); return git(cwd, 'rev-parse', 'HEAD'); };
 
-const stress = fs.readFileSync(path.join(root, '.github/workflows/test-stress.yml'), 'utf8');
+const stress = cliRead(fs.readFileSync, fs, path.join(root, '.github/workflows/test-stress.yml'), 'utf8');
 const job = (name) => { const m = new RegExp(`^  ${name}:\\n((?:    .*\\n|\\s*\\n)*)`, 'm').exec(stress); return m ? m[1] : null; };
 const tell = job('parity-tell') ?? '';
 // a named step's run block, unindented
@@ -44,10 +44,13 @@ const PR = { parity: 1, sha: 'p'.repeat(40), split: { ok: true }, missing_parts:
   F(A, 'a1'), F(A, 'twin'), F(A, 'twin', { error: 'E twin', error_at: `${A}:7` }), F(A, 'a2', { error: 'E2: expected 1', error_at: `${A}:12` }),
   F(B, 'b1', { why: 'runs at the source, absent in the tree' }), F(B, null, { why: 'not in the tree' }), F(C, 'c1') ] };
 
-// ---- done-when 1: a PR that changes an old page or devteam.mjs gets the note ----
-test('T1: test-stress runs on a pull request that changes devteam.mjs or any old page, and parity-tell runs after its report on every pull request', () => {
+// ---- done-when 1: a PR that changes devteam.mjs gets the note ----
+test('T1: test-stress runs on a pull request that changes devteam.mjs, its paths name no deleted file and no CLI module, and parity-tell runs after its report on every pull request', () => {
   const paths = /^  pull_request:\n    paths: \[(.*)\]\n/m.exec(stress)?.[1]?.split(',').map((s) => s.trim().replace(/^'|'$/g, '')) ?? [];
-  for (const p of ['docs/devteam/scripts/devteam.mjs', ...OLD_PAGES]) assert.ok(paths.includes(p), `pull_request paths name ${p}`);
+  assert.ok(paths.includes('docs/devteam/scripts/devteam.mjs'), 'pull_request paths name devteam.mjs');
+  for (const p of paths) assert.ok(fs.existsSync(path.join(root, p.replace(/\/\*\*$/, ''))), `pull_request paths name ${p}, which is gone`);
+  // since C1 a commit is its own split tree, so parity on a CLI module's change would compare it with itself (kit-1971)
+  assert.deepEqual(paths.filter((p) => /^docs\/devteam\/scripts\/(?!devteam\.mjs$)/.test(p)), [], 'pull_request paths name no CLI module');
   for (const p of ['test/split/**', 'apps/**', 'package.json']) assert.ok(paths.includes(p), `pull_request paths keep ${p}`);
   assert.ok(job('parity-tell'), 'job parity-tell');
   assert.match(tell, /^    needs: \[parity-build, parity-report\]$/m, 'it runs after the report');
@@ -143,12 +146,12 @@ exit 3
   write(sum, '');
   const r = runStep(d, tellRun, { PATH: `${bin}:${path.dirname(process.execPath)}:${env.PATH}`, RUNNER_TEMP: rt, GITHUB_STEP_SUMMARY: sum, GITHUB_SERVER_URL: 'https://github.example', REPO: 'o/r', GH_TOKEN: 'x', SHA: P });
   assert.equal(r.status, 0, r.stderr);
-  const log = fs.readFileSync(calls, 'utf8');
+  const log = cliRead(fs.readFileSync, fs, calls, 'utf8');
   assert.match(log, /^run list -R o\/r --workflow test-stress\.yml --branch main --event schedule --status completed --limit 10 --json databaseId,headSha /m);
   assert.doesNotMatch(log, /run download 999/, 'a report off the pull request\'s history is never read');
   assert.match(log, /^run download 111 /m, 'the newest in the history is tried first');
   assert.doesNotMatch(log, /run download 333/, 'it stops at the first report that downloads');
-  const md = fs.readFileSync(sum, 'utf8');
+  const md = cliRead(fs.readFileSync, fs, sum, 'utf8');
   assert.match(md, /adds 4 failing tests in 2 files to main's last report \(main at mmmmmmmm, https:\/\/github\.example\/o\/r\/actions\/runs\/222, 2 merges before this pull request's base\)/);
   assert.match(md, /^Main took 2 merges after that report and before this pull request's base: a failure one of them added shows here too\.$/m);
   assert.match(md, /^- a2 \(fails in the tree\); first error "E2: expected 1" at test\/a\.test\.mjs:12$/m);
@@ -161,8 +164,8 @@ exit 3
   write(sum, '');
   const r2 = runStep(d, tellRun, { PATH: `${bin}:${path.dirname(process.execPath)}:${env.PATH}`, RUNNER_TEMP: rt, GITHUB_STEP_SUMMARY: sum, GITHUB_SERVER_URL: 'https://github.example', REPO: 'o/r', SHA: P });
   assert.equal(r2.status, 0, r2.stderr);
-  assert.match(fs.readFileSync(sum, 'utf8'), /main's last parity report couldn't be read \(no scheduled run among main's last 10 is in this pull request's history with its parity-report \(update the branch with main\)\)/);
-  assert.doesNotMatch(fs.readFileSync(calls2, 'utf8'), /run download/);
+  assert.match(cliRead(fs.readFileSync, fs, sum, 'utf8'), /main's last parity report couldn't be read \(no scheduled run among main's last 10 is in this pull request's history with its parity-report \(update the branch with main\)\)/);
+  assert.doesNotMatch(cliRead(fs.readFileSync, fs, calls2, 'utf8'), /run download/);
 });
 
 // ---- done-when 2: a PR that adds none says so in one line ----
@@ -209,7 +212,7 @@ test('T5: parity-tell\'s check is never red: the job and every step carry contin
     const r = spawnSync(process.execPath, [tool, ...args, ...(args[0] === '--nope' ? [] : ['--summary', sumFile])], { encoding: 'utf8', env });
     assert.equal(r.status, 0, `${what}: exits 0 (${r.stderr})`);
     assert.match(r.stdout, /^::notice title=Parity::/, `${what}: a notice, never an error`);
-    if (args[0] !== '--nope') assert.match(fs.readFileSync(sumFile, 'utf8'), want, what);
+    if (args[0] !== '--nope') assert.match(cliRead(fs.readFileSync, fs, sumFile, 'utf8'), want, what);
   }
   // the step, with gh failing, no git and no report at all, still exits 0 and says why
   const bin = path.join(d, 'bin'), rt = path.join(d, 'rt'), sumFile = path.join(d, 'step.md');
@@ -221,12 +224,12 @@ test('T5: parity-tell\'s check is never red: the job and every step carry contin
   write(sumFile, '');
   const r = runStep(d, tellRun, { PATH: `${bin}:${path.dirname(process.execPath)}:${env.PATH}`, RUNNER_TEMP: rt, GITHUB_STEP_SUMMARY: sumFile, GITHUB_SERVER_URL: 'https://github.example', REPO: 'o/r', SHA: 'f'.repeat(40) });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(fs.readFileSync(sumFile, 'utf8'), /couldn't be read \(not found\)/);
+  assert.match(cliRead(fs.readFileSync, fs, sumFile, 'utf8'), /couldn't be read \(not found\)/);
 });
 
 test('T6: a fork can\'t write or read a secret through it: pull_request only, read-only permissions, no secret, no event text in a script, no command that writes', () => {
   const on = /^on:\n((?:  .*\n)+)/m.exec(stress)?.[1] ?? '';
-  assert.deepEqual([...on.matchAll(/^  (\S+):/gm)].map((m) => m[1]), ['pull_request', 'schedule', 'workflow_dispatch'], 'no pull_request_target or workflow_run');
+  assert.deepEqual([...on.matchAll(/^  (\S+):/gm)].map((m) => m[1]), ['pull_request', 'push', 'schedule', 'workflow_dispatch'], 'no pull_request_target or workflow_run');
   assert.match(stress, /^permissions:\n  contents: read\n(?!  )/m, 'the workflow reads contents, nothing more');
   const perms = /^    permissions:\n((?:      .*\n)+)/m.exec(tell)?.[1] ?? '';
   assert.deepEqual(perms.trim().split('\n').map((l) => l.trim()).sort(), ['actions: read', 'contents: read'], 'the job reads contents and actions, nothing more');
@@ -281,7 +284,7 @@ test('T8: never a false all-clear or false news: a tree not built compares nothi
   assert.equal(main(['--nope'], { out: { write() {} } }), 0);
 });
 
-// ---- done-when 4 (ruling d-20261216-062736623): a PR that reaches parity only through devteam.mjs or an old page gets parity jobs that tell, never gate ----
+// ---- done-when 4 (ruling d-20261216-062736623): a PR that reaches parity only through devteam.mjs gets parity jobs that tell, never gate ----
 const TELLS_B = "steps.scope.outputs.tells_only == 'true'", TELLS_N = "needs.parity-build.outputs.tells_only == 'true'";
 // a step's continue-on-error and limit, as GitHub would read them with tells_only true or false
 const evalStep = (s, cond, tells) => {
@@ -341,7 +344,7 @@ test('T9: on a pull request touching none of test/split/, apps/, package.json, e
     write(out, '');
     const r = runStep(d, scope, { EVENT: 'pull_request', BASE: base, SHA: head, GITHUB_OUTPUT: out });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(fs.readFileSync(out, 'utf8'), `tells_only=${want}\n`, files.join(', '));
+    assert.equal(cliRead(fs.readFileSync, fs, out, 'utf8'), `tells_only=${want}\n`, files.join(', '));
   }
   // a move out of apps/ or test/split/ is a change there: it gates
   const scopeOf = (b, h, what) => {
@@ -349,7 +352,7 @@ test('T9: on a pull request touching none of test/split/, apps/, package.json, e
     write(out, '');
     const r = runStep(d, scope, { EVENT: 'pull_request', BASE: b, SHA: h, GITHUB_OUTPUT: out });
     assert.equal(r.status, 0, r.stderr);
-    return fs.readFileSync(out, 'utf8');
+    return cliRead(fs.readFileSync, fs, out, 'utf8');
   };
   git(d, 'checkout', '-q', '--detach', base);
   write(path.join(d, 'apps/x/a.ts'), 'export const a = 1;\n'.repeat(20));
@@ -383,6 +386,6 @@ test('T9: on a pull request touching none of test/split/, apps/, package.json, e
     write(out, '');
     const r = runStep(d, scope, { ...extra, GITHUB_OUTPUT: out });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(fs.readFileSync(out, 'utf8'), 'tells_only=false\n', `${what} gates`);
+    assert.equal(cliRead(fs.readFileSync, fs, out, 'utf8'), 'tells_only=false\n', `${what} gates`);
   }
 });

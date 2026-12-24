@@ -19,6 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { kit } from './lib/kit.mjs';
 import { FIXTURES, NAME } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { kids, scratch, g, integrityOf, L1, L2, F1, F2, REPO, upstream, UP, registry, clean, instance, current, listing, record, seed, seedCurrent, verifiedInstall, asked, ghPair, box } = await setup();
 
@@ -38,7 +39,7 @@ test('I9 package install --version v --into <dir> works with no project (the box
   assert.equal(r.status, 0, `I9 exit 0 (${r.stdout}${r.stderr})`);
   const rec = record(into);
   assert.deepEqual([rec.version, rec.integrity, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo, rec.provenance.commit], [L1, integrityOf(L1), true, true, REPO, UP.commits[L1]], 'I9 verified, its provenance the kit\'s own upstream');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(into, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I9 installed in the folder itself');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(into, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'I9 installed in the folder itself');
   assert.equal(fs.existsSync(path.join(opt, '.kit')), false, 'I9 no .kit made');
   assert.equal(fs.existsSync(path.join(base, '.new-alpha-1-deadbeef')), false, 'I9 a stopped run\'s folder beside it removed');
 });
@@ -128,7 +129,7 @@ test('I14 a hub refusal after .kit switched exits 2 and names the hub', async ()
   assert.equal(current(t.kitTree), F2, 'I14 .kit switched');
 });
 
-test('G9 package install --into takes --source github|npm (default npm, any other value refused); github installs the release asset with no npm view and no registry tarball', async () => {
+test('G9 package install --into takes --source github|npm (without it, npm once npm has the GitHub release; any other value refused); github installs the release asset with no npm view and no registry tarball', async () => {
   const b = await box('g9');
   // a stopped run's leftover beside it is removed; another destination's (alpha-2's) is not
   for (const n of ['.new-alpha-1-deadbeef', '.new-alpha-1-deadbeef.npm', '.new-alpha-2-1-deadbeef']) fs.mkdirSync(path.join(b.base, n));
@@ -136,13 +137,13 @@ test('G9 package install --into takes --source github|npm (default npm, any othe
   assert.equal(r.status, 0, `G9 github: exit 0 (${r.out})`);
   const rec = record(b.into);
   assert.deepEqual([rec.version, rec.integrity, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo], [L1, integrityOf(L1), true, true, REPO], 'G9 github: verified');
-  assert.equal(fs.readFileSync(path.join(b.into, 'package-lock.json'), 'utf8'), ghPair(L1, 1)['package-lock.json'], 'G9 github: the folder\'s pair is the GitHub form');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(b.into, 'package-lock.json'), 'utf8'), ghPair(L1, 1)['package-lock.json'], 'G9 github: the folder\'s pair is the GitHub form');
   assert.deepEqual(b.reg.calls().map((c) => c.argv[0]).filter((a) => a !== '--version'), ['ci'], 'G9 github: npm ci only, no npm view, no audit');
   assert.deepEqual(asked(b.reg).tarballs, [], 'G9 github: nothing asked of the registry');
   assert.deepEqual(fs.readdirSync(b.base).filter((n) => n.startsWith('.new-')), ['.new-alpha-2-1-deadbeef'], 'G9 its own leftovers removed, another destination\'s kept');
   const d = b.run(['--version', L1, '--into', path.join(b.base, 'default')]);
   assert.equal(d.status, 0, `G9 the default: exit 0 (${d.out})`);
-  assert.ok(b.reg.calls().some((c) => c.argv[0] === 'view'), 'G9 the default is npm (npm view ran)');
+  assert.ok(b.reg.calls().some((c) => c.argv[0] === 'view'), 'G9 without --source, npm is asked for the release (npm view ran)');
   for (const bad of ['gitlab', 'GitHub', '']) {
     const x = b.run(['--version', L1, '--into', path.join(b.base, `bad-${bad}`), '--source', bad]);
     assert.equal(x.status, 1, `G9 --source ${JSON.stringify(bad)}: exit 1 (${x.out})`);
@@ -165,7 +166,7 @@ test('G10 no fallback between sources: npm\'s E404 or an empty npm view is unpub
   fs.writeFileSync(path.join(shim, 'npm'), `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a[0] === '--version') console.log('10.9.0');\nprocess.exit(0);\n`, { mode: 0o755 });
   const env = b.reg.env(clean());
   env.PATH = `${shim}${path.delimiter}${env.PATH}`;
-  const e = b.run(['--version', L1, '--into', b.into], env);
+  const e = b.run(['--version', L1, '--into', b.into, '--source', 'npm'], env);
   assert.equal(e.status, 1, `G10 an empty npm view: exit 1 (${e.out})`);
   assert.match(e.out, /refused \(unpublished\).*answered nothing/, 'G10 an empty npm view: unpublished');
   assert.deepEqual(asked(b.reg).github, [], 'G10 an empty view: nothing asked of GitHub');
@@ -193,15 +194,15 @@ test('G11 the fake npm\'s ci takes a file: tarball in its folder: the integrity\
     return { ...r, d };
   };
   const n0 = reg.requests().length;
-  const ok = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)));
+  const ok = run(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)));
   assert.equal(ok.status, 0, `G11 the integrity's bytes: exit 0 (${ok.stderr})`);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(ok.d, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G11 installed');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(ok.d, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G11 installed');
   assert.equal(reg.requests().length, n0, 'G11 nothing asked of the registry');
-  const bad = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L2}.tgz`)));
+  const bad = run(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${L2}.tgz`)));
   assert.equal(bad.status, 1, 'G11 other bytes: exit 1');
   assert.match(bad.stderr, /npm error code EINTEGRITY/, `G11 other bytes: EINTEGRITY (${bad.stderr})`);
   assert.equal(fs.existsSync(path.join(bad.d, 'node_modules')), false, 'G11 other bytes: nothing installed');
-  const off = run(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)), { offline: true });
+  const off = run(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${L1}.tgz`)), { offline: true });
   assert.equal(off.status, 0, `G11 offline, the file installs (${off.stderr})`);
   const n1 = reg.requests().length;
   const cold = run(null, { offline: true, registry: true });

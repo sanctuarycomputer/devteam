@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { scratch, STALL, SALIENCE, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 scratch('dt-sensor-trust-wake-');
 
@@ -23,7 +24,7 @@ const wait = async (F, minutes, more = {}) => {
 const waitWhile = async (F, minutes, then, more = {}) => {
   const trace = path.join(F.root, '..', `${path.basename(F.root)}-trace-${Date.now()}.jsonl`);
   const w = wait(F, minutes, { DEVTEAM_TEST_WAIT_TRACE: trace, ...more });
-  const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const lines = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   for (let i = 0; i < 1200 && !lines().some((l) => l.cycle >= 1); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(lines().some((l) => l.cycle >= 1), 'the wait reached its second snapshot');
   await then();
@@ -197,7 +198,7 @@ describe('sensor-trust-wake', { concurrency: 4 }, () => {
     const ev = 'pr: a fatal OutOfMemory (o-20261213-000000003-supervisor; sensor show F)';
     const sf = path.join(F.root, 'docs/devteam/project/settings.md');
     const { out, said } = await waitWhile(F, 1, () => alertsDuringPoll(alerts, [ev], () => {
-      fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('```json devteam\n', '```json devteam\n{ not json\n'));
+      fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('```json devteam\n', '```json devteam\n{ not json\n'));
     }), { DEVTEAM_TEST_WAIT_ALERTS: alerts });
     assert.match(out, /^production needs you/m, `the wake still comes: ${out}`);
     assert.ok(said.includes(`${ev} [production]`), `labelled from the last good settings: ${out}`);

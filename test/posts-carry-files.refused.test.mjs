@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { laptop, LAPTOP, logLineCount, SUP, upload } from './lib/attachments-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 const J = JSON.stringify;
@@ -37,7 +38,7 @@ function kitOf(L) {
     return r.stderr;
   };
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: L.root, stdio: 'pipe' });
-  const lines = () => ['run/log', 'project/log'].flatMap((d) => { const dir = path.join(L.root, 'docs/devteam', d); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; });
+  const lines = () => ['run/log', 'project/log'].flatMap((d) => { const dir = path.join(L.root, 'docs/devteam', d); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; });
   const setsOf = (id) => lines().filter((l) => l.id === id && l.op === 'set');
   const answerOf = (qid) => setsOf(qid).filter((l) => l.answer !== undefined).pop();
   const origin = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0];

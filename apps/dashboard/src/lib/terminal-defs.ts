@@ -11,11 +11,15 @@ type Loose = any;
 // xterm.js (pinned, integrity-checked, loaded on the first open), and the keys go to POST …/keys, one post in
 // flight per tab, never retried. TERM: the page's token and why the tabs are off (a refusal's why), this page's
 // id (terminal@1 §8), whether the hub said its frame is hidden, and each tab's state (termTab).
+// kit-1966: @xterm/xterm 5.5.0's lib/xterm.js and css/xterm.css, vendored byte for byte under public/vendor/xterm/
+// (test/apps-vendor-render.test.mjs), so the page's own script-src 'self' allows them; the hashes are jsdelivr's as
+// before. The paths are the app's; termLib() puts the base path before them (this module imports nothing).
 export const TERM_LIB = {
-  js: 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js', jsSri: 'sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/',
-  css: 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css', cssSri: 'sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP',
+  js: '/vendor/xterm/xterm.js', jsSri: 'sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/',
+  css: '/vendor/xterm/xterm.css', cssSri: 'sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP',
 };
-export const TERM_IDS = ['supervisor', 'shell'];
+// IT-2 (terminal@1.1, kit-1769): session, the open thread's own session's pane (TERM.sessionT's), session:<t> to the server
+export const TERM_IDS = ['supervisor', 'shell', 'session'];
 export const isTermTab = (id: Loose) => TERM_IDS.includes(id);
 // The poll (design, Polling): 150 ms; a read over 300 ms doubles it up to 2 s, a fast one brings it back; 5 s while
 // the supervisor isn't running. A key post carries at most 4096 bytes; a body over 100 KB is refused here.

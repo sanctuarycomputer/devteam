@@ -218,3 +218,106 @@ test("the subject's lock: one a dead command left is taken over; a wait that run
     F.done();
   }
 });
+
+// kit-1475: the News thread (kit-819) stands beside the open thread on its subject, Upkeep, and is never that one.
+// A project whose News is open on goal:Upkeep, both as `news` itself writes them, from a story with its ending.
+// before(F): what is said before News, and Upkeep with it, is made. Back: { F, news, up, upkeep }
+function withNews(name, before = () => {}) {
+  const F = threadsFixture(name);
+  try {
+    const at = (min) => new Date(Date.now() - min * 60000);
+    const id = (prefix, d) => `${prefix}-${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}-supervisor`;
+    const [p, d] = [id('p', at(50)), id('d', at(49))];
+    const tid = 'web-41-empty-cart';
+    F.hand('supervisor', { type: 'problem', id: p, title: 'Checkout crashes on an empty cart', severity: 2, realized: true, status: 'open', threatens: [], fingerprints: ['sentry:41'], sensor: 'sentry' }, 50 * 60000);
+    F.hand('supervisor', { type: 'decision', id: d, class: 'incident-fix', scope: 'sev:low', what: 'fix it in lib/cart.js:12', rationale: 'stack frame lib/cart.js:12', refs: [p, tid], reversible: true, rung: 3, ceiling: 3, authority: 'rung' }, 49 * 60000);
+    F.hand('supervisor', { type: 'ticket', id: tid, title: 'Guard the empty cart', feature: 'chores', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['lib/cart.js'], done_when: ['a test'] }, 48 * 60000);
+    F.hand('supervisor', { type: 'act', id: id('a', at(47)), class: 'merge-word', what: `merged ticket/${tid} at abc1234`, refs: [tid], reversible: true }, 47 * 60000);
+    F.hand('supervisor', { type: 'observation', source: 'sentry', detector: 'sensor', kind: 'outcome', detail: 'quiet since', severity: 0, subject: p, valence: 1, refs: [d, tid, p], source_key: `sensor:verified:${p}:1` }, 40 * 60000);
+    const said = before(F);
+    const news = idOf(F.sup(['news']));
+    const row = threads(F).find((x) => x.id === news);
+    assert.deepEqual([row?.status, row?.title], ['open', 'What I started on my own'], 'News is open');
+    assert.match(row.subject.ref, /^goal:/);
+    return { F, news, up: row.subject.ref, upkeep: item(row.subject.ref), said };
+  } catch (e) { F.done(); throw e; }
+}
+const stays = (F, news) => assert.ok(openIds(F).includes(news), 'News stays open');
+
+test("kit-1475 N1: with News open on Upkeep, thread new --subject goal:Upkeep starts a thread, the supervisor's and the owner's; a second is still refused", () => {
+  const { F, news, up, upkeep } = withNews('news-beside-new');
+  try {
+    const S = idOf(F.sup([...fresh(upkeep, 'The box is on the new release.'), '--title', 'The new release']));
+    // that one is the open thread on Upkeep now, and the refusal names it, not News
+    const again = F.fails(fresh(upkeep, 'How is upkeep going?'));
+    assert.ok(again.includes(`${S} is already open on this subject`), `N1: the ordinary thread holds the subject: ${again}`);
+    F.owner(['thread', 'resolve', S, '--outcome', 'read']);
+    const O = idOf(F.owner(fresh(upkeep, 'How is upkeep going?')));
+    const said = F.fails([...fresh(upkeep, 'One more thing.'), '--title', 'More'], F.SUP);
+    assert.ok(said.includes(`${O} is already open on this subject`), `N1: the owner's holds it too: ${said}`);
+    assert.equal(threads(F).find((x) => x.id === O).subject.ref, up);
+    stays(F, news);
+  } finally { F.done(); }
+});
+
+test("kit-1475 N2: with News open on Upkeep, a reply's --made goal:Upkeep takes it as its thread's subject", () => {
+  const { F, news, up, said: T } = withNews('news-beside-made', (P) => idOf(P.owner(['thread', 'new', 'Please keep a goal for the upkeep work'])));
+  try {
+    F.sup(['thread', 'reply', T, 'Done: Upkeep holds it.', '--made', up]);
+    assert.equal(threads(F).find((x) => x.id === T).subject.ref, up);
+    stays(F, news);
+  } finally { F.done(); }
+});
+
+test('kit-1475 N3: with News open on Upkeep, the owner reopens a resolved Upkeep thread, with words and without', () => {
+  const { F, news, upkeep } = withNews('news-beside-reopen');
+  try {
+    // hand-written, as kit-97's rule before this ticket let one start only while no News was open
+    const T = F.hand('owner', { type: 'thread', title: 'Upkeep', subject: upkeep }, 30 * 60000);
+    F.hand('owner', { type: 'turn', thread: T, text: 'How is upkeep going?' }, 30 * 60000 - 1000);
+    for (const words of [[], ['One more thing']]) {
+      F.owner(['thread', 'resolve', T, '--outcome', 'done']);
+      F.owner(['thread', 'reopen', T, ...words]);
+      assert.deepEqual(openIds(F), [T, news].sort(), 'N3: both open');
+    }
+  } finally { F.done(); }
+});
+
+test('kit-1475 N4: a resolved News is still not reopened beside an open Upkeep thread, or beside a newer News', () => {
+  const { F, news, upkeep } = withNews('news-reopened');
+  try {
+    F.owner(['thread', 'resolve', news, '--outcome', 'read']);
+    const T = idOf(F.owner(fresh(upkeep, 'How is upkeep going?')));
+    const beside = F.fails(['thread', 'reopen', news]);
+    assert.ok(beside.includes(`is already open on this subject: reply there, or resolve it first (${T})`), `N4 ordinary: ${beside}`);
+    F.owner(['thread', 'resolve', T, '--outcome', 'done']);
+    const newer = F.hand('supervisor', { type: 'thread', title: 'What I started on my own', subject: upkeep }, 2000);
+    F.hand('supervisor', { type: 'turn', thread: newer, text: 'Started on my own:', refs: [upkeep.ref], news: true }, 1000);
+    const two = F.fails(['thread', 'reopen', news]);
+    assert.ok(two.includes(`is already open on this subject: reply there, or resolve it first (${newer})`), `N4 newer News: ${two}`);
+  } finally { F.done(); }
+});
+
+test('kit-1475 N5: a News thread that a --made reply moved to another goal is the open thread on that goal', () => {
+  const { F, news } = withNews('news-moved');
+  try {
+    F.owner(['thread', 'say', news, 'Please make a goal of the cart work']);
+    const from = idOf(F.sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the cart goal came from']));
+    const goal = idOf(F.sup(['goal', 'add', '--title', 'Carts never crash', '--outcome', 'carts hold', '--measure', 'cart crashes', '--target', '0', '--unit', 'crashes', '--direction', 'down', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'none', '--priority', '3', '--from', from]));
+    F.sup(['thread', 'reply', news, 'Done: I made it.', '--made', `goal:${goal}`]);
+    const said = F.fails(fresh(item(`goal:${goal}`), 'About the carts'));
+    assert.ok(said.includes(`${news} is already open on this subject`), `N5: ${said}`);
+  } finally { F.done(); }
+});
+
+test('kit-1475 N6: News the owner wrote in, and News the supervisor then replied in, still holds back no Upkeep thread', () => {
+  const { F, news, upkeep } = withNews('news-spoken-in');
+  try {
+    F.owner(['thread', 'say', news, 'Thanks']);
+    const A = idOf(F.owner(fresh(upkeep, 'How is upkeep going?')));
+    F.owner(['thread', 'resolve', A, '--outcome', 'done']);
+    F.sup(['thread', 'reply', news, 'You are welcome.']);
+    const B = idOf(F.owner(fresh(upkeep, 'And this week?')));
+    assert.deepEqual(openIds(F), [B, news].sort(), 'N6: both open');
+  } finally { F.done(); }
+});

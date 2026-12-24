@@ -3,7 +3,7 @@
 // cursors; the tree's browserViewServer serves the browser route under its hashed policy and its socket opens in
 // Chrome. Nowhere an exception, an error, an unhandled rejection, a console.error or a CSP violation.
 // Runs in the tree only (node test/split/apps-try.mjs test/apps-canvas-browser-e2e.test.mjs); elsewhere it skips,
-// saying why. In a tree with CI set, a Chrome it can't drive fails it instead.
+// saying why. In a tree with CI set, no Chrome fails it instead (before Node 22, no WebSocket: it skips).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,16 +15,23 @@ import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { bareProject } from './lib/kit.mjs';
 import { SLUG, after, at, cursorAt, nodeBox, ofKind, pointOn, screenOf, serve, twoPages, within } from './lib/canvas-cursors-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KIT = path.join(ROOT, 'docs', 'devteam');
 // the tree: its CLI serves the built apps (as test/apps-dashboard-e2e.test.mjs reads it)
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) serves the built apps (node test/split/apps-try.mjs test/apps-canvas-browser-e2e.test.mjs)'
+  : noSocket ? noSocket
   : cantDrive && !process.env.CI ? cantDrive
   : false;
+// W1 is the server's alone and runs on any Node: before Node 22 only W's Chrome cases, W2 and W3, skip
+const SKIP_W = SKIP === noSocket ? false : SKIP;
 
 // What went wrong in a page, from before its first script: errors, unhandled rejections, console.error and CSP
 // violations, kept on window.__w (read by nothingWrong). The top document only.
@@ -62,10 +69,10 @@ async function drawRect(ctx, p, x, y, what) {
 // policyFor writes it: policyFor's own text, cut from test/apps-compat.test.mjs and run on its own (kit-1115), for
 // '/view/canvas/' and the route's hashes from the build's csp-hashes.json. So a change to policyFor reaches this test.
 // The canvas has no production route, so the fake's page is served under it here.
-const CANVAS_HASHES = () => JSON.parse(fs.readFileSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
+const CANVAS_HASHES = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
 const COMPAT_TEST = path.join(ROOT, 'test', 'apps-compat.test.mjs');
 function compatPolicyFor() {
-  const text = /\nconst policyFor = (\(route, hashes, app\) => \[\n[\s\S]*?\n\]\.join\('; '\));\n/.exec(fs.readFileSync(COMPAT_TEST, 'utf8'))?.[1];
+  const text = /\nconst policyFor = (\(route, hashes, app\) => \[\n[\s\S]*?\n\]\.join\('; '\));\n/.exec(cliRead(fs.readFileSync, fs, COMPAT_TEST, 'utf8'))?.[1];
   assert.ok(text, "test/apps-compat.test.mjs has const policyFor = (route, hashes, app) => [ … ].join('; ');");
   return new Function(`return ${text};`)();
 }
@@ -152,7 +159,7 @@ const until = async (f, what, ms = 20000) => {
   }
 };
 
-test('W: browserViewServer serves the browser route under its policy, and its socket', { skip: SKIP, timeout: 120000 }, async (t) => {
+test('W: browserViewServer serves the browser route under its policy, and its socket', { skip: SKIP_W, timeout: 120000 }, async (t) => {
   const later = cleanup(t);
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kit1020-view-'));
   later(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -182,18 +189,21 @@ test('W: browserViewServer serves the browser route under its policy, and its so
     assert.match(csp, /(^|; )style-src 'self';/, csp);
     assert.equal(csp.includes("'unsafe-inline'"), false, `no 'unsafe-inline': ${csp}`);
   });
-  const chrome = await openChrome();
-  later(() => chrome.close());
-  const p = await chrome.newPage();
-  later(() => p.close());
-  await p.send('Page.enable');
-  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
-  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
-  await t.test('W2 the page\'s socket opens: Live, Sign out enabled', async () => {
+  let p = null;
+  if (!noSocket) {
+    const chrome = await openChrome();
+    later(() => chrome.close());
+    p = await chrome.newPage();
+    later(() => p.close());
+    await p.send('Page.enable');
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+  }
+  await t.test('W2 the page\'s socket opens: Live, Sign out enabled', { skip: noSocket ?? false }, async () => {
     await until(async () => (await p.ev("document.getElementById('chip')?.textContent ?? null")) === 'Live', 'the chip says Live');
     assert.equal(await p.ev("document.getElementById('signout').disabled"), false, 'Sign out enabled');
   });
-  await t.test('W3 nothing went wrong on the page', async () => {
+  await t.test('W3 nothing went wrong on the page', { skip: noSocket ?? false }, async () => {
     await nothingWrong(p.ev, 'the browser view');
   });
 });

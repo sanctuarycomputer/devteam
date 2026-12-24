@@ -7,6 +7,10 @@
 // kit-978's reader on it through merge in an instance the source's init made: a sync into the tree (T9), one
 // tree to tree (T10), and one that moves an owner default, which it refuses (T11). T6, --verify of the same
 // tree, is split-load-time.verify.test.mjs. CI runs it.
+// In the split tree (package.json devteam.layout 2, kit-1776) the checkout is what ships: there is no source
+// run, no split, no --count and no sync into the tree. T7 and T7b hold the tree's cli.mjs to fixed answers (also
+// held at the source, so a literal main moved fails there); T3, T4, T5 and T8 keep their checks of the shipped
+// modules; T2 (the split's report) and T9 (the sync into the tree) skip, retired by name, T9 covered by T10.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +21,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'split.mjs');
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+const TOOL_ONLY = "the split tool's own check: it judges what the split writes or reports, and a split tree (package.json devteam.layout 2), like the package, has nothing left to split";
 const RULES = path.join(root, 'test', 'split', 'overlay', 'load-time', 'rules.mjs');
 const { checks, rules, LIB, NAMED, ENTRY_FILE, ACORN } = await import(pathToFileURL(RULES).href);
 const { items } = await import(pathToFileURL(path.join(root, 'test', 'split', 'lib', 'js.mjs')).href);
@@ -52,30 +58,41 @@ const inProject = (script) => ({
   // its check is in a module of its own, whose crash (a missing import) would let the cd through
   "bash-ok (the supervisor's cd into a worktree)": one(script, 'bash-ok', { ...OWN, DEVTEAM_ROLE: 'supervisor' }, 'pipe', HOOK('cd /repo/.worktrees/x')),
 });
-// a checkout of its own, so the locations init() finds come from git as in a real one
-const commitAll = () => { for (const a of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x']]) assert.equal(run('git', ['-C', KIT, ...a], { env: plain }).status, 0, `git ${a.join(' ')}`); };
+// a checkout of its own, so the locations init() finds come from git as in a real one; its branch named (master),
+// so no git's default makes a main ref: validate's warning in T7b's literal depends on there being none (task-4 F1)
+const commitAll = () => { for (const a of [['init', '-q', '-b', 'master'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x']]) assert.equal(run('git', ['-C', KIT, ...a], { env: plain }).status, 0, `git ${a.join(' ')}`); };
 const tar = run('git', ['-C', root, 'archive', sha], { encoding: 'buffer' });
 assert.equal(run('tar', ['-x', '-f', '-', '-C', KIT], { input: tar.stdout }).status, 0, 'the source extracts');
 commitAll();
 const SRC = 'docs/devteam/scripts/devteam.mjs', CLI = 'docs/devteam/scripts/cli.mjs';
-const before = cmds(SRC);
-const made0 = one(SRC, 'init', { DEVTEAM_HUB_PORT: '4399' }, 'pipe');
-assert.equal(made0.status, 0, `the source's init makes a project: ${made0.err}`);
-commitAll();
-const beforeProject = inProject(SRC);
-const saved = path.join(tmp, 'project');
-for (const f of PROJECT) fs.cpSync(path.join(KIT, f), path.join(saved, f), { recursive: true });
-fs.rmSync(KIT, { recursive: true });
-const made = run(process.execPath, [tool, '--at', sha, '--out', KIT, '--json'], { cwd: tmp });
-let J = {};
-try { J = JSON.parse(made.stdout); } catch { /* T2 names it */ }
+let before = null, beforeProject = null, made, J = {};
 let after = {}, afterProject = {};
-if (made.status === 0) {
-  commitAll();
+if (SPLIT_TREE) {
+  // HEAD's extract is the tree: its cli.mjs, outside a project and in one its own init makes
+  made = { status: 0, stdout: '', stderr: '' };
   after = cmds(CLI);
-  for (const f of PROJECT) fs.cpSync(path.join(saved, f), path.join(KIT, f), { recursive: true });
+  const own = one(CLI, 'init', { DEVTEAM_HUB_PORT: '4399' }, 'pipe');
+  assert.equal(own.status, 0, `the tree's init makes a project: ${own.err}`);
   commitAll();
   afterProject = inProject(CLI);
+} else {
+  before = cmds(SRC);
+  const made0 = one(SRC, 'init', { DEVTEAM_HUB_PORT: '4399' }, 'pipe');
+  assert.equal(made0.status, 0, `the source's init makes a project: ${made0.err}`);
+  commitAll();
+  beforeProject = inProject(SRC);
+  const saved = path.join(tmp, 'project');
+  for (const f of PROJECT) fs.cpSync(path.join(KIT, f), path.join(saved, f), { recursive: true });
+  fs.rmSync(KIT, { recursive: true });
+  made = run(process.execPath, [tool, '--at', sha, '--out', KIT, '--json'], { cwd: tmp });
+  try { J = JSON.parse(made.stdout); } catch { /* T2 names it */ }
+  if (made.status === 0) {
+    commitAll();
+    after = cmds(CLI);
+    for (const f of PROJECT) fs.cpSync(path.join(saved, f), path.join(KIT, f), { recursive: true });
+    commitAll();
+    afterProject = inProject(CLI);
+  }
 }
 const lib = path.join(KIT, LIB);
 const read = (f) => fs.readFileSync(path.join(KIT, f), 'utf8');
@@ -85,7 +102,8 @@ if (fs.existsSync(lib)) walk(lib);
 const site = (rule) => J.overlay?.applied?.find((a) => a.area === 'load-time' && a.kind === 'rule' && a.name === rule)?.sites ?? [];
 // --count at the base: the load-time statements, import.meta.url uses and let sites it finds
 // --count prints a section per manifest (each opens `K1 count at <sha> (<source>: …`): this area's is devteam.mjs's
-const count = (run(process.execPath, [tool, '--count', '--at', sha], { cwd: tmp }).stdout.split(/^(?=K1 count at )/m).find((x) => /^K1 count at \S+ \(docs\/devteam\/scripts\/devteam\.mjs:/.test(x)) ?? '');
+// (none in the tree: --count is the split tool's, and the tree has nothing to count)
+const count = SPLIT_TREE ? '' : (run(process.execPath, [tool, '--count', '--at', sha], { cwd: tmp }).stdout.split(/^(?=K1 count at )/m).find((x) => /^K1 count at \S+ \(docs\/devteam\/scripts\/devteam\.mjs:/.test(x)) ?? '');
 
 test('T1: in the tree, importing every lib module alone in a fresh node process prints nothing, writes no file, spawns nothing and never reads process.argv', async () => {
   const harness = path.join(tmp, 'alone.mjs');
@@ -125,7 +143,7 @@ test('T1: in the tree, importing every lib module alone in a fresh node process 
   assert.deepEqual([...fs.readdirSync(cwd), ...fs.readdirSync(home)], [], 'nothing written in the cwd or HOME');
 });
 
-test("T2: the tree is written with the load-time area applied, nothing stale, and its checks refuse nothing in it", () => {
+test("T2: the tree is written with the load-time area applied, nothing stale, and its checks refuse nothing in it", { skip: SPLIT_TREE && TOOL_ONLY }, () => {
   assert.equal(made.status, 0, made.stderr);
   assert.deepEqual(J.stale, []);
   assert.deepEqual((J.overlay?.applied ?? []).filter((a) => a.area === 'load-time').map((a) => `${a.kind} ${a.name}`), ['rule entry', 'rule guard', 'rule init', 'rule dispatch', 'rule setters', 'rule restart-check', 'check load-time', 'check shared-state', 'file docs/devteam/scripts/cli.mjs']);
@@ -135,6 +153,8 @@ test('T3: the report lists each load-time statement --count finds moved into ini
   const state = read(`${LIB}/state.mjs`);
   const init = state.slice(state.indexOf('export async function init() {'));
   assert.ok(init.length > 20, 'state has init()');
+  // in the tree, the shipped modules alone (below): no --count, no report
+  if (!SPLIT_TREE) {
   // --count quotes each statement's first 80 characters, its template quotes as '
   const norm = (x) => x.replace(/[`'"]/g, "'");
   const stmts = [...count.matchAll(/^- ([\w/-]+): `(.*)`$/gm)].map(([, m, l]) => ({ m, l }));
@@ -161,22 +181,27 @@ test('T3: the report lists each load-time statement --count finds moved into ini
     else if (!own.some((x) => sites.includes(x))) left.push(`${m}: ${l} (no site for its item: ${own.join(' | ')})`);
   }
   assert.deepEqual(left, []);
+  }
   // every value the design names: a let of state's, assigned at the start of a line of init(), listed
   assert.equal(NAMED.length, 17);
   for (const n of NAMED) {
     assert.match(state, new RegExp(`^export let (?:[\\w$]+, )*${n}[,;]`, 'm'), `${n} is a let in state`);
     assert.match(init, new RegExp(`^\\(?(?:\\{ )?(?:[\\w$]+, )*${n}\\b[^\\n=]*=(?!=)`, 'm'), `init assigns ${n}`);
-    assert.match(sites, new RegExp(`${LIB}/state\\.mjs [\\w$]+ from \\S+: export let (?:[\\w$]+, )*${n}[,]? `), `the report lists ${n}`);
+    if (!SPLIT_TREE) assert.match(site('init').join('\n'), new RegExp(`${LIB}/state\\.mjs [\\w$]+ from \\S+: export let (?:[\\w$]+, )*${n}[,]? `), `the report lists ${n}`);
   }
-  assert.match(site('dispatch').join('\n'), /dispatch\.mjs marker dispatch start/);
+  if (!SPLIT_TREE) assert.match(site('dispatch').join('\n'), /dispatch\.mjs marker dispatch start/);
+  assert.match(read(`${LIB}/dispatch.mjs`), /^export function dispatch\(\) \{$/m, 'dispatch.mjs has dispatch()');
   assert.match(read('docs/devteam/scripts/cli.mjs'), /\nawait init\(\);\ndispatch\(\);\n$/);
 });
 
 test('T4: the report lists every fileURLToPath(import.meta.url), counted at its base, replaced by ENTRY; import.meta.url appears under lib/ only in state and settings', () => {
-  const [, uses, cli] = count.match(/^import\.meta\.url: (\d+) uses; meaning the CLI: (\d+)/m) ?? [];
-  assert.ok(Number(cli) > 0, '--count finds the CLI uses');
-  const listed = site('entry').reduce((n, s) => n + Number(s.match(/ (\d+) uses? /)?.[1] ?? 0), 0);
-  assert.equal(listed, Number(uses), `the entry rule lists ${uses} uses (${cli} meaning the CLI)`);
+  // --count and the report at the source only; in the tree, the shipped modules alone (below)
+  if (!SPLIT_TREE) {
+    const [, uses, cli] = count.match(/^import\.meta\.url: (\d+) uses; meaning the CLI: (\d+)/m) ?? [];
+    assert.ok(Number(cli) > 0, '--count finds the CLI uses');
+    const listed = site('entry').reduce((n, s) => n + Number(s.match(/ (\d+) uses? /)?.[1] ?? 0), 0);
+    assert.equal(listed, Number(uses), `the entry rule lists ${uses} uses (${cli} meaning the CLI)`);
+  }
   const where = modules.filter((m) => /import\.meta\.url/.test(read(m))).map((m) => m.slice(LIB.length + 1));
   assert.deepEqual(where.filter((m) => !['state.mjs', 'settings.mjs'].includes(m)), []);
   assert.deepEqual(modules.filter((m) => /fileURLToPath\(import\.meta\.url\)/.test(read(m))), []);
@@ -185,6 +210,8 @@ test('T4: the report lists every fileURLToPath(import.meta.url), counted at its 
 test("T5: the report lists a setter at each write to another module's let, counted at its base, and a parse of the tree finds no write to an import left", () => {
   // --count's lets written from another module, each with its sites: the rule lists at least as many writes of it
   // (its list also holds lets written only from another banner section of their own module)
+  // --count and the report at the source only; in the tree, the parse of the shipped modules alone (below)
+  if (!SPLIT_TREE) {
   const [, lets, at] = count.match(/^Lets: \d+ top-level; assigned from another module: (\d+) at (\d+) sites/m) ?? [];
   const want = [...count.matchAll(/^- ([\w$]+) \(([\w/-]+)\): (\d+) sites, from (.*)$/gm)].filter(([, , o, , from]) => from.split(', ').some((x) => x !== o)).map(([, n, , k]) => [n, Number(k)]);
   assert.equal(want.length, Number(lets), `--count lists its ${lets} lets`);
@@ -196,6 +223,7 @@ test("T5: the report lists a setter at each write to another module's let, count
   assert.ok(total >= Number(at), `the rule lists ${total} writes of them, at least the ${at} --count finds`);
   const setters = sites.filter((s) => / the setter of /.test(s)).map((s) => s.match(/the setter of ([\w$]+)/)[1]);
   assert.deepEqual(want.map(([n]) => n).filter((n) => !setters.includes(n)), [], 'each has its setter');
+  }
   // independent of the rule: acorn (node's own copy) parses each module and the entry, resolves every name written
   // to its scope, and names each one that is an import
   const scanner = path.join(tmp, 'written.cjs');
@@ -207,22 +235,45 @@ test("T5: the report lists a setter at each write to another module's let, count
   assert.deepEqual(found.writes.map((w) => w.replace(`${KIT}/`, '')), []);
 });
 
+// The answers main's cli.mjs gives (kit-1776, recorded from main d8b54cf6), held in the tree and at the source:
+// outside a project and in one init made (its git has no main ref, so validate warns that main's settings can't be
+// read). <KIT> is the extract's folder.
+const NO_SETTINGS = () => `devteam: no docs/devteam/project/settings.md here (${KIT}): run init to adopt devteam in this repo, or run home's kit with DEVTEAM_HOME=<home>\n`;
+const HELP_FIRST = 'devteam <command>   (positionals before flags; flags take the words after them)';
+const NO_MAIN = "warning: main's settings can't be read here (no main ref (origin/main, main) resolves here): no production mark holds and salience is at the kit's defaults until they can be";
+const VALIDATED = '0 ticket(s), 0 feature(s), 0 error(s), 1 warning(s)';
+const WHOAMI = () => ['DEVTEAM_TICKET=', 'DEVTEAM_FEATURE=', 'DEVTEAM_ROLE=supervisor', `DEVTEAM_RUN=${KIT}/docs/devteam/run`, 'DEVTEAM_SUPERVISOR=', `# writer=supervisor home=${KIT} repo=${KIT} main_checkout=${KIT} project=${KIT}/docs/devteam/project tmux_session=`];
+
+// In the split tree there is no source devteam.mjs to compare with: T7 and T7b hold cli.mjs to main's answers alone.
 test("T7: in the tree, cli.mjs whoami, help and validate (scratch HOME, hub port 4399, every other DEVTEAM_* unset, the kit's own git checkout) print what the source's devteam.mjs prints", () => {
-  for (const c of CMDS) assert.deepEqual(after[c], before[c], c);
-  assert.match(before.help.out, /devteam/);
+  // at the source, what the split tree's cli.mjs prints is what the single file's devteam.mjs prints
+  if (!SPLIT_TREE) for (const c of CMDS) assert.deepEqual(after[c], before[c], c);
+  // and main's answers, as literals: outside a project whoami and validate refuse, naming the folder
+  for (const c of ['whoami', 'validate']) assert.deepEqual([after[c]?.status, after[c]?.out, after[c]?.err], [1, '', NO_SETTINGS()], `${c} outside a project`);
+  assert.deepEqual([after.help?.status, after.help?.out.split('\n')[0], after.help?.err], [0, HELP_FIRST, ''], 'help');
 });
 
 test("T7b: in a project the source's init made, cli.mjs whoami, help, validate and status, whoami as an owner action, and bash-ok on a hook's stdin, print and reply what the source's devteam.mjs does", () => {
-  for (const c of Object.keys(beforeProject)) assert.deepEqual(afterProject[c], beforeProject[c], c);
-  for (const c of ['whoami', 'validate', 'status']) assert.equal(beforeProject[c].status, 0, `${c} runs in the project: ${beforeProject[c].err}`);
-  assert.match(beforeProject.whoami.out, /DEVTEAM_ROLE=/);
-  assert.match(beforeProject['whoami (owner action)'].fd3, /^\{"out":"DEVTEAM_/, 'the reply pipe carries what whoami printed');
-  assert.match(beforeProject['bash-ok (an rm of a variable)'].out, /"permissionDecision":"deny"/, 'bash-ok denies an rm of a variable');
-  assert.deepEqual([beforeProject['bash-ok (ls)'].out, beforeProject['bash-ok (ls)'].status], ['', 0], 'bash-ok passes ls');
-  assert.match(beforeProject["bash-ok (the supervisor's cd into a worktree)"].out, /"permissionDecision":"deny"/, "bash-ok denies the supervisor's cd into a worktree");
+  // at the source, the split tree's answers are the single file's
+  if (!SPLIT_TREE) for (const c of Object.keys(beforeProject)) assert.deepEqual(afterProject[c], beforeProject[c], c);
+  // and main's answers, as literals, from the tree's cli.mjs
+  const P = afterProject;
+  for (const c of ['whoami', 'validate', 'status']) assert.equal(P[c]?.status, 0, `${c} runs in the project: ${P[c]?.err}`);
+  const lines = (P.whoami?.out ?? '').split('\n');
+  const want = WHOAMI();
+  assert.deepEqual(lines.slice(0, 5), want.slice(0, 5), "whoami's lines");
+  assert.ok(lines[5]?.startsWith(want[5]) && /^devteam-[\w-]+$/.test(lines[5].slice(want[5].length)) && lines.length === 7 && lines[6] === '', `whoami's last line: ${lines.slice(5).join('|')}`);
+  assert.deepEqual([P.validate?.out, P.validate?.err], [`${NO_MAIN}\n${VALIDATED}\n`, `devteam: ${NO_MAIN}\n`], "validate's summary");
+  assert.equal(P['whoami (owner action)']?.out, P.whoami.out, 'whoami as an owner action prints the same');
+  assert.equal(P['whoami (owner action)']?.fd3, `${JSON.stringify({ out: P.whoami.out })}\n`, 'the reply pipe carries what whoami printed');
+  assert.match(P['bash-ok (an rm of a variable)']?.out ?? '', /"permissionDecision":"deny"/, 'bash-ok denies an rm of a variable');
+  assert.deepEqual([P['bash-ok (ls)']?.out, P['bash-ok (ls)']?.status], ['', 0], 'bash-ok passes ls');
+  assert.match(P["bash-ok (the supervisor's cd into a worktree)"]?.out ?? '', /"permissionDecision":"deny"/, "bash-ok denies the supervisor's cd into a worktree");
   // the compile cache's own folders and Node's entries in them (kit-1754), and nothing else
   const KEPT = /^\.cache(\/devteam(\/compile(\/[0-9a-f]{16}(\/v\d+\.\d+\.\d+[\w.-]*(\/[0-9a-f]{8})?)?)?)?)?$/;
-  const others = () => fs.readdirSync(HOME, { recursive: true }).filter((p) => !KEPT.test(p));
+  // and the joined start's cache (kit-1960): the folder, its joined files and its kits' notes
+  const ONE = /^\.cache\/devteam\/one(\/([0-9a-f]{64}\.mjs|kit-[0-9a-f]{16}))?$/;
+  const others = () => fs.readdirSync(HOME, { recursive: true }).filter((p) => !KEPT.test(p) && !ONE.test(p));
   assert.deepEqual(others(), [], 'nothing written in HOME but the compile cache');
   fs.writeFileSync(path.join(HOME, 'stray'), '');
   assert.deepEqual(others(), ['stray'], 'another file in HOME is seen');
@@ -246,13 +297,18 @@ test("T8: in the tree, exactly one scripts/**/*.mjs declares SETTINGS_DEFAULTS, 
   assert.match(read(holders[0]), /^export const SETTINGS_DEFAULTS = \{$/m, 'as export const');
   const asLet = scriptFiles.filter((f) => /^export let (?:[\w$]+, )*SETTINGS_DEFAULTS[,;]|^\s*SETTINGS_DEFAULTS = /m.test(read(f)));
   assert.deepEqual(asLet, [], 'no let of it, and nothing assigns it');
-  const src = run('git', ['-C', root, 'show', `${sha}:docs/devteam/scripts/devteam.mjs`]).stdout;
-  assert.ok(literalOf(src), "the source declares it");
-  assert.equal(literalOf(read(holders[0])), literalOf(src), "the source's literal, byte for byte");
+  // the literal's shape: a const whose object closes at the start of a line
+  assert.ok(literalOf(read(holders[0])), 'the holder declares it as one literal');
+  // the single file's literal, byte for byte, at the source only (in the tree devteam.mjs is the launcher)
+  if (!SPLIT_TREE) {
+    const src = run('git', ['-C', root, 'show', `${sha}:docs/devteam/scripts/devteam.mjs`]).stdout;
+    assert.ok(literalOf(src), "the source declares it");
+    assert.equal(literalOf(read(holders[0])), literalOf(src), "the source's literal, byte for byte");
+  }
   // in a module of its own (kit-1842) with the literal it reads, importing nothing: evaluated before every reader
   assert.equal(holders[0], `${LIB}/settings-defaults.mjs`);
   assert.match(read(holders[0]), /^\/\* imports start \*\/\n\/\* imports end \*\/\n/, 'it imports nothing');
-  assert.ok(site('init').includes(`${holders[0]} KIT_UPSTREAM from ${LIB}/state.mjs, unchanged: a literal SETTINGS_DEFAULTS reads`), 'the report lists the literal that came with it');
+  if (!SPLIT_TREE) assert.ok(site('init').includes(`${holders[0]} KIT_UPSTREAM from ${LIB}/state.mjs, unchanged: a literal SETTINGS_DEFAULTS reads`), 'the report lists the literal that came with it');
 });
 
 // kit-1842: a module near the cap is seen here before a ticket that adds to it fails the split
@@ -266,7 +322,7 @@ test(`T12: every lib module of the tree has at least ${ROOM} lines of room under
 });
 
 // An instance on the source (R-1: the single file), its kit synced into the tree, then the tree synced to a tree
-// with one script changed: each sync is a chore PR merged --dry-run with a gate-change answer, as a kit change
+// with one script changed (in the split tree the instance starts on the tree, HEAD's own, and there is no sync into it): each sync is a chore PR merged --dry-run with a gate-change answer, as a kit change
 // needs, and neither is refused as unreadable or as a change to owner settings (governance-edit).
 const INST = path.join(tmp, 'instance');
 const IHOME = path.join(tmp, 'instance-home');
@@ -295,7 +351,7 @@ const gateChange = () => {
   return id;
 };
 // The setup never throws at the top level (a throw there would end the file before ALONE and WRITTEN, below, are
-// set): what fails is kept, and T9 and T10 name it.
+// set): what fails is kept, and T9 and T10 name it. In the split tree "the source" below is HEAD's tree itself.
 const syncs = {};
 if (made.status === 0) try {
   fs.mkdirSync(INST); fs.mkdirSync(IHOME);
@@ -317,7 +373,8 @@ if (made.status === 0) try {
   ig(['add', '-A']);
   ig(['commit', '-qm', 'the instance on the single file']);
   ig(['push', '-q', 'origin', 'main']);
-  // R: every kit file of the source gone, every kit file of the tree in
+  // R: every kit file of the source gone, every kit file of the tree in (not in the tree: the instance is on it)
+  if (!SPLIT_TREE) {
   chore('sync-tree', () => {
     for (const e of fs.readdirSync(path.join(INST, 'docs/devteam'))) if (kitOwn(e)) fs.rmSync(path.join(INST, 'docs/devteam', e), { recursive: true });
     const from = path.join(KIT, 'docs/devteam');
@@ -332,6 +389,7 @@ if (made.status === 0) try {
   // as if it landed: main is the tree, and the tree's kit runs (its devteam.mjs, the launcher)
   ig(['merge', '-q', '--ff-only', 'chore-sync-tree']);
   ig(['push', '-q', 'origin', 'main']);
+  }
   chore('tree-bump', () => fs.appendFileSync(path.join(INST, 'docs/devteam/scripts/lib/settings.mjs'), '\n// a later release\n'));
   syncs.treeToTree = idt(['merge', '--chore', 'tree-bump', '--dry-run', '--approved', gateChange()]);
   // the positive control: a tree whose kept const moves an owner default the instance leaves unset
@@ -353,7 +411,7 @@ const notGovernance = (k) => {
   assert.equal(r.status, 0, `${k}: ${r.text}`);
 };
 
-test("T9: kit-978's reader in the single file (R-1) reads it and the tree as literal data and finds no owner-settings change: the sync into the tree is not refused for governance-edit", () => notGovernance('intoTree'));
+test("T9: kit-978's reader in the single file (R-1) reads it and the tree as literal data and finds no owner-settings change: the sync into the tree is not refused for governance-edit", { skip: SPLIT_TREE && "a split tree's instance is already on the tree, so there is no sync into it; T10 runs the reader on the shipped SETTINGS_DEFAULTS at both ends of a tree-to-tree sync" }, () => notGovernance('intoTree'));
 
 test("T10: once main is the tree, a tree-to-tree sync is read the same way and not refused for governance-edit", () => notGovernance('treeToTree'));
 

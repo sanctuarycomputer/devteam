@@ -4,6 +4,21 @@
 // One scratch dashboard in headless Chrome. The page's /api/data reads go through a hook (LD below)
 // that can fail them, or mark them stale or from another page version, as the server would.
 // kit-1537: R1-R8, an updated page reloading a tab with nothing unsent by itself (reload-wiring).
+//
+// Ported to the apps (kit-1450): "index.html" is now the dashboard app's sources for that page: src() is the .ts and
+// .tsx of apps/dashboard/src/** but views/canvas/** and views/design-system/** (pages of their own, with their own
+// #banner) and shared/ui/** (the design system's specimens, which show the old banners), joined, with JSX's className=
+// read as class=; css() is the .css of the same files. Two hooks are keyed on what the built app does: the poll is stopped by its function (window.load,
+// the function views/data/boot.ts passes to setInterval), since the build minifies its name; and A3's draw failure is
+// raised by render's first write (#title's textContent, an own setter deleted after), since drawOrHold calls its
+// imported render, not window.render. Every assert is main's.
+// kit-1675: reload-wiring is views/data/boot.ts's region. Its 1 s check is counted by what it does (a function that
+// calls location.reload(), the only one the app passes to setInterval at 1000 ms), since the build minifies its name;
+// R1 appends to the build's route index.html (docs/devteam/apps/dashboard/index.html), the file the tree's server
+// fingerprints (apps-serve's pageVersion); R7's viewer tab is ready once flash is on window too (bootShell puts it
+// there, after VIEWER). A1's ld-fail flag is read and cleared in the tab's own document only: the hook runs in the
+// app's same-origin preview frame (#pv-frame) too, which could take the flag just before A1's reload. The page globals
+// R1-R8 read (drafts, SECRET_DRAFTS, SENDING, PAGE_VERSION, VIEWER) are kit-1675 carry-overs (APPS.md, the kit-1675 line).
 // Ports: +21/+22 (pinned)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,10 +32,13 @@ import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn } from './lib/dashboard-page.mjs';
 
-const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
-const src = () => fs.readFileSync(INDEX, 'utf8');
-// the <style> blocks' text, so a class named only in markup or script doesn't count as a rule
-const css = () => [...src().matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+const APP = fileURLToPath(new URL('../apps/dashboard/src/', import.meta.url));
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+// index.html's page: the app's sources but the canvas's and the design system's pages and shared/ui's specimens
+const PAGE = walk(APP).filter((f) => !/[\\/](?:views[\\/](?:canvas|design-system)|shared[\\/]ui)[\\/]/.test(f)).sort();
+const src = () => PAGE.filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n').replace(/\bclassName=/g, 'class=');
+// the page's CSS files, so a class named only in markup or script doesn't count as a rule
+const css = () => PAGE.filter((f) => /\.css$/.test(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 
 // Each /api/data read: failed while LD.fail > 0 (a fetch that never reached the server, as when it is
 // down), else the server's answer with x-devteam-page set to LD.page and x-devteam-stale to "true"
@@ -33,15 +51,15 @@ const LD = `(() => {
   const si = window.setInterval;
   window.__checks = 0;
   window.setInterval = function (f, ms, ...a) {
-    if (f && f.name === 'load' && ms === 10000) return 0;
-    if (f && f.name === 'check' && ms === 1000) return si.call(this, function () { window.__checks++; return f.apply(this, arguments); }, ms, ...a);
+    if (f && f === window.load && ms === 10000) return 0;
+    if (f && ms === 1000 && String(f).includes('location.reload()')) return si.call(this, function () { window.__checks++; return f.apply(this, arguments); }, ms, ...a);
     return si.call(this, f, ms, ...a);
   };
   const ael = window.addEventListener;
   window.addEventListener = function (t, f, o) { return ael.call(this, t, t === 'beforeunload' ? (e) => { if (!window.__noLeaveAsk) return f(e); } : f, o); };
   const f0 = window.fetch;
-  const S = window.__ld = { fail: sessionStorage.getItem('ld-fail') === '1' ? Infinity : 0, page: null, stale: false, reads: 0, pageDown: false, pageHold: false, pageAsked: false, release: () => {} };
-  sessionStorage.removeItem('ld-fail');
+  const S = window.__ld = { fail: window === top && sessionStorage.getItem('ld-fail') === '1' ? Infinity : 0, page: null, stale: false, reads: 0, pageDown: false, pageHold: false, pageAsked: false, release: () => {} };
+  if (window === top) sessionStorage.removeItem('ld-fail');
   window.fetch = async (u, o) => {
     if (S.pageDown && String(u) === location.pathname) throw new TypeError('Failed to fetch');
     if (S.pageHold && String(u) === location.pathname) { S.pageAsked = true; await new Promise((r) => { S.release = r; }); }
@@ -214,7 +232,7 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
   await t.test('flash load A3: render throwing shows an error flash with Retry and the error under Details, cleared by the next good draw', async () => {
     await p.ev("Object.assign(window.__ld, { fail: 0, stale: false, page: null }); true");
     await p.ev(READ);
-    await p.ev("window.__render = render; window.render = () => { throw new Error('probe: the draw failed'); }; true");
+    await p.ev("window.__render = true; Object.defineProperty(document.getElementById('title'), 'textContent', { set() { throw new Error('probe: the draw failed'); }, configurable: true }); true");
     await p.ev(READ);
     const e = await soon(one('data-draw'), 'the draw flash');
     assert.equal(e.tone, 'error');
@@ -228,7 +246,7 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
     await press('#flashes [data-key="data-draw"] [data-fl="more"]');
     await soon("(document.querySelector('#flashes .fl-more')?.textContent ?? '').includes('probe: the draw failed')", 'the error under Details');
     // no poll runs here (LD), so only Retry's own read can draw again
-    await p.ev('window.render = window.__render; true');
+    await p.ev("delete document.getElementById('title').textContent; true");
     const n = await p.ev('window.__ld.reads');
     await press('#flashes [data-key="data-draw"] [data-fl="run"]');
     await soon(`window.__ld.reads > ${n}`, 'Retry reading again');
@@ -237,7 +255,7 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
   });
 
   await t.test('flash load A4: data held back while a field is focused shows the info flash "New data." with Refresh, which redraws and clears it, the field keeping focus', async () => {
-    await p.ev('if (window.__render) window.render = window.__render; true');
+    await p.ev("if (window.__render) delete document.getElementById('title').textContent; true");
     await p.ev("Object.assign(window.__ld, { fail: 0, stale: false, page: null }); true");
     await p.ev(READ);
     // held: a field focused, a read comes in, and it has waited long enough to say so
@@ -263,7 +281,7 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
   });
 
   await t.test('flash load A4: a changed x-devteam-page shows an info flash with Reload, which reloads (words in a box, so the tab waits: kit-1537)', async () => {
-    await p.ev('if (window.__render) window.render = window.__render; true');
+    await p.ev("if (window.__render) delete document.getElementById('title').textContent; true");
     // nothing held from the check before (a field it left focused would hold every read)
     await p.ev("document.getElementById('ld-field')?.remove(); if (HELD) drawOrHold(HELD, true); true");
     await p.ev(fresh);
@@ -307,7 +325,7 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
     await p.ev(fresh);
     await p.ev(READ);
     // the server's own page changes (S2): one comment more in the fixture's index.html
-    const served = path.join(root, 'docs/devteam/dashboard/index.html');
+    const served = path.join(root, 'docs/devteam/apps/dashboard/index.html');
     fs.appendFileSync(served, '\n<!-- kit-1537 R1 -->\n');
     const sha = crypto.createHash('sha256').update(fs.readFileSync(served)).digest('hex').slice(0, 16);
     await p.ev("window.__before = 1; void load({ force: true }); true");
@@ -433,7 +451,7 @@ test('flash load: the dashboard\'s load, draw, stale, updated and held messages 
 
   await t.test('reload R7: a viewer tab never reloads by itself', async () => {
     await p.send('Page.navigate', { url: `${url}view/artifact/no-such-art` });
-    await soon('document.readyState === "complete" && !!VIEWER', 'the viewer tab');
+    await soon('document.readyState === "complete" && !!VIEWER && typeof window.flash === "function"', 'the viewer tab');
     // nothing in a viewer tab checks, so there is no check to count: this waits 5 s, five of another tab's checks
     await p.ev("sessionStorage.removeItem('devteam-auto-reloads'); window.__before = 1; flash({ key: 'page-updated', tone: 'info', clears: 'sticky', text: 'The dashboard was updated since this tab opened, so some of what you see may be out of date.' }); true");
     await new Promise((r) => setTimeout(r, 5000));

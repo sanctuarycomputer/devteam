@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, write } from './lib/kit.mjs';
 import { P, SELF, STRAT, EXT, world, SELF_MD, STRATEGY, EXTERIOR_MD, PARTS, STRATEGY_PLAIN, src, PLAIN_EXT, withProject, logLines, writeIn } from './lib/kit-1209-exterior.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CASES = JSON.parse(world('invalid/cases.json')).filter((c) => c.file.startsWith('exterior-'));
 const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -32,7 +33,7 @@ const exteriorFindings = (W) => json(W.ok(['metrics', '--json'])).findings.filte
 
 
 // supervisor.md's Monitoring and Outside senses (kit-865): the world-model paragraphs and the section
-const SUPMD = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
+const SUPMD = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
 const MON = /\n### Monitoring\n([\s\S]*?)(?=\n#{2,3} )/.exec(SUPMD)?.[1] ?? '';
 const OUTSIDE = /\n## Outside senses\n([\s\S]*?)(?=\n## )/.exec(SUPMD)?.[1] ?? '';
 const monPara = (head) => new RegExp(`\\*\\*${re(head)}\\*\\*\\n([\\s\\S]*?)(?=\\n\\n|$)`).exec(MON)?.[1] ?? '';
@@ -284,7 +285,7 @@ test('A14 A15 exterior-stale and exterior-missing', withProject('exterior-stale'
 
 // kit-868: the help says what exterior show and exterior check do now, with no --json or dashboard data
 test('A9 HELP_OBSERVE\'s exterior line names no --json and says what show and check do', () => {
-  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const help = SRC.slice(SRC.indexOf('const HELP_OBSERVE')).split('\n').filter((l) => /^ {2}exterior (show|check)\b/.test(l));
   assert.equal(help.length, 1, `A9 one exterior line\n${help.join('\n')}`);
   assert.doesNotMatch(help[0], /--json|dashboard/, `A9 no --json and no dashboard data\n${help[0]}`);
@@ -352,7 +353,7 @@ test('kit-865 Monitoring and Outside senses: how the Self and the Exterior are k
   await t.test('KR23c the words the names rule quotes are the ones exterior check prints', () => {
     const quoted = bullet(draft, 'The names rule').match(/"(a top-level heading must be plain text[^"]*)"/);
     assert.ok(quoted, 'KR23c the names rule quotes exterior check\'s plain-text refusal');
-    assert.ok(fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').includes(quoted[1]), `KR23c devteam.mjs prints "${quoted[1]}"`);
+    assert.ok(cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8').includes(quoted[1]), `KR23c devteam.mjs prints "${quoted[1]}"`);
   });
   await has('KR20 how a name is taken back', bullet(draft, 'Taking a name back'), [/stop using it at once and propose the strategy without it in any line/, /a heading naming it is refused and any other use is held: never clear it with `--names-checked`/, /raises `exterior-drift`/]);
   // the private and the public side of a finding, and what a public repo keeps out of everything tracked, logged or pushed

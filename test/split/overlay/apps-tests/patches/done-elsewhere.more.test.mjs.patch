@@ -1,0 +1,60 @@
+diff --git a/test/done-elsewhere.more.test.mjs b/test/done-elsewhere.more.test.mjs
+--- a/test/done-elsewhere.more.test.mjs
++++ b/test/done-elsewhere.more.test.mjs
+@@ -7,6 +7,7 @@ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+ import path from 'node:path';
++import module from 'node:module';
+ import vm from 'node:vm';
+ import { fileURLToPath } from 'node:url';
+ import { spawnSync } from 'node:child_process';
+@@ -14,6 +15,9 @@ import { fleetFixture, hasTmux, json, line, sessionOf } from './lib/kit.mjs';
+ import { lander, mergeAct } from './lib/done-elsewhere.mjs';
+ import { goalMove, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
+ 
+ const SUP = { DEVTEAM_ROLE: 'supervisor' };
+ const HOUR = 3600000;
+@@ -256,11 +260,14 @@ test('done-elsewhere: a goal whose last ticket closed done elsewhere is all land
+   assert.match(notes, /## Stories completed\n\n- \*\*FDE-S1\*\* \(2\/2 tickets\): g-01-merged\n/, notes);
+ });
+ 
+-test('done-elsewhere: the Board and the ticket page mark it, and the port says the same', () => {
+-  const INDEX = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+-  const src = INDEX.slice(INDEX.indexOf('function ticketPills(t, crit) {'));
+-  const fn = src.slice(0, src.indexOf('\n}\n') + 3);
+-  const ctx = vm.createContext({ PHASE_WORDS: {}, words: (x) => x });
++test('done-elsewhere: the Board and the ticket page mark it, and the port says the same', { skip: NO_STRIP }, () => {
++  // the tree has no index.html: the port's ticketPills is the one run (views/board/cards.ts), its types taken off
++  // (kit-1771)
++  const port = (f) => cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', f), 'utf8');
++  const CARDS = port('views/board/cards.ts');
++  const src = CARDS.slice(CARDS.indexOf('export function ticketPills(t: Loose, crit: Loose) {'));
++  const fn = module.stripTypeScriptTypes(src.slice(0, src.indexOf('\n}\n') + 3)).replace(/^export /, '');
++  const ctx = vm.createContext({ wordsState: { PHASE_WORDS: {} }, words: (x) => x });
+   vm.runInContext(`${fn}\nthis.ticketPills = ticketPills;`, ctx);
+   const de = { commit: 'a'.repeat(40), pr: 79, why: 'the operator PR built it', landed_at: '2026-12-08T00:00:00.000Z' };
+   // the array made in the vm's realm, read as plain data
+@@ -268,14 +275,13 @@ test('done-elsewhere: the Board and the ticket page mark it, and the port says t
+   assert.deepEqual(pills[0].slice(0, 2), ['done elsewhere', 'medium']);
+   assert.match(pills[0][2], /^Closed by the supervisor as done elsewhere, at a{12} \(#79\): the operator PR built it\. It merged nothing: its close skipped merge's gates and reviews\.$/);
+   assert.ok(!ctx.ticketPills({ id: 'y', stage: 'merged', component: 'ch' }, null).some((p) => p[0] === 'done elsewhere'), 'a merged ticket has no such pill');
+-  // the page's ticket peek and Progress, and the apps port of each, say it the same way
+-  const port = (f) => cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', f), 'utf8');
++  // the apps port's ticket peek and Progress say it the same way
+   const pill = "if (t.done_elsewhere) ps.push(['done elsewhere', 'medium',";
+-  assert.ok(INDEX.includes(pill) && port('views/board/cards.ts').includes(pill));
++  assert.ok(port('views/board/cards.ts').includes(pill));
+   const status = "${pt?.done_elsewhere ? '<span class=\"badge medium\">done elsewhere</span> closed by the supervisor";
+-  assert.ok(INDEX.includes(status) && port('views/peek-kinds/tickets.ts').includes(status));
++  assert.ok(port('views/peek-kinds/tickets.ts').includes(status));
+   const feat = 'done elsewhere</span>` : \'\'; };';
+-  assert.ok(INDEX.includes(feat) && port('views/board/progress.ts').includes(feat));
++  assert.ok(port('views/board/progress.ts').includes(feat));
+ });
+ 
+ // The rest of what reads "done": an incident's fix ticket closed done elsewhere has its fix on main, and a

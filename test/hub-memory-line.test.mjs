@@ -1,27 +1,47 @@
 // The hub's Overview shows the machine's memory (kit-593): a line under "This machine" with the
 // working set of its cap, the ceiling, what a session costs and the last 24 hours, and, opened, what
-// holds it by kind and by project. Its rules are a pure block of hub.html (box-memory), run here under
-// node:vm on the machine-memory@1 fixture day; the page itself runs in headless Chrome against a
+// holds it by kind and by project. Its rules are a pure module of the hub app (box-memory), run here
+// on the machine-memory@1 fixture day; the page itself runs in headless Chrome against a
 // fixture hub that serves that day as /memory.json.
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-1009): "the page" is now apps/hub. The box-memory block's pure part runs as the
+// apps/hub/lib-dist/lib/hub-overview-memory.js module (src/lib/hub-overview-memory.ts), imported in place of
+// slicing hub.html; the fixture hub serves the built hub (docs/devteam/apps/hub/, its index.html at / and its
+// other files as kit-1021's serveBuild does). Every case is as before.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 import { freePort, kit, testDir, until } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
-// the box-memory block, run alone: it reads nothing outside its region
-function memoryFns() {
-  const html = hubHtml();
-  const from = html.indexOf('/* box-memory start */');
-  const src = html.slice(from, html.indexOf('/* box-memory end */'));
-  assert.ok(from >= 0 && src.length > 500, 'the box-memory block is marked in hub.html');
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\n;globalThis.api = { memoryView, memoryNow, memoryPlan, memoryMerge, memoryAnswer };`, ctx);
-  return ctx.api;
+const HUB_APP = path.join(kit, 'apps', 'hub');
+const MEMORY = path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'lib', 'hub-overview-memory.js');
+// with no hub build at all (no lib-dist/ marker), every case skips locally; under CI the file fails. A build
+// without the module fails the cases that import it.
+const UNBUILT = fs.existsSync(path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'package.json')) ? false : 'build apps/hub first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
+const hubIndex = () => fs.readFileSync(path.join(HUB_APP, 'index.html'), 'utf8');
+// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
+// file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(fs.readFileSync(file));
+  return true;
+}
+// the box-memory block's module: it reads nothing outside it
+async function memoryFns() {
+  return import(pathToFileURL(MEMORY).href);
 }
 const READINGS = fs.readFileSync(path.join(testDir, 'fixtures', 'box-memory', 'readings.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const LAST = READINGS.at(-1);
@@ -35,8 +55,8 @@ const T0 = Date.parse(DESIGN.at) + 30000;
 const KIND_NAMES = ['Agents', 'Browsers', 'Installs', 'devteam\'s own processes', 'Other node', 'Other'];
 const SUB_NAMES = { dashboard: 'Project dashboards', hello: 'Dashboard status checks', 'dashboard-data': 'Dashboard page data', 'accounts-tick': 'Session restarts', wait: 'Supervisors waiting', gate: 'Test and check runs' };
 
-test('the line, the bar and the per-session cost', () => {
-  const { memoryView } = memoryFns();
+test('the line, the bar and the per-session cost', async () => {
+  const { memoryView } = await memoryFns();
   let v = memoryView([DESIGN], T0);
   assert.equal(v.line, 'Memory 22.5 of 48 GB · 0.68 GB a session · 33 sessions');
   assert.equal(v.label, '22.5 of 48 GB in use; new work waits at 38.4 GB');
@@ -65,8 +85,8 @@ test('the line, the bar and the per-session cost', () => {
   assert.equal(memoryView(upTo(partial.at), Date.parse(partial.at) + 1000).line, lineOf(partial));
 });
 
-test('view without max or ceiling', () => {
-  const { memoryView } = memoryFns();
+test('view without max or ceiling', async () => {
+  const { memoryView } = await memoryFns();
   const { max, ...noMax } = DESIGN;
   const v = memoryView([noMax], T0);
   assert.equal(v.line, 'Memory 22.5 GB in use · 0.68 GB a session · 33 sessions');
@@ -82,8 +102,8 @@ test('view without max or ceiling', () => {
   assert.doesNotMatch(w.label, /waits/);
 });
 
-test('amber at or over the reading\'s ceiling', () => {
-  const { memoryView } = memoryFns();
+test('amber at or over the reading\'s ceiling', async () => {
+  const { memoryView } = await memoryFns();
   const i = READINGS.findIndex((r) => r.working_set >= r.ceiling * r.max);
   assert.ok(i > 0, 'the fixture crosses the ceiling');
   const at = READINGS[i].at;
@@ -112,8 +132,8 @@ test('amber at or over the reading\'s ceiling', () => {
   assert.equal(memoryView([{ ...DESIGN, working_set: DESIGN.max + GB }], T0).bar.share, 1);
 });
 
-test('kinds in plain names, the subcommand only in a title', () => {
-  const { memoryView } = memoryFns();
+test('kinds in plain names, the subcommand only in a title', async () => {
+  const { memoryView } = await memoryFns();
   const check = (r) => {
     const rows = plain(memoryView(upTo(r.at), Date.parse(r.at) + 1000).kinds);
     const top = rows.filter((x) => !x.sub);
@@ -159,8 +179,8 @@ test('kinds in plain names, the subcommand only in a title', () => {
   assert.equal(memoryView([over], T0).kinds.find((x) => x.name === 'Other devteam commands').gb, '0.5');
 });
 
-test('projects largest first', () => {
-  const { memoryView } = memoryFns();
+test('projects largest first', async () => {
+  const { memoryView } = await memoryFns();
   let rows = plain(memoryView(READINGS, END).projects);
   assert.deepEqual(rows.map((x) => x.name), ['mothership · 2 sessions', 'devteam-dev · 1 session']);
   assert.ok(rows.every((x) => !x.sub && x.title === ''));
@@ -175,8 +195,8 @@ test('projects largest first', () => {
   assert.deepEqual(rows.map((x) => [x.name, x.gb, x.share]), [['b', '1.0', 100], ['a · 2 sessions', '0.0', 0]]);
 });
 
-test('a gap where readings are missing', () => {
-  const { memoryView } = memoryFns();
+test('a gap where readings are missing', async () => {
+  const { memoryView } = await memoryFns();
   let v = memoryView(READINGS, END);
   assert.deepEqual(plain(v.spark.gaps).map((g) => [g.from, g.to]), [['2026-11-17T03:09:00Z', '2026-11-17T03:50:00Z']]);
   const g = v.spark.gaps[0];
@@ -196,16 +216,16 @@ test('a gap where readings are missing', () => {
   assert.equal(memoryView(upTo('2026-11-17T03:50:00Z'), Date.parse('2026-11-17T03:50:20Z')).tail.text, 'restarted 1 minute ago', 'under a minute reads as one');
 });
 
-test('no reading, nothing', () => {
-  const { memoryView } = memoryFns();
+test('no reading, nothing', async () => {
+  const { memoryView } = await memoryFns();
   assert.equal(memoryView([], END), null);
   assert.equal(memoryView(READINGS, END + 3 * 864e5), null, 'all older than 24 hours');
   assert.equal(memoryView([{}, { at: 'x', working_set: 1 }, { at: DESIGN.at, working_set: '1' }, null, 7], T0), null);
   assert.equal(memoryView(null, T0), null);
 });
 
-test('a laptop: the line and the sparkline, no kinds', () => {
-  const { memoryView } = memoryFns();
+test('a laptop: the line and the sparkline, no kinds', async () => {
+  const { memoryView } = await memoryFns();
   const v = memoryView([{ v: 1, at: DESIGN.at, working_set: 12025908428, max: 17179869184, source: 'os' }], T0);
   assert.equal(v.line, 'Memory 11.2 of 16 GB');
   assert.match(v.spark.d, /^M/);
@@ -213,8 +233,8 @@ test('a laptop: the line and the sparkline, no kinds', () => {
   assert.equal(v.projects, null);
 });
 
-test('the fetch plan: the day once, then after= once a minute', () => {
-  const { memoryPlan, memoryMerge } = memoryFns();
+test('the fetch plan: the day once, then after= once a minute', async () => {
+  const { memoryPlan, memoryMerge } = await memoryFns();
   const t0 = END;
   let s = { day: [], askedAt: 0, inFlight: false };
   assert.equal(memoryPlan(s, t0), 'memory.json?since=24h');
@@ -234,8 +254,8 @@ test('the fetch plan: the day once, then after= once a minute', () => {
   assert.equal(memoryPlan({ day: [], askedAt: 0, inFlight: false }, t0 + 130000), 'memory.json?since=24h', 'askedAt 0 asks at once');
 });
 
-test('the merge', () => {
-  const { memoryMerge } = memoryFns();
+test('the merge', async () => {
+  const { memoryMerge } = await memoryFns();
   const day = memoryMerge([], READINGS, END);
   assert.equal(day.length, READINGS.length);
   assert.equal(memoryMerge(day, READINGS.slice(-10), END).length, day.length, 'an overlap isn\'t doubled');
@@ -248,8 +268,8 @@ test('the merge', () => {
   for (let k = 1; k < more.length; k++) assert.ok(Date.parse(more[k - 1].at) < Date.parse(more[k].at));
 });
 
-test('the answers: merge, reload on a refused after, keep the day on anything else', () => {
-  const { memoryAnswer, memoryPlan } = memoryFns();
+test('the answers: merge, reload on a refused after, keep the day on anything else', async () => {
+  const { memoryAnswer, memoryPlan } = await memoryFns();
   const since = 'memory.json?since=24h';
   let s = memoryAnswer({ day: [], askedAt: END, inFlight: true }, since, 200, { v: 1, readings: READINGS }, END);
   assert.equal(s.day.length, READINGS.length);
@@ -315,7 +335,8 @@ async function memoryHub(t, { readings = [], projects = [] } = {}) {
   const hubPort = await listenOn(t, http.createServer((q, s) => {
     const u = new URL(q.url, 'http://x');
     const send = (code, body, type = 'application/json') => { s.writeHead(code, { 'content-type': type }); s.end(typeof body === 'string' ? body : JSON.stringify(body)); };
-    if (u.pathname === '/') return send(200, hubHtml(), 'text/html');
+    if (u.pathname === '/') return send(200, hubIndex(), 'text/html');
+    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
     if (u.pathname === '/instances.json') return send(200, { hub: 1, kit: 'v0.64.0', instances: F.list });
     if (u.pathname === '/memory.json') {
       F.asks.push(u.search.slice(1));
@@ -369,7 +390,7 @@ test('no /memory.json: the Overview is as before', CHROME, async (t) => {
 });
 
 test('the memory line on the Overview', CHROME, async (t) => {
-  const { memoryView } = memoryFns();
+  const { memoryView } = await memoryFns();
   const day = shifted(READINGS);
   const F = await memoryHub(t, { readings: day, projects: ['alpha'] });
   const p = await hubPage(t, F.url);
@@ -407,7 +428,7 @@ test('the memory line on the Overview', CHROME, async (t) => {
 });
 
 test('What holds it: open across the redraw, closed by its button and Escape', CHROME, async (t) => {
-  const { memoryView } = memoryFns();
+  const { memoryView } = await memoryFns();
   const day = shifted(READINGS);
   const F = await memoryHub(t, { readings: day, projects: ['alpha'] });
   const p = await hubPage(t, F.url);

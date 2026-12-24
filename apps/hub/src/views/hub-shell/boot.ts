@@ -4,7 +4,7 @@
 import { hubShellState as hs } from './state';
 import { countsEl, el, memoryStart, openAt, paintOverview, stateOf } from '../hub-overview';
 import { oaToast, paintSettings } from '../hub-settings';
-import { boxAlertNow, ownAlert, tlActive, tlOpen, tlRefresh } from '../hub-threads';
+import { boxAlertNow, ownAlert, tlActive, tlFlushFailures, tlOpen, tlRefresh } from '../hub-threads';
 import { $, TERM, byRoot, dom, frameFor, getTerm, hexOf, installPanes, keyOf, lookUp, select, selectOverview, selectSettings, selectTerminal, setTerm, showOnly } from './panes';
 import { installFleet } from './fleet';
 import { alphaLink } from './alpha-link';
@@ -156,6 +156,7 @@ export async function draw() {
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hs.hubSeen = data;
+    tlFlushFailures();
   } catch {
     hs.hubSeen = null;
     flash({ key: 'hub-list', tone: 'error', text: "Could not reach this machine's dashboards.", action: { label: 'Retry', run: () => draw() }, clears: 'fix' });

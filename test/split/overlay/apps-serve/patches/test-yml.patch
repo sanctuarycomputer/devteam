@@ -1,5 +1,5 @@
 diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
-index 33ac045efc49c959dc5ea9ad5917b1ca65976c9c..30469fe052700924756d52eded4430c3822e181c 100644
+index 02623961220618aa370102422511069ccf955a84..47e429d9fed136530c3c76667231123b3db7755b 100644
 --- a/.github/workflows/test.yml
 +++ b/.github/workflows/test.yml
 @@ -13,10 +13,33 @@ concurrency:
@@ -36,7 +36,7 @@ index 33ac045efc49c959dc5ea9ad5917b1ca65976c9c..30469fe052700924756d52eded4430c3
      # Every push runs Node 24 alone. Projects run the kit on whatever Node they pin, so Node 18, 20 and
      # 22 run the whole suite too, in test-stress.yml's release check (its release jobs copy this job),
      # dispatched before each release; a release ships only when both are green (kit-1201). Every job
-@@ -86,6 +109,17 @@ jobs:
+@@ -95,6 +118,22 @@ jobs:
        - uses: actions/setup-node@v5
          with:
            node-version: ${{ matrix.node }}
@@ -51,6 +51,11 @@ index 33ac045efc49c959dc5ea9ad5917b1ca65976c9c..30469fe052700924756d52eded4430c3
 +          n=0
 +          for d in apps/*/; do a=$(basename "$d"); [ -d "$d/out" ] || continue; mkdir -p docs/devteam/apps; rm -rf "docs/devteam/apps/${a:?}"; mv "$d/out" "docs/devteam/apps/$a"; n=$((n + 1)); done
 +          [ "$n" -gt 0 ] || { echo "no app build to place: apps-build held no apps/<app>/out" >&2; exit 1; }
++      # each app's dependencies, for the tests that run its own tools (test/lib/ui-forms.mjs's tsc, apps-build's
++      # B8 and apps-design-system's F1 their next); --ignore-scripts, as build-apps installs them
++      - run: |
++          set -euo pipefail
++          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts) || exit 1; done
        # the kit drives workers through tmux; the tests run it on servers of their own, through shims
        # that refuse the machine's default server (test/lib/kit.mjs, test/run.mjs)
        - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)

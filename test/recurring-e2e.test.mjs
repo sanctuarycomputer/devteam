@@ -16,10 +16,11 @@ import { startWait } from './lib/kit-1202-recurring-checks.mjs';
 import { refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { CHECK, WORKER_CHORE, SUP_CHORE, DISK, HOUR, DAY, PROJ, PAGE, PEEK, rows, upkeepReady, jobReady, openDashboard, story } from './fixtures/recurring-e2e/story.mjs';
 import { raw, obs, candidates } from './fixtures/recurring-proposals/helpers.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const J = JSON.stringify;
 // the consumed C5 contract (test/fixtures/recurring/dashboard.json@1): the keys upkeep.recurring and each entry have
-const C5 = JSON.parse(fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
+const C5 = JSON.parse(cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
 // The drawn steps skip only where Chrome can't be driven and nothing says it should be: on CI, a Node with
 // WebSocket (22 or later) is one test.yml runs the chrome group on, so a missing Chrome fails them there
 // rather than letting done-whens 6 and 8 pass unseen.
@@ -50,7 +51,7 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
       S.supOk(['chore', 'pr', 'recurring', '--title', 'the CI job']);
       const wt = path.join(T.old, '.worktrees/chore-recurring');
       // the same PR with a second entry added: refused, naming it
-      const jobs = JSON.parse(fs.readFileSync(path.join(wt, PROJ, 'recurring.json'), 'utf8'));
+      const jobs = JSON.parse(cliRead(fs.readFileSync, fs, path.join(wt, PROJ, 'recurring.json'), 'utf8'));
       write(path.join(wt, PROJ, 'recurring.json'), `${J({ ...jobs, stray: { ...CHECK, title: 'Stray' } }, null, 2)}\n`);
       S.g(['commit', '-qam', 'a second job'], wt);
       S.g(['push', '-q', 'origin', 'chore-recurring'], wt);
@@ -88,7 +89,8 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
       assert.equal(failed.length, 1, J(failed));
       const f = S.finding('recurring-failing', 'ci-main');
       assert.equal(f.length, 1, J(S.metrics()));
-      assert.match(f[0].suggestion, /recurring ticket ci-main --id <component>-<NN>-fix-ci --touches/, 'the suggested id leaves out what the worker deny rules refuse');
+      // the suggested id keeps what the worker deny rules allow: under the default, main only as a whole ref, so ci-main stays
+      assert.match(f[0].suggestion, /recurring ticket ci-main --id <component>-<NN>-fix-ci-main --touches/, 'the suggested id keeps a name its worker can push');
       S.supOk(['recurring', 'ticket', 'ci-main', '--id', 'ops-07-fix-ci-check', '--touches', 'ops/**']);
       const tk = JSON.parse(S.supOk(['ticket', 'show', 'ops-07-fix-ci-check']));
       assert.equal(tk.title, 'Fix: CI on main');

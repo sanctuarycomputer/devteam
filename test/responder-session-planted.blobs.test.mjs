@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { NO_TMUX, SUP, plantedStart } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -38,7 +39,7 @@ test('R12: what the responder plants does not run at its next start: final-3', {
   await t.test("final-3 F3: a commit on main whose settings.md has no settings block refuses", () => {
     fresh();
     const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
+    const keep = cliRead(fs.readFileSync, fs, sf);
     fs.writeFileSync(sf, '# no settings here\n');
     F.g(['commit', '-qam', 'settings: no block'], F.old);
     F.g(['push', '-q', 'origin', 'HEAD:main'], F.old);
@@ -58,7 +59,7 @@ test('R12: what the responder plants does not run at its next start: final-3', {
       fresh();
       const dir = path.join(F.wt, folder);
       const exclude = path.join(common, 'info', 'exclude');
-      const had = fs.readFileSync(exclude);
+      const had = cliRead(fs.readFileSync, fs, exclude);
       if (ignore) fs.appendFileSync(exclude, `${ignore}\n`);
       fs.mkdirSync(dir, { recursive: true });
       const planted = path.join(dir, 'settings.local.json');

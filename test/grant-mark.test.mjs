@@ -18,6 +18,7 @@ import { fixture as routingFixture } from './lib/responder-routing.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { setup as recurringSetup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { DISK, raw, declined, ownerThread, threadAsk } from './fixtures/recurring-proposals/helpers.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const LABEL = "Alex's laptop";
 const MARK0 = 'g-x;owner-act=0;label=Alex%27s%20laptop';
@@ -31,7 +32,7 @@ const DAY = 86400000;
 const MALFORMED = "the request's computer (x-devteam-grant) is malformed";
 const THREADS_ONLY = "a computer's sign-in only posts to a thread; nothing was done";
 
-const linesOf = (F) => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+const linesOf = (F) => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
 const idOf = (out) => out.split('\n')[0].trim();
 const qOf = (out) => out.match(/q-\d{8}-\d{9}-[a-z0-9-]+/)[0];
 // 1 ms after the line that made id, for a hand-written turn (raw): newer than that line, and, as the owner's
@@ -162,7 +163,7 @@ test('G1 G5: a dashboard post through a grant is marked on its lines; a malforme
       assert.equal(lastTurn(F, T).via_label, label);
     });
   }
-  const CASES = JSON.parse(fs.readFileSync(new URL('./fixtures/hub-grant/headers.json', import.meta.url), 'utf8')).cases;
+  const CASES = JSON.parse(cliRead(fs.readFileSync, fs, new URL('./fixtures/hub-grant/headers.json', import.meta.url), 'utf8')).cases;
   for (const c of CASES) {
     await t.test(`G5d hub-grant@1's header case: ${c.name}`, async () => {
       const before = turnsNow();
@@ -262,7 +263,7 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
   // a production remediation the owner said no to: thread ask --turn --owner-said lifts the hold with
   // a whole clause of their later turn (as test/turn-authority.correct.test.mjs sets it up)
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"resume_command":', `"remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${'a'.repeat(40)}" } }, "resume_command":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"resume_command":', `"remediations": { "restart-web": { "kind": "restart", "script": "project/remediations/restart.mjs", "sha": "${'a'.repeat(40)}" } }, "resume_command":`));
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'a remediation'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -535,7 +536,7 @@ test('G6: the dashboard draws a grant turn\'s meta as <name> via <computer>, esc
 
 // ---- G7: supervisor.md says so ----
 test('G7: supervisor.md §6 and §13 say a turn from a computer is never a ruling', async (t) => {
-  const md = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
   const section = (n) => md.split(/^## /m).find((s) => s.startsWith(`${n}. `)) ?? '';
   await t.test('G7a grep -c "not a ruling" is at least 2', () => {
     assert.ok(md.split('\n').filter((l) => l.includes('not a ruling')).length >= 2);

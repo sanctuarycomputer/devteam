@@ -5,11 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { hasTmux, json, kit, threadsFixture, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const G = 1024 ** 3;
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const RESPONDER = { DEVTEAM_ROLE: 'responder' };
-export const DEFAULT_DENY = ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
+export const DEFAULT_DENY = ['gh pr merge*', 'gh api*', 'git push* main*', "git push*'main*", 'git push*"main*', 'git push*:main*', 'git push*{main*', 'git push*,main*', 'git push*(main*', 'git push*=main*', 'git push*\\main*', 'git push*;main*', 'git push*|main*', 'git push*&main*', 'git push*}main*', 'git push*`main*', 'git push*)main*', 'git push*/main', 'git push*/main *', "git push*/main'*", 'git push*/main"*', 'git push*/main;*', 'git push*/main>*', 'git push*/main<*', 'git push*/main}*', 'git push*/main,*', 'git push*/main|*', 'git push*/main&*', 'git push*/main)*', 'git push*/main\\*', 'git push*/main`*', 'git push*/main$*', 'git push*/main{*', 'git push*heads/main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
+// what a session's policy file holds for that default: each push rule with a space next to main also
+// with a tab, a newline and a carriage return there (deniedFor), since a setting holds no control character
+export const DEFAULT_POLICY_DENY = DEFAULT_DENY.flatMap((c) => (c === 'git push* main*' ? [c, 'git push*\tmain*', 'git push*\nmain*', 'git push*\rmain*'] : c === 'git push*/main *' ? [c, 'git push*/main\t*', 'git push*/main\n*', 'git push*/main\r*'] : [c]));
 export const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export const NO_TMUX = !hasTmux && 'no tmux';
 
@@ -33,7 +37,7 @@ export function fixture(name) {
   const F = { ...T, paneHome: home, claudeRan, env: (role) => T.env(withHome(role)), run: (cwd, args, role, input) => T.run(cwd, args, withHome(role), input), ok: (cwd, args, role, input) => T.ok(cwd, args, withHome(role), input) };
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const edit = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
   };
@@ -55,7 +59,7 @@ export function fixture(name) {
   // the stand-in's record, once it is whole (a file seen mid-write is read again)
   const ran = (a) => {
     for (let i = 0; i < 300; i++) {
-      try { return JSON.parse(fs.readFileSync(a.out, 'utf8')); } catch {}
+      try { return JSON.parse(cliRead(fs.readFileSync, fs, a.out, 'utf8')); } catch {}
       sleep(100);
     }
     assert.fail(`the stand-in agent ${a.out} never ran`);
@@ -74,9 +78,9 @@ export function fixture(name) {
     const out = path.join(F.base, `pane-claude-${Date.now()}.txt`);
     assert.equal(tmux(['new-window', '-d', '-t', `=${session}:`, '-n', 'claude-check']).status, 0);
     assert.equal(tmux(['send-keys', '-t', `=${session}:claude-check`, `command -v claude > '${out}'; exit`, 'Enter']).status, 0);
-    for (let i = 0; i < 100 && !(fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith('\n')); i++) sleep(100);
+    for (let i = 0; i < 100 && !(fs.existsSync(out) && cliRead(fs.readFileSync, fs, out, 'utf8').endsWith('\n')); i++) sleep(100);
     tmux(['kill-window', '-t', `=${session}:claude-check`]);
-    return fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim() : null;
+    return fs.existsSync(out) ? cliRead(fs.readFileSync, fs, out, 'utf8').trim() : null;
   };
   const standinFirst = () => assert.equal(paneClaude(), path.join(standin, 'claude'), "a pane's claude is the stand-in, so no start can reach the real one");
   return { ...F, edit, onMain, session, tmux, windows, agent, ran, wt, preSession, standinFirst };

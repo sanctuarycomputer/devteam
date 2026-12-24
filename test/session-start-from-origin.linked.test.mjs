@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, multiFixture, write } from './lib/kit.mjs';
 import { SUP, closeWindow, git, hasRef, markReal, planted, ticketJson, tmux } from './lib/kit-1205-session-start-from-origin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('home: a new ticket\'s worktree starts from origin, not from local refs (part 11 of 11: X13 to K11)', async (t) => {
   const F = fleetFixture('start-from-origin');
@@ -81,7 +82,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
       const b = before('git-second-X12', `*' read-tree '*`, () => `sh '${other}'`);
       write(other, `cd '${old}' && PATH='${process.env.PATH}' '${process.execPath}' docs/devteam/scripts/devteam.mjs worker ch-91-v --resume >/dev/null 2>'${other}.err'; true\n`);
       ok(old, ['worker', 'ch-91-v', '--resume'], b.env);
-      assert.throws(() => cleared(fs.readFileSync(`${other}.err`, 'utf8'), 'X12'), /is not locked/, 'X12: refused');
+      assert.throws(() => cleared(cliRead(fs.readFileSync, fs, `${other}.err`, 'utf8'), 'X12'), /is not locked/, 'X12: refused');
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-91-v')), main, 'X12: still there');
     });
     await t.test('P4: a branch named refs/remotes/origin/<branch> isn\'t read as the tracking ref', tmux, () => {

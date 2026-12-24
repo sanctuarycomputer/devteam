@@ -8,6 +8,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -24,23 +25,23 @@ function raceFixture(name) {
   g(['worktree', 'add', '-q', '-b', 'chore-b', wt('b'), 'main'], old);
   fs.writeFileSync(path.join(wt('b'), 'mine.txt'), 'the sibling\'s own work\n');
   const common = path.join(entry('b'), 'commondir');
-  const whole = fs.readFileSync(common, 'utf8');
+  const whole = cliRead(fs.readFileSync, fs, common, 'utf8');
   // the sibling as it stands: its entry's files, its .git, its branch, its work
-  const sibling = () => ({ files: Object.fromEntries(fs.readdirSync(entry('b')).filter((f) => f !== 'commondir' && fs.statSync(path.join(entry('b'), f)).isFile()).sort().map((f) => [f, fs.readFileSync(path.join(entry('b'), f), 'hex')])), git: fs.readFileSync(path.join(wt('b'), '.git'), 'utf8'), tip: at('refs/heads/chore-b'), mine: fs.readFileSync(path.join(wt('b'), 'mine.txt'), 'utf8') });
+  const sibling = () => ({ files: Object.fromEntries(fs.readdirSync(entry('b')).filter((f) => f !== 'commondir' && fs.statSync(path.join(entry('b'), f)).isFile()).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(entry('b'), f), 'hex')])), git: cliRead(fs.readFileSync, fs, path.join(wt('b'), '.git'), 'utf8'), tip: at('refs/heads/chore-b'), mine: cliRead(fs.readFileSync, fs, path.join(wt('b'), 'mine.txt'), 'utf8') });
   const bin = fs.mkdtempSync(path.join(F.base, 'shims-'));
   const tries = path.join(bin, 'tries');
   const armed = path.join(bin, 'empty-it');
   fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" worktree add "*) ;; *) exec ${JSON.stringify(realGit)} "$@" ;; esac\nif [ -e ${JSON.stringify(armed)} ]; then rm ${JSON.stringify(armed)}; if [ -e ${JSON.stringify(path.join(bin, 'move-first'))} ]; then rm ${JSON.stringify(path.join(bin, 'move-first'))}; ${JSON.stringify(realGit)} branch -q -f chore-c origin/main || exit 99; fi; : > ${JSON.stringify(common)}; fi\nif [ -e ${JSON.stringify(path.join(bin, 'first.sh'))} ]; then mv ${JSON.stringify(path.join(bin, 'first.sh'))} ${JSON.stringify(path.join(bin, 'ran.sh'))}; . ${JSON.stringify(path.join(bin, 'ran.sh'))}; fi\n${JSON.stringify(realGit)} "$@"\ncode=$?\necho "$code" >> ${JSON.stringify(tries)}\nexit $code\n`, { mode: 0o755 });
-  const start = (slug) => {
+  const start = (slug, extra = {}) => {
     const t0 = Date.now();
-    const c = spawn(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'chore', 'start', slug], { cwd: old, env: { ...F.env(SUP), PATH: `${bin}${path.delimiter}${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const c = spawn(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'chore', 'start', slug], { cwd: old, env: { ...F.env(SUP), PATH: `${bin}${path.delimiter}${process.env.PATH}`, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     c.stdout.on('data', (d) => { out += d; });
     c.stderr.on('data', (d) => { err += d; });
     return new Promise((resolve) => c.on('close', (status) => resolve({ status, out, err, ms: Date.now() - t0 })));
   };
   // whole lines only: the file is there before its line is
-  const codes = () => (fs.existsSync(tries) ? fs.readFileSync(tries, 'utf8').split('\n').slice(0, -1) : []);
+  const codes = () => (fs.existsSync(tries) ? cliRead(fs.readFileSync, fs, tries, 'utf8').split('\n').slice(0, -1) : []);
   // the first add has failed over the empty commondir
   const failedOnce = async () => {
     const end = Date.now() + 60000;
@@ -158,7 +159,7 @@ test('an entry left half made fails the start within the limit, named, with noth
       assert.equal(F.config(), config, 'no branch config is left');
       assert.ok(!fs.existsSync(F.wt('a')), 'no worktree is left');
       assert.ok(!fs.existsSync(F.entry('a')), 'no entry is left');
-      assert.equal(fs.readFileSync(F.common, 'utf8'), '', 'the sibling\'s entry is left as it is');
+      assert.equal(cliRead(fs.readFileSync, fs, F.common, 'utf8'), '', 'the sibling\'s entry is left as it is');
       assert.deepEqual(F.sibling(), was);
     });
     await t.test('a new branch, main moving on during the wait', async () => {
@@ -221,7 +222,7 @@ test('a failure of any other cause is not retried and keeps git\'s words', async
       const r = await F.start('a');
       assert.equal(r.status, 1);
       assert.deepEqual(F.codes(), ['128'], 'one try');
-      assert.match(r.err, /devteam: git -c core\.useReplaceRefs=false worktree add --quiet -B chore-a \S+ \S+ failed: fatal: [^\n]*elsewhere'?\s*$/, 'git\'s words, and no more');
+      assert.match(r.err, /devteam: git -c core\.useReplaceRefs=false worktree add --quiet --no-track -B chore-a \S+ \S+ failed: fatal: [^\n]*elsewhere'?\s*$/, 'git\'s words, and no more');
       assert.ok(F.at('refs/heads/chore-a'));
     });
     await t.test('a hook that met the half-made entry, the worktree made', async () => {
@@ -259,5 +260,160 @@ test('a failure of any other cause is not retried and keeps git\'s words', async
         assert.doesNotMatch(r.err, /half made/);
       } finally { fs.chmodSync(F.common, 0o644); }
     });
+  } finally { F.done(); }
+});
+
+// kit-1714: git 2.54 and later runs a worktree prune in its auto maintenance (after a fetch, say),
+// and prune drops an entry that has neither locked nor gitdir at once: another add's, between its
+// mkdir and its locked. That add dies on its own entry's locked file (CI, git 2.56.1:
+// "fatal: could not open '.git/worktrees/chore-9-b/locked' for writing: No such file or
+// directory"). The shim stands in for such a try: it moves the branch, as -B does before the
+// entry is made, and fails with git's line; the entry is gone, as the prune left it.
+const PRUNED = (name) => `fatal: could not open '.git/worktrees/${name}/locked' for writing: No such file or directory`;
+const prunedTry = (F, branch, name, { every = false } = {}) => `${JSON.stringify(realGit)} branch -q -f ${branch} origin/main || exit 99\n${every ? F.says(PRUNED(name)) : `echo ${JSON.stringify(PRUNED(name))} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`}`;
+
+test('kit-1714: a start whose own entry was pruned before git locked it is tried again and succeeds, the sibling untouched', async () => {
+  const F = raceFixture('wt-race-pruned');
+  try {
+    const was = F.sibling();
+    F.first(prunedTry(F, 'chore-p', 'chore-p'));
+    const r = await F.start('p');
+    assert.equal(r.status, 0, `the start outlives its pruned entry: ${r.err}`);
+    assert.deepEqual(F.codes(), ['128', '0'], 'tried again, once');
+    assert.equal(F.g(['rev-parse', '--abbrev-ref', 'HEAD'], F.wt('p')), 'chore-p');
+    assert.equal(F.at('refs/heads/chore-p'), F.at('refs/remotes/origin/main'));
+    assert.deepEqual(F.sibling(), was, 'the sibling\'s worktree is as it was');
+  } finally { F.done(); }
+});
+
+test('kit-1714: a start whose own entry, numbered by git, was pruned is tried again and succeeds', async () => {
+  // git numbers a taken entry name (chore-m1 for the worktree chore-m); that entry is its own too
+  const F = raceFixture('wt-race-pruned-numbered');
+  try {
+    F.first(prunedTry(F, 'chore-m', 'chore-m1'));
+    const r = await F.start('m');
+    assert.equal(r.status, 0, `the start outlives its pruned numbered entry: ${r.err}`);
+    assert.deepEqual(F.codes(), ['128', '0'], 'tried again, once');
+    assert.equal(F.at('refs/heads/chore-m'), F.at('refs/remotes/origin/main'));
+  } finally { F.done(); }
+});
+
+test('kit-1714: a start whose own entry could not be made, the worktrees folder pruned under it, is tried again and succeeds', async () => {
+  // prune removes .git/worktrees once it is empty: an add between making that folder and making its
+  // entry dies on its entry's mkdir (git 2.56.1 builtin/worktree.c:501-508)
+  const F = raceFixture('wt-race-pruned-dir');
+  try {
+    const was = F.sibling();
+    const line = "fatal: could not create directory of '.git/worktrees/chore-r': No such file or directory";
+    F.first(`${JSON.stringify(realGit)} branch -q -f chore-r origin/main || exit 99\necho ${JSON.stringify(line)} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+    const r = await F.start('r');
+    assert.equal(r.status, 0, `the start outlives its pruned worktrees folder: ${r.err}`);
+    assert.deepEqual(F.codes(), ['128', '0'], 'tried again, once');
+    assert.equal(F.at('refs/heads/chore-r'), F.at('refs/remotes/origin/main'));
+    assert.deepEqual(F.sibling(), was, 'the sibling\'s worktree is as it was');
+  } finally { F.done(); }
+});
+
+test('kit-1714: an own entry pruned on every try fails within the limit, named, with nothing left behind', async () => {
+  const F = raceFixture('wt-race-pruned-stuck');
+  try {
+    const was = F.sibling();
+    F.first(prunedTry(F, 'chore-p', 'chore-p', { every: true }));
+    const r = await F.start('p');
+    fs.rmSync(path.join(F.bin, 'first.sh'), { force: true });
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /could not open '\.git\/worktrees\/chore-p\/locked' for writing/, 'git\'s words stay');
+    assert.match(r.err, /removed before git could lock it, for 5 s/, 'the cause and the limit are named');
+    assert.ok(r.ms >= 5000 && r.ms < 20000, `gave up after ${r.ms} ms`);
+    assert.ok(F.codes().length >= 2, `tried more than once (${F.codes().length})`);
+    assert.equal(F.at('refs/heads/chore-p'), null, 'no branch is left');
+    assert.ok(!fs.existsSync(F.wt('p')) && !fs.existsSync(F.entry('p')), 'no worktree or entry is left');
+    assert.deepEqual(F.sibling(), was);
+  } finally { F.done(); }
+});
+
+test('kit-1714: a locked failure of any other cause is tried once', async (t) => {
+  const F = raceFixture('wt-race-pruned-other');
+  try {
+    await t.test('a sibling\'s locked file, the sibling there', async () => {
+      fs.writeFileSync(path.join(F.entry('b'), 'locked'), 'held\n');
+      F.first(`echo ${JSON.stringify("fatal: failed to read '.git/worktrees/chore-b/locked': Permission denied")} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('q');
+      fs.rmSync(path.join(F.entry('b'), 'locked'));
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /chore-b\/locked': Permission denied\s*$/, 'git\'s words, and no more');
+    });
+    await t.test('its own locked file, its entry still there', async () => {
+      fs.rmSync(path.join(F.bin, 'tries'), { force: true });
+      const own = F.entry('s');
+      F.first(`mkdir -p ${JSON.stringify(own)}\necho ${JSON.stringify("fatal: could not open '.git/worktrees/chore-s/locked' for writing: Permission denied")} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('s');
+      fs.rmSync(own, { recursive: true, force: true });
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /Permission denied\s*$/, 'git\'s words, and no more');
+    });
+    await t.test('another entry\'s locked file, not there', async () => {
+      fs.rmSync(path.join(F.bin, 'tries'), { force: true });
+      F.first(`echo ${JSON.stringify(PRUNED('chore-z'))} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('t');
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /chore-z\/locked' for writing: No such file or directory\s*$/, 'git\'s words, and no more');
+    });
+    await t.test('its own entry gone, its worktree there', async () => {
+      fs.rmSync(path.join(F.bin, 'tries'), { force: true });
+      F.first(`mkdir -p ${JSON.stringify(F.wt('u'))}\necho ${JSON.stringify(PRUNED('chore-u'))} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('u');
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /chore-u\/locked' for writing: No such file or directory\s*$/, 'git\'s words, and no more');
+    });
+    await t.test('a sibling\'s locked file whose name begins with its own, not there', async () => {
+      fs.rmSync(path.join(F.bin, 'tries'), { force: true });
+      F.first(`echo ${JSON.stringify(PRUNED('chore-n-b'))} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('n');
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /chore-n-b\/locked' for writing: No such file or directory\s*$/, 'git\'s words, and no more');
+    });
+    await t.test('its worktree folder named, not its entry', async () => {
+      fs.rmSync(path.join(F.bin, 'tries'), { force: true });
+      F.first(`echo ${JSON.stringify(`fatal: '${F.wt('v')}' is a missing but already registered worktree;`)} >&2; echo 128 >> ${JSON.stringify(path.join(F.bin, 'tries'))}; exit 128\n`);
+      const r = await F.start('v');
+      assert.equal(r.status, 1);
+      assert.deepEqual(F.codes(), ['128'], 'one try');
+      assert.match(r.err, /is a missing but already registered worktree;\s*$/, 'git\'s words, and no more');
+    });
+  } finally { F.done(); }
+});
+
+// kit-1714: two adds at once from origin's main each wrote the new branch's upstream into the shared
+// .git/config, and the one that met the other's lock died ("could not lock config file .git/config:
+// File exists", CI's 4i). A chore's branch is pushed by name and its upstream never read: the add
+// writes none
+test('kit-1714: a start whose add meets .git/config locked by another git succeeds, writing no upstream', async () => {
+  const F = raceFixture('wt-race-config-lock');
+  try {
+    const lock = path.join(F.old, '.git', 'config.lock');
+    F.first(`: > ${JSON.stringify(lock)}\n${JSON.stringify(realGit)} "$@"\nc=$?\nrm -f ${JSON.stringify(lock)}\necho "$c" >> ${JSON.stringify(path.join(F.bin, 'tries'))}\nexit "$c"\n`);
+    const r = await F.start('k');
+    assert.equal(r.status, 0, `the start outlives another git's config lock: ${r.err}`);
+    assert.deepEqual(F.codes(), ['0'], 'one try');
+    assert.equal(F.at('refs/heads/chore-k'), F.at('refs/remotes/origin/main'));
+    assert.doesNotMatch(F.config(), /^branch\.chore-k\./m, 'no upstream written');
+  } finally { F.done(); }
+});
+
+test('kit-1714: a start\'s fetch runs no auto maintenance, whose worktree prune would take another add\'s entry', async () => {
+  const F = raceFixture('wt-race-no-maintenance');
+  try {
+    const trace = path.join(F.base, 'git.trace');
+    const r = await F.start('m', { GIT_TRACE: trace });
+    assert.equal(r.status, 0, r.err);
+    const lines = cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter((l) => /trace: built-in: git /.test(l));
+    assert.ok(lines.some((l) => / fetch /.test(l)), 'the start fetched');
+    assert.deepEqual(lines.filter((l) => / maintenance /.test(l)), [], 'no maintenance ran after it');
   } finally { F.done(); }
 });

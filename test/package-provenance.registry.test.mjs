@@ -17,14 +17,15 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { startFakeRegistry, NAME } from './lib/fake-registry.mjs';
 import { setup as libSetup } from './lib/kit-1204-package-provenance.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { tmp, scratch, g, REC, RECORDED, integrityOf, upstream, instance, gitconfig, bundleServer, setupRegistry: setup } = await libSetup();
 
 test('P1 the recorded bundle: packageProvenance reads the five facts from its signed statement', async () => {
-  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(REC)).digest('hex'), 'bd1bf0dfe108dcd57f21c28217aceaa63e041f9cc2023d1ba1deb283ca1c63d4', "P1 the fixture is dev-951's bundle.json, byte for byte");
+  assert.equal(crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, REC)).digest('hex'), 'bd1bf0dfe108dcd57f21c28217aceaa63e041f9cc2023d1ba1deb283ca1c63d4', "P1 the fixture is dev-951's bundle.json, byte for byte");
   const I = instance('p1');
   I.upstreamRepo('sigstore/protobuf-specs');
-  const s = await bundleServer(fs.readFileSync(REC));
+  const s = await bundleServer(cliRead(fs.readFileSync, fs, REC));
   try {
     const r = I.prov(RECORDED, { ...I.clean, DEVTEAM_NPM_REGISTRY: s.url });
     assert.deepEqual(r.read, RECORDED.read, "P1 read: the subject digest, repository, workflow path, ref and commit, as dev-951's table gives them");
@@ -38,7 +39,7 @@ test('P1 the recorded bundle: packageProvenance reads the five facts from its si
 test('P2 a forged copy of the recorded bundle (a changed predicate) is refused: the signature', async () => {
   const I = instance('p2');
   I.upstreamRepo('sigstore/protobuf-specs');
-  const b = JSON.parse(fs.readFileSync(REC, 'utf8'));
+  const b = JSON.parse(cliRead(fs.readFileSync, fs, REC, 'utf8'));
   const a = b.attestations.find((x) => x.predicateType === 'https://slsa.dev/provenance/v1');
   const st = JSON.parse(Buffer.from(a.bundle.dsseEnvelope.payload, 'base64'));
   st.predicate.buildDefinition.externalParameters.workflow.path = '.github/workflows/release.yml';
@@ -174,7 +175,7 @@ test('P16 the test CA: only beside a loopback registry, else every call is refus
   const P = instance('p16b');
   P.upstreamRepo('sigstore/protobuf-specs');
   const reg2 = await startFakeRegistry();
-  const s = await bundleServer(fs.readFileSync(REC));
+  const s = await bundleServer(cliRead(fs.readFileSync, fs, REC));
   try {
     const r = P.prov(RECORDED, { ...P.clean, DEVTEAM_NPM_REGISTRY: s.url, DEVTEAM_SIGSTORE_TEST_CA: reg2.caFile });
     assert.equal(r.refused, 'certificate', `P16 the test CA replaces Sigstore's root (${JSON.stringify(r)})`);

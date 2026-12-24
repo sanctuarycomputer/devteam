@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gitShim, json, write } from './lib/kit.mjs';
 import { recordsFixture, SUP } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const made = [];
 after(() => { for (const F of made) F.done(); });
@@ -97,7 +98,7 @@ function bigFleet(name, n) {
   const month = (l) => JSON.parse(l).at.slice(0, 7);
   const by = new Map();
   for (const l of sup.sort((a, b) => (JSON.parse(a).at < JSON.parse(b).at ? -1 : 1))) by.set(month(l), (by.get(month(l)) ?? '') + l);
-  for (const [m, text] of by) fs.writeFileSync(path.join(dir, `supervisor-${m}.jsonl`), `${fs.existsSync(path.join(dir, `supervisor-${m}.jsonl`)) ? fs.readFileSync(path.join(dir, `supervisor-${m}.jsonl`), 'utf8') : ''}${text}`.split('\n').filter(Boolean).sort((a, b) => (JSON.parse(a).at < JSON.parse(b).at ? -1 : 1)).join('\n') + '\n');
+  for (const [m, text] of by) fs.writeFileSync(path.join(dir, `supervisor-${m}.jsonl`), `${fs.existsSync(path.join(dir, `supervisor-${m}.jsonl`)) ? cliRead(fs.readFileSync, fs, path.join(dir, `supervisor-${m}.jsonl`), 'utf8') : ''}${text}`.split('\n').filter(Boolean).sort((a, b) => (JSON.parse(a).at < JSON.parse(b).at ? -1 : 1)).join('\n') + '\n');
   F.land();
   return { ...F, ids };
 }
@@ -114,12 +115,12 @@ function asBefore(F, fn) {
     // the split package sets them through setters
     [/^  if \(.*\) \{ (gitReadCache = new Map\(\); reviewMemo = new Map\(\);|setGitReadCache\(\(new Map\(\)\)\); setReviewMemo\(\(new Map\(\)\)\);) \}$/m, '  if (GIT_READ_ONLY.has(command)) { $1 }'],
   ]) {
-    const hits = files.filter((f) => re.test(fs.readFileSync(f, 'utf8')));
+    const hits = files.filter((f) => re.test(cliRead(fs.readFileSync, fs, f, 'utf8')));
     assert.equal(hits.length, 1, `the kit has ${re} once`);
     const [file] = hits;
-    assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter((l) => new RegExp(re.source).test(l)).length, 1, `${re} once`);
-    if (!kept.has(file)) kept.set(file, fs.readFileSync(file, 'utf8'));
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(re, to));
+    assert.equal(cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter((l) => new RegExp(re.source).test(l)).length, 1, `${re} once`);
+    if (!kept.has(file)) kept.set(file, cliRead(fs.readFileSync, fs, file, 'utf8'));
+    fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace(re, to));
   }
   try { return fn(); } finally { for (const [f, src] of kept) fs.writeFileSync(f, src); }
 }
@@ -168,11 +169,33 @@ test('metrics --trace says on stderr where the time went, each finding kind unde
   assert.ok(total.git > 0);
 });
 
+// ack and observe-metrics (kit-1881): their read phases read as metrics reads, and decide and write as before.
+const findingsCache = (F) => path.join(F.old, 'docs/devteam/run/cache/findings.json');
+const MOVE_KINDS = ['no-next-move', 'move-owed', 'move-stalled'];
+// what only a batched read asks: a draft's id in a batch, or a tree listed with its object ids (kit-1815's C3)
+const batched = (spy) => spy.calls().split('\n').filter((c) => / --batch-check$/.test(c) || (/^ls-tree .* -r -t /.test(c) && !/--name-only/.test(c)));
+test('ack of a current finding starts no more than a tenth over the git processes metrics starts', () => {
+  const F = ten();
+  const spy = gitShim(F);
+  metrics(F);
+  spy.reset();
+  const m = json(metrics(F, spy.env).out);
+  const calls = count(spy);
+  const f = m.findings.find((x) => !MOVE_KINDS.includes(x.kind));
+  assert.ok(f, 'a finding to set aside');
+  fs.rmSync(findingsCache(F), { force: true }); // so ack collects the findings itself, as when the last run is a tick old
+  spy.reset();
+  const r = F.runIn(F.old, ['ack', f.kind, String(f.subject), '--reason', 'looked'], SUP, spy.env);
+  assert.equal(r.status, 0, r.err);
+  assert.match(r.out, /set aside/);
+  assert.ok(count(spy) <= calls * 1.1, `ack starts ${count(spy)} git processes, metrics ${calls}`);
+});
+
 test('metrics answers as it did one read at a time: the findings, their order and every other figure', () => {
   const F = ten();
   // answers that differ by ticket: a draft changed since its self-check, reviews naming a short or unknown commit, a plan gone
   const at = (i, f) => path.join(F.old, PROJ, 'tickets', F.ids[i], f);
-  const edit = (p, a, b) => { const s = fs.readFileSync(p, 'utf8'); assert.match(s, a); fs.writeFileSync(p, s.replace(a, b)); };
+  const edit = (p, a, b) => { const s = cliRead(fs.readFileSync, fs, p, 'utf8'); assert.match(s, a); fs.writeFileSync(p, s.replace(a, b)); };
   for (const i of [3, 4]) write(at(i, 'plan.md'), '# changed\n\n- Model: strong\n');
   F.g(['add', '-A'], F.old); F.g(['commit', '-qm', 'drafts changed'], F.old);
   const changed = F.g(['rev-parse', 'HEAD'], F.old);
@@ -193,12 +216,74 @@ test('metrics answers as it did one read at a time: the findings, their order an
   assert.ok(now.findings.length > 2, 'there are findings to compare');
   assert.deepEqual(now.findings, before.findings, 'the same findings, in the same order');
   assert.deepEqual(now, before, 'and every other figure the same');
-  // ack collects the same findings and then writes: with drafts, plans and folders to read, it asks one at a time
-  spy.reset();
-  const ack = F.runIn(F.old, ['ack', 'idle-capacity', 'not raised', '--reason', 'looked'], SUP, spy.env);
-  assert.match(ack.err, /no current finding idle-capacity/);
-  assert.ok(count(spy) > calls + 15, `ack starts ${count(spy)}`);
-  assert.deepEqual(spy.calls().split('\n').filter((c) => / --batch-check/.test(c) || (/^ls-tree .* -r -t /.test(c) && !/--name-only/.test(c))), [], 'no batched read outside the gate');
+});
+
+test('ack refuses as it did: no such finding, no reason, a budget spent', () => {
+  const F = ten();
+  const spy = gitShim(F);
+  const m = json(metrics(F).out);
+  const f = m.findings.find((x) => !MOVE_KINDS.includes(x.kind));
+  const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+  const settings = cliRead(fs.readFileSync, fs, sf, 'utf8');
+  const cases = [
+    [/no current finding idle-capacity "not raised"/, ['ack', 'idle-capacity', 'not raised', '--reason', 'looked']],
+    [/^devteam: usage: ack <finding-kind>/, ['ack', f.kind, String(f.subject)]],
+    [/set aside 0 time\(s\) already \(ack_budget\)/, ['ack', f.kind, String(f.subject), '--reason', 'looked'], () => fs.writeFileSync(sf, settings.replace(/"forge": "git"/, '"forge": "git", "ack_budget": 0'))],
+  ];
+  try {
+    for (const [said, args, set] of cases) {
+      set?.();
+      const run = () => { fs.rmSync(findingsCache(F), { force: true }); spy.reset(); const r = F.runIn(F.old, args, SUP, spy.env); return { status: r.status, err: r.err, out: r.out, batched: batched(spy).length }; };
+      const now = run();
+      const before = asBefore(F, run);
+      assert.equal(now.status, 1, `${args.join(' ')}: ${now.out}`);
+      assert.match(now.err, said);
+      assert.deepEqual({ ...now, batched: 0 }, { ...before, batched: 0 }, `${args.join(' ')} refuses as before`);
+      if (args.includes('--reason')) assert.ok(now.batched > 0 && before.batched === 0, `${args.join(' ')} reads in batches now: ${now.batched}, before: ${before.batched}`);
+    }
+  } finally { fs.writeFileSync(sf, settings); }
+});
+
+test('observe-metrics writes the lines it wrote before', () => {
+  const F = ten();
+  const run = path.join(F.old, 'docs/devteam/run');
+  const saved = path.join(F.base, 'run-before-observe');
+  fs.rmSync(saved, { recursive: true, force: true });
+  fs.cpSync(run, saved, { recursive: true });
+  const spy = gitShim(F);
+  const clock = preload(`const t = ${Date.now()}; Date.now = () => t;`);
+  const tick = () => {
+    fs.rmSync(run, { recursive: true, force: true });
+    fs.cpSync(saved, run, { recursive: true });
+    const logs = () => new Map(fs.readdirSync(path.join(run, 'log'), { recursive: true }).filter((f) => f.endsWith('.jsonl')).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(run, 'log', f), 'utf8')]));
+    const had = logs();
+    spy.reset();
+    const r = F.runIn(F.old, ['observe-metrics'], { ...SUP, DEVTEAM_PROBE_BUDGET_MS: '1' }, { ...clock, ...spy.env });
+    assert.equal(r.status, 0, r.err);
+    const lines = [...logs()].flatMap(([f, text]) => text.slice((had.get(f) ?? '').length).split('\n').filter(Boolean).map((l) => `${f} ${l}`));
+    return { out: r.out, lines, calls: count(spy), batched: batched(spy).length };
+  };
+  const now = tick();
+  const before = asBefore(F, tick);
+  assert.ok(now.lines.some((l) => /"source":"metrics"/.test(l)), `it writes the findings' observations: ${now.lines.length} lines`);
+  assert.deepEqual(now.lines, before.lines, 'the same lines');
+  // what the tick's 1 ms network budget left out depends on time, not on the reads
+  const said = (out) => out.replace(/; \d+ (repo )?link\(s\) [^;]*\(time budget\)[^;]*/g, '');
+  assert.equal(said(now.out), said(before.out));
+  assert.ok(now.batched > 0 && before.batched === 0 && now.calls < before.calls, `its read phases read in batches: ${now.calls} git processes, ${before.calls} before`);
+});
+
+// The commands whose read phases get metrics' kept and batched reads: a new one is added here on purpose.
+// None merges, validates, checks a ticket, gates, grants or approves.
+test('only the read-only commands, ack and observe-metrics get the kept and batched reads', () => {
+  const dir = path.join(path.dirname(new URL(import.meta.url).pathname), '../docs/devteam/scripts');
+  const src = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.mjs')).map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8')).join('\n');
+  const gate = /^(?:export )?const batchedReads = \(\) => !!gitReadCache && \(GIT_READ_ONLY\.has\(command\) \|\| (\[[^\]]*\])\.includes\(command\)\);$/m.exec(src);
+  assert.ok(gate, 'batchedReads names its commands, past the read-only ones, in one list');
+  const ro = /^(?:export )?const GIT_READ_ONLY = new Set\((\[[^\]]*\])\);$/m.exec(src);
+  assert.ok(ro, 'GIT_READ_ONLY is one list');
+  const list = (s) => JSON.parse(s.replace(/'/g, '"'));
+  assert.deepEqual([...list(ro[1]), ...list(gate[1])].sort(), ['ack', 'graph', 'metrics', 'observe-metrics', 'ready', 'status', 'waits']);
 });
 
 // A git that, at the first call matching `when`, runs `land` and then is git. The clock the kit reads moves 4
@@ -210,7 +295,7 @@ function landing(F, when, land, ahead = 0) {
   write(path.join(dir, 'land.sh'), land);
   write(path.join(dir, 'git'), `#!/bin/sh\ncase "$*" in ${when}) if mkdir "${flag}" 2>/dev/null; then PATH="\${PATH#*:}" sh "${dir}/land.sh" >"${dir}/out" 2>&1 && touch "${dir}/done"; fi ;; esac\nexec "${real}" "$@"\n`);
   fs.chmodSync(path.join(dir, 'git'), 0o755);
-  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}`, ...preload(`import fs from 'node:fs'; const now = Date.now; Date.now = () => now() + ${ahead * 60000} + (fs.existsSync(${JSON.stringify(flag)}) ? 240000 : 0);`) }, landed: () => assert.ok(fs.existsSync(path.join(dir, 'done')), `landed during the run: ${fs.existsSync(flag) ? fs.readFileSync(path.join(dir, 'out'), 'utf8') : 'git never asked'}`) };
+  return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}`, ...preload(`import fs from 'node:fs'; const now = Date.now; Date.now = () => now() + ${ahead * 60000} + (fs.existsSync(${JSON.stringify(flag)}) ? 240000 : 0);`) }, landed: () => assert.ok(fs.existsSync(path.join(dir, 'done')), `landed during the run: ${fs.existsSync(flag) ? cliRead(fs.readFileSync, fs, path.join(dir, 'out'), 'utf8') : 'git never asked'}`) };
 }
 test('merged-without-merge: a merge and its act that land while metrics runs raise nothing; one with no act still raises', () => {
   const F = recordsFixture('merge-mid-run');

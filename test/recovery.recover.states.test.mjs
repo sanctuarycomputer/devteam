@@ -7,6 +7,7 @@ import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { CLAUDE_RESUME, fixture, HOME, OFF, SID, SKIP, sleepMs } from './lib/recovery-fixture.mjs';
 import { asOwner, recover, upFile, upRecord, seenUp, privateServer, sessionTranscript } from './lib/kit-1211-recover.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('recover: a parked or drained fleet\'s supervisor comes back, pause or move', { skip: !hasTmux }, async () => {
   const F = fixture('recheld', { resume: CLAUDE_RESUME });
@@ -83,7 +84,7 @@ test('recover --here: a supervisor from a plain terminal comes back in this one'
     const did = spawnSync(process.execPath, [path.join(F.root, 'docs/devteam/scripts/devteam.mjs'), 'recover', '--here'], { cwd: F.root, encoding: 'utf8', env: { ...F.env(asOwner), SHELL: '/bin/sh', PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
     assert.equal(did.status, 0, did.stderr);
     assert.match(did.stdout, /in this terminal/);
-    assert.match(fs.readFileSync(calls, 'utf8'), new RegExp(`^--settings \\S+supervisor-claude\\.json --resume ${SID} This machine restarted`), 'no permissions flag: it had none');
+    assert.match(cliRead(fs.readFileSync, fs, calls, 'utf8'), new RegExp(`^--settings \\S+supervisor-claude\\.json --resume ${SID} This machine restarted`), 'no permissions flag: it had none');
   } finally { F.done(); }
 });
 
@@ -163,7 +164,7 @@ test('recover --machine: every repo recorded on the machine, with each repo\'s o
     assert.match(skipped.stderr, /no docs\/devteam\/project\/settings\.md here/);
     // two that aren't linked are both started; a home's sibling only with --force is skipped
     const sf = path.join(B.root, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"links": { "recmach-a": { "kind": "repo", "remote": ${JSON.stringify(A.root)}, "title": "a" } },\n  "project":`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"links": { "recmach-a": { "kind": "repo", "remote": ${JSON.stringify(A.root)}, "title": "a" } },\n  "project":`));
     const forced = A.run(['recover', '--machine', '--force', '--dry-run'], { ...asOwner, ...server.env }).stdout;
     assert.match(forced, /^recmach-a: skipped \(a sibling of recmach-b\)/m);
     assert.match(forced, /^recmach-b: would start fresh/m);

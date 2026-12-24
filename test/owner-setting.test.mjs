@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { monoFixture, json, line, kit } from './lib/kit.mjs';
 import { DASH, SUP, logLines } from './lib/kit-1205-owner-setting.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const month = () => new Date().toISOString().slice(0, 7);
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -27,7 +28,7 @@ const ticketJson = (id, extra = {}) => JSON.stringify({ title: id, feature: 'cho
 const count = (s, re) => (s.match(new RegExp(re.source, `${re.flags.replace('g', '')}g`)) ?? []).length;
 
 test('the allowlist and OWNER_SETTINGS never overlap', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const owner = [...src.match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1].matchAll(/([a-z_]+):/g)].map((m) => m[1]);
   const askable = [...src.match(/const OWNER_ASKABLE = \[([^\]]*)\]/)[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   assert.deepEqual(askable, ['max_active_tickets', 'max_active_per_component']);
@@ -142,7 +143,7 @@ test('owner-setting refuses, writes nothing and names why', () => {
     refused(['max_active_tickets', '7'], { ...DASH, TMUX: 'x', TMUX_PANE: '%9' }, /recorded as the supervisor's/);
     for (const n of ['supervisor-pane', 'supervisor-pane-role']) fs.rmSync(path.join(runDir, n));
     refused(['max_active_planners', '3'], DASH, /not a setting the owner asks for/);
-    const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
     for (const k of [...src.match(/const OWNER_SETTINGS = \{([\s\S]*?)\};/)[1].matchAll(/([a-z_]+):/g)].map((m) => m[1])) refused([k, '3'], DASH, /owner's own setting/);
     refused(['links', '3'], DASH, /links change through link set and link land/);
     for (const v of ['0', '21', '7.5']) refused(['max_active_tickets', v], DASH, /whole number from 1 to 20/);
@@ -166,7 +167,7 @@ test('validate takes proof on owner-setting and pane-answer only', () => {
   // one hand line at a time, removed again after it is judged
   const judged = (by, o) => {
     const file = by === 'owner' ? ownerFile : supFile;
-    const keep = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    const keep = fs.existsSync(file) ? cliRead(fs.readFileSync, fs, file, 'utf8') : null;
     hand(by, { type: 'act', refs: [], reversible: true, ...o });
     const r = check();
     if (keep === null) fs.rmSync(file); else fs.writeFileSync(file, keep);

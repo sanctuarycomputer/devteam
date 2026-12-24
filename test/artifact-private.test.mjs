@@ -10,8 +10,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import module from 'node:module';
 import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 import { fleetFixture, kit, write, line, gitShim } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+import { editKitAll, kitFileOf } from './lib/kit-line.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // nothing here writes under the real ~/.devteam: the kits under test get a scratch HOME
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-home-'));
@@ -86,12 +93,12 @@ test('the kit never offers a private artifact for publishing: its manifest is re
     assert.equal(F.run(F.old, ['artifact', 'manifest', 'open', '--json']).status, 0, 'private: false publishes as before');
     assert.equal(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins')?.private, true, 'the Library row says private');
     // an older kit: this one with its manifest keys as they were before "private"
-    const kitFile = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
+    // the kit's code wherever the tree keeps it (kit-line@1; kit-1771): each line's one file, kept to put back
+    const kitDir = path.join(F.old, 'docs/devteam');
     const now = "const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind', 'private'];";
-    const src = fs.readFileSync(kitFile, 'utf8');
     const row = 'private: m?.private === true, ';
-    assert.ok(src.includes(now) && src.includes(row), 'the key list and the Library row this test reverts');
-    fs.writeFileSync(kitFile, src.replace(now, "const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];").replace(row, ''));
+    const kept = [...new Set([kitFileOf(kitDir, now), kitFileOf(kitDir, row)])].map((f) => [f, fs.readFileSync(f, 'utf8')]);
+    editKitAll(kitDir, [[now, "const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];"], [row, '']]);
     refused(F.run(F.old, ['artifact', 'check', 'margins']), /margins\/artifact\.json: unknown key "private"/);
     const old = F.run(F.old, ['artifact', 'manifest', 'margins', '--json']);
     refused(old, /margins is broken on main: margins\/artifact\.json: unknown key "private"/);
@@ -99,7 +106,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
     // what the older kit caches for the tree (broken, no private) is described again by this one, never served
     fs.unlinkSync(path.join(F.old, 'docs/devteam/run/cache/artifacts-landed.json'));
     assert.match(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins').error, /unknown key "private"/);
-    fs.writeFileSync(kitFile, src);
+    for (const [f, text] of kept) fs.writeFileSync(f, text);
     const healed = JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins');
     assert.deepEqual([healed.error, healed.private], [null, true]);
   } finally { F.done(); }
@@ -127,7 +134,7 @@ test('clearing the private flag is the owner\'s: only a yes to that exact cleari
     }
     // a standing rule for governance-edit never clears it
     const constitution = path.join(F.old, 'docs/devteam/governance/constitution.md');
-    const law = fs.readFileSync(constitution, 'utf8');
+    const law = cliRead(fs.readFileSync, fs, constitution, 'utf8');
     assert.ok(law.includes('"owner_rules": ["gate-change"]'), 'the rule list this test widens');
     fs.writeFileSync(constitution, law.replace('"owner_rules": ["gate-change"]', '"owner_rules": ["gate-change", "governance-edit"]'));
     const at = new Date().toISOString();
@@ -168,16 +175,16 @@ test('clearing the private flag is the owner\'s: only a yes to that exact cleari
     F.ok(F.old, ['answer', tidy, 'No']);
     refused(F.run(F.old, ['ask', '--class', 'governance-edit', '--question', 'May the supervisor tidy the settings file?', '--recommendation', 'Yes', '--options', 'Yes', 'No', ...clears('margins')], SUP), /the owner already decided this/);
     const yes = ask('May the margins page stop being private?', [...clears('margins'), '--new-because', 'the client agreed to share it']);
-    const asked = fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), 'utf8');
+    const asked = cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), 'utf8');
     assert.match(asked, /This answer clears exactly these private artifacts, and no other:\\nartifacts\.margins\.private: main has true; would be false/, 'the kit writes the line, under its header');
     F.ok(F.old, ['answer', yes, 'Yes']);
     // one answer, one change: the clearing's yes approves no settings or kit change beside it
-    chore(F, 'artifact-and-agent', (w) => { draw(w, 'margins', { private: false }); const sf = path.join(w, 'docs/devteam/project/settings.md'); fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"agent_command": "true"', '"agent_command": "claude"')); });
+    chore(F, 'artifact-and-agent', (w) => { draw(w, 'margins', { private: false }); const sf = path.join(w, 'docs/devteam/project/settings.md'); fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"agent_command": "true"', '"agent_command": "claude"')); });
     chore(F, 'artifact-and-law', (w) => { draw(w, 'margins', { private: false }); fs.appendFileSync(path.join(w, 'docs/devteam/governance/constitution.md'), '\nA new line of law.\n'); });
     for (const c of ['artifact-and-agent', 'artifact-and-law']) refused(merge(c, '--dry-run', '--approved', yes), /clears "private" on margins and also changes .*: one answer lands one change, so split this into two PRs/);
     // and the other way: the clearing's yes lands nothing but that clearing, not a chore beside it
     chore(F, 'law-only', (w) => fs.appendFileSync(path.join(w, 'docs/devteam/governance/constitution.md'), '\nA new line of law.\n'));
-    chore(F, 'agent-only', (w) => { const sf = path.join(w, 'docs/devteam/project/settings.md'); fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"agent_command": "true"', '"agent_command": "claude"')); });
+    chore(F, 'agent-only', (w) => { const sf = path.join(w, 'docs/devteam/project/settings.md'); fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"agent_command": "true"', '"agent_command": "claude"')); });
     for (const c of ['law-only', 'agent-only']) refused(merge(c, '--dry-run', '--approved', yes), new RegExp(`${yes} approves clearing the private flag of margins and nothing else; this PR clears none`));
     // the call that carries the answer out (decide --approved) doesn't spend it before its merge
     const call = /d-\d+-\d+-supervisor/.exec(F.ok(F.old, ['decide', '--class', 'governance-edit', '--approved', yes, '--refs', 'chore-artifact-margins', '--', 'clear the margins flag, as the owner said'], SUP))[0];
@@ -328,7 +335,7 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     // M's two-PR launder: vault2, private, is asked to be cleared (nothing in it matches); margins is
     // copied into it (private to private: lands); clearing it with that yes is refused, since the
     // question didn't name the match. Asked again, the question names it, and that yes lands it.
-    const asked = (qid) => (fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.id === qid).context);
+    const asked = (qid) => (cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.id === qid).context);
     const vaultOwn = Array.from({ length: 12 }, (_, i) => `<p>vault two keeps its own notes, line ${i}</p>`).join('\n');
     chore(F, 'artifact-vault2', (w) => { draw(w, 'vault2', { title: 'PRIVATE: vault 2' }); write(path.join(w, ARTS, 'vault2', 'index.html'), `<!doctype html>\n${vaultOwn}\n`); });
     const into = merge('artifact-vault2');
@@ -390,8 +397,8 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     const fresh = (w, slug, title, body, o = {}) => {
       F.ok(w, ['artifact', 'new', slug, '--title', title, '--summary', 'a page'], SUP);
       const f = path.join(w, ARTS, slug, 'index.html');
-      fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('</body>', `${body}\n</body>`));
-      if (o.private) { const m = path.join(w, ARTS, slug, 'artifact.json'); fs.writeFileSync(m, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(m, 'utf8')), private: true }, null, 2)}\n`); }
+      fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('</body>', `${body}\n</body>`));
+      if (o.private) { const m = path.join(w, ARTS, slug, 'artifact.json'); fs.writeFileSync(m, `${JSON.stringify({ ...JSON.parse(cliRead(fs.readFileSync, fs, m, 'utf8')), private: true }, null, 2)}\n`); }
     };
     // and a short one, mostly starter and house CSS: only its own two lines are its own
     chore(F, 'artifact-margins', (w) => { fresh(w, 'margins', 'PRIVATE: the margins', `${css}\n${own('client', 10)}`, { private: true }); fresh(w, 'memo', 'PRIVATE: the memo', `${css}\n${own('memo', 2)}`, { private: true }); });
@@ -415,19 +422,19 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     // the same sheet merges. Lines in a <style> block are read like any (O: no markup decides what
     // counts), so the same block is a copy, and the way out that lands is taken: out of memo first
     const sheet = Array.from({ length: 30 }, (_, i) => `.sheet-${i} { border: ${i}px solid; }`).join('\n');
-    chore(F, 'restyle', (w) => { const f = path.join(w, ARTS, 'memo', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('</body>', `${style('n2')}\n</body>`)); write(path.join(w, ARTS, 'memo', 'site.css'), `${sheet}\n`); });
+    chore(F, 'restyle', (w) => { const f = path.join(w, ARTS, 'memo', 'index.html'); fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('</body>', `${style('n2')}\n</body>`)); write(path.join(w, ARTS, 'memo', 'site.css'), `${sheet}\n`); });
     lands('restyle');
     chore(F, 'n2', (w) => { fresh(w, 'pub2', 'Pub 2', own('p2', 3)); write(path.join(w, ARTS, 'pub2', 'site.css'), `${sheet}\n`); });
     lands('n2', '--dry-run');
     chore(F, 'n2-block', (w) => fresh(w, 'pub2b', 'Pub 2b', `${style('n2')}\n${own('p2b', 3)}`));
     refused(merge('n2-block', '--dry-run'), copied('memo/index.html', 'pub2b/index.html'));
-    chore(F, 'memo-unstyle', (w) => { const f = path.join(w, ARTS, 'memo', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(`${style('n2')}\n`, '')); });
+    chore(F, 'memo-unstyle', (w) => { const f = path.join(w, ARTS, 'memo', 'index.html'); fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace(`${style('n2')}\n`, '')); });
     lands('memo-unstyle');
     refused(merge('n2-block', '--dry-run'), /memo\/index\.html: private at this branch's base, and not on main now: merge main into the branch and check again/);
     chore(F, 'n2-block-after', (w) => fresh(w, 'pub2c', 'Pub 2c', `${style('n2')}\n${own('p2c', 3)}`));
     lands('n2-block-after', '--dry-run');
     // 3: one PR adds lines to a private page and the same lines to a public one: never private before
-    chore(F, 'n3', (w) => { const f = path.join(w, ARTS, 'margins', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('</body>', `${own('q4', 5)}\n</body>`)); fresh(w, 'pub3', 'Pub 3', own('q4', 5)); });
+    chore(F, 'n3', (w) => { const f = path.join(w, ARTS, 'margins', 'index.html'); fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('</body>', `${own('q4', 5)}\n</body>`)); fresh(w, 'pub3', 'Pub 3', own('q4', 5)); });
     lands('n3', '--dry-run');
     // 4: a footer a private page shares with a public one on main is public already; once no public
     // artifact holds it on main, it is the private page's own (the rule reads main only)
@@ -437,7 +444,7 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     lands('memo2');
     chore(F, 'n4', (w) => fresh(w, 'pub4', 'Pub 4', `${footer}\n${own('p4', 3)}`));
     lands('n4', '--dry-run');
-    chore(F, 'brand-plain', (w) => { const f = path.join(w, ARTS, 'brand', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(`${footer}\n`, '')); });
+    chore(F, 'brand-plain', (w) => { const f = path.join(w, ARTS, 'brand', 'index.html'); fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace(`${footer}\n`, '')); });
     lands('brand-plain');
     refused(merge('n4', '--dry-run'), copied('memo2/index.html', 'pub4/index.html'));
     // O's probes: a whole private page behind a commented-out <style>, or inside a template literal
@@ -453,7 +460,7 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     // Q's two PRs: a NUL edited into a private page doesn't make it binary; a later near-copy is refused
     chore(F, 'nulp', (w) => fresh(w, 'nulp', 'PRIVATE: nul page', own('nul', 10), { private: true }));
     lands('nulp');
-    chore(F, 'nulp-nul', (w) => { const f = path.join(w, ARTS, 'nulp', 'index.html'); fs.writeFileSync(f, `<!-- \u0000 -->\n${fs.readFileSync(f, 'utf8')}`); });
+    chore(F, 'nulp-nul', (w) => { const f = path.join(w, ARTS, 'nulp', 'index.html'); fs.writeFileSync(f, `<!-- \u0000 -->\n${cliRead(fs.readFileSync, fs, f, 'utf8')}`); });
     lands('nulp-nul');
     chore(F, 'nulp-copy', (w) => fresh(w, 'nulq', 'Nul q', own('nul', 10).replace('nul 0:', 'null 0:')));
     refused(merge('nulp-copy', '--dry-run'), copied('nulp/index.html', 'nulq/index.html'));
@@ -471,7 +478,7 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     const chart = Array.from({ length: 20 }, (_, i) => `export const series${i} = (rows) => rows.map((r) => r.v * ${i});`).join('\n');
     chore(F, 'charts', (w) => { fresh(w, 'pa', 'PRIVATE: page a', own('pa', 4), { private: true }); fresh(w, 'pb', 'PRIVATE: page b', own('pb', 4), { private: true }); for (const s of ['pa', 'pb']) write(path.join(w, ARTS, s, 'chart.js'), `${chart}\n`); });
     lands('charts');
-    chore(F, 'pa-public', (w) => { const m = path.join(w, ARTS, 'pa', 'artifact.json'); fs.writeFileSync(m, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(m, 'utf8')), title: 'Page a', private: false }, null, 2)}\n`); });
+    chore(F, 'pa-public', (w) => { const m = path.join(w, ARTS, 'pa', 'artifact.json'); fs.writeFileSync(m, `${JSON.stringify({ ...JSON.parse(cliRead(fs.readFileSync, fs, m, 'utf8')), title: 'Page a', private: false }, null, 2)}\n`); });
     refused(merge('pa-public', '--dry-run'), new RegExp(`pa: clears "private", which only the owner does \\(the question names what matches other private artifacts: ${ARTS}/pa/chart\\.js matches ${ARTS}/pb/chart\\.js\\)`));
     const paYes = /q-\d+-\d+-supervisor/.exec(F.ok(F.old, ['ask', '--class', 'governance-edit', '--question', 'May page a be published?', '--recommendation', 'Yes', '--options', 'Yes', 'No', '--change', JSON.stringify({ artifacts: { pa: { private: false } } })], SUP))[0];
     F.ok(F.old, ['answer', paYes, 'Yes']);
@@ -499,11 +506,12 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
   } finally { F.done(); }
 });
 
-test('the Library offers a private artifact nothing that publishes: only Unpublish for a copy the box still serves, or Forget', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const block = (name) => html.slice(html.indexOf(`/* ${name} start */`), html.indexOf(`/* ${name} end */`));
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block('preview-cards')}\n${block('public-states')}\n;globalThis.publicState = publicState;`, ctx);
+test('the Library offers a private artifact nothing that publishes: only Unpublish for a copy the box still serves, or Forget', { skip: NO_STRIP }, async () => {
+  // the tree has no index.html (kit-1771): publicState is the app's lib module (apps/dashboard/lib-dist, its build),
+  // and the viewer's tile and ⋯ menu are views/library/versions.ts's, their types taken off, run under node:vm
+  const app = path.join(kit, '..', '..', 'apps', 'dashboard');
+  const LIB = await import(pathToFileURL(path.join(app, 'lib-dist', 'lib', 'library-items.js')).href);
+  const ctx = vm.createContext({ publicState: LIB.publicState, publicLinks: LIB.publicLinks });
   const me = { project: 'alpha', root: '/srv/alpha', port: 4321 };
   const box = (artifacts) => ({ alpha: { root: '/srv/alpha', port: 4321, artifacts } });
   const st = (a, pub) => { const r = ctx.publicState(a, pub, me); return [r.state, [...r.actions]]; };
@@ -513,10 +521,11 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
   assert.deepEqual(st({ ...priv, published: { tree: 't1' } }, box({})), ['none', ['forget']], 'a stale record: Forget, never Restore');
   assert.deepEqual(st({ ...priv, published: { tree: 't0' } }, box({ margins: 't0' })), ['public', ['unpublish']], 'still served: only Unpublish');
   // the viewer's Public tile and its ⋯ menu say the same: Forget for a stale record, Unpublish for a served copy
-  const fn = (name) => { const i = html.indexOf(`\nfunction ${name}(`); return html.slice(i, html.indexOf('\n}\n', i) + 3); };
+  const versions = cliRead(fs.readFileSync, fs, path.join(app, 'src', 'views', 'library', 'versions.ts'), 'utf8');
+  const fn = (name) => { const i = versions.indexOf(`\nexport function ${name}(`); return module.stripTypeScriptTypes(versions.slice(i, versions.indexOf('\n}\n', i) + 3)).replace('\nexport ', '\n'); };
   ctx.ME = me;
-  vm.runInContext(`var esc = (s) => String(s), location = {}, VIEWER = false, AV_LIB = null, DATA = null, AV = null, PUBLIC = null; var avLib = () => DATA.library;\n${fn('avPublicTile')}\n${fn('avMoreItems')}\npublicHere = () => globalThis.ME;
-globalThis.view = (row, pub) => { AV = { slug: row.slug, at: 'main' }; DATA = { library: { artifacts: [{ ...row, at: 'main' }] } }; PUBLIC = pub; return { tile: avPublicTile(), menu: avMoreItems().map((x) => x.label + (x.forget ? ':forget' : x.href ? ':link' : '')) }; };`, ctx);
+  vm.runInContext(`var esc = (s) => String(s), location = {}, viewer = () => false, viewerState = { AV: null }, shell = { DATA: null, PUBLIC: null }; var avLib = () => shell.DATA.library;\n${fn('avPublicTile')}\n${fn('avMoreItems')}\nvar publicHere = () => globalThis.ME;
+globalThis.view = (row, pub) => { viewerState.AV = { slug: row.slug, at: 'main' }; shell.DATA = { library: { artifacts: [{ ...row, at: 'main' }] } }; shell.PUBLIC = pub; return { tile: avPublicTile(), menu: avMoreItems().map((x) => x.label + (x.forget ? ':forget' : x.href ? ':link' : '')) }; };`, ctx);
   const none = ctx.view(priv, box({}));
   assert.match(none.tile, /disabled[^>]*>.*Private<\/button>/);
   assert.deepEqual([...none.menu], ['Make public']);

@@ -1,0 +1,19 @@
+{
+  "file": "test/split-load-time.verify.test.mjs",
+  "source_sha256": "11e02231a46fada378ddcac7596e9004eedd43195754836b85406d1ff57463b3",
+  "authors": [
+    "kit-1776-split-tests-apps-and-image-on-the-package"
+  ],
+  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "T6: --verify of the tree is clean: nothing changed but the sites the report lists",
+      "tree": "skipped",
+      "why": "It runs split.mjs --verify of HEAD's split tree against HEAD's single file. A split tree has no single file to verify against (its devteam.mjs is the launcher), and the file does no setup there. Retired with the supervisor's yes, d-20261217-233833965.",
+      "split_tool": {
+        "ships_nothing": "It opens no shipped file of its own: it runs the split tool's --verify and reads its answer.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

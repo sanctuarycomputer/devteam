@@ -8,6 +8,7 @@
 // .dropbox[data-drop=key], so drawPills, moveAttach and the drop listener find it. A secret's box is marked
 // data-cb-secret (never data-secret, which stays the field's) and takes no files: its file is read into the field.
 import { compoundBoxHtml } from '../../shared/ui/compound-box';
+import { qCountHtml } from '../../lib/question-detail';
 import { addFiles, pillsHtml } from './pills';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` is a type only (SWC strips it).
 type Loose = any;
@@ -15,10 +16,13 @@ type Loose = any;
 // guarded: the prerender on Node has no navigator
 export const MAC = typeof navigator !== 'undefined' && (/Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || ''));
 export const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
-export function compoundBox({ key = '', field, button = '', files = true, secret = null }: { key?: string; field: string; button?: string; files?: boolean; secret?: 'text' | 'file' | null }): string {
+// count (kit-1763, #967): the question's id, whose answer's length the box counts (qCountHtml), drawn in the bar after
+// the chooser and before the hint, where index.html writes it.
+export function compoundBox({ key = '', field, button = '', files = true, secret = null, count = null }: { key?: string; field: string; button?: string; files?: boolean; secret?: 'text' | 'file' | null; count?: string | null }): string {
   const take = files && !secret;
   // the paperclip and the chooser are compoundBoxHtml's (a file secret's own input[data-secret] is its chooser)
-  return compoundBoxHtml({ dropKey: key, field, button, take, secret, pills: take ? pillsHtml(key) : '', hint: SEND_HINT, hintKey: MAC ? 'Cmd' : 'Ctrl' });
+  const html = compoundBoxHtml({ dropKey: key, field, button, take, secret, pills: take ? pillsHtml(key) : '', hint: SEND_HINT, hintKey: MAC ? 'Cmd' : 'Ctrl' });
+  return count === null ? html : html.replace('<span class="cb-hint"', () => `${qCountHtml(count)}<span class="cb-hint"`);
 }
 // A box's height follows its text: one line (34 px) empty, at most 160 px, then it scrolls inside. A hidden box
 // (scrollHeight 0) is left as it is: it gets its height when it shows. The scrolled containers above it keep their

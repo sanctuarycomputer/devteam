@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('planner-asks-1 fix 16: the owner\'s write says what it answers', async (t) => {
   const F = fixture('planner-asks-r16');
@@ -93,7 +94,7 @@ test('planner-asks-1 fix 16: the owner\'s write says what it answers', async (t)
     assert.equal(chip.id, q1, 'ask named it in the planner\'s thread: the chip');
     const shown = F.shownIn(T);
     const f = path.join(F.logDir, F.lineOf(q1).file);
-    fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('Keep the legacy price table?', 'Delete every price backup now?'));
+    fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('Keep the legacy price table?', 'Delete every price backup now?'));
     const U = F.owner(['thread', 'say', T, `--shown=${shown}`, `--answering=${q1}:${chip.hash}`, '--', 'Yes']).split('\n')[0];
     assert.equal(F.lineOf(U).planner_named, '', 'the hash of the words they saw is not the words now');
     refused(q1, U);

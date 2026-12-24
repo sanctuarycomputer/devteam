@@ -1,8 +1,8 @@
 {
- "about": "handed to a planner whose worktree is gone, then another session's turn after the hand-over: the thread is still with the supervisor, and the move is a session's",
+ "about": "handed to a planner whose worktree is gone, then another session's turn after the hand-over: the thread waits on the supervisor until its own turn",
  "thread": "t-20261211-100125000-owner",
  "view": {
-  "waiting": "session",
+  "waiting": "supervisor",
   "with": "supervisor",
   "handed": {
    "to": "plan-gone",
@@ -45,8 +45,7 @@
  "legacy": [],
  "counts": {
   "you": 0,
-  "waiting": 0,
-  "ready": 0,
-  "with": 1
+  "waiting": 1,
+  "ready": 0
  }
 }

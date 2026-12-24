@@ -8,7 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
 import { pruneFixture, linux, key, age, pause, of, sid, yarn } from './lib/prune-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
 const KEPT = { DEVTEAM_PRUNE_FACTS: JSON.stringify({ free_bytes: 200e9, total_bytes: 492e9 }) };
@@ -54,19 +56,19 @@ test('a batch stops when its folder is swapped for a link before a move; what ch
     const take = (extra) => of(F.prune(['--apply', '--only', 'cache-tool-old'], { ...KEPT, ...extra }), 'cache-tool-old')[0];
     const swapped = take({ DEVTEAM_PRUNE_BEFORE_MOVE: `test -L "${jest}" || { mv "${jest}" "${jest}.away" && ln -s "${live}" "${jest}"; }` });
     assert.match(swapped.done, /is not the folder that was judged: the batch stopped/);
-    for (const n of names) { assert.equal(fs.readFileSync(path.join(live, n), 'utf8'), `live ${n}`); assert.ok(fs.existsSync(path.join(`${jest}.away`, n))); }
+    for (const n of names) { assert.equal(cliRead(fs.readFileSync, fs, path.join(live, n), 'utf8'), `live ${n}`); assert.ok(fs.existsSync(path.join(`${jest}.away`, n))); }
     fs.rmSync(jest); fs.renameSync(`${jest}.away`, jest);
     // swapped for another plain folder of the same names: its own inode says so
     const other = take({ DEVTEAM_PRUNE_BEFORE_MOVE: `test -e "${jest}.away" || { mv "${jest}" "${jest}.away" && mv "${live}" "${jest}"; }` });
     assert.match(other.done, /the batch stopped/);
-    for (const n of names) assert.equal(fs.readFileSync(path.join(jest, n), 'utf8'), `live ${n}`);
+    for (const n of names) assert.equal(cliRead(fs.readFileSync, fs, path.join(jest, n), 'utf8'), `live ${n}`);
     fs.renameSync(jest, live); fs.renameSync(`${jest}.away`, jest);
     // changed as it moved, and something new where it was: it stays set aside, and is counted so
     const r = F.prune(['--apply', '--only', 'cache-tool-old'], { ...KEPT, DEVTEAM_PRUNE_AFTER_MOVE: `case "$1" in */e3) echo more >> "$1"; echo new > "${jest}/e3" ;; esac` });
     const f = of(r, 'cache-tool-old')[0];
     assert.match(f.done, /^set aside 5 of 6 \(\S+\); 1 changed and still set aside$/);
     assert.deepEqual([r.totals.set_aside, r.totals.set_aside_items, r.totals.kept_aside], [5, 1, 1]);
-    assert.equal(fs.readFileSync(path.join(jest, 'e3'), 'utf8'), 'new\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(jest, 'e3'), 'utf8'), 'new\n');
     const text = F.run(['machine', 'prune', '--apply', '--only', 'cache-tool-old'], KEPT, base).out;
     assert.match(text, /set aside 0 files or folders \(0\.0 GB\) as 0 items/);
     assert.match(F.run(['machine', 'prune', '--quick'], KEPT, base).out, /machine prune without --quick sizes it by hand$/m);
@@ -85,7 +87,7 @@ test('token counts are kept between runs: an unchanged transcript is not read ag
     write(`${sess}.jsonl`, line({ type: 'user', message: { content: 'go' } })); age(`${sess}.jsonl`, 1);
     const tokens = () => of(F.prune(['--only', 'subagent-unattended']), 'subagent-unattended')[0].tokens.new_since_contact;
     assert.equal(tokens(), 3e6);
-    const cache = path.join(home, '.devteam', `prune-tokens-${F.port}.json`), c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+    const cache = path.join(home, '.devteam', `prune-tokens-${F.port}.json`), c = JSON.parse(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     assert.equal(c.files[f].end, fs.statSync(f).size);
     // its counts, not the file, answer while the file is as it was
     c.files[f].r.new_since_contact = 7e6; write(cache, JSON.stringify(c));
@@ -113,7 +115,7 @@ test('token counts are kept between runs: an unchanged transcript is not read ag
     fs.appendFileSync(f, spend('z', 5e6) + line({ type: 'x', pad: 'p'.repeat(was + 100) }));
     assert.equal(tokens(), 5e6, 'read fresh');
     // a subagents folder that is gone leaves the cache
-    const dirsOf = () => Object.keys(JSON.parse(fs.readFileSync(cache, 'utf8')).dirs);
+    const dirsOf = () => Object.keys(JSON.parse(cliRead(fs.readFileSync, fs, cache, 'utf8')).dirs);
     assert.ok(dirsOf().includes(path.join(quiet, 'subagents')));
     fs.rmSync(path.join(quiet, 'subagents'), { recursive: true });
     found();
@@ -138,8 +140,9 @@ test('a hub port that records no project reads the machine hub\'s record, and sa
     assert.deepEqual(of(t, 'temp-ephemeral').map((f) => [f.where, f.safe, /^set aside/.test(f.done)]), [[path.join(fs.realpathSync(inside), yarn(1)), true, true]]);
     assert.ok(!fs.existsSync(y));
 
-    const slow = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-    fs.writeFileSync(slow, `${fs.readFileSync(slow, 'utf8')}\nif (process.argv[2] === 'status') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);\n`);
+    // the kit's entry, which every command runs: devteam.mjs at the source, cli.mjs in the package
+    const slow = kitEntry(path.join(old, 'docs/devteam'));
+    fs.writeFileSync(slow, `${cliRead(fs.readFileSync, fs, slow, 'utf8')}\nif (process.argv[2] === 'status') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);\n`);
     const u = of(F.prune(['--only', 'worktree-unread'], { DEVTEAM_PRUNE_STATUS_MS: '1500' }), 'worktree-unread');
     assert.match(u[0]?.why ?? '', /didn't answer in \dm?.*: a run by hand gives it 5 minutes and won't judge them; the daily run gives it 40/);
   } finally { F.done(); }

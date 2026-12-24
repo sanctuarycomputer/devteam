@@ -72,6 +72,7 @@ test('done-elsewhere: a goal whose last ticket closes on evidence older than the
   const Q = /q-\S+/.exec(sup(['ask', '--class', 'goal-met', '--goal', G, '--recommendation', 'yes']))[0];
   owner(['answer', Q, 'No']);
   P.ticket('n-02-missing', 'fno');
+  sup(['ticket', 'set', 'n-02-missing', '--json', JSON.stringify({ notes: `The fix for ${Q}` })]);
   const before = Date.now();
   sup(['ticket', 'done-elsewhere', 'n-02-missing', '--commit', sha, '--reason', 'it was there']);
   const m = goalMove(P, G);

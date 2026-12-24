@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
+import { cliRead } from './cli-source.mjs';
 
 const IMPORT = /^[ \t]*import\s+(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s+as\s+([\w$]+))?\s*(?:from\s*)?['"][^'"]+['"];?/gm;
 // each load's state, by id: whether it has finished, its fakes and their maker; the rewritten source reads its own entry
@@ -49,7 +50,7 @@ function fakes(file, state) {
 export async function loadPart(root, file) {
   const id = `${++seq}`, state = { done: false, made: new WeakSet() };
   REG.set(id, { state, fake: fakes(file, state) });
-  const body = module.stripTypeScriptTypes(fs.readFileSync(path.join(root, file), 'utf8')).replace(IMPORT, (_, d, list, ns) => {
+  const body = module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, path.join(root, file), 'utf8')).replace(IMPORT, (_, d, list, ns) => {
     const got = [d, ns, ...(list ?? '').split(',').map((x) => x.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop())].filter(Boolean);
     return got.map((n) => `const ${n} = __part.fake(${JSON.stringify(n)});`).join(' ');
   });

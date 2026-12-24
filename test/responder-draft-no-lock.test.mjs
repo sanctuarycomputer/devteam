@@ -14,13 +14,14 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ARTS = 'docs/devteam/project/artifacts';
 const FOLDER = `${ARTS}/demo`;
 
 // artifactChangedIn and what it calls, taken from the source as they are
 function declarations() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const line = (start) => { const i = src.indexOf(`\n${start}`); assert.ok(i >= 0, `${start} in devteam.mjs`); return src.slice(i + 1, src.indexOf('\n', i + 1)); };
   const i = src.indexOf('\nfunction artifactChangedIn(');
   const j = src.indexOf('\n}\n', i);
@@ -96,7 +97,7 @@ const changedIn = load(F.tmp);
 // to refresh it and write it back
 const STALE = [
   ['a file in the folder touched, content as committed', (w) => staleStat(path.join(w, FOLDER, 'index.html'))],
-  ['a change staged then undone in the worktree', (w) => { const f = path.join(w, FOLDER, 'index.html'); const t = fs.readFileSync(f); fs.appendFileSync(f, 'x\n'); g(['add', '-A'], w); fs.writeFileSync(f, t); }],
+  ['a change staged then undone in the worktree', (w) => { const f = path.join(w, FOLDER, 'index.html'); const t = cliRead(fs.readFileSync, fs, f); fs.appendFileSync(f, 'x\n'); g(['add', '-A'], w); fs.writeFileSync(f, t); }],
 ];
 for (const [name, make] of STALE) {
   test(`stale index, ${name}: answers false`, async () => {
@@ -173,7 +174,7 @@ const held = (make) => {
     const answer = changedIn(w, 'demo', 'main');
     let now = null;
     try { now = fs.statSync(lock); } catch {}
-    return { answer, before: [st.ino, st.mtimeMs, 'held by another\n'], after: now && [now.ino, now.mtimeMs, fs.readFileSync(lock, 'utf8')] };
+    return { answer, before: [st.ino, st.mtimeMs, 'held by another\n'], after: now && [now.ino, now.mtimeMs, cliRead(fs.readFileSync, fs, lock, 'utf8')] };
   } finally { fs.closeSync(fd); }
 };
 for (const [name, make, want] of HELD) {
