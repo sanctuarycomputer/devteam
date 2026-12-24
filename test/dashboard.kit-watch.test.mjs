@@ -134,6 +134,22 @@ test('kit watch: a looped dashboard restarts into the new kit when devteam.mjs c
   await until(async () => (await kwHello(port))?.kit === 'v0.0.2', 'the address answers again, on v0.0.2');
 });
 
+// canvas.mjs is loaded beside the kit's modules, after the start's print (kit-1470)
+test('kit watch: a sync that changes only canvas.mjs restarts it too', { timeout: 180000 }, async (t) => {
+  const F = kwFixture(t, 'kwcanvas');
+  const port = await freePort();
+  const d = await loopedDashboard(F, port);
+  const first = d.starts()[0].pid;
+  const c = path.join(F.base, 'canvas-sync');
+  execFileSync('git', ['clone', '-q', F.root, c]);
+  fs.appendFileSync(path.join(c, 'docs/devteam/scripts/canvas.mjs'), '// kit b\n');
+  execFileSync('git', [...KW_GIT, 'commit', '-qam', 'canvas.mjs alone'], { cwd: c });
+  execFileSync('git', ['pull', '-q', '--ff-only', c, 'main'], { cwd: F.root });
+  await until(() => d.log().includes('restarting: kit files changed (scripts/canvas.mjs) from '), 'the restart for canvas.mjs alone');
+  await until(async () => d.starts().length === 2 && d.starts()[1].pid !== first && (await kwHello(port))?.kit, 'the second dashboard with its kit');
+  assert.equal(kwAlive(first), false, 'the old process is gone');
+});
+
 test("kit watch: a dashboard page file restarts it too; the project's files do not", { timeout: 180000 }, async (t) => {
   const F = kwFixture(t, 'kwpage');
   const port = await freePort();
