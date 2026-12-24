@@ -29,6 +29,8 @@ import { flagStr } from './state.mjs';
 import { flags } from './state.mjs';
 import { forgeCheckFails } from './world-model.mjs';
 import { forgeCoverage } from './world-model.mjs';
+import { freedBy } from './holds.mjs';
+import { freedLines } from './holds.mjs';
 import { gateAdditions } from './settings.mjs';
 import { gateEnv } from './check-ticket.mjs';
 import { gentleArgv } from './check-ticket.mjs';
@@ -805,6 +807,13 @@ export function cmdMerge() {
     }
   }
   out(relanded?.outside ? `logged the landing of ${branch} at ${sha.slice(0, 12)}${inR}, merged outside merge in ${relanded.tip.slice(0, 12)}: every check passed (${act.id})` : `merged ${branch} at ${sha.slice(0, 12)}${inR} (${act.id})`);
+  // the tickets this merge freed, named now with their start command (kit: a freed ticket sat idle until
+  // the next ready read). Best effort: a read that fails is said, and the merge stays done.
+  if (id) {
+    let freed = [];
+    try { freed = freedBy(id); } catch (e) { warn(`merged; couldn't list the tickets it made ready (${e.message}): run ready`); }
+    for (const line of freedLines(freed)) out(line);
+  }
 }
 // merge <id> --landed: the commit on main's first-parent line that merged exactly this head, made
 // outside merge (a change across two repos whose PRs the supervisor merged by hand), as { merge, onto },

@@ -76,8 +76,13 @@ test('merge --landed checks a ticket merged by hand where it landed, logs its ac
     // C: a dry run checks and logs nothing; then --landed runs the gate at the head and logs the act
     assert.match(okIn(old, ['merge', 'console-01-a', '--landed', '--dry-run'], SUP), /passes every check where it landed .*merge console-01-a --landed would log its act/);
     assert.equal(acts('console-01-a').length, 0, 'a dry run logs nothing');
+    // a ticket waiting on console-01-a, and one that waits on something else too: merge names only the first
+    ticket('console-09-z', { depends_on: ['console-01-a'], touches: ['lib/z/**'] });
+    ticket('console-10-y', { depends_on: ['console-01-a', 'console-09-z'], touches: ['lib/y/**'] });
     fs.rmSync(gateRuns, { force: true });
     const out = okIn(old, ['merge', 'console-01-a', '--landed'], SUP);
+    assert.match(out, /^now ready: console-09-z \(start it: worker console-09-z\)$/m, 'the merge names the ticket it freed and its start');
+    assert.doesNotMatch(out, /now ready: console-10-y/, 'a ticket with another open dependency is not named');
     assert.match(out, new RegExp(`landed outside merge in ${m1.slice(0, 12)}: checking it onto`));
     assert.match(out, /logged the landing of ticket\/console-01-a at \w{12} in console, merged outside merge in \w{12}: every check passed/);
     assert.ok(fs.existsSync(gateRuns), "console's gate ran at the head");
