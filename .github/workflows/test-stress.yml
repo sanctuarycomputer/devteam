@@ -597,13 +597,14 @@ jobs:
           - { part: rest 13/15, key: rest-13, gitleaks: true }
           - { part: rest 14/15, key: rest-14, gitleaks: true }
           - { part: rest 15/15, key: rest-15, gitleaks: true }
-          - { part: chrome 1/7, key: chrome-1 }
-          - { part: chrome 2/7, key: chrome-2 }
-          - { part: chrome 3/7, key: chrome-3 }
-          - { part: chrome 4/7, key: chrome-4 }
-          - { part: chrome 5/7, key: chrome-5 }
-          - { part: chrome 6/7, key: chrome-6 }
-          - { part: chrome 7/7, key: chrome-7 }
+          - { part: chrome 1/8, key: chrome-1 }
+          - { part: chrome 2/8, key: chrome-2 }
+          - { part: chrome 3/8, key: chrome-3 }
+          - { part: chrome 4/8, key: chrome-4 }
+          - { part: chrome 5/8, key: chrome-5 }
+          - { part: chrome 6/8, key: chrome-6 }
+          - { part: chrome 7/8, key: chrome-7 }
+          - { part: chrome 8/8, key: chrome-8 }
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
