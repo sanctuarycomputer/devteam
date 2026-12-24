@@ -156,6 +156,8 @@ test('G8 a package_source that is neither github nor npm, or an upstream_repo th
   try {
     const env = reg.env(I.clean);
     const cases = [
+      // first, while main sets no package_source: its release comes from upstream_repo too (kit-1975)
+      [{ upstream_repo: 'a/b/c' }, /main's upstream_repo is "a\/b\/c", not <owner>\/<repo>/],
       [{ package_source: 'gitlab' }, /package_source/],
       [{ package_source: 'GitHub' }, /package_source/],
       [{ package_source: null }, /package_source/],

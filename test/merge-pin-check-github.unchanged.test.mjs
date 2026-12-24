@@ -18,7 +18,7 @@ const { ghPairOf, instance, sync, asked, mark } = await setup();
 
 test('H5 an unchanged pin on a launcher sync is checked by its own form, whatever main\'s package_source', async () => {
   // main npm, main pins the GitHub form of 1.0.0: checked against the release
-  const I = await instance('h5-gh', { mainPin: ghPairOf('1.0.0'), mainBase: 'v0.101.0' });
+  const I = await instance('h5-gh', { source: 'npm', mainPin: ghPairOf('1.0.0'), mainBase: 'v0.101.0' });
   const P = sync(I, 'v1.0.0', { pin: undefined });
   let at = mark(I);
   const p = I.dt([...P.args, '--approved', I.answered(), '--dry-run']);
@@ -38,9 +38,18 @@ test('H5 an unchanged pin on a launcher sync is checked by its own form, whateve
   assert.equal(r.status, 0, `H5 npm form, main github: checked (${r.out})`);
   assert.equal(asked(J, at).github, 0, 'H5 npm form, main github: nothing fetched from GitHub');
   assert.ok(asked(J, at).views >= 1, 'H5 npm form, main github: npm view asked');
+  // main sets no package_source, main pins the npm form of 1.0.0: only a changed pin is held to its GitHub
+  // release (kit-1975), so this one is checked against the registry alone
+  const U = await instance('h5-unset', { mainPin: '1.0.0', mainBase: 'v0.101.0' });
+  const V = sync(U, 'v1.0.0', { pin: undefined });
+  at = mark(U);
+  const u = U.dt([...V.args, '--approved', U.answered(), '--dry-run']);
+  assert.equal(u.status, 0, `H5 npm form, main unset: checked (${u.out})`);
+  assert.equal(asked(U, at).github, 0, 'H5 npm form, main unset: nothing fetched from GitHub');
+  assert.ok(asked(U, at).views >= 1, 'H5 npm form, main unset: npm view asked');
   // main pins the GitHub form of another repository's release (its upstream_repo changed since): refused
   // naming main's upstream_repo, with nothing fetched from GitHub, though the pin is unchanged
-  const K = await instance('h5-repo', { mainPin: ghPairOf('1.0.0', { repo: 'someone-else/devteam' }), mainBase: 'v0.101.0' });
+  const K = await instance('h5-repo', { source: 'npm', mainPin: ghPairOf('1.0.0', { repo: 'someone-else/devteam' }), mainBase: 'v0.101.0' });
   const R = sync(K, 'v1.0.0', { pin: undefined });
   at = mark(K);
   const k = K.dt([...R.args, '--approved', K.answered(), '--dry-run']);

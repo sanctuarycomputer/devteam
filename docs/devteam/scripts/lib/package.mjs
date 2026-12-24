@@ -145,9 +145,10 @@ import { writerClass } from './log.mjs';
 //   reads it checks it where it is used. Unset (kit-1975), the source is worked out for each version from
 //   what the two publish, never from a log: github, until npm has name@version with the integrity of its
 //   GitHub release (npmHasRelease says ready), then npm. No npm, no answer or another integrity leaves it
-//   github. package pin and package install --into work it out so. Merge takes a changed pin in the npm
-//   form only while that holds, and one in the GitHub form always, checked in full by its own form: npm
-//   may have got the version since it was pinned. package install follows main's pin, whatever is set.
+//   github. package pin and package install --into work it out so. Merge holds a changed pin in
+//   the npm form to its GitHub release: other bytes refuse it, and a release that is missing or can't be
+//   reached leaves it unverified (a skip at layout 1, a refusal at layout 2). One in the GitHub form it
+//   takes always, checked in full by its own form: npm may have got the version since it was pinned. package install follows main's pin, whatever is set.
 // - The pair's GitHub form. packagePinPair takes resolved as the registry's tarball URL or as exactly
 //   https://github.com/<upstream_repo>/releases/download/v<version>/<pack>. <pack> is npm pack's file name:
 //   the name without its @, its / as -, then -<version>.tgz. Each part of the repository matches
@@ -1024,10 +1025,11 @@ export function packageProvenance({ name, version, integrity, resolved, pack } =
 // packagePinPair's bytes for package_name from main's settings, in either form; a GitHub-form pin must
 // name main's upstream_repo, checked before anything is fetched) into docs/devteam/.kit/<version>-<12 hex>/
 // of home's main checkout; with { version, into, source } it installs <package_name>@<version> into the
-// folder <into> itself, its pin made from the registry's manifest (source npm, the default) or from the
-// pack of upstream_repo's GitHub release v<version> (source github), with no project needed (the box's
-// case: no repo at all takes package_name and upstream_repo from SETTINGS_DEFAULTS). No source ever falls
-// back to the other. It returns { exit, line } and throws nothing but withLock's die past its wait.
+// folder <into> itself, its pin made from the registry's manifest (source npm) or from the pack of
+// upstream_repo's GitHub release v<version> (source github); no source given is main's package_source, or
+// worked out as for an unset one (kit-install@2). No project is needed (the box's case: no repo at all
+// takes package_name and upstream_repo from SETTINGS_DEFAULTS). A source given or set never falls back to
+// the other. It returns { exit, line } and throws nothing but withLock's die past its wait.
 // A GitHub-form pin's step: the pack is fetched once per run (githubAsset), its sha512 must be the pin's
 // integrity (integrity), packageProvenance checks those bytes (unreachable, unpublished,
 // provenance:<its guard>), packManifest reads it and must agree with the pin (manifest); then in a
