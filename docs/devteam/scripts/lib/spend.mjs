@@ -826,7 +826,7 @@ export function threadAnswersUnbound() {
     : !clauseBounds(u.text, at[0], at[1]) ? `binds part of a clause${what}, not whole clauses` : null);
   // (fix 17: a clause beside the whole answer of the question its turn was written to is an instruction)
   const overlapWhy = (l, u, span, instruction = false) => { const b = boundBefore(l, u.id).find((x) => spansOverlap(x.span, span) && !(instruction && answerOfBound(u, x))); return b ? `overlaps words of the turn that already bound ${b.id}` : null; };
-  const turnWhy = (uid) => { const u = typeof uid === 'string' ? logGet(uid) : null; return u?.type !== 'turn' ? [null, `names no turn that exists (${uid ?? 'none'})`] : u.created_by !== 'owner' ? [u, "cites a turn that is the supervisor's, not the owner's"] : [u, null]; };
+  const turnWhy = (uid) => { const u = typeof uid === 'string' ? logGet(uid) : null; return u?.type !== 'turn' ? [null, `names no turn that exists (${uid ?? 'none'})`] : u.created_by !== 'owner' ? [u, `cites a turn that is ${['supervisor', 'responder'].includes(u.created_by) ? `the ${u.created_by}` : u.created_by}'s, not the owner's`] : [u, null]; };
   // the newest owner turn in the thread before the line, by the log's order (a turn in the same
   // millisecond, appended after it, wasn't there to read)
   const newestOwnerTurn = (thread, l) => sorted.filter((x) => x.type === 'turn' && x.op === 'new' && x.thread === thread && writerClass(x.by) === 'owner' && before(x, l)).pop()?.id ?? null;

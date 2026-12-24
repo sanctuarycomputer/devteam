@@ -7,7 +7,10 @@ import { ENTRY } from './state.mjs';
 import { LINK_ID } from './links.mjs';
 import { OWNER_SETTINGS } from './settings.mjs';
 import { PANE_BUSY } from './panes.mjs';
+import { PANE_CODE } from './graph.mjs';
 import { PANE_INPUT } from './panes.mjs';
+import { PANE_TRUST } from './graph.mjs';
+import { PANE_WAITS } from './graph.mjs';
 import { REPO_OWN_DEFAULTS } from './links.mjs';
 import { RESPONDER_NUDGE_FILE } from './state.mjs';
 import { RESPONDER_STATE_FILE } from './state.mjs';
@@ -537,12 +540,14 @@ export function responderHealth() {
   if (unknown) return { unknown: problem, session: true };
   if (problem) return { problem, session: true };
   // a prompt line with the agent's input box under it is the pane's content (an owner's typed turn,
-  // the agent's own words), never a dialog: a dialog stands in place of the input box (kit-1527)
+  // the agent's own words), never a dialog: a dialog stands in place of the input box (kit-1527). So
+  // the last input box decides: any prompt line after it, whichever it is, is a dialog (kit-1604)
   const waits = paneWaitingIn(RESPONDER_NAME);
   const tail = paneTails.get(RESPONDER_NAME) ?? [];
-  const hit = waits?.kind === 'prompt' ? tail.findLastIndex((l) => l.slice(0, 200) === waits.line) : -1;
-  const boxUnder = hit >= 0 && tail.some((l, i) => i > hit && PANE_INPUT.test(l) && inputBoxAt(tail, i) !== null);
-  if (waits && !boxUnder) return { stuck: waits.line, target, session: true };
+  const box = tail.findLastIndex((l, i) => PANE_INPUT.test(l) && inputBoxAt(tail, i) !== null);
+  const [, promptRe] = PANE_WAITS.find(([k]) => k === 'prompt');
+  const under = tail.slice(box + 1).find((l) => !PANE_CODE.test(l) && (promptRe.test(l) || PANE_TRUST.test(l)));
+  if (waits && (waits.kind !== 'prompt' || under)) return { stuck: waits.kind === 'prompt' ? under.slice(0, 200) : waits.line, target, session: true };
   const asking = paneAsking(target);
   if (asking) {
     const lines = String(asking.kind === 'menu' ? asking.question ?? '' : asking.text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -1505,6 +1510,9 @@ export function responderRoute(t, objects = readLog().objects, s = loadSettings(
   if (w) return { to: 'session', session: w };
   const own = ownSession();
   if (own) return own;
+  // kit-1604: something in this thread was handed to the supervisor and it hasn't answered yet, so what
+  // the owner says next is its too: the responder would answer beside it. Its next turn there ends this
+  if (t.id && openHandoffs(objects).has(t.id)) return { to: 'supervisor', why: 'an open handoff' };
   // 2: the responder can't take it
   const byThread = turnsByThread(objects);
   const ready = responderReady(objects, s, now, byThread);

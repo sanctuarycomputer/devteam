@@ -1104,7 +1104,13 @@ export function goalMovesNow({ only = null, ticketMove = null } = {}) {
     // asked since is G4's while open, and the latest answer once answered
     const lastMet = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
     const fixFrom = lastMet && sameAnswer(lastMet.answer, GOAL_MET_CHECK_CHOICES[2].label) ? lastMet.answered_at : null;
-    if (fixFrom && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
+    // After a No (kit-1604) an owner-read goal is asked again only once the fix for it has merged: a ticket,
+    // of any feature, whose title, notes or done_when name the No's question (with or without its writer) and that hadn't
+    // merged when they said No. Any other ticket's merge leaves G18
+    const no = lastMet && !sameAnswer(lastMet.answer, GOAL_MET_CHOICES[0].label) ? lastMet : null;
+    const stem = no ? no.id.split('-').slice(0, 3).join('-') : null;
+    const fixes = no && measureOf(g).source === 'owner' ? [...tickets().values()].filter((t) => isActive(t) && JSON.stringify([t.title, t.notes, t.done_when]).includes(stem) && !(landedSha(t.id) && freedAt(t.id) <= Date.parse(no.answered_at))) : [];
+    if (fixFrom && !fixes.length && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
       && !logObjects('act').some((a) => a.class === 'chore-start' && !correctionOf(a) && a.created_at > fixFrom && (a.refs ?? []).includes(`goal:${id}`))
       && !(['repo', 'prod'].includes(measureOf(g).source) && goalReadings(id).some((x) => x.created_at > fixFrom))) {
       const note = String(lastMet.answer).split(' — ').slice(1).join(' — ').trim();
@@ -1134,7 +1140,7 @@ export function goalMovesNow({ only = null, ticketMove = null } = {}) {
     const ask = `ask --class goal-met --goal ${id} --recommendation yes`;
     if (r && !goalAtTargetQuiet(g, r, qs)) return at({ move: 'ask-goal-met', words: 'Ask you whether it is met', holder: 'supervisor', since: r.created_at, command: ask, covered_by: [{ kind: 'goal-at-target', subject: id }] }); // G12
     const feats = goalFeatures(id);
-    const ts = [...tickets().values()].filter((t) => isActive(t) && feats.includes(t.feature)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const ts = [...tickets().values()].filter((t) => isActive(t) && (feats.includes(t.feature) || fixes.includes(t))).sort((a, b) => a.created_at.localeCompare(b.created_at));
     const allMerged = ts.length > 0 && ts.every((t) => landedSha(t.id));
     // the last merge or close: evidence older than your last answer or reading still ends in a new question
     const lastMerge = allMerged ? isoOf(Math.max(...ts.map((t) => freedAt(t.id) ?? 0))) : null;
@@ -1142,7 +1148,11 @@ export function goalMovesNow({ only = null, ticketMove = null } = {}) {
     // a goal-met question withdrawn (or defaulted) since the merge asked nothing: it is asked again.
     // An answered one counts by when it was answered: one asked while the last ticket was in flight
     // and answered after it merged judged the merged work (a No there is G18's, not a re-ask).
-    if (allMerged && m.source === 'owner' && !qs.some((q) => q.class === 'goal-met' && q.goal === id && ['open', 'answered'].includes(q.status) && (q.status === 'answered' ? q.answered_at : q.asked_at) > lastMerge)) return at({ move: 'ask-goal-met', words: 'Ask you whether it is met', holder: 'supervisor', since: lastMerge, command: ask, covered_by: [{ kind: 'goal-work-merged', subject: id }] }); // G13
+    // After a No the move names it, and the command cites it and says what merged.
+    const plain = (t) => `${String(t.title ?? '').replace(/["$`\\]/g, '')} (${t.id})`;
+    const [fixed, said] = fixFrom ? ['the hand check that failed', 'you said a hand check failed,'] : ['your No', 'your No'];
+    const again = no ? { words: `Ask you again whether it is met: the fix for ${fixed} has merged`, ref: qRef(no), command: `${ask} --context "Asked again after ${said} on ${no.id}. Merged since: ${fixes.map(plain).join('; ')}."` } : {};
+    if (allMerged && m.source === 'owner' && (!no || fixes.length) && !qs.some((q) => q.class === 'goal-met' && q.goal === id && ['open', 'answered'].includes(q.status) && (q.status === 'answered' ? q.answered_at : q.asked_at) > lastMerge)) return at({ move: 'ask-goal-met', words: 'Ask you whether it is met', holder: 'supervisor', since: lastMerge, command: ask, covered_by: [{ kind: 'goal-work-merged', subject: id }], ...again }); // G13
     if (needsFeatures(g)) return at({ move: 'plan-next-features', words: 'Plan the next features', holder: 'supervisor', quiet: mode === 'drain' || fleetDrain ? 'drain' : queued() ? 'queue' : null, since: milestoneSince(g), command: `planner <feature> --goal ${id}`, covered_by: PLANNING_COVER }); // G14
     const bare = feats.find((f) => !ts.some((t) => t.feature === f));
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
@@ -1157,10 +1167,11 @@ export function goalMovesNow({ only = null, ticketMove = null } = {}) {
     if (read && !readings.some((x) => x.created_at > lastMerge)) return at({ move: 'take-reading', words: 'Take a reading', holder: 'supervisor', since: lastMerge, command: `goal reading ${id} --run` }); // G17
     const change = open.find((q) => q.class === 'goal-change' && isObj(q.change) && ('measure' in q.change || 'milestones' in q.change));
     if (change) return at(askedMove(change)); // G17b
-    const no = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
-    if (no && !sameAnswer(no.answer, GOAL_MET_CHOICES[0].label)) {
+    if (no) {
       const note = String(no.answer).includes(' — ') ? String(no.answer).split(' — ').slice(1).join(' — ').trim() : '';
-      if (!ts.some((t) => t.created_at > no.answered_at)) return at({ move: 're-plan-after-no', words: `Re-plan: you said it isn't met yet${note ? ` (${note})` : ''}`, holder: 'supervisor', since: no.answered_at }); // G18
+      // an owner-read goal's fix must name the No, or G13 can't see it: the command shows how
+      const tie = m.source === 'owner' ? { command: `ticket add <id> --json '{…, "notes": "The fix for ${no.id}"}'` } : {};
+      if (m.source === 'owner' ? !fixes.length : !ts.some((t) => t.created_at > no.answered_at)) return at({ move: 're-plan-after-no', words: `Re-plan: you said it isn't met yet${note ? ` (${note})` : ''}`, holder: 'supervisor', since: no.answered_at, ...tie }); // G18
       if (read && lastMerge > no.answered_at && last && no.met?.basis === goalMetBasis(g) && no.met?.reading?.value === last.measure.value) return at({ move: 're-plan-or-change-measure', words: "Work merged since your No and the measure hasn't moved: re-plan, or propose a change to the measure", holder: 'supervisor', since: lastMerge, command: `ask --class goal-change --goal ${id} --change '{"measure": …}' --question "…" --recommendation "…"` }); // G18b
     }
     if (last && (currentMilestone(g) || !reached(g, m.target, last.measure.value))) return at({ move: 're-plan-measure-short', words: "Re-plan: the work merged but the measure didn't move enough", holder: 'supervisor', since: last.created_at }); // G19
