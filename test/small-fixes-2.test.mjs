@@ -9,9 +9,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { threadsFixture } from './lib/kit.mjs';
 
 const LIB = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'apps', 'dashboard', 'lib-dist');
-// with no lib-dist/, the page's case skips locally; under CI the file fails
+// with no lib-dist/, the page's case skips locally and fails under CI. It fails in the case, never at the top of
+// the file: the parity run (test/split/parity.mjs) builds the apps in its tree and not at its source, and lists a
+// file that dies there before its tests
 const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
-if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
 
 test('kit-1531 W1: a refused --at names every form taken, origin:<branch> among them', () => {
   const F = threadsFixture('small-fixes-2-at');
@@ -29,7 +30,8 @@ test('kit-1531 W1: a refused --at names every form taken, origin:<branch> among 
   } finally { F.done(); }
 });
 
-test("kit-1531 W2: the act of landing a ticket's records in home reads as that", { skip: UNBUILT }, async () => {
+test("kit-1531 W2: the act of landing a ticket's records in home reads as that", { skip: process.env.CI ? false : UNBUILT }, async () => {
+  if (UNBUILT) throw new Error(UNBUILT);
   const lib = (...p) => import(pathToFileURL(path.join(LIB, ...p)).href);
   const W = await lib('lib', 'words-plain.js');
   const { esc } = await lib('lib', 'shell-page.js');
