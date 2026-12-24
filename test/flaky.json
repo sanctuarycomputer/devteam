@@ -81,6 +81,32 @@
       "tests": [
         "terminal paste bound: the post carries the tab and pane of the paste; a pane changed meanwhile is 423, not retried, and said"
       ]
+    },
+    "test/artifact-close-ask.answers.test.mjs": {
+      "reason": "run 51504748819 attempt 1 on main (2026-12-24, commit 1e76af5c), job 'kit (24, chrome 1/7)': failed, then passed on its retry in that job; attempt 2 of the same commit was green. The same message in 4 of 33 test.yml attempts from 2026-12-22 to 12-24, and in run 51541988659 attempt 1",
+      "cause": "the ask before a close names the page by its slug ('two-pages') where the test wants its title ('Two pages'): seen each time it failed; why is not proven. kit-1940-close-ask-shows-id-not-title owns the fix",
+      "until": "2027-01-23",
+      "tests": [
+        "the ask before a close (part 4 of 15: A2) > A2: one note and the supervisor; two and a planner"
+      ]
+    },
+    "test/artifact-close-ask.hold.test.mjs": {
+      "reason": "run 51541988659 attempt 2 (2026-12-24, PR #1566), job 'kit (24, chrome 4/7)': failed, then passed on its retry in that job; it passed in attempt 1 of the same commit",
+      "cause": "the ask before a close names the page by its slug ('two-pages') where the test wants its title ('Two pages'): seen each time it failed; why is not proven. kit-1940-close-ask-shows-id-not-title owns the fix",
+      "until": "2027-01-23",
+      "tests": [
+        "the ask before a close (part 8 of 15: A5) > A5: I'll come back closes and holds; a new note or one sent back asks again"
+      ]
+    },
+    "test/dashboard-question-peek.test.mjs": {
+      "reason": "PR #1566, 2026-12-24: run 51570733501 attempt 1 (AC17, job 'kit (24, chrome 7/8)') failed, then passed on its retry in that job. Runs 51554020099 attempt 2 (AC15, AC16, AC17) and 51561338133 attempt 1 (AC15, AC16) failed too, not retried since the file took over 150 s; attempts 1 and 3 of the first passed on the same commit",
+      "cause": "a new question's card doesn't appear in the Inbox within 30 s while the page's data reads answer 200; why is not known. 3 of 9 attempts with that PR's deal, none of 62 sampled before it. kit-1978-question-peek-inbox-flake owns the fix",
+      "until": "2027-01-23",
+      "tests": [
+        "an open question is answered from its side peek, with the Inbox card > AC15: Escape with words typed",
+        "an open question is answered from its side peek, with the Inbox card > AC16: Ctrl+Enter in the peek's field presses its Answer, once; Enter, Shift+Enter, Ctrl+Shift+Enter and a held repeat post nothing",
+        "an open question is answered from its side peek, with the Inbox card > AC17: a link inside the card opens that question, and Back returns with the words"
+      ]
     }
   }
 }

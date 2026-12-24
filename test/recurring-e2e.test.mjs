@@ -89,7 +89,8 @@ test('recurring jobs end to end in a throwaway project', { timeout: 280000 }, as
       assert.equal(failed.length, 1, J(failed));
       const f = S.finding('recurring-failing', 'ci-main');
       assert.equal(f.length, 1, J(S.metrics()));
-      assert.match(f[0].suggestion, /recurring ticket ci-main --id <component>-<NN>-fix-ci --touches/, 'the suggested id leaves out what the worker deny rules refuse');
+      // the suggested id keeps what the worker deny rules allow: under the default, main only as a whole ref, so ci-main stays
+      assert.match(f[0].suggestion, /recurring ticket ci-main --id <component>-<NN>-fix-ci-main --touches/, 'the suggested id keeps a name its worker can push');
       S.supOk(['recurring', 'ticket', 'ci-main', '--id', 'ops-07-fix-ci-check', '--touches', 'ops/**']);
       const tk = JSON.parse(S.supOk(['ticket', 'show', 'ops-07-fix-ci-check']));
       assert.equal(tk.title, 'Fix: CI on main');

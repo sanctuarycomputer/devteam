@@ -493,17 +493,25 @@ export function cmdThread() {
     if (off2.length && re) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject: a follow-up (--re) is about what its thread is about; if it is about something else, ${elsewhere}; or say why it belongs here with --off-subject "<why>"`);
     if (off2.length) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject, and ${waits}: ${remedies}`);
   };
-  // one open thread per subject (kit-97): the open thread on this subject; none for no subject
-  const openOn = (subject, objects) => {
+  // the News thread (kit-1475): its first turn is news, and no --made reply has given it another subject since
+  const isNews = (x, objects) => {
+    const first = logTurns(x.id, objects)[0];
+    return first?.news === true && first.created_by === 'supervisor' && x.made_in === undefined;
+  };
+  // one open thread per subject (kit-97): the open thread on this subject; none for no subject. News stands beside
+  // it, so it is never that thread, except to a News thread being reopened (self), which any open one holds back
+  const openOn = (subject, objects, self = null) => {
     const key = subject ? subjectKey(subject) : null;
-    return key === null ? undefined : [...objects.values()].find((x) => x.type === 'thread' && x.status !== 'resolved' && x.subject && subjectKey(x.subject) === key);
+    const all = self !== null && isNews(self, objects);
+    return key === null ? undefined : [...objects.values()].find((x) => x.type === 'thread' && x.status !== 'resolved' && x.subject && subjectKey(x.subject) === key && (all || !isNews(x, objects)));
   };
   // kit-336: the line that opens a thread on its subject (new's, reopen's), written only while no other
   // is open on it: the log read fresh and the line written under one lock every writer takes (appendLog's
   // own is per file, and the owner's and the supervisor's lines go to two). refusal(had) is the message.
   // Its limits outlast the 15 s appendLog may wait under it, so a holder at work is never taken for dead.
   // sent(): the turn this very Send already wrote (#830's --client), read first, so a resend is given its turn, not refused.
-  const openWith = (subject, refusal, write, sent = () => null) => {
+  // self: the thread a reopen opens (openOn).
+  const openWith = (subject, refusal, write, sent = () => null, self = null) => {
     if (!subject) return write();
     fs.mkdirSync(runDir, { recursive: true });
     // a die in here throws until the lock is let go (die exits, past withLock's finally), then is said
@@ -515,7 +523,7 @@ export function cmdThread() {
         dropLogCache();
         const held = sent();
         if (held) return { line: { held } };
-        const had = openOn(subject, threadLog().objects);
+        const had = openOn(subject, threadLog().objects, self);
         return had ? { no: refusal(had) } : { line: write() };
       }, { staleMs: 25000, waitMs: 30000 });
     } catch (e) { r = { no: e.message }; } finally { setDieThrows((was)); }
@@ -556,7 +564,12 @@ export function cmdThread() {
       const left = unfiledOwnerAsks(words, kind === 'question' && questions().find((q) => q.id === sid)?.status === 'open' ? [sid] : []);
       if (left.length) die(`these first words ask the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\nAsk it first (ask), then start the thread about that question (--subject '{"kind":"item","ref":"question:<q-id>"}'); or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
     }
-    const t = openWith(subject, replyThere, () => appendLog({ type: 'thread', title, subject }, 'supervisor'));
+    // the cap again under openWith's lock, on the log it has just read fresh: two at once passed the first look
+    const t = openWith(subject, replyThere, () => {
+      const over = supervisorThreadCap(threadViews(readLog().objects));
+      if (over) die(over);
+      return appendLog({ type: 'thread', title, subject }, 'supervisor');
+    });
     appendLog({ ...line, thread: t.id }, 'supervisor');
     return out(t.id);
   };
@@ -1068,7 +1081,7 @@ export function cmdThread() {
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
     const saw = words && by === 'owner' ? plannerSaw(t, line, keptProof(proof, line.text), shown, answering) : {};
     if (words && keptSigned(by, proof, route, null)) fitsSigned([{ ...line, ...saw }], proof, null, by);
-    const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
+    const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id), t);
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
     const u = words ? appendLog(withProof({ ...line, ...saw }, proof, by), by, { unless: sentUnder(client, t.id) }) : null;
     if (u?.held) { sentAs(u.held, client, hash0); return taken(u.held); }
