@@ -165,7 +165,7 @@ test('G14 in a project, --into --source github installs from main\'s upstream_re
   assert.equal(no.status, 1, `G14 --source with no --into: exit 1 (${no.stderr})`);
   assert.match(no.stderr, /--source goes with --version v --into <dir>/, 'G14 --source with no --into: named');
   for (const up of ['a/b/c', '../x', 'https://evil.example/x']) {
-    const b = await instance(`g14-${up.replace(/\W/g, '')}`, { settings: { upstream_repo: up } });
+    const b = await instance(`g14-${up.replace(/\W/g, '')}`, { source: 'npm', settings: { upstream_repo: up } });
     const n = asked(b.reg).packs.length;
     const dir = path.join(b.root, '..', 'alpha');
     const x = b.dt(['package', 'install', '--version', L1, '--into', dir, '--source', 'github']);

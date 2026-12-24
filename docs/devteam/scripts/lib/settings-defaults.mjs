@@ -191,11 +191,11 @@ export const SETTINGS_DEFAULTS = {
   upstream_sync: 'adopt',
   upstream_check_hours: 24,
   // The npm package kit releases are published as and an instance installs (kit-install@1), where they
-  // are installed from (kit-install@2: npm, or GitHub's release files until npm is set up; the default is
-  // npm and never changes), and whether the live alpha's /next/ pages are served (alpha@1). All three the
-  // owner's, read as main has them.
+  // are installed from (kit-install@2: GitHub's release files, or npm; unset, it is github until npm has
+  // the release with GitHub's integrity, then npm by itself: packageSourceAt), and whether the live
+  // alpha's /next/ pages are served (alpha@1). All three the owner's, read as main has them.
   package_name: '@sanctuarycomputer/devteam',
-  package_source: 'npm',
+  package_source: 'github',
   alpha: true,
   retro_every_days: 7,
   research_every_days: 7,

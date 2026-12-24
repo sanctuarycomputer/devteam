@@ -84,7 +84,7 @@ export function setup() {
   const writePair = (dir, pair) => { for (const [f, text] of Object.entries(pair)) fs.writeFileSync(path.join(dir, 'docs/devteam', f), text); };
 
   // A fixture instance, as the file's header says. dt runs its kit as the supervisor.
-  // source sets main's package_source (kit-install@2; unset, the default npm); mainPin is a version (its
+  // source sets main's package_source (kit-install@2; null leaves it unset: kit-1975); mainPin is a version (its
   // npm-form pair) or a pair of the test's own.
   async function instance(name, { fail = null, mainPin = '0.100.0', mainBase = 'v0.100.0', upstream = null, source = null } = {}) {
     const base = scratch(name);
