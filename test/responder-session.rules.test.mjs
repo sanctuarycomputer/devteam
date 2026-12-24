@@ -118,7 +118,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     stop();
     F.onMain({ worker_denied_commands: undefined, main_branch: 'trunk' }, ['main', 'trunk']);
     p = start();
-    assert.ok(p.permissions.deny.includes('Bash(git push*trunk*)') && p.permissions.deny.includes('Bash(git push*main*)'), JSON.stringify(p.permissions.deny));
+    assert.ok(p.permissions.deny.includes('Bash(git push* trunk)') && p.permissions.deny.includes('Bash(git push*:trunk)') && p.permissions.deny.includes('Bash(git push* main)'), JSON.stringify(p.permissions.deny));
 
     });
     await t.test("R8e: settings set refuses responder_command; settings.responder defaults to true", () => {

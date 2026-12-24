@@ -2793,7 +2793,14 @@ exit 0
       "value": [
         "gh pr merge*",
         "gh api*",
-        "git push*main*",
+        "git push* main",
+        "git push* main *",
+        "git push*:main",
+        "git push*:main *",
+        "git push*/main",
+        "git push*/main *",
+        "git push*'main'*",
+        "git push*\"main\"*",
         "git push*--force*",
         "git push*-f *",
         "git push*+*"
@@ -2802,7 +2809,14 @@ exit 0
       "default": [
         "gh pr merge*",
         "gh api*",
-        "git push*main*",
+        "git push* main",
+        "git push* main *",
+        "git push*:main",
+        "git push*:main *",
+        "git push*/main",
+        "git push*/main *",
+        "git push*'main'*",
+        "git push*\"main\"*",
         "git push*--force*",
         "git push*-f *",
         "git push*+*"

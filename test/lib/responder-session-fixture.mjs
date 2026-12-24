@@ -10,7 +10,7 @@ import { cliRead } from './cli-source.mjs';
 export const G = 1024 ** 3;
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const RESPONDER = { DEVTEAM_ROLE: 'responder' };
-export const DEFAULT_DENY = ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
+export const DEFAULT_DENY = ['gh pr merge*', 'gh api*', 'git push* main', 'git push* main *', 'git push*:main', 'git push*:main *', 'git push*/main', 'git push*/main *', "git push*'main'*", 'git push*"main"*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
 export const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export const NO_TMUX = !hasTmux && 'no tmux';
 
