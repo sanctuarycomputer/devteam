@@ -582,18 +582,21 @@ jobs:
       matrix:
         include:
           - { part: chain, key: chain }
-          - { part: rest 1/12, key: rest-1, gitleaks: true }
-          - { part: rest 2/12, key: rest-2, gitleaks: true }
-          - { part: rest 3/12, key: rest-3, gitleaks: true }
-          - { part: rest 4/12, key: rest-4, gitleaks: true }
-          - { part: rest 5/12, key: rest-5, gitleaks: true }
-          - { part: rest 6/12, key: rest-6, gitleaks: true }
-          - { part: rest 7/12, key: rest-7, gitleaks: true }
-          - { part: rest 8/12, key: rest-8, gitleaks: true }
-          - { part: rest 9/12, key: rest-9, gitleaks: true }
-          - { part: rest 10/12, key: rest-10, gitleaks: true }
-          - { part: rest 11/12, key: rest-11, gitleaks: true }
-          - { part: rest 12/12, key: rest-12, gitleaks: true }
+          - { part: rest 1/15, key: rest-1, gitleaks: true }
+          - { part: rest 2/15, key: rest-2, gitleaks: true }
+          - { part: rest 3/15, key: rest-3, gitleaks: true }
+          - { part: rest 4/15, key: rest-4, gitleaks: true }
+          - { part: rest 5/15, key: rest-5, gitleaks: true }
+          - { part: rest 6/15, key: rest-6, gitleaks: true }
+          - { part: rest 7/15, key: rest-7, gitleaks: true }
+          - { part: rest 8/15, key: rest-8, gitleaks: true }
+          - { part: rest 9/15, key: rest-9, gitleaks: true }
+          - { part: rest 10/15, key: rest-10, gitleaks: true }
+          - { part: rest 11/15, key: rest-11, gitleaks: true }
+          - { part: rest 12/15, key: rest-12, gitleaks: true }
+          - { part: rest 13/15, key: rest-13, gitleaks: true }
+          - { part: rest 14/15, key: rest-14, gitleaks: true }
+          - { part: rest 15/15, key: rest-15, gitleaks: true }
           - { part: chrome 1/7, key: chrome-1 }
           - { part: chrome 2/7, key: chrome-2 }
           - { part: chrome 3/7, key: chrome-3 }
