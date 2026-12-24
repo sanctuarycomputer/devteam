@@ -2824,6 +2824,7 @@ exit 0
         "git push*/main`*",
         "git push*/main$*",
         "git push*/main{*",
+        "git push*heads/main*",
         "git push*--force*",
         "git push*-f *",
         "git push*+*"
@@ -2863,6 +2864,7 @@ exit 0
         "git push*/main`*",
         "git push*/main$*",
         "git push*/main{*",
+        "git push*heads/main*",
         "git push*--force*",
         "git push*-f *",
         "git push*+*"

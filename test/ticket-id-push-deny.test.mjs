@@ -18,7 +18,7 @@ const D = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'u
 const DEFAULTS = ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
 const LEGACY = DEFAULTS;
 // the kit's default: main only as a whole ref
-const SHIPPED = ['gh pr merge*', 'gh api*', 'git push* main*', "git push*'main*", 'git push*"main*', 'git push*:main*', 'git push*{main*', 'git push*,main*', 'git push*(main*', 'git push*=main*', 'git push*\\main*', 'git push*;main*', 'git push*|main*', 'git push*&main*', 'git push*}main*', 'git push*`main*', 'git push*)main*', 'git push*/main', 'git push*/main *', "git push*/main'*", 'git push*/main"*', 'git push*/main;*', 'git push*/main>*', 'git push*/main<*', 'git push*/main}*', 'git push*/main,*', 'git push*/main|*', 'git push*/main&*', 'git push*/main)*', 'git push*/main\\*', 'git push*/main`*', 'git push*/main$*', 'git push*/main{*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
+const SHIPPED = ['gh pr merge*', 'gh api*', 'git push* main*', "git push*'main*", 'git push*"main*', 'git push*:main*', 'git push*{main*', 'git push*,main*', 'git push*(main*', 'git push*=main*', 'git push*\\main*', 'git push*;main*', 'git push*|main*', 'git push*&main*', 'git push*}main*', 'git push*`main*', 'git push*)main*', 'git push*/main', 'git push*/main *', "git push*/main'*", 'git push*/main"*', 'git push*/main;*', 'git push*/main>*', 'git push*/main<*', 'git push*/main}*', 'git push*/main,*', 'git push*/main|*', 'git push*/main&*', 'git push*/main)*', 'git push*/main\\*', 'git push*/main`*', 'git push*/main$*', 'git push*/main{*', 'git push*heads/main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
 
 // deniedFor through pushDeniedWords, as the kit has them, run with nothing else
 const helpers = () => {
@@ -209,6 +209,7 @@ test('the default refuses main however the shell spells it: quoted refspecs, tab
     `git push origin \${X}${m}`, `git push origin \`true\`${m}`, `git push origin $(true)${m}`,
     `git push origin HEAD:refs/heads/${m}$X`, `git push origin HEAD:refs/heads/${m}\${X}`, `git push origin refs/heads/${m}$(true)`, `git push origin refs/heads/${m}{,}`,
     `git push origin HEAD:${m}$X`, `git push origin HEAD:${m}{,}`, `git push origin ${m}$X`, `git push origin ${m}{,}`,
+    `git push origin 'refs/heads/${m}*'`, `git push origin refs/heads/${m}*`, `git push origin "refs/heads/${m}*"`, `git push origin 'refs/heads/${m}*:refs/heads/${m}*'`,
   ];
   for (const cmd of spellings('main')) assert.ok(refused(cmd), `refused: ${JSON.stringify(cmd)}`);
   for (const cmd of spellings('trunk')) assert.ok(refused(cmd, 'trunk'), `refused on trunk: ${JSON.stringify(cmd)}`);
