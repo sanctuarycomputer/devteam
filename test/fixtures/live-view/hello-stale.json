@@ -1,0 +1,28 @@
+{
+  "devteam": 1,
+  "root": "/home/owner/code/acme",
+  "name": "acme",
+  "port": 4322,
+  "kit": "v0.122.0",
+  "inbox": 3,
+  "questions": 3,
+  "prompts": 0,
+  "threads": {
+    "you": 0,
+    "waiting": 0,
+    "ready": 0
+  },
+  "fleet": null,
+  "hello_at": "2026-12-17T14:20:10.000Z",
+  "pos": 48211307,
+  "main": "3f9c2a7be41d05c86a2e9f1d7b4c0e5a8d6f3b21",
+  "as_of": "2026-12-17T14:32:05.120Z",
+  "stale": true,
+  "newest_at": "2026-12-17T14:32:04.877Z",
+  "questions_as_of": "2026-12-17T14:32:05.120Z",
+  "prompts_as_of": "2026-12-17T14:32:06.004Z",
+  "threads_as_of": "2026-12-17T14:32:05.990Z",
+  "child_as_of": "2026-12-17T14:20:10.000Z",
+  "prompt_sessions": [],
+  "supervisor_question": null
+}
