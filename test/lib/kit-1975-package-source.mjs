@@ -23,6 +23,24 @@ export async function setupSource() {
     fs.writeFileSync(path.join(bin, 'npm'), `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a[0] === 'view') { process.stderr.write('npm error code E404\\nnpm error 404 Not Found\\n'); process.exit(1); }\nconst r = require('node:child_process').spawnSync(${JSON.stringify(path.join(I.reg.bin, 'npm'))}, a, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
     return { PATH: `${bin}${path.delimiter}${I.env.PATH}` };
   };
+  // the env of a command whose packageSourceAt has its git reads of main's settings.md logged, and failed
+  // as a transient git failure would be: `which` is none, show (the file's text) or all. Found by the
+  // caller's name in the stack, so no other read of that file fails. reads() is what it asked git for.
+  const sourceReads = (I, which) => {
+    const dir = scratch('source-reads'), log = path.join(dir, 'reads'), hook = path.join(dir, 'hook.cjs');
+    fs.writeFileSync(log, '');
+    fs.writeFileSync(hook, `const cp = require('node:child_process'), real = cp.execFileSync;
+cp.execFileSync = function (cmd, args, ...rest) {
+  if (cmd === 'git' && args?.some((a) => String(a).endsWith('project/settings.md')) && new Error().stack.includes('packageSourceAt')) {
+    require('node:fs').appendFileSync(${JSON.stringify(log)}, args[0] + ' ');
+    if (${JSON.stringify(which)} === 'all' || args[0] === ${JSON.stringify(which)}) throw new Error('a git read failed');
+  }
+  return real.call(this, cmd, args, ...rest);
+};
+require('node:module').syncBuiltinESMExports();
+`);
+    return { env: { NODE_OPTIONS: `--require=${hook}` }, reads: () => cliRead(fs.readFileSync, fs, log, 'utf8').trim() };
+  };
   const pairIn = (w) => Object.fromEntries(Object.keys(NPM).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(w, 'docs/devteam', f), 'utf8')]));
   const sourceOf = (lock) => (lock === GH[LOCK] ? 'github' : lock === NPM[LOCK] ? 'npm' : lock);
   // a sync PR of v0.101.0 whose pin `package pin` itself wrote in the sync's worktree
@@ -59,5 +77,5 @@ export async function setupSource() {
     assert.equal(t.status, 0, `${what}: --into (${t.out})`);
     assert.equal(t.source, want, `${what}: --into with no --source installs from ${want}`);
   };
-  return { ...base, V, TAG, GH, NPM, LOCK, noRelease, pinned, into, kinds, throughEveryReader };
+  return { ...base, V, TAG, GH, NPM, LOCK, noRelease, sourceReads, pinned, into, kinds, throughEveryReader };
 }
