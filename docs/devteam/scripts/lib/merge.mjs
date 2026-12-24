@@ -653,8 +653,9 @@ export function cmdMerge() {
   }
   const mainBranch = S.main_branch;
   // Records first: they land on home's main at exactly the pinned sha (once: a rerun finds them
-  // landed), then the code. A code landing that fails after them leaves home with the records and
-  // the link without the code, no act logged; merge again re-checks and lands only the code.
+  // landed), then the code. A code landing that fails after them leaves home with the records, their
+  // own act logged, and the link without the code and no act for it; merge again re-checks and lands
+  // only the code.
   // records adopted above (recOwn): their act, now that every check passed
   if (recOwn) {
     const ra = appendLog({ type: 'act', class: 'merge-word', what: `merged home's ticket/${id} at ${rec.sha}: the records of ${id}, ahead of its code in ${R.name}`, refs: [], reversible: false }, 'supervisor');

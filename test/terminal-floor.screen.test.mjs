@@ -63,6 +63,22 @@ test('terminal A7 (K3-1): a floor on a pane whose agent exited is cleared, befor
   assert.doesNotMatch(r.out, /owner's line open/);
 });
 
+test('terminal A7 (K3-1): a floor on a dead pane kept by remain-on-exit is cleared, before the settle', async () => {
+  const T = termFixture('floor-dead-pane');
+  after(() => T.done());
+  const s = sup(T, SCREEN.ready);
+  setReadable(T, s.pane);
+  assert.equal(tm(T, ['set-option', '-w', '-t', s.pane, 'remain-on-exit', 'on']).status, 0);
+  process.kill(Number(opt(T, s.pane, 'pane_pid')), 'SIGKILL');
+  await until(() => opt(T, s.pane, 'pane_dead') === '1', 'a dead pane');
+  setFloor(T, s.pane, 'open', 0);
+  const r = T.run(['status']);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(floorOf(T, s.pane), '', 'the floor cleared on a dead pane');
+  assert.equal(opt(T, s.pane, '@devteam-prompt-readable'), '', 'and the readable mark');
+  assert.doesNotMatch(r.out, /owner's line open/);
+});
+
 test("terminal A7 (F2): a pane the floor's read just found isn't gone when a second tmux call fails: the floor holds", async () => {
   const T = termFixture('floor-list-panes-fails');
   after(() => T.done());
