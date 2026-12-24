@@ -105,16 +105,31 @@ for (const c of CASES) {
   test(`K-${c.name}: check-pr --approved and merge agree on ${c.files.map((f) => path.basename(f)).join(' + ')}${c.upstreamBase ? ` (upstream_base ${c.upstreamBase})` : ''} under ${c.cls ? `a ${c.cls}` : 'a posted secrets'} answer (${c.lands ? 'lands' : 'refused'})`, () => agree(c));
 }
 
-test('K-unusable: an answer that approves nothing stops both, each naming itself and saying why', () => {
-  chore('unusable', [GOV]);
-  const q = answer('governance-edit', 'no');
-  const [m, c] = [merge('unusable', '--approved', q), checkPr('unusable', '--approved', q)];
+// an answer that approves nothing stops both commands on this chore, each naming itself and saying why
+function stops(name, q) {
+  const [m, c] = [merge(name, '--approved', q), checkPr(name, '--approved', q)];
   const why = (t, who) => new RegExp(`${who} --approved: (${q} [^\\n]*)`).exec(t)?.[1] ?? null;
   assert.notEqual(m.status, 0, m.text.slice(-800));
   assert.notEqual(c.status, 0, `check-pr --approved stops on it, as merge does:\n${c.text.slice(-800)}`);
   assert.ok(why(m.text, 'merge'), `merge says why: ${m.text.slice(-800)}`);
   assert.equal(why(c.text, 'check-pr'), why(m.text, 'merge'), 'check-pr says what merge says, naming itself');
+}
+
+test('K-unusable: an answer that approves nothing stops both, each naming itself and saying why', () => {
+  chore('unusable', [GOV]);
+  stops('unusable', answer('governance-edit', 'no'));
 });
+
+// kit-1905: merge reads the answer whatever the chore changes, so check-pr does too. The yes is of no
+// kit class: with no kit file, the answer's class is not held
+for (const [name, file] of [['no-kit', 'outside.txt'], ['project-only', 'docs/devteam/project/designs/kit-1905-note.md']]) {
+  test(`K-${name}: a chore that changes only ${file}, no kit file, is stopped by a No in both, and passes both under a Yes`, () => {
+    chore(name, [file]);
+    stops(name, answer('release-scope', 'no'));
+    const yes = answer('release-scope');
+    for (const [who, r] of [['merge', merge(name, '--approved', yes)], ['check-pr', checkPr(name, '--approved', yes)]]) assert.equal(r.status, 0, `${who} --approved passes it under a Yes:\n${r.text.slice(-800)}`);
+  });
+}
 
 test('K-bare: bare check-pr on a wrong-class chore is unchanged: no kit-class line, exit 0', () => {
   chore('bare', [GOV]);

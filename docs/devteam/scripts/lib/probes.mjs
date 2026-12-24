@@ -606,7 +606,10 @@ export function ingestEvents(m, events, st, at = nowIso()) {
       fps[fp] = { kind: e.kind, first_seen: e.first_seen ?? at, total: 0, users: 0 };
     }
     const f = fps[fp];
-    const prev = Date.parse(f.last_seen ?? '');
+    // a last_seen dated more than a minute after this ingest (a clock that ran ahead and was put right:
+    // kit-1928) is no time to judge by: this event's replaces it, and a return is judged from there
+    const seenMs = Date.parse(f.last_seen ?? '');
+    const prev = seenMs > atMs + 60000 ? NaN : seenMs;
     // judged once per batch, at the fingerprint's first event in it (in the batch's order), against
     // last_seen as the batch found it, so its other events (late ones, or a batch newest first) don't
     if (!judged.has(fp)) {
@@ -616,13 +619,16 @@ export function ingestEvents(m, events, st, at = nowIso()) {
     }
     if (back != null) { f.returned = new Date(back).toISOString(); f.since = { total: f.total, users: 0 }; }
     if (f.returned && ignored(fp)) { delete f.returned; delete f.since; }
-    f.seen_at ??= at;
+    // when the kit first counted it: this ingest when it has none, or one dated ahead (as last_seen above)
+    if (!(Date.parse(f.seen_at ?? '') <= atMs + 60000)) f.seen_at = at;
     f.ingested_at = at;
     f.level = level;
     // an event older than the last one, fetched late, leaves it
     if (!(t < prev)) f.last_seen = own && Date.parse(own) <= atMs ? own : new Date(t).toISOString();
     f.total += n;
     f.users = Math.max(f.users ?? 0, isNum(e.users) ? e.users : 0);
+    // a return dated ahead the same way starts at this event, or none would count toward it
+    if (Date.parse(f.returned ?? '') > atMs + 60000) f.returned = new Date(t).toISOString();
     // a return's triage counts its own events: a late one, from before the return, is not one
     if (f.since && t < Date.parse(f.returned)) f.since.total += n;
     else if (f.since) f.since.users = Math.max(f.since.users, isNum(e.users) ? e.users : 0);
