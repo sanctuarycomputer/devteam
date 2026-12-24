@@ -388,6 +388,52 @@ test('news A4: its own thread beside an open Upkeep one; owed words; a new one o
   assert.equal(P.lines().length, n, 'nothing written at the cap');
 });
 
+// kit-1477: the turn is checked before the goal and thread lines, so a turn the log would refuse leaves nothing. The
+// refusal here is a real one: a ref is at most 120 bytes, "ticket:" takes 7, and nothing limits a ticket id's length.
+const idOf = (n, k) => { const s = `app-9${k}-`; return s + 'a'.repeat(n - s.length); };
+// one story on a 117-character ticket id, three ticks: what they wrote, then what they said
+function threeRefused(t, name, before = () => []) {
+  const P = project(t, name);
+  const S = stories(P);
+  const s = S.make(10, { tid: idOf(117, 0) });
+  P.put(before(P), s.lines, S.outcome(100, s));
+  const n = P.lines().length;
+  const ticks = [200, 201, 202].map((m) => P.news(m));
+  const wrote = P.lines().slice(n).map((l) => l.type);
+  assert.deepEqual(P.threads(203), [], 'no empty News thread waits on the owner');
+  assert.deepEqual(wrote, [], 'no line written');
+  for (const r of ticks) {
+    assert.notEqual(r.status, 0, `refused: ${r.out}`);
+    assert.match(r.err, /news: log line refused: turn\.refs\[2\] must be at most 120 characters/, 'it says why');
+  }
+}
+test('news A6: a turn the log would refuse, with no Upkeep goal yet: three ticks make no goal and no thread', async (t) => {
+  threeRefused(t, 'news-a6');
+});
+
+test('news A7: a turn the log would refuse, with an Upkeep goal: three ticks make no thread', async (t) => {
+  threeRefused(t, 'news-a7', (P) => [P.line('goal', 'supervisor', 0, { kind: 'upkeep', title: 'Upkeep' }, 'g')]);
+});
+
+test('news A8: the longest message, on the longest ticket ids a ref holds, is told: three stories, and one more tomorrow', async (t) => {
+  const P = project(t, 'news-a8');
+  const S = stories(P);
+  // a quote takes two bytes in the log
+  const Q = '"'.repeat(120);
+  const set = [1, 2, 3, 4].map((k) => S.make(10 * k, { title: Q, sensor: Q, ttitle: Q, tid: idOf(113, k) }));
+  P.put(set.map((s) => s.lines));
+  set.forEach((s, k) => P.put(S.deploy(200 + k * 5, `${Q}${k}`), S.fixDeployed(201 + k * 5, s, { dep: S.O(200 + k * 5) }), S.verify(202 + k * 5, s, S.sha(201 + k * 5), 201, 203), S.outcome(203 + k * 5, s)));
+  const r = P.news(300);
+  assert.equal(r.status, 0, r.err);
+  const [u, ...more] = P.newsTurns();
+  assert.deepEqual(more, [], 'one turn: trying it wrote none');
+  assert.deepEqual(u.refs.filter((x) => x.startsWith('ticket:')), set.slice(0, 3).map((s) => `ticket:${s.t}`), 'three are told');
+  assert.match(u.text, /\n\nAnd 1 more tomorrow\.$/);
+  const bytes = Buffer.byteLength(`${JSON.stringify(u)}\n`);
+  t.diagnostic(`the line is ${bytes} bytes`);
+  assert.ok(bytes <= 4096, `a log line's limit: ${bytes} bytes`);
+});
+
 test('news A5: the row reads News with no Your move mark, in no count; after the owner replies, the ordinary mark', { skip: canDrive ? false : 'no Chrome to drive' }, async (t) => {
   const later = cleanup(t);
   // the dashboard reads on the real clock: lines an hour old, news on the real clock

@@ -161,7 +161,7 @@ export function subjectProblem(s) {
   for (const [k, v] of Object.entries(s)) {
     if (k === 'kind') continue;
     let p;
-    if (k === 'at') p = s.kind === 'page' ? box('at', v, ['x', 'y'], true) : text('at', v, SUBJECT_AT_MAX) ?? (ARTIFACT_AT.test(v) ? null : 'at is main, a worktree name, or tree:<id>');
+    if (k === 'at') p = s.kind === 'page' ? box('at', v, ['x', 'y'], true) : text('at', v, SUBJECT_AT_MAX) ?? (ARTIFACT_AT.test(v) ? null : 'at is main, a worktree name, tree:<id> or origin:<branch>');
     else if (k === 'point') p = box('point', v, ['x', 'y']);
     else if (k === 'viewport') p = box('viewport', v, ['w', 'h']);
     else if (k === 'errors') p = !Array.isArray(v) || v.length > SUBJECT_ERRORS ? `errors is a list of at most ${SUBJECT_ERRORS}` : v.map((e, i) => text(`errors[${i}]`, e, SUBJECT_ERROR_MAX)).find(Boolean) ?? null;
@@ -960,10 +960,15 @@ export function cmdNews() {
         const capped = supervisorThreadCap(views);
         if (capped) return { no: `news starts its own thread, and ${capped}; nothing was written` };
       }
+      // the turn is tried before anything is written (kit-1477): appendLog makes every check on it, and unless holds
+      // the write. A turn refused only after its goal and thread lines would leave an empty thread waiting on the
+      // owner, one more every tick. A goal or thread not made yet is named by an id of the real length
+      const unmade = (prefix) => `${prefix}-00000000-000000000-supervisor`;
+      const turn = (goalId, thread) => ({ type: 'turn', thread, ...newsMessage(items, goalId), news: true });
+      appendLog(turn(up?.id ?? unmade('g'), open?.id ?? unmade('t')), 'supervisor', { unless: () => true });
       const goal = up ?? appendLog({ type: 'goal', kind: 'upkeep', title: 'Upkeep' }, 'supervisor');
-      const m = newsMessage(items, goal.id);
       const t = open ?? appendLog({ type: 'thread', title: NEWS_TITLE, subject: { kind: 'item', ref: `goal:${goal.id}` } }, 'supervisor');
-      const u = appendLog({ type: 'turn', thread: t.id, text: m.text, refs: m.refs, news: true }, 'supervisor');
+      const u = appendLog(turn(goal.id, t.id), 'supervisor');
       return { said: [t.id, `${u.id}: told ${Math.min(items.length, NEWS_MOST)} of ${items.length}${items.length > NEWS_MOST ? `; ${items.length - NEWS_MOST} wait for the next` : ''}`] };
     }, { staleMs: 25000, waitMs: 30000 });
   } catch (e) { r = { no: e.message }; } finally { setDieThrows((was)); }

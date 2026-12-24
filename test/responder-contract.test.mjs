@@ -501,6 +501,44 @@ test('responder-contract A5 A8: the draft fingerprint route, the /api/view comme
     assert.equal((await dashGet(port, fpRoute())).status, 200, 'no sec-fetch-site (not a browser): answered');
   });
 
+  await t.test("A5d: a draft that can't be read is a failure (500, describe exit 1), never no draft (404, exit 3)", async () => {
+    // root reads every folder whatever its mode, so nothing here is unreadable to it
+    if (process.getuid?.() === 0) return;
+    const view = `/api/view?kind=artifact&slug=fp-fixture&at=wt-fp`;
+    for (const dir of [draft, path.dirname(draft)]) {
+      const mode = fs.statSync(dir).mode;
+      fs.chmodSync(dir, 0);
+      try {
+        const r = await dashGet(port, fpRoute(), SAME);
+        assert.equal(r.status, 500, `artifact-fp, ${path.basename(dir)} unreadable: ${r.body}`);
+        assert.match(JSON.parse(r.body).error, /EACCES/);
+        assert.equal((await dashGet(port, view, SAME)).status, 500, `/api/view, ${path.basename(dir)} unreadable`);
+        const d = F.run(F.old, ['artifact', 'describe', 'fp-fixture', '--at', 'wt-fp', '--json']);
+        assert.equal(d.status, 1, d.err || d.out);
+        assert.match(d.err, /could not read the files at wt-fp \(EACCES\)/);
+      } finally { fs.chmodSync(dir, mode); }
+    }
+    assert.equal((await dashGet(port, fpRoute(), SAME)).status, 200, 'readable again');
+  });
+
+  await t.test('A5e: a link or a file where a draft folder would be is no draft (404, describe exit 3), whatever it leads to', async () => {
+    const arts = path.dirname(draft);
+    const shut = path.join(F.base, 'shut');
+    fs.mkdirSync(path.join(shut, 'in'), { recursive: true });
+    fs.symlinkSync('fp-loop', path.join(arts, 'fp-loop'));
+    fs.symlinkSync(path.join(shut, 'in'), path.join(arts, 'fp-shut'));
+    fs.writeFileSync(path.join(arts, 'fp-file'), 'a file');
+    fs.chmodSync(shut, 0);
+    try {
+      for (const slug of ['fp-loop', 'fp-shut', 'fp-file']) {
+        const r = await dashGet(port, fpRoute(slug), SAME);
+        assert.equal(r.status, 404, `artifact-fp, ${slug}: ${r.body}`);
+        assert.equal((await dashGet(port, `/api/view?kind=artifact&slug=${slug}&at=wt-fp`, SAME)).status, 404, `/api/view, ${slug}`);
+        assert.equal(F.run(F.old, ['artifact', 'describe', slug, '--at', 'wt-fp', '--json']).status, 3, `describe, ${slug}`);
+      }
+    } finally { fs.chmodSync(shut, 0o700); for (const n of ['fp-loop', 'fp-shut', 'fp-file']) fs.rmSync(path.join(arts, n)); }
+  });
+
   await t.test('A8: the comment over /api/view says it is polled, and names /api/artifact-fp', () => {
     const route = "u.pathname === '/api/view'";
     const src = cliRead(fs.readFileSync, fs, kitFileOf(path.join(F.old, 'docs/devteam'), route), 'utf8');

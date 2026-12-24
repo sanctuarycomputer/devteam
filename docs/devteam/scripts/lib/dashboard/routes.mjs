@@ -388,8 +388,10 @@ export async function dashRoutesViewer(D, req, res, q) {
   }
   // A draft's fingerprint, for the viewer's 2 s draft poll (responder contract, artifact-fp@1): the
   // same fp artifact describe gives, from stat calls and the oid cache (diskOid hashes only a file
-  // whose size or mtime moved), in this process: no child, no git. Drafts only: main or a published
-  // tree never changes under a viewer, so it is a 400. 404 when artifactSource finds nothing (an
+  // whose size or mtime moved), in this process: no child and no git, except for a canvas being edited,
+  // read from its branch's last commit by two git ls-tree calls a poll (kit-665), and a draft from
+  // another machine (below). Drafts only: main or a published tree never changes under a viewer, so it
+  // is a 400. 404 when artifactSource finds nothing (an
   // unknown slug or worktree, a reviewer's or scratch one, a symlinked folder). Same-origin only, as /api/threads.
   if (req.method === 'GET' && u.pathname === '/api/artifact-fp') {
     const site = req.headers['sec-fetch-site'];
@@ -407,7 +409,7 @@ export async function dashRoutesViewer(D, req, res, q) {
     }
     // a draft that vanishes mid-walk is nothing there (404); any other failure (EACCES, EMFILE) is a 500, as /api/view keeps them apart
     let src;
-    try { src = artifactSource(at, slug); } catch (e) {
+    try { src = artifactSource(at, slug, { strict: true }); } catch (e) {
       if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') return send(res, 500, 'application/json', JSON.stringify({ error: `the draft's files: ${e?.code ?? 'error'}` }));
       src = null;
     }
