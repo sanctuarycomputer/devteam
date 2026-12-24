@@ -37,6 +37,7 @@ import { gentlePlan } from './check-ticket.mjs';
 import { git } from './base.mjs';
 import { gitRun } from './reviews.mjs';
 import { goalMode } from './holds.mjs';
+import { freedBy, freedLines } from './holds.mjs';
 import { graphField } from './spend.mjs';
 import { graphGate } from './spend.mjs';
 import { graphScope } from './spend.mjs';
@@ -805,6 +806,13 @@ export function cmdMerge() {
     }
   }
   out(relanded?.outside ? `logged the landing of ${branch} at ${sha.slice(0, 12)}${inR}, merged outside merge in ${relanded.tip.slice(0, 12)}: every check passed (${act.id})` : `merged ${branch} at ${sha.slice(0, 12)}${inR} (${act.id})`);
+  // the tickets this merge freed, named now with their start command (kit: a freed ticket sat idle until
+  // the next ready read). Best effort: a read that fails is said, and the merge stays done.
+  if (id) {
+    let freed = [];
+    try { freed = freedBy(id); } catch (e) { warn(`merged; couldn't list the tickets it made ready (${e.message}): run ready`); }
+    for (const line of freedLines(freed)) out(line);
+  }
 }
 // merge <id> --landed: the commit on main's first-parent line that merged exactly this head, made
 // outside merge (a change across two repos whose PRs the supervisor merged by hand), as { merge, onto },
