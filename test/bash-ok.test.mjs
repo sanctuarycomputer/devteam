@@ -316,11 +316,11 @@ const sh = (o, input, env = {}) => spawnSync('/bin/sh', ['-c', entry(o)[0].hooks
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 // refused unchecked: exit 2, which blocks the call on every Claude Code, with what failed and what to do
 const NEXT = new RegExp(['devteam: the Bash guard failed, so this command was not run\\. Run it again once\\. If it fails again, stop using Bash and end the turn with this message\\.',
-  '.* docs/devteam/scripts/devteam\\.mjs in the main checkout is broken, or older than this guard,',
+  '.* docs/devteam/scripts/devteam\\.mjs in the main checkout, or a file beside it in that folder, is broken, or older than this guard,',
   '.* Rolled back on purpose: restart the sessions\\. A merge in progress: git merge --abort\\.',
-  ' git status shows that file changed: git checkout HEAD -- docs/devteam/scripts/devteam\\.mjs \\(it drops edits not committed\\)\\. Not on its main branch: switch back to it\\.',
+  ' git status shows a file there changed: git checkout HEAD -- docs/devteam/scripts \\(it drops edits not committed\\)\\. Not on its main branch: switch back to it\\.',
   ' None of these: paste the last line of this message \\(not the copy of it above\\), .*shallow clone, git fetch --unshallow first\\)\\. If that version fails too, "When the Bash guard fails" in docs/devteam/process/supervisor\\.md goes further back:',
-  '\\ncd .* && git restore --source=.* -- docs/devteam/scripts/devteam\\.mjs$'].join(''), 'm');
+  "\\ncd .* && git restore --source=.* -- docs/devteam/scripts ':\\^docs/devteam/scripts/canvas\\.mjs'$"].join(''), 'm');
 const refused = (r, why, what) => {
   assert.equal(r.status, 2, `${what}: blocked (exit ${r.status}, ${r.stdout}${r.stderr})`);
   assert.match(r.stderr, why, `${what}: says what failed`);
