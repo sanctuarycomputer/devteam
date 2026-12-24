@@ -50,8 +50,8 @@ test("H4 a changed pin whose form isn't main's package_source is refused naming 
   const a = I.dt([...A.args, '--dry-run']);
   assert.notEqual(a.status, 0, `H4 npm form, main github: refused (${a.out})`);
   assert.match(a.out, /pins @sanctuarycomputer\/devteam@0\.101\.0 from npm, but main's package_source is "github": a changed pin comes from main's package_source/, 'H4 npm form, main github: named');
-  // main npm (unset, the default), a GitHub-form pin; and with the PR setting github itself
-  const J = await instance('h4-npm');
+  // main npm, a GitHub-form pin; and with the PR setting github itself
+  const J = await instance('h4-npm', { source: 'npm' });
   const q = J.answered();
   for (const [slug, edit] of [['gh-pin', null], ['gh-pin-set', (w) => editSettings(w, (s) => ({ ...s, package_source: 'github' }))]]) {
     const B = J.pr(slug, { pin: ghPairOf('0.101.0'), set: 'v0.101.0', edit });

@@ -129,7 +129,7 @@ test('I14 a hub refusal after .kit switched exits 2 and names the hub', async ()
   assert.equal(current(t.kitTree), F2, 'I14 .kit switched');
 });
 
-test('G9 package install --into takes --source github|npm (default npm, any other value refused); github installs the release asset with no npm view and no registry tarball', async () => {
+test('G9 package install --into takes --source github|npm (without it, npm once npm has the GitHub release; any other value refused); github installs the release asset with no npm view and no registry tarball', async () => {
   const b = await box('g9');
   // a stopped run's leftover beside it is removed; another destination's (alpha-2's) is not
   for (const n of ['.new-alpha-1-deadbeef', '.new-alpha-1-deadbeef.npm', '.new-alpha-2-1-deadbeef']) fs.mkdirSync(path.join(b.base, n));
@@ -143,7 +143,7 @@ test('G9 package install --into takes --source github|npm (default npm, any othe
   assert.deepEqual(fs.readdirSync(b.base).filter((n) => n.startsWith('.new-')), ['.new-alpha-2-1-deadbeef'], 'G9 its own leftovers removed, another destination\'s kept');
   const d = b.run(['--version', L1, '--into', path.join(b.base, 'default')]);
   assert.equal(d.status, 0, `G9 the default: exit 0 (${d.out})`);
-  assert.ok(b.reg.calls().some((c) => c.argv[0] === 'view'), 'G9 the default is npm (npm view ran)');
+  assert.ok(b.reg.calls().some((c) => c.argv[0] === 'view'), 'G9 without --source, npm is asked for the release (npm view ran)');
   for (const bad of ['gitlab', 'GitHub', '']) {
     const x = b.run(['--version', L1, '--into', path.join(b.base, `bad-${bad}`), '--source', bad]);
     assert.equal(x.status, 1, `G9 --source ${JSON.stringify(bad)}: exit 1 (${x.out})`);
@@ -166,7 +166,7 @@ test('G10 no fallback between sources: npm\'s E404 or an empty npm view is unpub
   fs.writeFileSync(path.join(shim, 'npm'), `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a[0] === '--version') console.log('10.9.0');\nprocess.exit(0);\n`, { mode: 0o755 });
   const env = b.reg.env(clean());
   env.PATH = `${shim}${path.delimiter}${env.PATH}`;
-  const e = b.run(['--version', L1, '--into', b.into], env);
+  const e = b.run(['--version', L1, '--into', b.into, '--source', 'npm'], env);
   assert.equal(e.status, 1, `G10 an empty npm view: exit 1 (${e.out})`);
   assert.match(e.out, /refused \(unpublished\).*answered nothing/, 'G10 an empty npm view: unpublished');
   assert.deepEqual(asked(b.reg).github, [], 'G10 an empty view: nothing asked of GitHub');

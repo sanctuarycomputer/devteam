@@ -3322,11 +3322,11 @@ exit 0
       "key": "package_source",
       "group": "Upstream and releases",
       "name": "Kit package source",
-      "description": "where kit releases are installed from: npm, or GitHub's release files until npm is set up",
+      "description": "where kit releases are installed from; unset: GitHub's release files until npm has the same release, then npm by itself",
       "shown": "value",
-      "value": "npm",
+      "value": "github",
       "set": false,
-      "default": "npm",
+      "default": "github",
       "owner_only": "governance-edit"
     },
     {

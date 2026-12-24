@@ -308,7 +308,7 @@ test('W4 the owner\'s answer removes package_source from main: npm-ready goes qu
   const S = start('v1.0.2');
   assert.match(S.said, new RegExp(`package pin v1\\.0\\.2: pinned ${esc(NAME)}@1\\.0\\.2 \\(layout 1, sha512-[^\\n)]*…\\) in `), `W4 chore start pinned v1.0.2 from npm (${S.said})`);
   assert.deepEqual(pairAt(S.w), npmPair('1.0.2'), 'W4 the pair is the npm form');
-  assert.deepEqual(reg.calls().slice(c0).map((c) => c.argv[0]), ['--version', 'view'], 'W4 npm ran as an npm pin runs it, no more');
+  assert.deepEqual(reg.calls().slice(c0).map((c) => c.argv[0]), ['view'], 'W4 npm is asked once, for the release GitHub has (package_source unset: kit-1975)');
   // the release the finding named, pinned from npm: the npm form, with the integrity GitHub's pin had
   H.ok(['package', 'pin', 'v1.0.1'], { cwd: S.w });
   assert.deepEqual(pairAt(S.w), npmPair('1.0.1'), 'W4 v1.0.1 pinned again is the npm form of the same integrity');
@@ -334,7 +334,7 @@ test('W5 the npm-form sync: before it merges, the GitHub install in .kit is curr
   assert.match(r.stdout, /pin: @sanctuarycomputer\/devteam@1\.0\.2 \(layout 1\) is the registry's, with its provenance; it installs after the merge/, 'W5 merge verified the npm pin');
   const urls = reg.requests().slice(asked).map((q) => q.url);
   assert.ok(urls.some((u) => u.startsWith('/-/npm/v1/attestations/')), `W5 merge read the registry's provenance (${urls.join(' ')})`);
-  assert.ok(!urls.some((u) => u.startsWith(`/${REPO}/releases/download/`)), `W5 merge asked GitHub for nothing (${urls.join(' ')})`);
+  assert.equal(urls.filter((u) => u.startsWith(`/${REPO}/releases/download/`)).length, 1, `W5 merge held npm's to GitHub's release, asked once (${urls.join(' ')})`);
   H.catchUp();
   assert.equal(H.atMain('package-lock.json'), strip(npmPair('1.0.2')['package-lock.json']), "W5 main's pin is the npm form");
   st = H.status();

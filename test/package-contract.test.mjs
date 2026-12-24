@@ -233,7 +233,7 @@ test('C19 the comment above packagePinPair states kit-install@2', () => {
   const c = prose(contractComment());
   for (const [what, re] of [
     ['its name', /kit-install@2/],
-    ['the setting and its default', /package_source is github or npm, an owner setting \(governance-edit\)[\s\S]*Its default is npm, and it never changes/],
+    ['the setting and its default', /package_source is github or npm, an owner setting \(governance-edit\)[\s\S]*Unset \(kit-1975\), [\s\S]*github, until npm has name@version with the integrity of its GitHub release[\s\S]*then npm/],
     ['the release URL', /https:\/\/github\.com\/<upstream_repo>\/releases\/download\/v<version>\/<pack>/],
     ['the pack name', /<pack> is npm pack's file name: the name without its @, its \/ as -, then -<version>\.tgz/],
     ['only resolved differs', /Only resolved differs between the forms/],

@@ -14,7 +14,7 @@ import { startFakeRegistry } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-pin.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
-const { SRC, scratch, GIT, instance, expected } = await setup();
+const { SRC, scratch, GIT, instance, expected, onMain } = await setup();
 
 test('C7 chore start devteam-sync-<tag> pins in the new worktree and prints the line; another slug pins nothing', async () => {
   const I = instance('c7', { syncOn: true });
@@ -46,6 +46,7 @@ test('C7 chore start devteam-sync-<tag> pins in the new worktree and prints the 
 
 test('C8 a pin that fails never stops the chore from starting', async () => {
   const I = instance('c8', { syncOn: true });
+  onMain(I, { package_source: 'npm' });
   const reg = await startFakeRegistry({ fail: 'unreachable' });
   try {
     const env = { ...reg.env(I.clean), DEVTEAM_ROLE: 'supervisor' };

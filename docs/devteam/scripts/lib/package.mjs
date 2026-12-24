@@ -24,6 +24,7 @@ import { logWriter } from './log.mjs';
 import { mainRef } from './log.mjs';
 import { mainRoot } from './state.mjs';
 import { out } from './base.mjs';
+import { packageSourceAt } from './settings.mjs';
 import { positional } from './state.mjs';
 import { projectInRepo } from './state.mjs';
 import { recurringRegistry } from './state.mjs';
@@ -140,8 +141,13 @@ import { writerClass } from './log.mjs';
 // kit-install@2 (kit-1050, design kit-package-dist revision 4): a second source, GitHub's release files,
 // until npm is set up. Every kit-install@1 rule stays; this adds:
 // - The setting. package_source is github or npm, an owner setting (governance-edit) read from main's
-//   committed settings as package_name is. Its default is npm, and it never changes. Any other value is
-//   withheld, and what reads it checks it where it is used.
+//   committed settings as package_name is. Set, it is the source. Any other value is withheld, and what
+//   reads it checks it where it is used. Unset (kit-1975), the source is worked out for each version from
+//   what the two publish, never from a log: github, until npm has name@version with the integrity of its
+//   GitHub release (npmHasRelease says ready), then npm. No npm, no answer or another integrity leaves it
+//   github. package pin and package install --into work it out so. Merge takes a changed pin in the npm
+//   form only while that holds, and one in the GitHub form always, checked in full by its own form: npm
+//   may have got the version since it was pinned. package install follows main's pin, whatever is set.
 // - The pair's GitHub form. packagePinPair takes resolved as the registry's tarball URL or as exactly
 //   https://github.com/<upstream_repo>/releases/download/v<version>/<pack>. <pack> is npm pack's file name:
 //   the name without its @, its / as -, then -<version>.tgz. Each part of the repository matches
@@ -454,6 +460,22 @@ export function npmRun(args, { cwd, timeout = 120000 } = {}) {
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error?.code ?? null, registry };
   } finally { fs.rmSync(conf, { recursive: true, force: true }); }
 }
+// npmHasRelease (kit-1057, kit-1975): what npm says of name@version beside its GitHub release, whose
+// pack's sha512 is integrity: { is: 'ready' } npm has it with that integrity, { is: 'differs', theirs }
+// with another one (a tampering signal), { is: null } anything else (no npm, no answer in 30 s, a 404, a
+// manifest of another version, no sha512 integrity). One npm view; it throws nothing and logs nothing.
+export function npmHasRelease({ name, version, integrity }) {
+  let view = null;
+  try {
+    view = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-npm-view-'));
+    fs.writeFileSync(path.join(view, 'package.json'), '{}\n');
+    const r = npmRun(['view', `${name}@${version}`, '--json'], { cwd: view, timeout: 30000 });
+    const nm = r.status === 0 && !r.error ? JSON.parse(r.stdout) : null;
+    const theirs = nm?.name === name && nm?.version === version ? nm.dist?.integrity : null;
+    if (typeof theirs !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(theirs)) return { is: null };
+    return theirs === integrity ? { is: 'ready' } : { is: 'differs', theirs };
+  } catch { return { is: null }; } finally { if (view) { try { fs.rmSync(view, { recursive: true, force: true }); } catch {} } }
+}
 // package pin <tag> (kit-install@1, decision 2 of kit-package-dist): writes docs/devteam/package.json and
 // package-lock.json into kitDir, packagePinPair's output for the registry's manifest of
 // <package_name from main's settings>@<tag without its v>, layout from the manifest's devteam.layout.
@@ -471,7 +493,9 @@ export function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // `package pin <tag>` as a command of its own in that worktree, so nothing the pin does (a die in its
 // log write included) ends the start, and returns { exit, line } from what that command printed.
 // kit-install@2 (kit-1053): main's package_source picks the source, github or npm (any other value exits
-// 1 before anything is asked). With github, npm is run only after the pin is written (kit-1057's check,
+// 1 before anything is asked). Unset (kit-1975), the GitHub release is fetched and checked as with github,
+// then npm is asked before the pin is written: npm having it with the same integrity, the npm form is
+// written; else the GitHub form is, and an integrity that differs is logged. With github set, npm is run only after the pin is written (kit-1057's check,
 // below). The pack is githubAsset's fetch of
 // https://github.com/<main's upstream_repo, exactly <owner>/<repo>, else exit 1>/releases/download/
 // v<version>/<pack>, its manifest packManifest's, and the pair packagePinPair's GitHub form with the
@@ -499,7 +523,7 @@ export function packagePin(kitDir, tag, { sync = null } = {}) {
   const s = main ? settingsAt(main) : null;
   const name = s?.package_name;
   if (typeof name !== 'string' || !name) return { exit: 1, line: `package pin ${tag}: can't read package_name from main's settings${main ? ` (${main})` : ' (no main branch)'}; ${files} left as they were` };
-  const source = s.package_source;
+  const { set: sourceSet, value: source } = packageSourceAt(main);
   if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package pin ${tag}: main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm; ${files} left as they were` };
   const repo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof s.upstream_repo === 'string' ? s.upstream_repo : '');
   if (source === 'github' && (!repo || /^\.+$/.test(repo[1]) || /^\.+$/.test(repo[2]))) return { exit: 1, line: `package pin ${tag}: main's upstream_repo is ${JSON.stringify(s.upstream_repo ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to pin from; ${files} left as they were` };
@@ -574,23 +598,19 @@ export function packagePin(kitDir, tag, { sync = null } = {}) {
       // a release with its pack and not its bundle is half uploaded: unpublished until both are there
       const bundle = fetched(`${url}.sigstore.json`, 'bundle');
       if (!bundle.bytes) return bundle;
+      // kit-1975: package_source unset, npm having this very release makes the pin npm's; the owner has
+      // nothing to switch, so no package-source-npm-ready is logged
+      const before = sourceSet ? null : npmHasRelease({ name, version, integrity });
+      if (before?.is === 'ready') return write(packagePinPair({ name, version, integrity, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`, layout: man.layout }), man.layout, integrity, '');
       const done = write(pair, man.layout, integrity, ` from ${url}`);
-      // kit-1057: once the pin is written, best effort, npm is asked for the same version (npm view,
-      // through npmRun, 30 s): the same integrity logs package-source-npm-ready, another one
-      // package-source-differs. Anything else (no npm, no answer, a 404, a manifest of another version, no
-      // sha512 integrity) logs nothing, and nothing here changes the exit, the line or the files; only its
-      // log write can still die (the log's lock past its wait, or a refused line), as package-pinned's can,
-      // the pair written
+      // kit-1057: with github set, once the pin is written, best effort, npm is asked for the same version:
+      // the same integrity logs package-source-npm-ready. Another one logs package-source-differs, set or
+      // not. Nothing here changes the exit, the line or the files; only its log write can still die (the
+      // log's lock past its wait, or a refused line), as package-pinned's can, the pair written
       if (done.exit === 0) {
-        try {
-          const r = npmRun(['view', `${name}@${version}`, '--json'], { cwd: view, timeout: 30000 });
-          const nm = r.status === 0 && !r.error ? JSON.parse(r.stdout) : null;
-          const theirs = nm?.name === name && nm?.version === version ? nm.dist?.integrity : null;
-          if (typeof theirs === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(theirs)) {
-            if (theirs === integrity) note('package-source-npm-ready', `npm has ${name}@${version} with its GitHub release's integrity (${integrity.slice(0, 19)}…), so main's package_source can go back to npm`, 'npm-ready');
-            else note('package-source-differs', `npm's ${name}@${version} is ${theirs.slice(0, 19)}…, but its GitHub release (${url}) is ${integrity.slice(0, 19)}…: the two sources differ (a tampering signal)`, 'npm-differs');
-          }
-        } catch {}
+        const has = before ?? npmHasRelease({ name, version, integrity });
+        if (has.is === 'ready') note('package-source-npm-ready', `npm has ${name}@${version} with its GitHub release's integrity (${integrity.slice(0, 19)}…), so main's package_source can go back to npm`, 'npm-ready');
+        else if (has.is === 'differs') note('package-source-differs', `npm's ${name}@${version} is ${has.theirs.slice(0, 19)}…, but its GitHub release (${url}) is ${integrity.slice(0, 19)}…: the two sources differ (a tampering signal)`, 'npm-differs');
       }
       return done;
     }
@@ -644,15 +664,15 @@ export function packagePin(kitDir, tag, { sync = null } = {}) {
 // kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
 // package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
 // check, if any, is the newer one); merge's install of that tag doesn't count.
-//  - npm-ready is a low finding (ask the owner to set package_source back to npm) while main's
-//    package_source is github, when it is the latest check in the 14 days and about the tag of the latest
+//  - npm-ready is a low finding (ask the owner to set package_source back to npm) while main's settings
+//    set package_source to github (unset, it switches by itself: kit-1975, and settings here has it null), when it is the latest check in the 14 days and about the tag of the latest
 //    package-pinned (a pin or a merge's install).
 //  - differs is a medium finding (a tampering signal) for each tag whose latest check it is, whatever
 //    package_source says and however old it is: only a later pin of that tag quiets it (ruling
 //    m-20261129-222112453), or an ack.
 // It reads only the log and main's settings, as package pin and merge read package_source
 // (settingsAt(mainRef()), a local git read): no npm, no network.
-export function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); return (m && settingsAt(m, { orNull: true })) || { ...SETTINGS_DEFAULTS }; })()) {
+export function packagePinFindings(add, now = Date.now(), settings = (() => { const m = mainRef(); const s = m && settingsAt(m, { orNull: true }); return s ? { ...s, package_source: packageSourceAt(m)?.set ? s.package_source : null } : { ...SETTINGS_DEFAULTS, package_source: null }; })()) {
   const latest = new Map();
   let pinned = null, check = null;
   const written = new Map(), checks = new Map();
@@ -1037,9 +1057,9 @@ export function packageProvenance({ name, version, integrity, resolved, pack } =
 // pin, left as it is), is locked by withLock(<into>), has a stopped run's leftovers beside it removed
 // (.new-<basename>-<pid>-<8 hex> and its .npm, never another destination's), and has no current, no
 // pruning and no hub step.
-export function packageInstall({ version = null, into = null, source = 'npm' } = {}) {
+export function packageInstall({ version = null, into = null, source = null } = {}) {
   const VER = /^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$/;
-  if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm; nothing installed` };
+  if (source !== null && source !== 'github' && source !== 'npm') return { exit: 1, line: `package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm; nothing installed` };
   // an install's longest run is npm ci 120 s, audit 120 s, the bundle 30 s and five git calls of 120 s:
   // 870 s, so a lock is stale only past 30 minutes, and a second install waits up to 20
   const LOCK = { staleMs: 30 * 60000, waitMs: 20 * 60000 };
@@ -1295,10 +1315,14 @@ export function packageInstall({ version = null, into = null, source = 'npm' } =
     const dest = path.resolve(String(into));
     const what = `${name}@${v} into ${dest}`;
     const left = `${dest} left as it was`;
+    // no --source (kit-1975): main's package_source when it is set, else github until npm has this release
+    const setting = source === null && main ? packageSourceAt(main) : null;
+    if (setting?.set && setting.value !== 'github' && setting.value !== 'npm') return { exit: 1, line: `package install: main's package_source is ${JSON.stringify(setting.value ?? null).slice(0, 80)}, not github or npm; nothing installed` };
+    const from = source ?? (setting?.set ? setting.value : 'github');
     const bad = npmCheck();
     if (bad) return refused(what, bad.cause, bad.why, left);
     let p;
-    if (source === 'github') {
+    if (from === 'github') {
       // the release asset of upstream_repo (main's, or the kit's own with no project), read as package pin
       // reads it: the pack's own manifest is the pin, its sha512 the integrity. Never npm's registry
       const up = main ? settingsAt(main)?.upstream_repo : commonDir ? null : SETTINGS_DEFAULTS.upstream_repo;
@@ -1313,6 +1337,7 @@ export function packageInstall({ version = null, into = null, source = 'npm' } =
       const own = packOf(got.bytes, p);
       if (!own.pm) return refused(what, 'manifest', `the release asset ${url}: ${own.why}`, left);
       try { packagePinPair(p); } catch (e) { return refused(what, 'manifest', `the release asset ${url} isn't a pin (${e.message})`, left); }
+      if (source === null && !setting?.set && npmHasRelease(p).is === 'ready') p = { ...p, resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.indexOf('/') + 1)}-${v}.tgz` };
     }
     let view = null;
     let man = null;
@@ -1541,7 +1566,9 @@ export function packagePrune(tree, keep) {
 //   layout-1 pin (the merge goes on; merge logs it as a finding) and a refusal for a strict one.
 // kit-install@2 (kit-1055): the pin's form is its resolved's, the registry's or GitHub's. A PR that
 // changes the pin must pin in main's package_source's form (github or npm; any other value refuses),
-// whatever its own settings say; an unchanged pin (a launcher sync with main's pair) is checked by its own
+// whatever its own settings say; unset there (kit-1975), either form does, and an npm-form pin must also
+// have its GitHub release's integrity (the release's pack is fetched, after npm's own checks): a differing
+// one refuses, no release or no answer is a skip or a refusal as below; an unchanged pin (a launcher sync with main's pair) is checked by its own
 // form. A GitHub-form pin must name main's upstream_repo, checked before any request; the URL's tag is the
 // pin's version (packagePinPair compares it whole). After npm's version checks (as above, for both forms)
 // its release's pack is fetched once with githubAsset and stands where npm view's manifest stands: its
@@ -1632,8 +1659,8 @@ export function pinCheck({ base, sha, chore = null } = {}) {
     // changed pin must be in main's package_source's form; an unchanged one (a launcher sync with main's
     // pair) is checked by its own. A GitHub-form pin names main's upstream_repo, or nothing is fetched.
     const gh = pin.resolved.startsWith('https://github.com/');
-    if (pinChanged) {
-      const source = ms.package_source;
+    const { set: sourceSet, value: source } = packageSourceAt(main);
+    if (pinChanged && sourceSet) {
       if (source !== 'github' && source !== 'npm') { r.fails.push(`main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm, so the changed pin ${name}@${pin.version} can't be checked: the owner sets it (governance-edit), then ask again`); return r; }
       if ((source === 'github') !== gh) { r.fails.push(`pins ${name}@${pin.version} from ${gh ? 'GitHub' : 'npm'}, but main's package_source is "${source}": a changed pin comes from main's package_source (kit-install@2); ${fixes}`); return r; }
     }
@@ -1725,6 +1752,19 @@ export function pinCheck({ base, sha, chore = null } = {}) {
     try { pv = packageProvenance({ name, version: pin.version, integrity: pin.integrity }); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
     if (pv.unreachable) return skip('unreachable', pv.why);
     if (!pv.ok) return differs(`its provenance is refused (${pv.refused}): ${pv.why}`);
+    // package_source unset (kit-1975): npm is the source only for a release GitHub has with this integrity
+    if (pinChanged && !sourceSet) {
+      const rp = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(up ?? '');
+      if (!rp || /^\.+$/.test(rp[1]) || /^\.+$/.test(rp[2])) { r.fails.push(`can't check the pin ${what}: main's upstream_repo is ${JSON.stringify(ms?.upstream_repo ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no GitHub release to hold npm's to: the owner sets upstream_repo, or package_source to npm (governance-edit), then ask again`); return r; }
+      const url = `https://github.com/${up}/releases/download/${pinTag}/${name.replace(/^@/, '').replace('/', '-')}-${pin.version}.tgz`;
+      let a;
+      try { a = githubAsset(url, 'pack'); } catch (e) { r.fails.push(`can't check the pin ${what}: ${e.message}`); return r; }
+      if (a.unpublished) return skip('unpublished', `main sets no package_source, so an npm pin is held to its GitHub release: ${a.why}`);
+      if (a.unreachable) return skip('unreachable', `main sets no package_source, so an npm pin is held to its GitHub release: ${a.why}`);
+      if (!a.ok) return differs(`the fetch of its GitHub release was refused (${a.refused}): ${a.why}`);
+      const packSha = `sha512-${crypto.createHash('sha512').update(a.bytes).digest('base64')}`;
+      if (packSha !== pin.integrity) return differs(`its GitHub release (${url}) is ${packSha.slice(0, 30)}…, not npm's ${pin.integrity.slice(0, 30)}…, so npm is not the source`);
+    }
     r.verified = true;
     r.install = r.strict ? 'before' : 'after';
     return r;
@@ -1751,11 +1791,12 @@ export function cmdPackage() {
     if (positional.length !== 1) die('usage: package install [--version v --into <dir> [--source github|npm]]');
     const version = flagStr('version') ?? null, into = flagStr('into') ?? null;
     if ((version === null) !== (into === null) || flags.version === true || flags.into === true) die('package install: --version v and --into <dir> go together (the box\'s case); with neither it installs main\'s pin');
-    // --source picks --into's source (kit-install@2): npm by default, github or npm only, never a fallback
-    // between them; main's pin names its own source, so it takes none
+    // --source picks --into's source (kit-install@2): github or npm only, never a fallback between them;
+    // without it, main's package_source, or its default (kit-1975). Main's pin names its own source, so it
+    // takes none
     if (flags.source !== undefined && into === null) die('package install: --source goes with --version v --into <dir>; main\'s pin names its own source');
-    const source = flags.source === undefined ? 'npm' : flags.source;
-    if (source !== 'github' && source !== 'npm') die(`package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm`);
+    const source = flags.source === undefined ? null : flags.source;
+    if (source !== null && source !== 'github' && source !== 'npm') die(`package install: --source ${JSON.stringify(String(source).slice(0, 40))} is not github or npm`);
     if (into === null && (!commonDir || !projectInRepo)) die('package install installs main\'s pin in a project: run it in one of home\'s checkouts, or give --version v --into <dir>');
     const r = packageInstall({ version, into, source });
     if (r.exit) { process.stderr.write(`devteam: ${r.line}\n`); process.exit(r.exit); }

@@ -126,7 +126,7 @@ export async function setup() {
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'synced');
     singleScript(path.join(root, 'docs/devteam'));
-    editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0' }));
+    editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0', package_source: 'npm' }));
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
     g(['remote', 'add', 'origin', origin], root);
     g(['add', '-A'], root);

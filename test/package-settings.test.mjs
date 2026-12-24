@@ -130,17 +130,17 @@ test('the Settings page: each named in plain words, owner-only, and only a value
   } finally { F.done(); }
 });
 
-// ---- kit-install@2 (kit-1050): package_source, github or npm, default npm --------------------------
+// ---- kit-install@2 (kit-1050): package_source, github or npm, default github (kit-1975) --------------------------
 
-test('S1 a fresh instance reads package_source npm, and main\'s github is read as github', () => {
+test('S1 a fresh instance reads package_source github, and main\'s npm is read as npm', () => {
   const F = fleetFixture('pkg-source-default');
   try {
-    assert.equal(get(F, 'package_source'), 'npm', 'S1 the default is npm');
-    editSettings(F.old, (j) => { j.package_source = 'github'; });
-    assert.equal(get(F, 'package_source'), 'npm', 'S1 a working-tree edit is not read: main has npm');
+    assert.equal(get(F, 'package_source'), 'github', 'S1 the default is github');
+    editSettings(F.old, (j) => { j.package_source = 'npm'; });
+    assert.equal(get(F, 'package_source'), 'github', 'S1 a working-tree edit is not read: main has github');
     F.g(['checkout', '-q', '--', SETTINGS], F.old);
-    onMain(F, (j) => { j.package_source = 'github'; });
-    assert.equal(get(F, 'package_source'), 'github', 'S1 github set on main is read');
+    onMain(F, (j) => { j.package_source = 'npm'; });
+    assert.equal(get(F, 'package_source'), 'npm', 'S1 npm set on main is read');
   } finally { F.done(); }
 });
 
@@ -170,10 +170,10 @@ test('S3 the Settings page names package_source and shows only github and npm', 
     assert.ok(e.description && e.description.length <= 140 && !/\n/.test(e.description), 'S3 a one-line description');
     assert.equal(e.group, 'Upstream and releases', 'S3 its group');
     assert.equal(e.owner_only, 'governance-edit', 'S3 it is the owner\'s');
-    assert.deepEqual([e.value, e.withheld, e.default], ['npm', undefined, 'npm'], 'S3 the default npm shows');
-    onMain(F, (j) => { j.package_source = 'github'; });
+    assert.deepEqual([e.value, e.withheld, e.default], ['github', undefined, 'github'], 'S3 the default github shows');
+    onMain(F, (j) => { j.package_source = 'npm'; });
     e = entry('package_source');
-    assert.deepEqual([e.value, e.withheld], ['github', undefined], 'S3 github shows');
+    assert.deepEqual([e.value, e.withheld], ['npm', undefined], 'S3 npm shows');
     for (const bad of ['GitHub', 'NPM', 'git', 'registry', '', 'npm ', 'github\n', true, 1, null, ['npm'], {}]) {
       onMain(F, (j) => { j.package_source = bad; });
       e = entry('package_source');
