@@ -18,7 +18,7 @@ const D = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'u
 const DEFAULTS = ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
 const LEGACY = DEFAULTS;
 // the kit's default: main only as a whole ref
-const SHIPPED = ['gh pr merge*', 'gh api*', 'git push* main', 'git push* main *', 'git push*:main', 'git push*:main *', 'git push*/main', 'git push*/main *', "git push*'main'*", 'git push*"main"*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
+const SHIPPED = ['gh pr merge*', 'gh api*', 'git push* main*', "git push*'main*", 'git push*"main*', 'git push*:main*', 'git push*{main*', 'git push*,main*', 'git push*(main*', 'git push*=main*', 'git push*\\main*', 'git push*;main*', 'git push*|main*', 'git push*&main*', 'git push*/main', 'git push*/main *', "git push*/main'*", 'git push*/main"*', 'git push*/main:*', 'git push*/main;*', 'git push*/main>*', 'git push*/main<*', 'git push*/main}*', 'git push*/main,*', 'git push*/main|*', 'git push*/main&*', 'git push*/main)*', 'git push*/main\\*', 'git push*/main`*', 'git push*--force*', 'git push*-f *', 'git push*+*'];
 
 // deniedFor through pushDeniedWords, as the kit has them, run with nothing else
 const helpers = () => {
@@ -193,6 +193,30 @@ test('the default names main only as a whole ref: every push to main is refused,
   assert.ok(!refused('git push -u origin ticket/console-05-trunk-tidy', 'trunk'), 'a branch that holds trunk pushes in a repo on trunk');
   assert.equal(pushDeniedBy(SHIPPED, 'main', 'ticket/client-140-remaining'), null, 'cocoon\'s client-140 pushes under the default');
   assert.equal(pushDeniedBy(SHIPPED, 'main', 'plan/main'), 'git push*/main', 'a planner feature named main is still refused where it is made');
+});
+
+test('the default refuses main however the shell spells it: quoted refspecs, tab, newline, CR, glued punctuation; on trunk too', () => {
+  const { denyGlob, pushDeniedBy } = helpers();
+  const src = /\nfunction deniedFor\(rules, mb\) \{[\s\S]*?\n\}\n/.exec(D);
+  const deniedFor = new Function(`${src[0]}; return deniedFor;`)();
+  const refused = (cmd, mb = 'main') => deniedFor(SHIPPED, mb).some((r) => denyGlob(r, cmd));
+  const spellings = (m) => [
+    `git push origin "HEAD:${m}"`, `git push origin 'HEAD:${m}'`, `git push origin "refs/heads/${m}"`, `git push origin 'HEAD:refs/heads/${m}'`,
+    `git push origin\t${m}`, `git push origin HEAD:${m}\t-q`, `git push origin \\\n${m}`, `git push origin HEAD:${m}\n`, `git push origin ${m}\r`,
+    `git push origin ${m}""`, `git push origin ''${m}`, `git push origin {${m},}`, `git push origin ${m}>/dev/null`, `git push origin HEAD:${m};`,
+    `git push origin HEAD:${m}&&echo ok`, `git push origin refs/heads/${m}:refs/heads/${m}`, `git push origin refs/heads/${m}>/dev/null`, `git push origin \\${m}`,
+    `git push origin "refs/heads/${m}"\t-q`, `git push origin refs/heads/${m}\n`, `git push origin refs/heads/${m};`,
+  ];
+  for (const cmd of spellings('main')) assert.ok(refused(cmd), `refused: ${JSON.stringify(cmd)}`);
+  for (const cmd of spellings('trunk')) assert.ok(refused(cmd, 'trunk'), `refused on trunk: ${JSON.stringify(cmd)}`);
+  for (const cmd of spellings('main')) assert.ok(refused(cmd, 'trunk'), `main still refused on trunk: ${JSON.stringify(cmd)}`);
+  for (const b of ['ticket/client-140-remaining', 'ticket/api-03-domain-model', 'ticket/api-05-maintain-db', 'plan/maintenance', 'ticket/api-09-x-main', 'ticket/ops-135-rspec-vs-main-right-run']) {
+    for (const cmd of [`git push -u origin ${b}`, `git push origin ${b}`, `git push origin HEAD:${b}`, `git push origin "${b}"`, `git push -u origin\t${b}`]) assert.ok(!refused(cmd), `pushes: ${JSON.stringify(cmd)}`);
+    assert.equal(pushDeniedBy(SHIPPED, 'main', b), null, `${b} is a name the kit takes`);
+  }
+  assert.ok(!refused('git push -u origin ticket/console-05-trunk-tidy', 'trunk') && !refused('git push origin plan/trunkline', 'trunk'), 'a branch that holds trunk pushes in a repo on trunk');
+  // fail closed: a ref that only starts with the word after a character no ticket or plan branch holds is refused too
+  assert.ok(refused('git push origin HEAD:maintenance') && refused('git push origin maintenance'), 'a bare or :-prefixed maintenance is refused (workers push ticket/ and plan/ branches)');
 });
 
 test('under the default, ticket add and feature add take ids that hold main; a feature named main is refused', () => {

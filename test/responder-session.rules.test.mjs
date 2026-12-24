@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, kit, write } from './lib/kit.mjs';
-import { DEFAULT_DENY, NO_TMUX, SUP, fixture, sleep } from './lib/responder-session-fixture.mjs';
+import { DEFAULT_POLICY_DENY, NO_TMUX, SUP, fixture, sleep } from './lib/responder-session-fixture.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
 test('R4: prompt responder names its section of supervisor.md, and that section says what the responder does', () => {
@@ -82,7 +82,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     let p;
     await t.test('R8a: the default list as Bash rules, no Stop hook, the rm guard, started with that file', () => {
     p = start();
-    assert.deepEqual(p.permissions.deny, DEFAULT_DENY.map((c) => `Bash(${c})`), "the workers' default list");
+    assert.deepEqual(p.permissions.deny, DEFAULT_POLICY_DENY.map((c) => `Bash(${c})`), "the workers' default list");
     assert.equal(p.hooks.Stop, undefined, 'no Stop hook');
     const guard = p.hooks.PreToolUse[0].hooks[0];
     assert.match(guard.command, /devteam\.mjs' bash-ok 42; [\s\S]*; exit 2$/, 'the inline-rm guard, as every session the kit starts');
@@ -101,7 +101,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     const kitMjs = path.join(F.old, 'docs', 'devteam', 'scripts', 'devteam.mjs');
     const { command } = w.hooks.PreToolUse[0].hooks[0];
     assert.ok(command.includes(` '${kitMjs}' bash-ok 42; `) && command.endsWith('; exit 2'), command);
-    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
+    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_POLICY_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
     assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
     assert.deepEqual(p.permissions.deny, w.permissions.deny, "a worker's list");
     assert.ok(w.hooks?.Stop, 'the worker has its Stop hook; the responder has none');
@@ -118,7 +118,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     stop();
     F.onMain({ worker_denied_commands: undefined, main_branch: 'trunk' }, ['main', 'trunk']);
     p = start();
-    assert.ok(p.permissions.deny.includes('Bash(git push* trunk)') && p.permissions.deny.includes('Bash(git push*:trunk)') && p.permissions.deny.includes('Bash(git push* main)'), JSON.stringify(p.permissions.deny));
+    assert.ok(['Bash(git push* trunk*)', 'Bash(git push*:trunk*)', 'Bash(git push*/trunk)', 'Bash(git push*\ttrunk*)', 'Bash(git push* main*)'].every((r) => p.permissions.deny.includes(r)), JSON.stringify(p.permissions.deny));
 
     });
     await t.test("R8e: settings set refuses responder_command; settings.responder defaults to true", () => {

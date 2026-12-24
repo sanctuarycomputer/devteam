@@ -853,12 +853,21 @@ export function makeSession(role) {
 // A session's deny rules: the owner's worker_denied_commands, where a push rule that names the
 // literal branch main also names the main branch of the repo the session works in (a sibling on
 // trunk, or a home whose main_branch isn't main), so no worker pushes straight to its repo's main.
-// The default rules name main only as a whole ref (` main`, `:main`, `/main`, at the end or before a
-// space, or quoted), so a branch that merely holds the word (ticket/client-140-remaining) pushes;
-// an owner's own git push*main* still refuses any push whose words hold "main".
+// The default rules name main only as a whole ref: after any character no ticket or plan branch holds
+// (a space, a quote, :, {, ;, \ and the rest: fail closed, so HEAD:maintenance is refused too), and
+// after / only at the end or before such a character (plan/maintenance pushes). So a branch that
+// merely holds the word (ticket/client-140-remaining) pushes, and an owner's own git push*main*
+// still refuses any push whose words hold "main". A setting holds no control character, so a push
+// rule with a space next to the word gets a copy here with a tab, a newline and a carriage return in
+// its place (origin<TAB>main, a \<newline> continuation). A glob is only a guard: a hook that parses
+// the push's refspecs is the real fix.
 export function deniedFor(rules, mb) {
-  const out = [...rules];
-  if (mb && mb !== 'main') for (const c of rules) if (/^git push\b/.test(c) && /\bmain\b/.test(c)) out.push(c.replace(/\bmain\b/g, mb));
+  const out = [];
+  for (const c of rules) {
+    out.push(c);
+    if (/^git push\b/.test(c) && /\bmain\b/.test(c)) for (const ws of ['\t', '\n', '\r']) out.push(c.replace(/ (?=main\b)|(?<=\bmain) /g, ws));
+  }
+  if (mb && mb !== 'main') for (const c of [...out]) if (/^git push\b/.test(c) && /\bmain\b/.test(c)) out.push(c.replace(/\bmain\b/g, mb));
   return [...new Set(out)];
 }
 // A Bash(…) rule's glob as Claude Code reads it: * is any run of characters, the rest itself, over the whole command.
