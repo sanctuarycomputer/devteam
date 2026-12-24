@@ -58,7 +58,7 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     const after = async (tls_at) => { edit(F, 'w', { tls_days: 5, tls_at }); await polled(F, 'w'); return F.state('w').tls_days; };
     assert.equal(await after(iso(Date.now() - 10 * 60000)), 5, 'T2a: checked 10 minutes ago: not checked again');
     assert.equal(await after(iso(Date.now() + 55000)), 5, 'T2b: checked by a clock 55 s ahead: not checked again');
-    assert.equal(await after(iso(Date.now() - 2 * HOUR)), null, 'T2c: checked two hours ago: checked again');
+    assert.equal(await after(iso(Date.now() - 1.5 * HOUR)), null, 'T2c: checked 90 minutes ago: checked again');
     assert.equal(await after('not a time'), null, 'T2d: a tls_at that cannot be read: checked again');
   });
 
@@ -155,7 +155,7 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     assert.equal(F.kinds('p', 'spike').length, 1, 'S2a: 50 events in an hour two days on: a spike');
   });
 
-  test('S3 a last_seen and a seen_at under a minute ahead stay', async () => {
+  test('S3 a last_seen and a seen_at under a minute ahead stay; a seen_at that cannot be read is set again', async () => {
     const F = fixture('s3', { sensors: { p: { kind: 'probe', probe: 'sensors/p.mjs' } } }, { 'docs/devteam/project/sensors/p.mjs': printer('s3') });
     say('s3', boom());
     await polled(F, 'p', 55000);
@@ -163,6 +163,9 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     await polled(F, 'p');
     assert.equal(fingerprint(F, 'p').last_seen, was.last_seen, 'S3a: last_seen stays');
     assert.equal(fingerprint(F, 'p').seen_at, was.seen_at, 'S3b: seen_at stays');
+    put(F, 'p', 'fingerprints.json', JSON.stringify({ 'exception:boom': { ...fingerprint(F, 'p'), seen_at: 'not a time' } }));
+    await polled(F, 'p');
+    assert.ok(Date.parse(fingerprint(F, 'p').seen_at) <= Date.now(), `S3c: a seen_at that cannot be read becomes this poll's time: ${fingerprint(F, 'p').seen_at}`);
   });
 
   test('S4 a return dated 3 days ahead: the events on the right clock count toward it', async () => {
@@ -177,6 +180,19 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     say('s4', { ...boom(), at: iso(Date.now() - 60000) });
     await polled(F, 'p');
     assert.equal(F.kinds('p', 'exception').length, 2, 'S4a: the next event, on the right clock, makes two: reported');
+  });
+
+  test('S5 a return dated under a minute ahead stays', async () => {
+    const F = fixture('s5', { sensors: { p: { kind: 'probe', probe: 'sensors/p.mjs', triage: { min_count: 2, quiet_days: 1 } } } }, { 'docs/devteam/project/sensors/p.mjs': printer('s5') });
+    put(F, 'p', 'listened.json', heard());
+    say('s5', boom(2));
+    await polled(F, 'p', -2 * DAY);
+    say('s5', boom());
+    await polled(F, 'p', 55000);
+    const was = fingerprint(F, 'p').returned;
+    assert.ok(Date.parse(was) > Date.now(), `S5 control: a return dated under a minute ahead: ${was}`);
+    await polled(F, 'p');
+    assert.equal(fingerprint(F, 'p').returned, was, 'S5a: returned stays');
   });
 
   test('D1 an event the poll ahead read is read once more when the clock is put right within an interval, and never a third time', async () => {
