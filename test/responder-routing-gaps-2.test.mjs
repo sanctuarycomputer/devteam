@@ -121,6 +121,8 @@ test('responder routing gaps 2 (kit-1604)', { skip: NO_TMUX, timeout: 280000 }, 
       const T = note(...args);
       F.writerTurn('responder', T, 10 * MIN);
       assert.deepEqual([F.show(T).with ?? 'supervisor', F.show(T).waiting], ['supervisor', 'supervisor'], 'the supervisor never replied');
+      F.hand('x-01-y', { type: 'turn', thread: T, text: 'Seen' }, 8 * MIN, 'x-01-y.jsonl');
+      assert.equal(F.show(T).waiting, 'supervisor', "nor does a session's turn end it");
       F.writerTurn('supervisor', T, 5 * MIN);
       assert.deepEqual([F.show(T).with, F.show(T).waiting], ['supervisor', 'session']);
     });
@@ -167,13 +169,17 @@ test('R9 (G13) after a No, asked again only once a ticket naming that No has mer
   });
   let again;
   await t.test('R9c the fix merges: asked again, naming the No and what merged, by a command that runs', () => {
-    const merged = P.merge('ch-03-fix');
+    P.ticket('ch-03-more', 'elsewhere');
+    names('ch-03-more', Q);
+    P.merge('ch-03-fix');
+    assert.equal(goalMove(P, G).via, 'ticket:ch-03-more', 'every fix, not the first');
+    const merged = P.merge('ch-03-more');
     const m = goalMove(P, G);
     assert.equal(m.move, 'ask-goal-met');
     assert.equal(m.since, merged);
     assert.equal(m.words, 'Ask you again whether it is met: the fix for your No has merged');
     assert.deepEqual(m.ref, { kind: 'q', id: Q });
-    const said = `Asked again after your No on ${Q}. Merged since: Fix it for HOME now  then (ch-03-fix).`;
+    const said = `Asked again after your No on ${Q}. Merged since: Fix it for HOME now  then (ch-03-fix); Ticket ch-03-more (ch-03-more).`;
     assert.equal(m.command, `ask --class goal-met --goal ${G} --recommendation yes --context "${said}"`);
     P.sup(['goal', 'hand-check', G, '--what', 'the phone layout', '--steps', '1. Open it.']);
     again = P.ask(['--class', 'goal-met', '--goal', G, '--recommendation', 'yes', '--context', said]);
