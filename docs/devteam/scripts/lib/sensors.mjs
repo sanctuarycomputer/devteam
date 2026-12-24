@@ -1208,8 +1208,19 @@ export async function pollSensorLocked(m, { rollupDay = null } = {}) {
   // a rollup for each finished UTC day not rolled up yet (up to a week back), or the day asked for
   const yesterday = dateOnly(new Date(Date.now() - 86400000).toISOString());
   if (rollupDay || st.rollup_day !== yesterday) {
-    const days = rollupDay ? [rollupDay] : [6, 5, 4, 3, 2, 1].map((n) => dateOnly(new Date(Date.now() - n * 86400000).toISOString())).filter((d) => !st.rollup_day || d > st.rollup_day);
-    for (const day of days) if (!sensorKeys().has(`sensor:${m.name}:rollup:${day}`)) sensorRollup(m, day, st);
+    // a rollup_day after yesterday was saved by a clock that ran ahead and was put right (kit-1928): it is
+    // none, and the days from today on it rolled up, not over yet, are kept in rollup_again, each to be
+    // rolled up once more when it is over (the log keeps both lines; the later one has the whole day)
+    const key = `sensor:${m.name}:rollup:`;
+    const ahead = st.rollup_day > yesterday;
+    if (ahead) st.rollup_again = [...new Set([...(st.rollup_again ?? []), ...[...sensorKeys()].filter((k) => k.startsWith(key)).map((k) => k.slice(key.length)).filter((d) => d > yesterday)])];
+    const again = (d) => d <= yesterday && !!st.rollup_again?.includes(d);
+    const days = rollupDay ? [rollupDay] : [6, 5, 4, 3, 2, 1].map((n) => dateOnly(new Date(Date.now() - n * 86400000).toISOString())).filter((d) => ahead || !st.rollup_day || d > st.rollup_day);
+    for (const day of days) {
+      if (sensorKeys().has(`${key}${day}`) && !again(day)) continue;
+      sensorRollup(m, day, st);
+      if (again(day)) st.rollup_again = st.rollup_again.filter((d) => d !== day);
+    }
     if (!rollupDay) st.rollup_day = yesterday;
   }
   // once a day: samples past sample_days (written aside, then renamed over), cached events past
@@ -1341,8 +1352,9 @@ export async function pollHttp(m, st) {
     Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, confirmed: null });
     // slow: the p95 of the last hour's good checks (at least 20 of them, degraded ones left out) over
     // the target for slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
+    // (a check dated more than a minute after now, by a clock put right since, is not the last hour's: kit-1928)
     if (m.slo?.p95_ms) {
-      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok && !s.degraded).map((s) => s.ms);
+      const recent = sensorSamples(m.name, Date.now() - 3600000).filter((s) => s.ok && !s.degraded && s.t <= Date.now() + 60000).map((s) => s.ms);
       const p95 = recent.length >= 20 ? quantile(recent, 0.95) : null;
       st.slow_streak = p95 != null && p95 > m.slo.p95_ms ? (st.slow_streak ?? 0) + 1 : 0;
       if (st.slow_streak >= m.slow_after && !st.slow) {
@@ -1352,8 +1364,10 @@ export async function pollHttp(m, st) {
       } else if (!st.slow_streak) st.slow = false;
     }
   }
-  // TLS, hourly
-  if (/^https:/i.test(m.url) && (!st.tls_at || Date.now() - Date.parse(st.tls_at) > 3600000)) { st.tls_days = await tlsDaysLeft(m.url); st.tls_at = nowIso(); }
+  // TLS, hourly, and when the last check is dated more than a minute after now or can't be read, as
+  // sensorDue takes last_at (kit-1928)
+  const tlsAge = Date.now() - Date.parse(st.tls_at ?? '');
+  if (/^https:/i.test(m.url) && !(tlsAge >= -60000 && tlsAge <= 3600000)) { st.tls_days = await tlsDaysLeft(m.url); st.tls_at = nowIso(); }
   return { sample, alerts };
 }
 // A probe run (or a stream's spool drained): its events become counts and observations; a failure
