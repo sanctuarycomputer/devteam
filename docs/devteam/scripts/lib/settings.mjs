@@ -282,15 +282,19 @@ export function settingsAt(ref, { orNull = false } = {}) {
 }
 // package_source as a commit's own settings block has it (kit-1975): { set: true, value } when the block
 // sets it, whatever the value (its reader checks it), else { set: false, value: the default }; null when
-// the block isn't JSON. settingsAt alone can't tell an unset one from the owner's github, and only the
-// unset one switches to npm by itself.
+// the block isn't JSON or settings.md can't be read. settingsAt alone can't tell an unset one from the
+// owner's github, and only the unset one switches to npm by itself. Both answers come from one read, and
+// a read that failed is never "unset" (kit-1976): only a commit git says has no settings.md sets nothing,
+// or a project folder outside the repo, which no commit holds.
 export function packageSourceAt(ref) {
-  const s = settingsAt(ref);
-  if (!s) return null;
-  let own = null;
-  try { own = JSON.parse(settingsBlockAt(ref)); } catch {}
+  const file = `${projectRel}/settings.md`;
+  const text = git(['show', `${ref}:${file}`]);
+  if (text === null && projectInRepo && git(['ls-tree', '--full-tree', '--name-only', ref, '--', file]) !== '') return null;
+  const block = text?.match(/```json devteam\s*\n([\s\S]*?)\n```/)?.[1];
+  let own = {};
+  if (block != null) { try { own = JSON.parse(block); } catch { return null; } }
   const set = isObj(own) && Object.hasOwn(own, 'package_source');
-  return { set, value: s.package_source };
+  return { set, value: set ? own.package_source : SETTINGS_DEFAULTS.package_source };
 }
 // The classed settings a commit changes against a base: [{ key, cls }], or null if unreadable.
 // Whole keys as before, then the links registry entry by entry: an owner's class needs an

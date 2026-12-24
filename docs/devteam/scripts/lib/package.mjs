@@ -524,7 +524,9 @@ export function packagePin(kitDir, tag, { sync = null } = {}) {
   const s = main ? settingsAt(main) : null;
   const name = s?.package_name;
   if (typeof name !== 'string' || !name) return { exit: 1, line: `package pin ${tag}: can't read package_name from main's settings${main ? ` (${main})` : ' (no main branch)'}; ${files} left as they were` };
-  const { set: sourceSet, value: source } = packageSourceAt(main);
+  const setting = packageSourceAt(main);
+  if (!setting) return { exit: 1, line: `package pin ${tag}: can't read package_source from main's settings (${main}); ${files} left as they were` };
+  const { set: sourceSet, value: source } = setting;
   if (source !== 'github' && source !== 'npm') return { exit: 1, line: `package pin ${tag}: main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm; ${files} left as they were` };
   const repo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(typeof s.upstream_repo === 'string' ? s.upstream_repo : '');
   if (source === 'github' && (!repo || /^\.+$/.test(repo[1]) || /^\.+$/.test(repo[2]))) return { exit: 1, line: `package pin ${tag}: main's upstream_repo is ${JSON.stringify(s.upstream_repo ?? null).slice(0, 80)}, not <owner>/<repo>, so there is no release to pin from; ${files} left as they were` };
@@ -1319,6 +1321,7 @@ export function packageInstall({ version = null, into = null, source = null } = 
     const left = `${dest} left as it was`;
     // no --source (kit-1975): main's package_source when it is set, else github until npm has this release
     const setting = source === null && main ? packageSourceAt(main) : null;
+    if (source === null && main && !setting) return { exit: 1, line: `package install: can't read package_source from main's settings (${main}); nothing installed` };
     if (setting?.set && setting.value !== 'github' && setting.value !== 'npm') return { exit: 1, line: `package install: main's package_source is ${JSON.stringify(setting.value ?? null).slice(0, 80)}, not github or npm; nothing installed` };
     const from = source ?? (setting?.set ? setting.value : 'github');
     const bad = npmCheck();
@@ -1661,7 +1664,9 @@ export function pinCheck({ base, sha, chore = null } = {}) {
     // changed pin must be in main's package_source's form; an unchanged one (a launcher sync with main's
     // pair) is checked by its own. A GitHub-form pin names main's upstream_repo, or nothing is fetched.
     const gh = pin.resolved.startsWith('https://github.com/');
-    const { set: sourceSet, value: source } = packageSourceAt(main);
+    const setting = packageSourceAt(main);
+    if (pinChanged && !setting) { r.fails.push(`can't read package_source from main's settings (${main}), so its pin can't be checked`); return r; }
+    const { set: sourceSet, value: source } = setting ?? {};
     if (pinChanged && sourceSet) {
       if (source !== 'github' && source !== 'npm') { r.fails.push(`main's package_source is ${JSON.stringify(source ?? null).slice(0, 80)}, not github or npm, so the changed pin ${name}@${pin.version} can't be checked: the owner sets it (governance-edit), then ask again`); return r; }
       if ((source === 'github') !== gh) { r.fails.push(`pins ${name}@${pin.version} from ${gh ? 'GitHub' : 'npm'}, but main's package_source is "${source}": a changed pin comes from main's package_source (kit-install@2); ${fixes}`); return r; }

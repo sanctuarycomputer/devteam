@@ -4,9 +4,11 @@
 // numbered as in the ticket's spec.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { setupSource } from './lib/kit-1975-package-source.mjs';
 
-const { instance, sync, editSettings, g, TAG, GH, noRelease, pinned, into, kinds } = await setupSource();
+const { instance, sync, editSettings, g, TAG, GH, NPM, ghPairOf, scratch, noRelease, sourceReads, pinned, into, kinds } = await setupSource();
 
 test('D5 package_source unset and npm\'s integrity differs: no reader switches, and merge refuses an npm pin', { timeout: 280000 }, async () => {
   const I = await instance('d5');
@@ -29,6 +31,12 @@ test('D5 package_source unset and npm\'s integrity differs: no reader switches, 
     assert.match(x.out, new RegExp(`can't verify \\S+ \\(${cause}\\): main sets no package_source, so an npm pin is held to its GitHub release`), `D5 ${gf}: not verified (${x.out})`);
     assert.doesNotMatch(x.out, /is the registry's, with its provenance/, `D5 ${gf}: never called verified`);
   }
+  // the fetch itself refused is no missing answer: the pin is refused at layout 1 too (kit-1976)
+  await I.reg.githubFail('forbidden');
+  const f = I.dt([...S.args, '--dry-run']);
+  assert.notEqual(f.status, 0, `D5 forbidden: refused (${f.out})`);
+  assert.match(f.out, /the fetch of its GitHub release was refused \(\S+\): .*; it is never merged/, 'D5 forbidden: says why');
+  assert.doesNotMatch(f.out, /is the registry's, with its provenance/, 'D5 forbidden: never called verified');
 });
 
 test('D10 the same at layout 2, where merge installs the pin before it lands: an npm pin whose GitHub release differs, is missing or gives no answer is refused', { timeout: 280000 }, async () => {
@@ -36,7 +44,7 @@ test('D10 the same at layout 2, where merge installs the pin before it lands: an
   const S = sync(I, 'v1.0.0');
   const ok = I.dt([...S.args, '--dry-run']);
   assert.match(ok.out, /pin: \S+ \(layout 2\) is the registry's, with its provenance; it installs before the merge/, `D10 the same bytes: the npm pin is verified (${ok.out})`);
-  for (const [gf, why] of [['replaced', /its GitHub release \(\S+\) is sha512-.*, not npm's sha512-.*, so npm is not the source/], ['no-asset', /can't verify the layout-2 pin/], ['rate-limited', /can't verify the layout-2 pin/]]) {
+  for (const [gf, why] of [['replaced', /its GitHub release \(\S+\) is sha512-.*, not npm's sha512-.*, so npm is not the source/], ['no-asset', /can't verify the layout-2 pin/], ['rate-limited', /can't verify the layout-2 pin/], ['forbidden', /the fetch of its GitHub release was refused \(\S+\): .*; it is never merged/]]) {
     await I.reg.githubFail(gf);
     const m = I.dt([...S.args, '--dry-run']);
     assert.notEqual(m.status, 0, `D10 ${gf}: refused (${m.out})`);
@@ -85,4 +93,56 @@ test('D8 writing package_source github in, or taking it out, is the owner\'s to 
     const yes = I.dt([...C.args, '--approved', I.answered(), '--dry-run']);
     assert.equal(yes.status, 0, `D8 ${name}: the owner's answer lands it (${yes.out})`);
   }
+});
+
+test('D11 main\'s package_source is read once, and a read that fails is named, never taken for an unset one', { timeout: 280000 }, async () => {
+  const named = /can't read package_source from main's settings \((origin\/)?main\)/;
+  for (const source of ['github', 'npm']) {
+    const I = await instance(`d11-${source}`, { source });
+    const ok = sourceReads(I, 'none');
+    assert.equal(into(I, ok.env).source, source, `D11 ${source}: --into with nothing failing uses it`);
+    assert.equal(ok.reads(), 'show', `D11 ${source}: one read, for whether it is set and for its value`);
+    // the file's text unreadable, then git answering nothing at all
+    for (const which of ['show', 'all']) {
+      const t = into(I, sourceReads(I, which).env);
+      assert.equal(t.source, null, `D11 ${source}, ${which}: --into installs nothing (${t.out})`);
+      assert.match(t.out, named, `D11 ${source}, ${which}: --into names the read`);
+      assert.equal(t.status, 1, `D11 ${source}, ${which}: --into exits 1`);
+    }
+    const S = pinned(I, sourceReads(I, 'show').env);
+    assert.match(S.said.out, named, `D11 ${source}: package pin names the read`);
+    assert.equal(S.said.status, 1, `D11 ${source}: package pin exits 1`);
+    const other = I.pr('other-pin', { pin: source === 'npm' ? GH : NPM, set: TAG });
+    const m = I.dt([...other.args, '--dry-run'], sourceReads(I, 'show').env);
+    assert.notEqual(m.status, 0, `D11 ${source}: merge refuses the other source's pin (${m.out})`);
+    assert.match(m.out, named, `D11 ${source}: merge names the read`);
+  }
+});
+
+test('D12 a main with no settings.md at all still reads as unset', { timeout: 280000 }, async () => {
+  const I = await instance('d12');
+  g(['rm', '-q', '--cached', 'docs/devteam/project/settings.md'], I.root);
+  g(['commit', '-qm', 'no settings.md'], I.root);
+  g(['push', '-q', 'origin', 'main'], I.root);
+  const t = into(I, {});
+  assert.equal(t.status, 0, `D12 --into (${t.out})`);
+  assert.equal(t.source, 'npm', 'D12 --into works the source out, as for an unset one');
+});
+
+test('D13 a project folder outside the repo, which no commit holds, still reads as unset', { timeout: 280000 }, async () => {
+  const I = await instance('d13');
+  const outside = path.join(scratch('outside'), 'project');
+  fs.cpSync(path.join(I.root, 'docs/devteam/project'), outside, { recursive: true });
+  const t = into(I, { DEVTEAM_PROJECT: outside });
+  assert.equal(t.status, 0, `D13 --into (${t.out})`);
+  assert.equal(t.source, 'npm', 'D13 --into works the source out, as for an unset one');
+});
+
+test('D14 a launcher sync with main\'s own pin needs no package_source, so it merges though that read fails', { timeout: 280000 }, async () => {
+  const I = await instance('d14', { source: 'npm', mainPin: ghPairOf('1.0.0'), mainBase: 'v0.101.0' });
+  const S = sync(I, 'v1.0.0', { pin: undefined });
+  const failing = sourceReads(I, 'show');
+  const m = I.dt([...S.args, '--approved', I.answered(), '--dry-run'], failing.env);
+  assert.equal(m.status, 0, `D14 checked by its own form (${m.out})`);
+  assert.match(failing.reads(), /^show/, 'D14 the read did fail');
 });
