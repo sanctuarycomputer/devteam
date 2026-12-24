@@ -12,9 +12,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliSource } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SRC = fs.readFileSync(path.join(ROOT, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+// the CLI's source as one text, from the modules the tree holds (test/lib/cli-source.mjs)
+const SRC = cliSource();
 const lifted = (re) => { const m = SRC.match(re); assert.ok(m, `${re} is in the source`); return m[0].replace(/^export /, ''); };
 const SHQ = lifted(/^(?:export )?const shq = .*$/m);
 const HOOK = lifted(/^(?:export )?const bashOkHook = [\s\S]*?;\n(?=[^\s}])/m);
