@@ -6,7 +6,10 @@
 // kit-1208: supervisor-thread-new: A1, A2, A3, A3b, A4; split from test/supervisor-thread-new.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { threadsFixture } from './lib/kit.mjs';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { threadsFixture, until } from './lib/kit.mjs';
 import { T_ID, logLines, lineOf, subjectOf, view, askQ, supThread, RESPONDER, WORKER, PLANNER } from './lib/kit-1208-supervisor-thread-new.mjs';
 
 test('kit-108 A1: the supervisor starts a thread about a question: a thread line and a first turn by supervisor, its subject as the ref, nothing typed, the id printed', () => {
@@ -86,6 +89,33 @@ test('kit-108 A3: 20 open supervisor-started threads cap its thread new, naming 
     assert.match(F.owner(['thread', 'reopen', ids[0], 'Back to this']), /reopened/);
     assert.equal(view(F, ids[0]).status, 'open');
   } finally { F.done(); }
+});
+
+test('kit-108 A3c: a thread new that passed the cap, then waited while another took the last place, is refused as it writes', async () => {
+  const F = threadsFixture('sup-thread-a3c');
+  let child;
+  try {
+    const Q = askQ(F, 'Which region?');
+    for (let i = 0; i < 19; i++) F.hand('supervisor', { type: 'thread', title: `mine ${i}`, subject: { kind: 'item', ref: `goal:${F.goal}` } }, 3600000 - i * 1000);
+    // the lock every thread's first line is written under, held here; the hook says when the command asks for it
+    const lock = path.join(path.dirname(F.logDir), 'thread-subject.lock');
+    const asked = path.join(F.base, 'asked');
+    const hook = path.join(F.base, 'hook.mjs');
+    fs.writeFileSync(hook, `import fs from 'node:fs';\nconst mkdir = fs.mkdirSync;\nfs.mkdirSync = (p, ...a) => { if (String(p).endsWith('thread-subject.lock')) fs.writeFileSync(${JSON.stringify(asked)}, ''); return mkdir(p, ...a); };\n`);
+    fs.mkdirSync(lock);
+    child = spawn(process.execPath, ['--import', hook, path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'thread', 'new', '--subject', subjectOf(`question:${Q}`), '--title', 't', '--', 'words'], { cwd: F.old, env: F.env(F.SUP), stdio: ['ignore', 'pipe', 'pipe'] });
+    let said = '';
+    child.stdout.on('data', (d) => { said += d; });
+    child.stderr.on('data', (d) => { said += d; });
+    const closed = new Promise((resolve) => child.once('close', resolve));
+    await until(() => fs.existsSync(asked) || child.exitCode !== null, 'the command at the lock');
+    assert.equal(child.exitCode, null, `it waits for the lock: ${said}`);
+    F.hand('supervisor', { type: 'thread', title: 'the 20th', subject: { kind: 'item', ref: `goal:${F.goal}` } }, 1000);
+    fs.rmdirSync(lock);
+    assert.notEqual(await closed, 0, `refused, not a 21st: ${said}`);
+    assert.match(said, /20 threads you started are open/);
+    assert.equal(logLines(F).filter((o) => o.type === 'thread' && o.op === 'new').length, 20, 'nothing written');
+  } finally { child?.kill('SIGKILL'); F.done(); }
 });
 
 test('kit-108 A3b: THREAD_OPEN_MAX counts only the owner\'s threads: 200 open supervisor threads leave the owner\'s thread new and reopen alone', () => {

@@ -236,7 +236,8 @@ export function exteriorDraftLines(base, sha, branch) {
   if (!projectInRepo) return none;
   const headBlob = git(['rev-parse', '--verify', '--quiet', `${sha}:${rel}`], mainRoot);
   if (!mainRef()) return headBlob ? { fails: [], warns: ["no main to compare with: exterior.md's drafts are not checked here; merge checks them"] } : none;
-  if (!base) return headBlob ? { fails: [EXTERIOR_NO_BASE], warns: [] } : none;
+  // no shared history: a draft at the head can't be judged; with none, every version in its history is read
+  if (!base && headBlob) return { fails: [EXTERIOR_NO_BASE], warns: [] };
   const blobs = draftBlobs(base, sha, rel);
   if (!blobs.length) return none;
   const read = (b) => git(['cat-file', 'blob', b], mainRoot) ?? '';
@@ -252,7 +253,7 @@ export function exteriorDraftLines(base, sha, branch) {
     else if (visibility() === 'unknown') warns.push(...lines);
   }
   const act = worldFileFails.actOf(branch);
-  const ct = git(['show', '-s', '--format=%ct', base], mainRoot);
+  const ct = base ? git(['show', '-s', '--format=%ct', base], mainRoot) : null;
   const since = ct && /^\d+$/.test(ct) ? Number(ct) * 1000 : NaN;
   const h = namesHoldLines({ rel, words: x.words, act, checked: namesChecked(act, 'exterior', since), visibility });
   return { fails: [...fails, ...h.fails], warns: [...warns, ...h.warns] };

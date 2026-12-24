@@ -564,7 +564,12 @@ export function cmdThread() {
       const left = unfiledOwnerAsks(words, kind === 'question' && questions().find((q) => q.id === sid)?.status === 'open' ? [sid] : []);
       if (left.length) die(`these first words ask the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\nAsk it first (ask), then start the thread about that question (--subject '{"kind":"item","ref":"question:<q-id>"}'); or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
     }
-    const t = openWith(subject, replyThere, () => appendLog({ type: 'thread', title, subject }, 'supervisor'));
+    // the cap again under openWith's lock, on the log it has just read fresh: two at once passed the first look
+    const t = openWith(subject, replyThere, () => {
+      const over = supervisorThreadCap(threadViews(readLog().objects));
+      if (over) die(over);
+      return appendLog({ type: 'thread', title, subject }, 'supervisor');
+    });
     appendLog({ ...line, thread: t.id }, 'supervisor');
     return out(t.id);
   };

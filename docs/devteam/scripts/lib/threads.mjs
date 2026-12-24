@@ -161,7 +161,7 @@ export function subjectProblem(s) {
   for (const [k, v] of Object.entries(s)) {
     if (k === 'kind') continue;
     let p;
-    if (k === 'at') p = s.kind === 'page' ? box('at', v, ['x', 'y'], true) : text('at', v, SUBJECT_AT_MAX) ?? (ARTIFACT_AT.test(v) ? null : 'at is main, a worktree name, or tree:<id>');
+    if (k === 'at') p = s.kind === 'page' ? box('at', v, ['x', 'y'], true) : text('at', v, SUBJECT_AT_MAX) ?? (ARTIFACT_AT.test(v) ? null : 'at is main, a worktree name, tree:<id> or origin:<branch>');
     else if (k === 'point') p = box('point', v, ['x', 'y']);
     else if (k === 'viewport') p = box('viewport', v, ['w', 'h']);
     else if (k === 'errors') p = !Array.isArray(v) || v.length > SUBJECT_ERRORS ? `errors is a list of at most ${SUBJECT_ERRORS}` : v.map((e, i) => text(`errors[${i}]`, e, SUBJECT_ERROR_MAX)).find(Boolean) ?? null;

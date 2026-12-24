@@ -687,18 +687,19 @@ export function paneState(pane, cmd = (sh('tmux', ['list-panes', '-a', '-F', '#{
 export function ownerLineOpen(pane, { release = true } = {}) {
   const SETTLE_MS = 3000;
   // the pane's command in the same read: a pane this read found is never gone by a second call failing
-  const got = sh('tmux', ['display', '-p', '-t', pane, '#{pane_id}\tC#{pane_current_command}\tR#{@devteam-prompt-readable}\tF#{@devteam-owner-floor}']);
+  const got = sh('tmux', ['display', '-p', '-t', pane, '#{pane_id}\tD#{pane_dead}\tC#{pane_current_command}\tR#{@devteam-prompt-readable}\tF#{@devteam-owner-floor}']);
   const c = got?.indexOf('\tC') ?? -1;
   const r = c === -1 ? -1 : got.indexOf('\tR', c + 2);
   const f = r === -1 ? -1 : got.indexOf('\tF', r + 2);
   if (f === -1) return false;
   const floor = got.slice(f + 2);
   if (!floor) return false;
-  const id = got.slice(0, c);
+  const [id, dead] = got.slice(0, c).split('\tD');
   const m = /^(\d{13}) (done|open)$/.exec(floor);
   const at = m ? Number(m[1]) : 0;
   const kind = m ? m[2] : 'open';
-  const s = paneState(id, got.slice(c + 2, r));
+  // a dead pane tmux keeps (remain-on-exit) still names its last command: gone, whatever it names
+  const s = dead === '1' ? 'gone' : paneState(id, got.slice(c + 2, r));
   if (s === 'shell' || s === 'gone') {
     sh('tmux', ['set-option', '-p', '-u', '-t', id, '@devteam-owner-floor', ';', 'set-option', '-p', '-u', '-t', id, '@devteam-prompt-readable']);
     return false;

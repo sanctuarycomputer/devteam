@@ -189,7 +189,7 @@ test('threads: subjects', async (t) => {
       F.owner(['thread', 'resolve', T]);
     }
     assert.match(F.fails(['thread', 'new', 'x', '--subject', JSON.stringify({ kind: 'artifact', slug: 'pricing-mock', at: 'main', anchor: { rect: { x: { y: 1 }, y: 0, w: 0, h: 0 } } })]), /--subject: a subject nests at most 2 deep/, 'nothing deeper than a rect');
-    for (const at of [`tree:${'a'.repeat(41)}`, 'tree:abc', '../main', 'a/b', '-x', '.x', 'x'.repeat(101), '']) assert.match(F.fails(['thread', 'new', 'x', '--subject', art(at)]), /--subject: at is main, a worktree name, or tree:<id>|at is \d+ bytes/, JSON.stringify(at));
+    for (const at of [`tree:${'a'.repeat(41)}`, 'tree:abc', '../main', 'a/b', '-x', '.x', 'x'.repeat(101), '']) assert.match(F.fails(['thread', 'new', 'x', '--subject', art(at)]), /--subject: at is main, a worktree name, tree:<id> or origin:<branch>|at is \d+ bytes/, JSON.stringify(at));
   });
 
   await t.test("a subject never keeps a box's capability, in whatever encoding the page wrote it: a marker in its place", () => {

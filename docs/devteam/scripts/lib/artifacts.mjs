@@ -206,8 +206,9 @@ export const draftDirOk = (root, slug) => { const want = path.join(root, ARTIFAC
 // A worktree's project folder sits at the same path inside it as this checkout's. A branch's folder
 // is read from its tree by id, never a checkout, and carries the artifact checks' first error (a
 // submodule included), which nothing serves past. The dashboard server never calls this for a
-// branch: its reads are async (artifactRemoteRefs' resolve).
-export function artifactSource(at, slug) {
+// branch: its reads are async (artifactRemoteRefs' resolve). strict: a draft whose folder can't be
+// read throws (EACCES) instead of reading as none, for a caller that tells the two apart.
+export function artifactSource(at, slug, { strict = false } = {}) {
   if (!LINK_ID.test(slug ?? '')) return null;
   if (at === 'main') {
     const ref = mainRef();
@@ -236,14 +237,18 @@ export function artifactSource(at, slug) {
     if (entries.some((e) => e.path === 'canvas.json')) return { entries, tree, canvas: true };
   }
   const dir = path.join(root, ARTIFACTS_REL, slug);
+  // no path there, a file where a folder should be, or a link that loops is absent, as existsSync has it;
+  // strict, any other failure throws. The folder by lstat: a link is draftDirOk's to refuse, never followed
+  const there = (f, stat = fs.statSync) => { try { return !!stat(f); } catch (e) { if (strict && !['ENOENT', 'ENOTDIR', 'ELOOP'].includes(e?.code)) throw e; return false; } };
+  if (strict) there(dir, fs.lstatSync);
   if (!draftDirOk(root, slug)) return null;
-  if (!fs.existsSync(path.join(dir, 'artifact.json')) && !fs.existsSync(path.join(dir, 'index.html'))) return null;
+  if (!there(path.join(dir, 'artifact.json')) && !there(path.join(dir, 'index.html'))) return null;
   return { entries: diskEntries(dir), dir };
 }
 // An artifact's files where a viewer shows it: as artifactSource has them, or an artifact folder's
 // tree by its id (a published version, which never changes). Any other id is nothing (decision 12).
-export function artifactAt(at, slug) {
-  if (!String(at).startsWith('tree:')) return artifactSource(at, slug);
+export function artifactAt(at, slug, opts) {
+  if (!String(at).startsWith('tree:')) return artifactSource(at, slug, opts);
   const tree = at.slice(5);
   if (!LINK_ID.test(slug ?? '') || !TREE_ID.test(tree) || !artifactTreeOkSync(tree, slug)) return null;
   const entries = treeIdEntries(tree);
