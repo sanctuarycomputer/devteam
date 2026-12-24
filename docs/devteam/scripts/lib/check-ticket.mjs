@@ -610,13 +610,15 @@ export function checkPr({ headRef, sha, title, body, forge = false, repo: R = re
     // merge's check is kit-1534's): each governance/ or process/ file only under an answer of its own
     // class (kitFileClass), a kit adoption under one kit-class answer, a secret chore's posted stores
     // aside, and a devteam-sync- chore's verbatim upstream files under the standing approval, in
-    // merge's own words. Only check-pr reads --approved here (forge): merge checks its own answer.
+    // merge's own words. The answer itself is read for every chore, kit files or none, as merge reads
+    // it: one that approves nothing (a No) stops check-pr too (kit-1905). Only check-pr reads
+    // --approved here (forge): merge checks its own answer.
     const approved = forge ? flagStr('approved') ?? null : null;
     if (approved && base) {
       const slug = branch.replace(/^chore-/, '');
       const outside = outsideProject(base, sha);
       const kitFiles = outside.filter(isKitFile);
-      const kitAnswer = kitFiles.length ? ownerAnswer(approved, 'check-pr --approved') : null;
+      const kitAnswer = ownerAnswer(approved, 'check-pr --approved');
       const secretChore = kitAnswer?.secrets.length && kitAnswer.secrets_posted?.length && slug.startsWith('secret-') && kitAnswer.answer?.startsWith('Posted');
       const kit = secretChore ? kitFiles.filter((f) => !secretStores(kitAnswer).includes(f)) : kitFiles;
       const adopts = settingsAt(sha)?.upstream_base;
