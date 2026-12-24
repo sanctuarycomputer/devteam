@@ -173,6 +173,8 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     say('s4', boom());
     await polled(F, 'p', 3 * DAY);
     assert.ok(Date.parse(fingerprint(F, 'p').returned) > Date.now() + 2 * DAY, 'S4 control: a return dated ahead, one event short of its report');
+    // a minute old when it is read: the return starts at the event's own time, not the poll's
+    say('s4', { ...boom(), at: iso(Date.now() - 60000) });
     await polled(F, 'p');
     assert.equal(F.kinds('p', 'exception').length, 2, 'S4a: the next event, on the right clock, makes two: reported');
   });
