@@ -368,15 +368,15 @@ export function threadViews(objects) {
     if (chip) v = { ...v, answering: chip };
     // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
     if (v.status === 'open' && v.subject?.kind === 'artifact' && !v.notes && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
-      // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
-      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== v.handed.to && u.at > v.handed.at) ? 'session' : 'supervisor' };
+      // waiting as for a note handed to the supervisor: until the supervisor's own reply (kit-1604)
+      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.writer === 'supervisor' && u.at > v.handed.at) ? 'session' : 'supervisor' };
     }
     // artifact-notes-3: a notes thread waiting on a session whose worktree is gone waits on the supervisor,
     // as a note does (above): its pins stay with that session, the thread's move is the supervisor's
     if (v.notes && v.status === 'open' && v.with && v.with !== 'supervisor' && v.with !== 'responder' && gone(v.with)) {
       const was = v.with;
       const since = v.pins.filter((p) => p.state === 'with' && p.handed?.to === was).map((p) => p.handed.at).sort().pop() ?? '';
-      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.by !== 'owner' && u.writer !== was && u.at > since) ? 'session' : 'supervisor' };
+      v = { ...v, with: 'supervisor', waiting: v.turns.some((u) => u.writer === 'supervisor' && u.at > since) ? 'session' : 'supervisor' };
     }
     // artifact-notes-3: a notes thread's pins to check, each where its mark shows now
     if (v.notes && v.pins.some((p) => p.check)) v = { ...v, pins: v.pins.map((p) => (p.check ? { ...p, source: noteSource({ subject: { slug: v.subject.slug, at: typeof p.spot?.at === 'string' ? p.spot.at : v.subject.at }, check: 'addressed', shot: null, addressed: p.addressed }, (holds ??= shotHoldsOnce())) } : p)) };
@@ -636,8 +636,9 @@ export function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), obj
   const frame = isObj(t.frame) && Number.isInteger(t.frame.w) && Number.isInteger(t.frame.h) && typeof t.frame.hash === 'string' ? { w: t.frame.w, h: t.frame.h, hash: t.frame.hash } : null;
   // On an open artifact note whose move it is follows its state alone (resolved; to check; with
   // <session>; open): to check or open, the owner's; with a session, that session's; with the
-  // supervisor, the supervisor's until its first turn after the hand-over (D5: any non-owner turn).
-  if (open && art) waiting = check || !handed ? 'owner' : handed.to === 'supervisor' && !turns.some((u) => u.by !== 'owner' && u.at > handed.at) ? 'supervisor' : 'session';
+  // supervisor, the supervisor's until its own first turn after the hand-over (kit-1604: never the
+  // responder's or a session's, which leaves the supervisor's reply still owed).
+  if (open && art) waiting = check || !handed ? 'owner' : handed.to === 'supervisor' && !turns.some((u) => u.writer === 'supervisor' && u.at > handed.at) ? 'supervisor' : 'session';
   const withSession = open && art && !check && handed ? handed.to : open && !art && waiting === 'session' ? routedWith : null;
   const firstOwner = turns.find((u) => u.by === 'owner');
   const firstReply = firstOwner ? turns.find((u) => u.by === 'supervisor' && u.at > firstOwner.at) : null;
