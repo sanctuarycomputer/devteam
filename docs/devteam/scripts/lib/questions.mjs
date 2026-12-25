@@ -108,6 +108,7 @@ import { observeSpend } from './spend.mjs';
 import { observeWaits } from './orient.mjs';
 import { onPath } from './probes.mjs';
 import { out } from './base.mjs';
+import { outsideWrite } from './observe.mjs';
 import { ownEntry } from './canvas-command.mjs';
 import { ownerWriter } from './log.mjs';
 import { planners } from './panes.mjs';
@@ -1341,7 +1342,7 @@ export const DOMAIN_OF_KIND = {
     'probe-noisy probe-split prober-degraded production-candidate production-mark-stale production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
     'recurring-failing recurring-invalid recurring-landing-stalled recurring-stale recurring-stuck release-due reply-slow repo-unreachable',
     'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded salient-unanswered salient-unexplained self-drift self-unlinked',
-    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-untriaged session-overdue settled-not-withdrawn',
+    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-state-unreadable sensor-untriaged session-overdue settled-not-withdrawn',
     'setup-slot-wait slo-breach-week slow-gate slow-test stale-planner stale-worker strategy-unwritten supervisor-at-limit supervisor-quiet',
     'suspended-not-woken thread-answer-unbound thread-turn-unbound thread-undelivered thread-waiting tracked-runtime-file unanswered-message',
     'unowned-files unpriced-model upkeep-move-future upkeep-move-stale upkeep-moves-cycled waiting-heavy waiting-on-supervisor worktree-orphaned',
@@ -1373,6 +1374,9 @@ export function domainOf(o, demoted = loadSettings().telemetry_kinds) {
 // Housekeeping: still logged and counted, left out of orient, the Awareness score, the feed and salience.
 export const isTelemetry = (o, demoted) => domainOf(o, demoted) === 'telemetry';
 export function cmdObserve() {
+  // kit-1419: an outside system's line (--source outside --system <s>, a ported job's) goes its own way,
+  // before anything here reads a flag or the log
+  if (flags.system !== undefined) return outsideWrite();
   const by = flags.owner ? ownerWriter().by : logWriter();
   // --from (kit-1084): the one log record this observation came from, checked before anything is written
   const from = (() => {
@@ -1402,7 +1406,7 @@ export function cmdObserve() {
   if (relayedAsk && writerClass(by) !== 'supervisor') die('observe --kind relayed-ask: the supervisor writes it, when the operator or the responder passes on an owner ask');
   if (relayedAsk && src !== 'owner') die("observe --kind relayed-ask is --source owner: the ask is the owner's, passed on");
   const mine = SOURCE_FOR[writerClass(by)];
-  if (!relayedAsk && OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder' }[writerClass(by)]}'s observation is from ${mine.join(', ')}`);
+  if (!relayedAsk && OODA.sources.includes(src) && !mine.includes(src)) die(`observe --source ${src}: ${{ ticket: 'a worker', planner: 'a planner', supervisor: 'a supervisor', owner: 'a owner', responder: 'the responder', outside: 'an outside writer' }[writerClass(by)]}'s observation is from ${mine.join(', ')}${src === 'outside' && writerClass(by) === 'supervisor' ? " (an outside system's line names it: observe --source outside --system <s>)" : ''}`);
   if (writerClass(by) !== 'owner' && String(src).startsWith('owner-') && !ownerRefHolds(src, flagStr('ref'))) die(`observe --source ${src} needs --ref <id> naming where the owner said it: ${src === 'owner-answer' ? 'a question they answered' : src === 'owner-thread' ? 'their turn or the thread' : 'a question they answered, or their turn'}`);
   // read before the warning, so a refused observation prints none
   const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');

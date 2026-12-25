@@ -89,6 +89,7 @@ import { settledByLanding } from './sessions.mjs';
 import { setupMarker } from './check-ticket.mjs';
 import { setupSlots } from './check-ticket.mjs';
 import { sh } from './base.mjs';
+import { shq } from './scores.mjs';
 import { spawnSync } from 'node:child_process';
 import { supervisorCheckedAt } from './threads.mjs';
 import { supervisorTarget } from './sessions.mjs';
@@ -1111,16 +1112,23 @@ export function startedSkippingPermissions(args) {
 export const withoutSkipPermissions = (cmd) => cmd.replace(new RegExp(`\\s${SKIP_PERMISSIONS}(?=\\s|$)`, 'g'), '');
 export const isSupervisorProcess = (p) => !!p && p.env.includes('DEVTEAM_ROLE=supervisor');
 // The line that brings the supervisor back by hand (in a terminal, after a dead machine or a refused
-// restart): DEVTEAM_ROLE first, as its own start has it. Null without a conversation to resume.
+// restart): DEVTEAM_ROLE first, as its own start has it. Null without a conversation to resume, unless
+// pick and Claude Code: then its own list to choose it from (claude --resume with no id).
 // Permission prompts stay on unless the supervisor running now was started without them.
-export function supervisorRecovery(id) {
-  if (!id) return null;
-  const cmd = supervisorResumeCommand(id) ?? loadSettings().resume_command.replace(/^claude(?=\s|$)/, `claude --resume ${id}`);
+// With the kit's guards, as every start has them (kit-1668): a Claude Code line names the policy, and
+// its first half writes it (supervisor-policy), so a read still writes nothing and && starts nothing
+// when the policy can't be written. A resume_command with a --settings of its own gets no line, only
+// what to fix, worded to follow what fleet status and the at-limit finding put before it (kit-1929).
+export function supervisorRecovery(id, { pick = false } = {}) {
+  const rc = loadSettings().resume_command;
+  if (!id && !(pick && /^claude(\s|$)/.test(rc))) return null;
+  const cmd = id ? supervisorResumeCommand(id) ?? rc.replace(/^claude(?=\s|$)/, `claude --resume ${id}`) : /\s--continue(\s|$)/.test(rc) ? rc.replace(/(\s)--continue(?=\s|$)/, '$1--resume') : rc.replace(/^claude(?=\s|$)/, 'claude --resume');
   const { target } = resolvePane(supervisorTarget());
   const agent = target ? paneAgentProcess(target) : null;
-  // with its Stop hook once a start (recover, the restart after a limit) has written it (supervisor.md
-  // §6, Every ask is an Inbox question); printed only, so it writes nothing
-  return `DEVTEAM_ROLE=supervisor ${withSupervisorPolicy(isSupervisorProcess(agent) && startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd), { write: false })}`;
+  const kept = isSupervisorProcess(agent) && startedSkippingPermissions(agent.args) ? cmd : withoutSkipPermissions(cmd);
+  const guarded = withSupervisorPolicy(kept, 'resume_command', { write: false });
+  if (guarded.refused) return `fix its settings first: ${guarded.refused}; then, in the main checkout, run node docs/devteam/scripts/devteam.mjs recover --force --here`;
+  return `${guarded.cmd !== kept ? `node ${shq(path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs'))} supervisor-policy && ` : ''}DEVTEAM_ROLE=supervisor ${guarded.cmd}`;
 }
 // A supervisor in tmux stopped at a limit, on its exact conversation: claude --resume <id> from
 // resume_command, in place of the pane's process, after the same refusals as a worker. Claude Code
@@ -1177,7 +1185,10 @@ export function restartSupervisor(budget, { idle = false } = {}) {
   if (!found || found.refused) return found;
   const { target, id } = found;
   // its Stop hook, as recover's start has it: --settings does not outlive the process it was given to
-  const cmd = withSupervisorPolicy(found.cmd);
+  // (refused before the restart is claimed: no attempt spent, nothing replaced)
+  const guarded = withSupervisorPolicy(found.cmd, 'resume_command');
+  if (guarded.refused) return { refused: guarded.refused };
+  const { cmd } = guarded;
   const now = Date.now();
   const verdict = claimRestart('supervisor', budget, now);
   if (verdict !== 'go') return verdict;

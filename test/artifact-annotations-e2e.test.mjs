@@ -3,17 +3,24 @@
 // kit-1209: split from test/artifact-annotations-e2e.test.mjs (imports, step 1, step 2, C2a, step 3)
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { J } from './fixtures/artifact-viewer/harness.mjs';
 import { ok, SLUG, FAQ, PLAN } from './fixtures/artifact-annotations-e2e/stack.mjs';
 import { storyWorld, WIN, HEAD_P, stepAt } from './lib/kit-1209-artifact-annotations-e2e.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+import { keptHead } from './lib/kit-1211-data-at-once.mjs';
 
 // The process's time before the test body: Node's start and every import, kit-147's import-time Chrome warm-up
 // (test/fixtures/artifact-shots/kit.mjs, up to its 60 s spawnSync timeout) included. Under this budget the file
 // keeps more than 100 s of room under its 300 s CI watchdog (test/run.mjs) at CI's ~90 s for the rest.
 const IMPORTS_BUDGET = 75000;
+// How long step 1 waits for a data build started after the drafts. After a build over 5 s: one under way, a build's
+// length of rest, then one more, so builds up to about 26 s. After a quicker one: up to 20 s of that build served
+// again, then one more. Under the step's own 120 s, so a miss says what it saw.
+const BUILD_WAIT = 80000;
 const WORLD = oneWorld(async (t) => { const w1 = await storyWorld(t); return { ...w1 }; }, canDrive ? false : 'needs Chrome and a Node with WebSocket');
 
 test('artifact annotations, end to end: imports, step 1', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 900000 }, async (t) => {
@@ -22,12 +29,26 @@ test('artifact annotations, end to end: imports, step 1', { skip: canDrive ? fal
     assert.ok(imports < IMPORTS_BUDGET, `imports: ${imports} ms before the test body, over the ${IMPORTS_BUDGET} ms budget`);
   });
   await step('step 1: pricing at plan-pricing only, faq on main and in two drafts', async () => {
+    const wrote = Date.now(); // the world's build wrote the drafts before this
     const listed = JSON.parse(ok(F, 'owner', ['artifacts', '--json'])).filter((a) => [SLUG, FAQ].includes(a.slug));
     assert.deepEqual(rows(listed), ROWS, 'artifacts --json lists the four rows');
-    // the dashboard was up before the stack was built: a fresh visit lists the same four
+    // The dashboard was up before the stack was built: a fresh visit lists the same four. kit-1995: a dashboard whose
+    // last data build ran over 5 s answers at once from that build, here one from before the drafts, so the rows are
+    // judged only once the page has a build that started after them. The server keeps each good build with its start
+    // (keptHead's asOf); the page has that build, or a later one, once its generated_at is that build's or past it.
     const V = await visit('#library', WIN);
-    const listed5 = await V.settle(`JSON.stringify(DATA.library.artifacts.filter((a) => ['${SLUG}', '${FAQ}'].includes(a.slug)).map((a) => a.slug + ' ' + a.at).sort()) === ${J(J(ROWS))}`, 5000);
-    assert.ok(listed5, `the dashboard's library lists the same four rows within 5 s: ${await V.p.ev("JSON.stringify(DATA.library.artifacts.map((a) => a.slug + ' ' + a.at))")}`);
+    const kept = path.join(F.old, 'docs/devteam/run/cache/dashboard-data.last');
+    const newer = () => { try { const t = cliRead(fs.readFileSync, fs, kept, 'utf8'); return keptHead(t).asOf >= wrote ? JSON.parse(t.slice(t.indexOf('\n') + 1)).generated_at : null; } catch { return null; } };
+    const end = Date.now() + BUILD_WAIT;
+    let since = null, at, seen;
+    for (;;) {
+      [at, seen] = await V.p.ev(`[DATA.generated_at, DATA.library.artifacts.filter((a) => ['${SLUG}', '${FAQ}'].includes(a.slug)).map((a) => a.slug + ' ' + a.at).sort()]`);
+      if (J(seen) === J(ROWS) || (since !== null && at >= since)) break;
+      if (Date.now() > end) assert.fail(`the page got no data build started after the drafts were written in ${BUILD_WAIT / 1000} s; its library lists ${J(seen)}`);
+      since ??= newer();
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.deepEqual(seen, ROWS, `the dashboard's library lists the same four rows; missing from a data build started after the drafts: ${J(ROWS.filter((r) => !seen.includes(r)))}`);
   });
 
 });

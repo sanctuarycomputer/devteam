@@ -1,5 +1,5 @@
 diff --git a/cloud/Dockerfile b/cloud/Dockerfile
-index e17d5ad8a7b36e7697bb20dfdeeb39486398563c..97c57bf70063de75e7a5964fe22f133bf0f96000 100644
+index a0af75d794419db79226c481b5fc4de906308237..d23353585962a3663380a15d25eff50888b3e4cd 100644
 --- a/cloud/Dockerfile
 +++ b/cloud/Dockerfile
 @@ -153,11 +153,10 @@ COPY --chmod=644 cloud/gateway.mjs /opt/devteam/gateway.mjs
@@ -14,7 +14,7 @@ index e17d5ad8a7b36e7697bb20dfdeeb39486398563c..97c57bf70063de75e7a5964fe22f133b
 +# own commands (box-status, box-tell, box-alert, box-thread, box-recover) run /opt/devteam/cli.mjs (the
 +# stamp's verified install, else this kit: see the end) against every repo, and need it to be neither: what a repo says about itself comes from that repo's own kit (its help, hello,
  # questions, settings, recover), and this one only reads tmux and the plain files a kit leaves. A
- # repo on a kit older than recover comes back the way the box always brought it back.
+ # repo on a kit that would start its supervisor without the kit's guards (any before v0.102.0) is not started.
  COPY docs/devteam /opt/devteam/kit
 @@ -400,20 +399,20 @@ if [ "$BOX_RECOVER_LOCKED" != 1 ]; then
    exec env BOX_RECOVER_LOCKED=1 flock -w 3600 "$lock" /usr/local/bin/box-recover "$@"

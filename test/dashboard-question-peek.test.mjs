@@ -39,10 +39,18 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     wide: ask('Which way at each width?', '--choices', CHOICES),
     trust: ask('Which way, and next time?', '--choices', CHOICES, '--class', 'new-feature', '--default', 'Left'),
     trustBack: ask('Which way if it is refused?', '--choices', CHOICES, '--class', 'new-feature', '--default', 'Left'),
+    // AC14 to AC17's, asked here too (kit-1978): once a data build takes over 5 s, as on a slow runner, a question
+    // asked with the page open is listed up to three builds later
+    elsewhere: ask('Answered elsewhere?', '--choices', CHOICES),
+    escape: ask('Escape with words?', '--choices', CHOICES),
+    ctrl: ask('Ctrl enter?', '--choices', CHOICES),
+    from: ask('Link from here?', '--choices', CHOICES),
+    to: ask('Link to here?', '--choices', CHOICES),
   };
   const K = F.sup(['knowledge', 'add', '--kind', 'fact', '--statement', 'Deploys wait for a green build']).split('\n')[0];
   const G2 = F.sup(['goal', 'add', '--title', 'A side goal', '--outcome', 'it is done', '--from', F.goal]).split('\n')[0];
   Q.act = F.sup(['ask', '--kind', 'owner-action', '--question', 'Tidy these two', '--context', `Retire ${K}. Let go ${G2}.`, '--goal', F.goal, ...RATE]);
+  F.sup(['goal', 'impact', F.goal, '3', '--rationale', 'moves the number the strategy watches']);
   const T = F.owner(['thread', 'new', 'About the two copies', '--title', 'The two copies']).split('\n')[0];
   const inThread = F.sup(['thread', 'ask', T, '--kind', 'owner-decision', '--question', 'Which way in the thread?', '--choices', CHOICES, '--goal', F.goal, ...RATE]);
   const apart = F.sup(['thread', 'ask', T, '--kind', 'owner-decision', '--question', 'Which way apart?', '--choices', CHOICES, '--goal', F.goal, ...RATE, '--off-subject', 'a second question in the thread']);
@@ -210,7 +218,6 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   });
 
   await t.test("AC18: words typed in a goal peek's Wrong? form survive a redraw", async () => {
-    F.sup(['goal', 'impact', F.goal, '3', '--rationale', 'moves the number the strategy watches']);
     await p.ev(`location.hash = ${J(`#goal/${encodeURIComponent(F.goal)}`)}`);
     await soon("!!document.querySelector('#drawer-body button[data-correct]')", "the goal peek's Wrong?");
     await p.ev("document.querySelector('#drawer-body button[data-correct]').click()");
@@ -239,6 +246,9 @@ test('an open question is answered from its side peek, with the Inbox card', { s
     await q1.send('Runtime.enable');
     await q1.send('Page.navigate', { url: `http://127.0.0.1:${port}/#q/${Q.link}` });
     await soonIn(q1, 30000)(cardIn(Q.link), 'a cold load: the peek with its card');
+    // the first tab in front again: left hidden, it reads once a minute after its first 60 s (kit-1978)
+    await p.send('Page.bringToFront');
+    await soon(`document.visibilityState === 'visible'`, 'the first tab in front again');
   });
 
   await t.test('AC7: a picked choice and typed words survive a poll redraw', async () => {
@@ -317,16 +327,17 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   const ic = (q, s = '') => `document.querySelector(${J(`#th-inbox [id="q-${q}"] ${s}`.trim())})`;
 
   await t.test('AC14: answered elsewhere while the peek is open', async () => {
-    const q = ask('Answered elsewhere?', '--choices', CHOICES);
+    const q = Q.elsewhere;
     await soon(`!!${el(`q-${q}`)}`, 'the Inbox has it');
     await open(q);
     await soon(cardIn(q), 'the card');
     F.owner(['answer', q, 'Left']);
-    await soon(`!document.querySelector(${J(`[id="p-q-${q}"]`)}) && [...document.querySelectorAll('#drawer-body dd')].some((d) => d.textContent.trim() === 'answered')`, 'the settled record');
+    // up to three data builds later, as above
+    await soonIn(p, 120000)(`!document.querySelector(${J(`[id="p-q-${q}"]`)}) && [...document.querySelectorAll('#drawer-body dd')].some((d) => d.textContent.trim() === 'answered')`, 'the settled record');
   });
 
   await t.test('AC15: Escape with words typed', async () => {
-    const q = ask('Escape with words?', '--choices', CHOICES);
+    const q = Q.escape;
     await soon(`!!${el(`q-${q}`)}`, 'the Inbox has it');
     await open(q);
     await soon(cardIn(q), 'the card');
@@ -345,7 +356,7 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   });
 
   await t.test("AC16: Ctrl+Enter in the peek's field presses its Answer, once; Enter, Shift+Enter, Ctrl+Shift+Enter and a held repeat post nothing", async () => {
-    const q = ask('Ctrl enter?', '--choices', CHOICES);
+    const q = Q.ctrl;
     await soon(`!!${el(`q-${q}`)}`, 'the Inbox has it');
     await open(q);
     await soon(cardIn(q), 'the card');
@@ -366,8 +377,7 @@ test('an open question is answered from its side peek, with the Inbox card', { s
   });
 
   await t.test('AC17: a link inside the card opens that question, and Back returns with the words', async () => {
-    const q = ask('Link from here?', '--choices', CHOICES);
-    const q2 = ask('Link to here?', '--choices', CHOICES);
+    const [q, q2] = [Q.from, Q.to];
     await soon(`!!${el(`q-${q2}`)}`, 'the Inbox has them');
     await open(q);
     await soon(cardIn(q), 'the card');

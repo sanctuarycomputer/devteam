@@ -983,16 +983,28 @@ export function needsFeatures(g, c = goalCheck(g)) {
 // queued every unplanned goal quietly behind dead branches (planner-gone speaks for those). A
 // suspended planner (suspend_idle_minutes) keeps its slot: it comes back on the next line sent to it.
 export const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false || (!plannerDown(p) && sessionSuspended(`plan-${p.feature}`))).length;
+// waiting leaves out a goal whose own row (nextMoves) is a planner's start with a live ack (moveAckWait
+// says which, and when it ends), so idle-planning is quiet about it until the ack ends; the row still shows
+// the move. The ack is read by the move's age alone: one the kit took stands until its date though it was
+// the budget's last (newMove sets no move aside then), and whether the slots or the memory queue the move.
+// waiting is worked out only when read: the goal rows call this for full alone, and reading waiting
+// there would ask for themselves.
 export function idlePlanningGoals(ps = planners()) {
   const busy = new Set(ps.flatMap((p) => p.goals));
-  const waiting = logObjects('goal').filter((g) => {
+  const unplanned = logObjects('goal').filter((g) => {
     if (busy.has(g.id) || ['met', 'abandoned'].includes(g.status) || planAfterBlockers(g).length || goalMode(g) !== 'run') return false;
     const c = goalCheck(g);
     if ((g.status ?? 'draft') === 'draft') return !c.definition.length && !questions().some((q) => q.goal === g.id && q.status === 'open');
     return needsFeatures(g, c);
   }).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   const cap = loadSettings().max_active_planners;
-  return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
+  const startSetAside = (g) => {
+    const m = nextMoves().find((x) => x.subject === `goal:${g.id}`);
+    if (!m?.command?.startsWith('planner ')) return false;
+    const plain = { ...m, quiet: null, flag: null };
+    return !!moveAckWait({ ...plain, flag: moveFlag(plain).flag });
+  };
+  return { get waiting() { return unplanned.filter((g) => !startSetAside(g)); }, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // G4b: the owner's goal-change answers on goal g that goal set --approved would take (answered with
 // its recommendation, carrying a change; goalChangeProblem) and nobody has carried out: no goal
@@ -1566,6 +1578,11 @@ export function ticketMoves() {
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
+      // ended since its last launch (sessionEndedAt, kit-1081) and no window of it here: it stays down
+      // until started again, so nothing is owed or late, and what waits on it isn't stuck
+      const launched = phase in PHASE_WORDS && !notStarted && !tmuxWindowNames()?.has(id) ? lastLaunches().get(id) : null;
+      const endedAt = launched ? sessionEndedAt(id) : -Infinity;
+      if (launched && endedAt >= launched.at) return at({ move: 'ended', words: 'Ended: its worker was stopped; start it again when it is wanted', holder: 'supervisor', quiet: 'hold', since: endedAt }); // T8e
       // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
       if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
@@ -1695,6 +1712,11 @@ export function plannerMove(p) {
   const seen = p.last_seen ?? nowIso();
   const held = p.goals.length && p.goals.every((id) => ['park', 'let-go'].includes(goalMode(logGet(id))));
   if (p.parked || held) return at({ move: 'parked', words: 'Parked', holder: 'planner', quiet: 'hold', since: lastPhaseOf(by)?.created_at ?? seen }); // P3
+  // ended since its last launch (sessionEndedAt, kit-1081) and no window of it here: it stays
+  // down until started again
+  const launched = p.window ? null : lastLaunches().get(by);
+  const endedAt = launched ? sessionEndedAt(by) : -Infinity;
+  if (launched && endedAt >= launched.at) return at({ move: 'ended', words: 'Ended: its planner was stopped; start it again when it is wanted', holder: 'supervisor', quiet: 'hold', since: endedAt }); // P3e
   // A planner that isn't alive holds nothing: its window gone from a live session, its agent exited,
   // or silent past stale_after_minutes. The move is the supervisor's, uncovered, so move-owed and
   // move-stalled reach it; the finding that names it stays the detail. A stale one still has a live

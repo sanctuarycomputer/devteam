@@ -26,13 +26,30 @@ const raw = (args, minutes = 0) => {
   assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
   return r.stdout;
 };
-const wait = (minutes = 0, length = '0.05') => raw(['wait', '--minutes', length], minutes);
+// when the last wait ran, by its own clock, and when each message is dated, each as [earliest, latest]
+let ran = [0, 0];
+const dated = {};
+const wait = (minutes = 0, length = '0.05') => {
+  const from = Date.now();
+  const out = raw(['wait', '--minutes', length], minutes);
+  ran = [from, Date.now()].map((ms) => ms + minutes * MIN);
+  return out;
+};
 // a message to the supervisor as the kit writes it, dated agoMs back
 const message = (by, o, agoMs, file) => {
   const d = new Date(Date.now() - agoMs);
   const id = `m-${stamp(d)}-${by}`;
   F.hand(by, { type: 'message', to: 'supervisor', re: null, sha: null, ticket: null, ...o, id }, agoMs, file);
+  dated[id] = [d.getTime(), Date.now() - agoMs];
   return id;
+};
+// text names id as still owed, at an age (whole minutes, rounded as wait does) that the message's date
+// and the last wait's measured start and end allow: one value, or more when the run crosses a half
+// minute. A slow machine moves the age (kit-1709).
+const agedIn = (text, id, rest = '') => {
+  const [min, max] = [ran[0] - dated[id][1], ran[1] - dated[id][0]].map((ms) => Math.round(ms / MIN));
+  for (let n = min; n <= max; n++) if (text.includes(`still owed: ${id}, ${n} min${rest}`)) return true;
+  return false;
 };
 const owedOf = (out) => out.split('\n').filter((l) => /^\s+still owed: /.test(l));
 const named = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/wait-owed'), 'utf8')); } catch { return {}; } };
@@ -49,8 +66,8 @@ test('wait: a message or handoff left open wakes it again every owed_message_min
     const out = wait();
     const lines = owedOf(out);
     assert.equal(lines.length, 2, out);
-    assert.ok(lines.some((l) => l.includes(`still owed: ${H}, 40 min (handoff from responder`)), out);
-    assert.ok(lines.some((l) => l.includes(`still owed: ${W}, 41 min (blocked from tk-9`)), out);
+    assert.ok(lines.some((l) => agedIn(l, H, ' (handoff from responder')), out);
+    assert.ok(lines.some((l) => agedIn(l, W, ' (blocked from tk-9')), out);
     assert.ok(!out.includes(A), `the acked one is quiet: ${out}`);
     assert.ok(named()[H] > 0 && named()[W] > 0, 'kept as named');
   });
@@ -62,7 +79,7 @@ test('wait: a message or handoff left open wakes it again every owed_message_min
   await t.test('30 min on, still open, it wakes again', () => {
     const out = wait(31);
     assert.equal(owedOf(out).length, 2, out);
-    assert.ok(out.includes(`still owed: ${H}, 71 min`), out);
+    assert.ok(agedIn(out, H), out);
   });
   await t.test('once settled (a reply citing it, the supervisor\'s turn in its thread), it never wakes again, and its entry goes', () => {
     F.sup(['send', 'tk-9', 'the orders table', '--kind', 'ruling', '--re', W]);

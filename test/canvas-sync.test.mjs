@@ -11,6 +11,21 @@ import { openCanvas } from './lib/canvas-fake.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { EVERY, EVERY_IMAGES, SAY, ackOf, afterWelcome, allSaved, ana, body, closePageSocket, count, docNow, docRequests, edits, enter, fieldSet, focusField, framesWithSeq, gotOf, holdDocs, kept, leavePanel, live, nameSet, nextEdit, noDialogs, noExceptions, open, refusedFrames, releaseAll, rename, rowName, selectRow, sentFrom, shownText, waitOps, waitSaved, waitSeq, welcomeCount, within } from './lib/canvas-fixture.mjs';
 
+// The page's editing socket closed from the page's side, and gone at the fake. closePageSocket's count can't say so:
+// it counts every WebSocket the page has, and the presence one, which this fake refuses, may still be connecting
+// just then (kit-2000). Until the returned function is called the page opens no WebSocket (each try throws, which
+// it takes as a failed connect and tries again later), so what a test does while the page is away is done while it
+// is away, however slow the machine.
+// `others` are the test's own connections.
+async function dropPage(p, fake, rec, others = []) {
+  const conns = () => fake.stats().map((c) => c.conn).filter((conn) => !others.some((o) => o.you.conn === conn));
+  assert.equal(conns().length, 1, "the page's one editing socket");
+  await p.ev("(() => { const W = window.WebSocket; const Held = function () { throw new Error('held by the test'); }; Held.prototype = W.prototype; Held.real = W; window.WebSocket = Held; })()");
+  await closePageSocket(rec);
+  await within(async () => conns().length === 0, "the page's editing socket gone from the server", async () => conns().join(' '));
+  return () => p.ev('(() => { window.WebSocket = window.WebSocket.real; })()');
+}
+
 // ---- S1: resend and reload ----
 
 test('S1.1 a restart resends every own edit above the last saved', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
@@ -87,7 +102,7 @@ test('S1.2 a new session at a rev not lower still resends', { skip: canDrive ? f
 test('S1.3 a same-session reconnect resends only the unacked', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
   const { p, fake, rec, later } = await open(t, { canvases: { every: EVERY }, images: EVERY_IMAGES('every') });
   await live(p);
-  await ana(fake, later); // Ana keeps the session open
+  const a = await ana(fake, later); // Ana keeps the session open
   fake.pause('every');
   const e5 = await rename(p, rec, 'dot', 'Five');
   await ackOf(rec, e5);
@@ -95,10 +110,11 @@ test('S1.3 a same-session reconnect resends only the unacked', { skip: canDrive 
   await selectRow(p, 'title');
   assert.equal(await focusField(p, 'name'), true, "title's Name field focused");
   await p.type('Six');
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  const letBack = await dropPage(p, fake, rec, [a]);
   await within(async () => (await body(p, 'live')) === 'off', 'data-live off', async () => body(p, 'live'), 5000);
   await enter(p);
   await leavePanel(p);
+  await letBack();
   await live(p);
   await within(async () => welcomeCount(rec) >= 2, 'a second welcome');
   const [w1, w2] = gotOf(rec, 'welcome');
@@ -238,14 +254,14 @@ test('S1.8 a reload during a fetch', { skip: canDrive ? false : 'needs Chrome an
   const k3 = await rename(p, rec, 'dot', 'K three');
   await ackOf(rec, k3);
   await within(async () => (await kept(p)) === '1', 'data-kept 1 once K3 is acked', async () => `kept ${await kept(p)}`);
-  await ana(fake, later); // Ana keeps the session open
+  const a = await ana(fake, later); // Ana keeps the session open
   await p.click('#pages a[data-page="p-parts"]');
   await within(async () => (await count(p, '#surface [data-id="button"]')) === 1, 'Parts shown');
   holdDocs(rec);
   await selectRow(p, 'button-label');
   const session = fake.session('every');
-  // the socket closed; inside the 1 s reconnect delay, the del and R4 queued unsent
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  // the socket closed; while the page is kept away, the del and R4 queued unsent
+  const letBack = await dropPage(p, fake, rec, [a]);
   await within(async () => (await body(p, 'live')) === 'off', 'data-live off', async () => body(p, 'live'), 5000);
   const n0 = edits(rec).length;
   await p.key('Delete');
@@ -254,6 +270,7 @@ test('S1.8 a reload during a fetch', { skip: canDrive ? false : 'needs Chrome an
   assert.equal(welcomeCount(rec), 1, 'both queued before the reconnect');
   assert.equal(await body(p, 'pending'), '2', 'the del and R4 wait');
   assert.equal(edits(rec).length, n0, 'neither sent while down');
+  await letBack();
   // on reconnect (same session, same rev: no fetch) both go; the del is refused, R4 acked while the
   // fetch the refusal started is held
   await within(async () => welcomeCount(rec) >= 2, 'a second welcome');
@@ -338,7 +355,8 @@ test('only an ack for its own client and its own person drops an unacked edit', 
   assert.equal(anas.by.id, 'ana');
   // a reconnect on the same session sends it again, and its own ack then drops it
   await p.ev('(window.mend(), true)');
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  const letBack = await dropPage(p, fake, rec, [a, tab]);
+  await letBack();
   await within(async () => welcomeCount(rec) >= 2, 'a second welcome');
   assert.equal(gotOf(rec, 'welcome')[1].m.session, gotOf(rec, 'welcome')[0].m.session, 'the same session');
   await waitSeq(rec, mine, afterWelcome(rec, 2), 'the edit sent again');
@@ -368,14 +386,14 @@ test('a saved that comes before its held ack keeps nothing', { skip: canDrive ? 
   // held by a fetch (here the fetch a refusal starts); once applied, the edit is on disk, not kept
   const { p, fake, rec, later } = await open(t, { canvases: { every: EVERY }, images: EVERY_IMAGES('every') });
   await live(p);
-  await ana(fake, later); // Ana keeps the session open
+  const a = await ana(fake, later); // Ana keeps the session open
   await p.click('#pages a[data-page="p-parts"]');
   await within(async () => (await count(p, '#surface [data-id="button"]')) === 1, 'Parts shown');
   holdDocs(rec);
   await selectRow(p, 'button-label');
   const session = fake.session('every');
   // the del and E queued while down, sent back to back on the same-session reconnect
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  const letBack = await dropPage(p, fake, rec, [a]);
   await within(async () => (await body(p, 'live')) === 'off', 'data-live off', async () => body(p, 'live'), 5000);
   const n0 = edits(rec).length;
   await p.key('Delete');
@@ -383,6 +401,7 @@ test('a saved that comes before its held ack keeps nothing', { skip: canDrive ? 
   await fieldSet(p, 'name', 'Saved');
   assert.equal(welcomeCount(rec), 1, 'both queued before the reconnect');
   assert.equal(await body(p, 'pending'), '2', 'the del and E wait');
+  await letBack();
   await within(async () => welcomeCount(rec) >= 2, 'a second welcome');
   assert.equal(gotOf(rec, 'welcome')[1].m.session, session, 'the same session');
   const del = await waitOps(rec, [{ op: 'del', id: 'button-label' }], n0, 'the del sent');

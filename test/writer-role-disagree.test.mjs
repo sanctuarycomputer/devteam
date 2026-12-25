@@ -78,7 +78,8 @@ test("A1 (done-when 1): the supervisor's role in a ticket's, plan's or thread se
     const cases = [
       ['ticket', SEND, 'own'], ['ticket', OBSERVE, 'own'], ['ticket', ACT, 'act: the supervisor does this'], ['ticket', ASK, 'ask: the supervisor does this'],
       ['plan', SEND, 'own'], ['plan', OBSERVE, 'own'], ['plan', ACT, 'act: the supervisor does this'], ['plan', CLARIFY(F.goal), 'own'],
-      ['thread', SEND, 'own'], ['thread', OBSERVE, 'own'],
+      ['thread', SEND, 'own'], ['thread', OBSERVE, 'own'], ['thread', ACT, 'act: the supervisor does this'], ['thread', ASK, 'ask: the supervisor does this'],
+      ['thread', ['problem', 'add', '--title', 'slow', '--severity', '2'], 'problem: the supervisor does this'],
     ];
     for (const [where, args, said] of cases) {
       const what = `A1-${where}-${args[0]}${args.includes('clarification') ? '-clarification' : ''}`;
@@ -155,7 +156,7 @@ test("A3 (done-when 3): each session's own writes, and reads from a worktree, ar
     }
     // the supervisor writes a line as a ticket on purpose, from the main checkout (worker's starting phase): the
     // guard reads the role and the folder, never by, so it goes through
-    await t.test('A3-supervisor-writes-for-a-ticket', () => {
+    await t.test('A3-supervisor-writes-for-a-ticket', { skip: hasTmux ? false : 'no tmux' }, () => {
       const had = new Set(lines());
       const r = run(F.old, ['worker', 'web-02-more'], SUP);
       assert.equal(r.status, 0, `worker web-02-more: ${r.err}`);
@@ -239,5 +240,133 @@ test("A4 (done-when 1, 3): status as the supervisor's role presses no key and ty
     write(path.join(runDir, 'held', key, `${String(Date.now() - 180000).padStart(15, '0')}-00000001-00001.json`), JSON.stringify({ line: held, target: pane.target, at: new Date(Date.now() - 180000).toISOString() }));
     await t.test('A4-held-line-in-worktrees', () => { looks('held line'); });
     await t.test('A4-held-line-in-main', () => { fromMain(new RegExp(held), 'the held line typed from the main checkout'); });
+  } finally { F.done(); }
+});
+
+// kit-1851: a command that does work before its first line is refused before that work, not after it.
+// The command each run is given leaves a file behind, so a run that happened shows.
+const TAP = "console.log('TAP version 13\\nok 1 - one\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0')";
+const leaves = (mark) => [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(mark)}, 'ran'); ${TAP}`];
+const refusedAs = (r, how, who, what) => {
+  assert.equal(r.status, 1, `${what}: refused: ${r.out}`);
+  assert.deepEqual(r.err.match(REFUSED)?.slice(1, 3), [how, who], `${what}: ${r.err}`);
+};
+
+test("A5 (kit-1851, done-when 1, 3): gate and test-proof as the supervisor's role in a session's worktree are refused before their command runs; every other writer's run, and test-proof verify, are as they were", async (t) => {
+  const { F, T, wt, run, snap, lines } = fixture('wr-before');
+  try {
+    const id = 'web-01-price';
+    const mark = path.join(F.base, 'ran');
+    const ran = () => { const had = fs.existsSync(mark); fs.rmSync(mark, { force: true }); return had; };
+    // the settings' own gate, which gate --all runs: read from main as pushed, in every checkout
+    const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
+    assert.ok(was.includes('"gates": {}'), 'the fixture sets no gate of its own');
+    write(sf, was.replace('"gates": {}', `"gates": ${JSON.stringify({ lint: `echo ran > '${mark}'` })}`));
+    F.g(['commit', '-qam', 'a gate'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
+    const GATE = ['gate', 'lint', '--', ...leaves(mark)];
+    const PROOF = ['test-proof', '--ticket', id, '--', ...leaves(mark)];
+    const ALL = ['gate', '--all'];
+    const worker = { ...SUP, DEVTEAM_TICKET: id };
+    const refused = [
+      ['A5-ticket-gate', wt.ticket, GATE, SUP, 'checkout', id], ['A5-ticket-gate-all', wt.ticket, ALL, SUP, 'checkout', id], ['A5-ticket-test-proof', wt.ticket, PROOF, SUP, 'checkout', id],
+      ['A5-plan-gate', wt.plan, GATE, SUP, 'checkout', `plan-${FEAT}`], ['A5-plan-test-proof', wt.plan, PROOF, SUP, 'checkout', `plan-${FEAT}`],
+      ['A5-thread-gate', wt.thread, GATE, SUP, 'checkout', `session-${T}`], ['A5-thread-test-proof', wt.thread, PROOF, SUP, 'checkout', `session-${T}`],
+      ['A5-worker-gate', F.old, GATE, worker, 'session', id], ['A5-worker-test-proof', F.old, PROOF, worker, 'session', id],
+    ];
+    for (const [name, cwd, args, env, how, who] of refused) {
+      await t.test(name, () => {
+        const before = snap();
+        const r = run(cwd, args, env);
+        assert.equal(ran(), false, `${name}: its command never ran: ${r.err}`);
+        refusedAs(r, how, who, name);
+        if (how === 'checkout') assert.match(r.err, WAY, `${name}: told where to run it`);
+        assert.deepEqual(snap(), before, `${name}: nothing written`);
+      });
+    }
+    const own = [
+      ['A5-own-worker', wt.ticket, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id }, id, [GATE, PROOF]],
+      ['A5-own-supervisor', F.old, SUP, 'supervisor', [GATE, ALL, PROOF]],
+    ];
+    for (const [name, cwd, env, who, cmds] of own) {
+      await t.test(name, () => {
+        for (const args of cmds) {
+          const had = new Set(lines());
+          const what = `${name}: ${args.slice(0, 2).join(' ')}`;
+          const r = run(cwd, args, env);
+          assert.equal(r.status, 0, `${what}: ${r.err}`);
+          assert.equal(ran(), true, `${what}: its command ran`);
+          assert.deepEqual(lines().filter((l) => !had.has(l)).map((l) => JSON.parse(l)).map((l) => [l.type, l.by, l.ok]), [['gate', who, true]], `${what}: logged once`);
+        }
+      });
+    }
+    await t.test('A5-verify-reads', () => {
+      const before = snap();
+      const r = run(wt.ticket, ['test-proof', 'verify', id], SUP);
+      assert.doesNotMatch(r.err, /nothing is written/, 'a read, never refused for its writer');
+      assert.deepEqual(snap(), before);
+    });
+    // a thread's own agent, and one that sets the supervisor's role itself, keep the thread's advice
+    await t.test('A5-thread-own-words', () => {
+      for (const env of [{ DEVTEAM_ROLE: 'session', DEVTEAM_THREAD: T }, {}, { ...SUP, DEVTEAM_THREAD: T }]) {
+        const r = run(wt.thread, ACT, env);
+        assert.equal(r.err, 'devteam: act: the supervisor does this; a thread\'s session tells it: send supervisor "…" --kind handoff --thread <t-id>', JSON.stringify(env));
+      }
+    });
+  } finally { F.done(); }
+});
+
+test("A6 (kit-1851, done-when 1, 3): phase parked as the supervisor's role in a session's worktree closes no preview window; the worker's own does", { skip: hasTmux ? false : 'no tmux' }, async (t) => {
+  const { F, T, wt, run, snap } = fixture('wr-parked');
+  try {
+    const id = 'web-01-price';
+    const WORKER = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id };
+    const PLANNER = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: FEAT };
+    const e = F.env();
+    for (const k of ['TMUX', 'TMUX_PANE']) delete e[k];
+    const open = () => (spawnSync('tmux', ['list-windows', '-a', '-F', '#{window_name}'], { env: e, encoding: 'utf8' }).stdout ?? '').split('\n').filter((w) => w.startsWith('dev~')).sort();
+    const serve = (cwd, env) => { const r = run(cwd, ['preview', ...SERVER], env); assert.equal(r.status, 0, r.err); return /preview (\S+) /.exec(r.out)[1]; };
+    // a server that answers: preview --run waits for its port
+    const SERVER = ['--run', 'node -e "require(\'http\').createServer((q,s)=>s.end(\'ok\')).listen(process.env.PORT)"'];
+    const name = serve(wt.ticket, WORKER);
+    const planned = serve(wt.plan, PLANNER);
+    const both = [`dev~${name}`, `dev~${planned}`].sort();
+    assert.deepEqual(open(), both, 'the worker\'s preview and the planner\'s have their windows');
+    // a case that closed one (a broken check) must not fail the next: each starts with both open
+    const reopen = () => {
+      for (const [p, cwd, env] of [[name, wt.ticket, WORKER], [planned, wt.plan, PLANNER]]) {
+        // the closed window's server can answer on the port a moment longer, and start refuses until it stops
+        for (let i = 0, r; !open().includes(`dev~${p}`); i++) {
+          r = run(cwd, ['preview', 'start', p], env);
+          assert.ok(r.status === 0 || (i < 40 && /something else answers on port/.test(r.err)), r.err);
+          if (r.status !== 0) nap(250);
+        }
+      }
+      assert.deepEqual(open(), both, 'both previews\' windows are open to begin with');
+    };
+    const kept = (what, cwd, env, how, who = id) => {
+      reopen();
+      const before = snap();
+      const r = run(cwd, ['phase', 'parked'], env);
+      assert.deepEqual(open(), both, `${what}: the previews' windows are still open: ${r.err}`);
+      refusedAs(r, how, who, what);
+      if (how === 'checkout') assert.match(r.err, WAY, `${what}: told where to run it`);
+      assert.deepEqual(snap(), before, `${what}: nothing written`);
+    };
+    await t.test('A6-parked-in-worktree', () => kept('from the worktree', wt.ticket, SUP, 'checkout'));
+    await t.test('A6-parked-in-plan', () => kept('from the plan\'s worktree', wt.plan, SUP, 'checkout', `plan-${FEAT}`));
+    await t.test('A6-parked-in-thread', () => kept('from the thread\'s worktree', wt.thread, SUP, 'checkout', `session-${T}`));
+    await t.test('A6-parked-by-variable', () => kept('from the main checkout', F.old, { ...SUP, DEVTEAM_TICKET: id }, 'session'));
+    await t.test('A6-own-parked', () => {
+      reopen();
+      const r = run(wt.ticket, ['phase', 'parked'], WORKER);
+      assert.equal(r.status, 0, r.err);
+      assert.deepEqual(open(), [`dev~${planned}`], 'its own park closes its window, and no other');
+    });
+    // parked already: that phase writes no line, and on main closed the window without a word
+    await t.test('A6-parked-again', () => {
+      kept('parked already', wt.ticket, SUP, 'checkout');
+    });
   } finally { F.done(); }
 });
