@@ -114,6 +114,15 @@ test('cli-runner keeps its compile cache under 200 MB over runs at two kit heads
     assert.deepEqual(run('head-a'), [true, true], "the trims kept head a's newer entry");
     assert.ok(bytes() < 150e6, `after a check dated ahead: ${bytes()} bytes`);
     assert.deepEqual(fs.readdirSync(S).sort(), ['devteam-kit-compile-cache', 'head-a', 'head-b'], 'nothing written beside the cache');
+    // the check's own import of run.mjs is not the one a call on run.mjs itself gets: that call runs its
+    // main, here to a usage error. A folder in the stamp's place can't be stamped, so every runner checks
+    fs.rmSync(stamp);
+    fs.mkdirSync(stamp);
+    checkedAt(1000);
+    const code = `import { runNode } from ${JSON.stringify(pathToFileURL(path.join(lib, 'cli.mjs')).href)};
+      console.log('STATUS ' + runNode(${JSON.stringify(path.join(testDir, 'run.mjs'))}, ['--no-such-flag']).status);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: nodeEnv({ DEVTEAM_TEST_SHARED_TMP: S, DEVTEAM_TEST_COLD: undefined }), encoding: 'utf8', timeout: 60000 });
+    assert.match(r.stdout, /^STATUS 2$/m, `a call on run.mjs runs its main: ${r.stdout}${r.stderr}`);
   } finally {
     fs.rmSync(S, { recursive: true, force: true });
   }

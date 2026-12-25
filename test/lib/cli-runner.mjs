@@ -25,8 +25,9 @@ const CHECK_MS = 10_000;
 const stamp = path.join(cache, 'checked');
 const checked = () => { try { return Math.abs(Date.now() - fs.statSync(stamp).mtimeMs) < CHECK_MS; } catch { return false; } };
 if (fs.existsSync(cache) && !checked()) {
-  // stamped once the trim is done, so one cut short is done again by the next runner
-  try { (await import('../run.mjs')).pruneCompileCache(shared, TRIM_AT); fs.writeFileSync(stamp, ''); } catch {}
+  // stamped once the trim is done, so one cut short is done again by the next runner.
+  // ?trim: a copy of its own, so a call on run.mjs itself still loads it afresh and runs its main
+  try { (await import('../run.mjs?trim')).pruneCompileCache(shared, TRIM_AT); fs.writeFileSync(stamp, ''); } catch {}
 }
 const req = path.join(slot, 'req.json');
 fs.writeFileSync(path.join(slot, 'ready'), '');
