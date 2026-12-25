@@ -11,10 +11,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { harness, FRAMES } from './fixtures/artifact-viewer/harness.mjs';
+import { harness, FRAMES, J } from './fixtures/artifact-viewer/harness.mjs';
 import { world, ASK, ASKS, REMIND, CARD, POSTS, HELD } from './lib/kit-1206-artifact-close-ask.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
+
+// kit-1940: the page's data as a server still answering from a build before the artifact was made gives it: no row of
+// two-pages but those at keep. On until the tab goes; returns once the page has such data. Each /api/view asked is in
+// __views, and its answer waits while __viewHold is set, until __viewGo(); no data is read once __dataStop is set.
+const unlisted = async (V, keep = []) => {
+  await V.p.ev(`(() => { const f = window.fetch.bind(window), held = [];
+    window.__views = []; window.__viewHold = false; window.__viewGo = () => { window.__viewHold = false; held.splice(0).forEach((go) => go()); };
+    window.fetch = async (u, o) => {
+      const view = String(u).startsWith('/api/view?');
+      if (view) window.__views.push(new URLSearchParams(String(u).split('?')[1]).get('at'));
+      const r = await f(u, o);
+      if (view && window.__viewHold) await new Promise((go) => held.push(go));
+      if (!String(u).includes('/api/data') || !r.ok) return r;
+      if (window.__dataStop) await new Promise(() => {});
+      const d = await r.json();
+      d.library.artifacts = d.library.artifacts.filter((a) => a.slug !== 'two-pages' || ${J(keep)}.includes(a.at));
+      return new Response(JSON.stringify(d), { status: r.status, headers: r.headers });
+    }; void load({ force: true }); })()`);
+  await V.soon(LISTED(keep), 'setup: the page has data without those rows of two-pages');
+};
+const LISTED = (keep) => `Array.isArray(DATA.library?.artifacts) && JSON.stringify(DATA.library.artifacts.filter((a) => a.slug === 'two-pages').map((a) => a.at)) === ${J(J(keep))}`;
+const BAR = "document.getElementById('av-title').textContent";
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const WORLD = oneWorld(async (t) => { const w1 = await world(t, { make: ['plan-ask', 'ask-one', 'ask-moved', 'ask-refuse', 'ask-guard'] }, (t) => harness(t, 'artifact-close-ask')); return { ...w1 }; }, SKIP);
@@ -31,6 +53,44 @@ test('the ask before a close (part 4 of 15: A2)', { skip: SKIP, timeout: 1500000
     await openAt(V, 'plan-ask', V_PLAN);
     s = await askedBy(V, 'x', 'A2 planner');
     assert.equal(s.tx, "2 notes on Two pages aren't handed over yet. plan-ask, the session drawing it, won't start on them until you do.", 'A2: two notes, the draft\'s planner');
+  });
+});
+
+// kit-1940: the Library's data can be older than the artifact; the bar and the ask name it by its title all the same
+test('the ask before a close (kit-1940: A2, not listed yet)', { skip: SKIP, timeout: 1500000 }, async (t) => {
+  const { visit, sub, openAt, askedBy } = await WORLD(t);
+  // main's count takes in the notes of drafts the page has no row of, so the numbers aren't read
+  const named = async (V, what) => {
+    await V.settle(`${BAR} === 'Two pages'`, 20000);
+    const s = await askedBy(V, 'x', what);
+    assert.deepEqual([await V.p.ev(BAR), /^\d+ notes? on (.+) (?:isn't|aren't) handed over yet\./.exec(s.tx)?.[1]], ['Two pages', 'Two pages'], `${what}: the bar and the ask name it by its title: ${s.tx}`);
+  };
+  for (const [what, at, keep, views] of [
+    ['a draft', 'ask-one', [], ['ask-one']],
+    ['main', 'main', [], ['main']],
+    // another version's row has the title: nothing is asked
+    ['main, a draft of it listed,', 'main', ['plan-ask'], []],
+  ]) {
+    await sub(`A2: ${what} with no row of its own is named by its title, in the bar and in the ask`, async () => {
+      const V = await visit('#library');
+      await unlisted(V, keep);
+      await openAt(V, at);
+      await named(V, `A2 ${what}`);
+      assert.deepEqual(await V.p.ev('window.__views'), views, `A2 ${what}: /api/view asked no more than it needs`);
+      assert.equal(await V.p.ev(LISTED(keep)), true, `setup: A2 ${what} still without its row`);
+    });
+  }
+  await sub('A2: main, a link to it followed while its title is asked for, is named by its title once told', async () => {
+    const V = await visit('#library');
+    await unlisted(V);
+    await V.p.ev('(window.__viewHold = true, true)');
+    await openAt(V, 'main');
+    await V.soon('window.__views.length > 0', 'setup: A2 the title asked for');
+    await V.p.ev("(window.__av = AV, location.hash = '#artifact/main/two-pages', true)");
+    await V.soon('AV && AV !== window.__av', 'setup: A2 the same stage routed again');
+    // no data read from here on: it is the answer itself that names it, not the next poll
+    await V.p.ev('(window.__dataStop = true, window.__viewGo(), true)');
+    await named(V, 'A2 routed again');
   });
 });
 

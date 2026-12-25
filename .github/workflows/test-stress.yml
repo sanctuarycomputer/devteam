@@ -1,10 +1,10 @@
 name: test-stress
 # A stress run of the kit's tests, for the failures that come only sometimes or only under load.
-# Daily on main it runs the chrome and rest groups three times; dispatched (gh workflow run
+# Daily on main it runs the chrome and rest groups three times, dealt over 10 shards; dispatched (gh workflow run
 # test-stress.yml --ref <branch> -f files=... -f repeat=... -f load=... -f node=...) it runs chosen
 # files, with CPU burners beside them if asked, on the Node major chosen (18 to 24; 24 by default, and on a
-# schedule). The job summary names every file that failed on any repeat. The stress job is never a
-# pull request check.
+# schedule), in one job, or with no files the daily run's shards. Each job's summary names every file that failed
+# on any repeat. The stress jobs are never a pull request check.
 # The release check (kit-1201): dispatched with -f release_nodes=true (gh workflow run test-stress.yml
 # --ref <ref> -f release_nodes=true), and never on a schedule, it runs the whole suite on Node 18, 20 and
 # 22, the majors test.yml no longer runs on every push, in jobs that copy test.yml's kit job; its
@@ -110,9 +110,16 @@ jobs:
     if: github.event_name != 'pull_request' && github.event_name != 'push' && !inputs.release_nodes && !inputs.rehearsal
     # waits for the apps' one build
     needs: build-apps
+    # the chrome and rest groups dealt over 10 shards, each running its files every repeat (kit-1830: in one job,
+    # three repeats came to 5.7 hours); chosen files run in one job
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.files && '["1/1"]' || '["1/10","2/10","3/10","4/10","5/10","6/10","7/10","8/10","9/10","10/10"]') }}
     runs-on: ubuntu-latest
-    # a full scheduled run is about 30 to 40 minutes; run.mjs's own watchdog bounds each file
-    timeout-minutes: 240
+    # a scheduled shard is about 35 minutes, 52 on a slow runner, and run-deal.test.mjs fails when test/timings.json
+    # puts a slow one past two thirds of its limit; run.mjs's own watchdog stops and names a stuck file. A dispatch may ask for 5 repeats, or load
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 240 }}
     # the kit won't start a worker while the machine's memory is over its ceiling: the tests read a
     # machine of their own (or none), never the runner's (as in test.yml)
     env:
@@ -146,6 +153,7 @@ jobs:
         # inputs reach the script only here, as environment; on a schedule they are empty
         env:
           FILES: ${{ inputs.files }}
+          SHARD: ${{ matrix.shard }}
           REPEAT: ${{ inputs.repeat || '3' }}
           LOAD: ${{ inputs.load || '0' }}
           NODE: ${{ inputs.node || '24' }}
@@ -159,9 +167,11 @@ jobs:
           case "$REPEAT" in [1-5]) ;; *) echo "::error::repeat must be one of 1 to 5"; exit 2 ;; esac
           case "$LOAD" in [0-8]) ;; *) echo "::error::load must be one of 0 to 8"; exit 2 ;; esac
           case "$FILES" in *$'\n'* | *$'\t'* | *$'\r'*) echo "::error::files is one line of space-separated paths"; exit 2 ;; esac
+          # blank but not empty: the matrix took it for chosen files, so one job would run both groups whole
+          if [[ -n "$FILES" && -z "${FILES// /}" ]]; then echo "::error::files is blank: leave it empty for the chrome and rest groups"; exit 2; fi
           SEL=()
-          if [ -z "${FILES// /}" ]; then
-            SEL=(--group 'chrome,rest')
+          if [ -z "$FILES" ]; then
+            SEL=(--group 'chrome,rest' --shard "$SHARD")
           else
             set -f
             read -ra WORDS <<< "$FILES"
