@@ -149,6 +149,11 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
     const BASH_HOOK = 'hooks: { PreToolUse: bashOkHook(), Stop:';
     assert.ok(fs.readFileSync(path.join(noBash, 'docs/devteam/scripts/lib/responder.mjs'), 'utf8').includes('hooks: { Stop:'), 'no-bash is a module kit whose policy has no Bash hook');
     assert.deepEqual(scripts(noBash).filter((s) => fs.readFileSync(s, 'utf8').includes(BASH_HOOK)), [], 'no script of no-bash holds the Bash hook');
+    // a module kit whose policy has the Bash hook but no Stop hook: no script holds the Stop hook's command
+    const noStop = bareProject(code, 'no-stop');
+    older(noStop);
+    cut(noStop, 'stop-ok --supervisor', 'stop-ok --supervisr');
+    assert.deepEqual(scripts(noStop).filter((s) => fs.readFileSync(s, 'utf8').includes('stop-ok --supervisor')), [], 'no script of no-stop holds the Stop hook');
     // the same kit with a link in lib/ to a file that holds both strings: a link is never read (final-5 F4)
     const linked = bareProject(code, 'linked');
     older(linked);
@@ -170,7 +175,7 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
     assert.match(env.TMUX_TMPDIR ?? '', /dt-tmux-/, 'the test\'s own tmux, never the machine\'s');
     for (const k of Object.keys(env)) if (/^(DEVTEAM_(HOME|RUN|PROJECT|TICKET|FEATURE)|TMUX_PANE|CLAUDE_CONFIG_DIR)$/.test(k)) delete env[k];
     const machine = (args) => spawnSync(process.execPath, [path.join(kit, 'scripts/devteam.mjs'), 'recover', '--machine', '--in', code, ...args], { cwd: base, encoding: 'utf8', env });
-    for (const name of ['no-bash', 'old', 'linked']) {
+    for (const name of ['no-bash', 'old', 'linked', 'no-stop']) {
       for (const args of [['--dry-run', '--force'], ['--force']]) {
         const r = machine([...args, '--only', name]);
         assert.equal(r.status, 1, `${name} ${args.join(' ')}: ${r.stdout}${r.stderr}`);
