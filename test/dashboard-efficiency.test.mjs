@@ -44,6 +44,9 @@ test('the Efficiency page', { skip: canDrive ? false : 'needs Chrome and a Node 
   const load = async (fx, hash = '#efficiency') => {
     if (script) await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
     script = (await p.send('Page.addScriptToEvaluateOnNewDocument', { source: dataRewriteInit(fx) })).identifier;
+    // nothing still saving: the page asks before leaving while a press is out (beforeunload), and that
+    // dialog, which nothing here answers, would hold the tab (kit-914)
+    await soon("typeof SAVING !== 'number' || SAVING === 0", 'nothing still saving');
     await p.send('Page.navigate', { url: 'about:blank' });
     await soon("location.href === 'about:blank'", 'a blank page');
     await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
@@ -109,7 +112,9 @@ test('the Efficiency page', { skip: canDrive ? false : 'needs Chrome and a Node 
     assert.match(await block('Tokens'), /output\s*3\.1M/);
     const src = await text('#efficiency .eff-src');
     assert.match(src, /Measured from the agents' own session logs/);
-    assert.match(src, /Unpriced: gpt-x/);
+    // the unpriced model is a warning flash, not a red line in the source line (kit-733)
+    assert.doesNotMatch(src, /Unpriced/);
+    assert.equal(await p.ev("flashState().list().find((e) => e.key === 'unpriced')?.text ?? null"), 'Unpriced: gpt-x');
     await load(efficiencyFixture({ source: 'reported' }));
     await drawn();
     assert.match(await text('#efficiency .eff-src'), /Nothing measured: spend shows only what agents reported/);
@@ -291,11 +296,11 @@ test('the Efficiency page', { skip: canDrive ? false : 'needs Chrome and a Node 
   await t.test('waste opens its observation', async () => {
     const first = `${SEC('Waste')}.querySelectorAll('.rowline')[0]`;
     await p.ev(`(${first}).click(); void 0`);
-    await soon("location.hash.includes('observation/o-20261115-000000001-supervisor')", 'the peek, by a click');
+    await soon("location.hash.includes('p=observation%2Fo-20261115-000000001-supervisor')", 'the peek, by a click');
     await p.ev("location.hash = '#efficiency'; void 0");
     await soon("location.hash === '#efficiency' && !!document.querySelector('#efficiency .rowline')", 'back on Efficiency');
     await focusKey(first);
-    await soon("location.hash.includes('observation/o-20261115-000000001-supervisor')", 'the peek, by Enter');
+    await soon("location.hash.includes('p=observation%2Fo-20261115-000000001-supervisor')", 'the peek, by Enter');
     await p.ev("location.hash = '#efficiency'; void 0");
     await soon("location.hash === '#efficiency'", 'back on Efficiency');
     await p.ev(`(${SEC('Waste')}.querySelectorAll('.rowline')[1]).click(); void 0`);

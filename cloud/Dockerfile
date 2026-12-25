@@ -4,9 +4,6 @@
 # owner to the machine's devteam hub, a terminal on the box's tmux server (where supervisors and
 # workers run), and each project at a host of its own. What lasts lives on /data.
 #
-# Until the gateway change (kit-277) ships, the project hosts below don't answer and the older addresses
-# do (<box> is the box's name): <port>.<box> for a project's dashboard, public.<box>/<project>/<slug>/ for
-# a public page, <box>/public/publish?port=... for Publish, and /box.json says box: 1.
 # It needs a name and a wildcard under it, e.g. box.example.com and *.box.example.com. Each project is
 # at <project>.box.example.com: its dashboard and every private view after sign-in, and its public
 # pages (what the owner published) at /<artifact>/ for anyone, from the gateway's own copy
@@ -22,11 +19,11 @@
 #
 # Render: New > Web Service > this repo (or a fork), Language: Docker, Dockerfile path:
 #   cloud/Dockerfile, build context: the repo root. Instance: Pro (4 GB) or larger; a free one
-#   sleeps, and sleeping stops every agent. Auto-Deploy: Off; the box deploys at each release
+#   sleeps, and sleeping stops every agent. Auto-Deploy: Off; the box deploys at each minor (vX.Y.0)
 #   instead (.github/workflows/box-deploy.yml, with the service's Deploy Hook as the secret
 #   RENDER_DEPLOY_HOOK of the GitHub environment "box", never a repo secret, and that environment
-#   accepting only v* tags, with no approval step: every release deploys by itself, the owner's
-#   choice; the README's "deploy gate" says why. Agents share the owner's gh
+#   accepting only v* tags, with no approval step: each minor deploys by itself, the owner's
+#   choice, and a patch lands in place; the README's "deploy gate" says why. Agents share the owner's gh
 #   login, so this raises the bar and isn't a hard boundary). A deploy restarts the box; each
 #   supervisor that was running comes back at boot (box-recover, ~/.box/recover.log), and brings back its
 #   fleet; the operator (window 0) checks it, and notes what couldn't start in ~/operator/NOTES.md. Disk: mounted at /data. Health check path: /healthz. Environment: DEVTEAM_PUBLIC_URL=https://box.example.com. Custom domains:
@@ -44,7 +41,7 @@
 #   devteam-reclaim, which prints a new claim link (as another user, setpriv fails: use root).
 FROM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
 
-ENV LANG=C.UTF-8 SHELL=/bin/bash DISABLE_AUTOUPDATER=1 MISE_YES=1 DEVTEAM_PREVIEWS=1
+ENV LANG=C.UTF-8 SHELL=/bin/bash DISABLE_AUTOUPDATER=1 MISE_YES=1 DEVTEAM_PREVIEWS=1 DEVTEAM_PROJECT_HOSTS=1
 
 RUN printf 'Acquire::Retries "5";\n' > /etc/apt/apt.conf.d/80-retries \
  && apt-get update \
@@ -73,7 +70,7 @@ RUN curl -fsSL --retry 5 --retry-all-errors https://www.postgresql.org/media/key
  && rm -rf /var/lib/apt/lists/*
 
 # The box's tools, each pinned only in the ARGs just above the layer that installs it. Bumped by
-# `devteam.mjs box-pins bump` at each release (or by hand), and redeployed with it.
+# `devteam.mjs box-pins bump` at each minor (or by hand), and redeployed with it.
 #   Names: <TOOL>_VERSION, and for a downloaded binary <TOOL>_SHA256_X86_64 and <TOOL>_SHA256_AARCH64
 #   (the release's published sha256 for each arch). One ARG per line, the value unquoted, in that
 #   order, right above the tool's RUN; no version or sum is written anywhere else in this file.
@@ -96,9 +93,9 @@ RUN case "$(uname -m)" in \
 
 # gh, from its release tarball (only the binary; the image has no man). /usr/bin/gh stays, as a
 # link: `gh auth setup-git` wrote that path into ~/.gitconfig's credential helper, on the volume.
-ARG GH_VERSION=2.105.0
-ARG GH_SHA256_X86_64=79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
-ARG GH_SHA256_AARCH64=b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256_X86_64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_SHA256_AARCH64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
 RUN case "$(uname -m)" in \
       x86_64) arch=amd64; sum=$GH_SHA256_X86_64 ;; \
       aarch64) arch=arm64; sum=$GH_SHA256_AARCH64 ;; \
@@ -123,9 +120,9 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /usr/local/bin/mise" | sha256sum -c - && chmod 755 /usr/local/bin/mise
 
 # uv, which brings claude-swap the Python 3.12 it needs (Debian's is older)
-ARG UV_VERSION=0.13.9
-ARG UV_SHA256_X86_64=a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
-ARG UV_SHA256_AARCH64=0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d
+ARG UV_VERSION=0.14.0
+ARG UV_SHA256_X86_64=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+ARG UV_SHA256_AARCH64=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 RUN case "$(uname -m)" in \
       x86_64) sum=$UV_SHA256_X86_64 ;; \
       aarch64) sum=$UV_SHA256_AARCH64 ;; \
@@ -135,12 +132,12 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz
 
 # claude-swap: with it devteam rotates this box's Claude accounts on its own; its logins land in $HOME, on the volume
-ARG CLAUDE_SWAP_VERSION=1.1.0
+ARG CLAUDE_SWAP_VERSION=1.7.0
 RUN UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python 3.12 "claude-swap==$CLAUDE_SWAP_VERSION" \
  && chmod -R a+rX /opt/uv
 
 # Claude Code (its own updater can't write to /usr/local)
-ARG CLAUDE_CODE_VERSION=2.1.329
+ARG CLAUDE_CODE_VERSION=2.1.358
 RUN npm install -g @anthropic-ai/claude-code@$CLAUDE_CODE_VERSION && npm cache clean --force
 
 # Two users. dev is the owner at the terminal, and every agent: home on the volume. gw runs only
@@ -153,11 +150,13 @@ RUN usermod -l dev -d /data/home node && groupmod -n dev node \
 # file's own mode (Render's did, so the gateway's user couldn't reach its own file).
 RUN install -d -m 755 /opt/devteam
 COPY --chmod=644 cloud/gateway.mjs /opt/devteam/gateway.mjs
-COPY --chmod=644 docs/devteam/dashboard/hub.html /opt/devteam/hub.html
-# The kit, whole (it reads its schema beside it), as of the release this image was built for:
-# box-deploy.yml deploys every release, so a repo's kit can be newer than this one, or older. The box's
-# own commands (box-status, box-tell, box-alert, box-thread, box-recover) run it against every repo, and need it
-# to be neither: what a repo says about itself comes from that repo's own kit (its help, hello,
+# Its modules, beside it as the entry imports them (./gateway/<module>.mjs); the chmod -R below makes
+# the folder 755, so the gateway's user can reach them.
+COPY --chmod=644 cloud/gateway/ /opt/devteam/gateway/
+# The kit, whole (it reads its schema beside it), as of the minor this image was built for:
+# box-deploy.yml deploys at each minor, so a repo's kit can be newer than this one, or older. The box's
+# own commands (box-status, box-tell, box-alert, box-thread, box-recover) run /opt/devteam/cli.mjs (the
+# stamp's verified install, else this kit: see the end) against every repo, and need it to be neither: what a repo says about itself comes from that repo's own kit (its help, hello,
 # questions, settings, recover), and this one only reads tmux and the plain files a kit leaves. A
 # repo on a kit older than recover comes back the way the box always brought it back.
 COPY docs/devteam /opt/devteam/kit
@@ -280,7 +279,10 @@ COPY --chmod=644 docs/devteam/process/operator.md /opt/devteam/
 # command first, after a ;, and anywhere after a command that is handed one as a word (if-shell,
 # confirm-before, set-hook, display-menu, choose-tree, command-prompt, bind-key, source-file). Not
 # caught: kill-session, kill-server typed at tmux's : prompt or inside a file source-file reads, or a
-# tmux earlier on PATH than this one (a mise or project install).
+# tmux earlier on PATH than this one (a mise or project install). (c) A TMUX_TMPDIR that is set (empty
+# included) but is no directory, with no -S, is refused whatever the command but a lone -V: tmux may
+# then fall back to /tmp, the box's server. On 2026-11-22, twice, a test's cleanup listed and killed "its" sessions through a private
+# TMUX_TMPDIR whose folder was already gone, and ended every session on the box.
 # Everything else goes straight to tmux, arguments untouched: every tmux call the kit makes runs this.
 RUN dpkg-divert --local --rename --divert /usr/bin/tmux.distrib --add /usr/bin/tmux
 COPY --chmod=755 <<'EOF' /usr/bin/tmux
@@ -312,6 +314,10 @@ for a do
   fi
   case $a in *\;) at=1 any= ;; *) at= ;; esac
 done
+if [ -n "${TMUX_TMPDIR+x}" ] && [ -z "$s" ] && [ ! -d "$TMUX_TMPDIR" ] && ! { [ "$#" -eq 1 ] && [ "$1" = -V ]; }; then
+  echo "tmux: refused: TMUX_TMPDIR ($TMUX_TMPDIR) is not a directory, so tmux may use the box's server; use tmux -S <socket> …" >&2
+  exit 1
+fi
 if [ -n "$TMUX_TMPDIR" ] && [ -n "$TMUX" ] && [ -z "$s$l" ]; then
   case ${TMUX%%,*} in "${TMUX_TMPDIR%/}"/*) ;; *) unset TMUX TMUX_PANE ;; esac
 fi
@@ -380,22 +386,274 @@ LIST
 [ "$only_sup" = 1 ] || [ "${cut_short:-0}" = 1 ] && set -- "$@" "" "More windows…" m "choose-tree -Zw"
 exec tmux "$@"
 EOF
+# box-recover: one restore at a time. The boot's and the minute loop's runs hold ~/.box/recover.lock
+# (start_recover) and say so with BOX_RECOVER_LOCKED; a run by anyone else (the operator, told of a
+# restart before the boot's run has finished) waits for the lock first, so two restores never start
+# the same supervisor at once. The variable goes no further than this script.
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-recover
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs recover --machine --in "$HOME/code" --session home --was-up "$HOME/.devteam-supervisors.boot" "$@"
+if [ "$BOX_RECOVER_LOCKED" != 1 ]; then
+  lock="$HOME/.box/recover.lock"
+  mkdir -p "$HOME/.box"
+  flock -n "$lock" true 2>/dev/null || echo "box-recover: another restore is running (the boot's or the minute loop's); waiting for it to finish" >&2
+  exec env BOX_RECOVER_LOCKED=1 flock -w 3600 "$lock" /usr/local/bin/box-recover "$@"
+fi
+unset BOX_RECOVER_LOCKED
+exec /usr/local/bin/node /opt/devteam/cli.mjs recover --machine --in "$HOME/code" --session home --was-up "$HOME/.devteam-supervisors.boot" "$@"
 EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-status
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine status --in "$HOME/code" --notes "$HOME/operator/NOTES.md" "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine status --in "$HOME/code" --notes "$HOME/operator/NOTES.md" "$@"
 EOF
 # after --, the words are the message, whatever they start with
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-tell
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine tell --in "$HOME/code" -- "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine tell --in "$HOME/code" -- "$@"
 EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-alert
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine alert -- "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine alert -- "$@"
+EOF
+# box-events [n]: the box's own events from its platform (Render: deploys, failures, evictions and
+# their reasons), newest first, one line each. The key is read from ~/.box/render-api-key (the owner's,
+# mode 600) or RENDER_API_KEY, by the kit, into the request's header only: never printed, never on a
+# command line. Without one it says how the owner adds it. The first thing to run at any restart.
+COPY --chmod=755 <<'EOF' /usr/local/bin/box-events
+#!/bin/sh
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine events "$@"
+EOF
+COPY --chmod=755 <<'EOF' /usr/local/bin/box-healthwatch
+#!/bin/sh
+# The box's health sampler, started by the boot (devteam-dev) with BOX_BOOT_AT, the boot ledger's time
+# for this boot. Every 10 s it writes ~/.box/last-readings: /tmp in MB, the memory in use, the oom kill
+# count. That file is on the volume, so it outlives an eviction, and the next boot's restart notice
+# says what this boot last read (devteam.mjs machine boot-notice). /tmp is measured every minute, and
+# every tick while it is over 300 MB: the platform evicts the box when /tmp passes its limit (Render:
+# 2 GB; 2026-12-18, 137 evictions in 12 hours from one worker's copies). Over 1 GB it alerts the owner
+# once in 30 minutes, naming the biggest folder; over 1.5 GB box-tmpguard stops what writes there.
+# A minute's line goes to ~/.box/health.log. One sampler at a time. Cheap: a du a minute, a few reads.
+box="$HOME/.box"
+mkdir -p "$box"
+exec 9>"$box/healthwatch.lock"
+flock -n 9 || exit 0
+num() { case $1 in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+every=$(num "$DEVTEAM_SAMPLE_SECONDS" 10)
+watch=$(num "$DEVTEAM_TMP_WATCH_MB" 300)
+warn=$(num "$DEVTEAM_TMP_WARN_MB" 1024)
+guard=$(num "$DEVTEAM_TMP_GUARD_MB" 1536)
+limit=$(num "$DEVTEAM_TMP_LIMIT_MB" 2048)
+tmpd=${DEVTEAM_TMP_DIR:-/tmp}
+cg=${DEVTEAM_CGROUP:-/sys/fs/cgroup}
+boot=${BOX_BOOT_AT:-?}
+log="$box/health.log"
+tm=0; last=0
+while :; do
+  now=$(date +%s)
+  if [ $((now - last)) -ge 60 ] || [ "$tm" -gt "$watch" ]; then
+    tm=$(num "$(du -sxm "$tmpd" 2>/dev/null | cut -f1)" 0)
+    last=$now
+    measured=1
+  else
+    measured=
+  fi
+  m=$(num "$(cat "$cg/memory.current" 2>/dev/null)" 0); m=$((m / 1048576))
+  o=$(num "$(awk '$1 == "oom_kill" { print $2 }' "$cg/memory.events" 2>/dev/null)" 0)
+  at=$(date -u +%FT%TZ)
+  printf 'at=%s boot=%s tmp_mb=%s mem_mb=%s oom_kill=%s\n' "$at" "$boot" "$tm" "$m" "$o" > "$box/last-readings.new" && mv -f "$box/last-readings.new" "$box/last-readings"
+  if [ -n "$measured" ]; then
+    echo "$at tmp_mb=$tm mem_mb=$m oom_kill=$o load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" >> "$log"
+    [ "$(wc -l < "$log")" -gt 20000 ] && tail -n 10000 "$log" > "$log.new" && mv -f "$log.new" "$log"
+  fi
+  if [ "$tm" -gt "$guard" ]; then
+    box-tmpguard >/dev/null 2>&1 < /dev/null &
+  elif [ "$tm" -gt "$warn" ] && [ $((now - $(num "$(stat -c %Y "$box/tmp-alerted" 2>/dev/null)" 0))) -gt 1800 ]; then
+    : > "$box/tmp-alerted"
+    top=$(du -sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | sort -rn | head -n 1 | awk '{ print $2 " (" $1 " MB)" }')
+    box-alert "/tmp is at $tm MB of the platform's $limit MB limit (past it, the box is evicted). Biggest: ${top:-unknown}. Past $guard MB the box stops what writes there." >/dev/null 2>&1
+  fi
+  sleep "$every"
+done
+EOF
+COPY --chmod=755 <<'EOF' /usr/local/bin/box-tmpguard
+#!/bin/sh
+# /tmp past DEVTEAM_TMP_GUARD_MB (1.5 GB) of the platform's limit (Render evicts the box at 2 GB):
+# box-healthwatch runs this, and it acts only over that mark, whoever runs it (on the real /tmp the
+# mark is never under 512 MB). It acts on one entry only: the biggest in /tmp, and only when that
+# entry alone is at least half of /tmp. It never works down the list. It stops what writes there (a
+# process with its working folder inside, or a file inside open for writing, and that process's
+# parent shells), but never a claude session, tmux, a pane's own shell, postgres or the box's own
+# programs (its boot, gateway, hub and dashboards): when one of those writes there, it stops
+# nothing. It renames the entry inside /tmp (atomic: later writes land elsewhere), copies that to
+# ~/tmp/tmpguard-<utc>, and removes it only after a whole copy; a failed copy is removed and the
+# entry put back. It needs the entry's size and 5 GB free there. Whatever it can't do safely, it
+# says once, and leaves that entry alone for 24 hours, alerting at most hourly while it stays the
+# biggest. It logs to ~/.box/tmpguard.log, alerts the owner and tells the writer's repo. The
+# owner's standing rule, 2026-12-18. One run at a time; only this user's processes.
+box="$HOME/.box"
+mkdir -p "$box"
+exec 9>"$box/tmpguard.lock"
+flock -n 9 || exit 0
+num() { case $1 in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+guard=$(num "$DEVTEAM_TMP_GUARD_MB" 1536)
+limit=$(num "$DEVTEAM_TMP_LIMIT_MB" 2048)
+tmpd=$(realpath -m "${DEVTEAM_TMP_DIR:-/tmp}" 2>/dev/null)
+[ -n "$tmpd" ] && [ "$tmpd" != / ] || exit 0
+# on the real /tmp, never under 512 MB, whatever the environment says
+[ "$tmpd" = /tmp ] && [ "$guard" -lt 512 ] && guard=512
+total=$(num "$(du -sxm "$tmpd" 2>/dev/null | cut -f1)" 0)
+[ "$total" -gt "$guard" ] || exit 0
+log="$box/tmpguard.log"
+[ -f "$log" ] && [ "$(wc -l < "$log")" -gt 5000 ] && tail -n 2000 "$log" > "$log.new" && mv -f "$log.new" "$log"
+back="$box/tmpguard-backoff"
+mkdir -p "$back"
+now=$(date -u +%FT%TZ)
+me=$(id -u)
+say() { echo "$now $*" >> "$log"; }
+# a command's errors into the log, each line with the time
+logged() { "$@" 2>&1 >/dev/null | while IFS= read -r l; do say "$l"; done; }
+alert() { box-alert "$1" >/dev/null 2>&1; }
+# an entry's backoff marker, by a checksum of its path (any length of name)
+mark() { echo "$back/$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; }
+age() { echo $(($(date +%s) - $(num "$(stat -c %Y "$1" 2>/dev/null)" 0))); }
+# the single biggest entry
+# (NUL-ended, so a newline in a name can't split it: it becomes \001, and the name check gives up)
+top=$(du -0sxm "$tmpd"/* "$tmpd"/.[!.]* 2>/dev/null | tr '\n\0' '\001\n' | sort -rn | head -n 1)
+sz=$(num "$(printf '%s\n' "$top" | cut -f1)" 0)
+dir=$(printf '%s\n' "$top" | cut -f2-)
+case $dir in "$tmpd"/?*) ;; *) exit 0 ;; esac
+m=$(mark "$dir")
+# left alone: an alert at most hourly, and nothing else
+if [ -e "$m" ] && [ "$(age "$m")" -lt 86400 ]; then
+  [ -e "$m.alerted" ] && [ "$(age "$m.alerted")" -lt 3600 ] && exit 0
+  : > "$m.alerted"
+  alert "/tmp is at $total MB of the platform's $limit MB limit, and its biggest entry, $dir ($sz MB), is one the box left alone. Look now: see ~/.box/tmpguard.log."
+  exit 0
+fi
+# a passing state (too spread out, no room): one alert an hour for the whole box, nothing marked
+for_now() {
+  w="$back/box-wide"
+  [ -e "$w" ] && [ "$(age "$w")" -lt 3600 ] && exit 0
+  : > "$w"
+  say "/tmp at $total MB: left $dir ($sz MB) for now: $1"
+  alert "/tmp is at $total MB of the platform's $limit MB limit, and the box can't act now: $1. Look now: see ~/.box/tmpguard.log."
+  exit 0
+}
+giveup() {
+  : > "$m"; : > "$m.alerted"
+  say "/tmp at $total MB: left $dir ($sz MB) alone for 24 hours: $1"
+  alert "/tmp is at $total MB of the platform's $limit MB limit. The box left $dir ($sz MB) alone: $1. Look now: see ~/.box/tmpguard.log."
+  exit 0
+}
+case ${dir#"$tmpd"/} in
+  *[[:cntrl:]]*) giveup "its name has control characters" ;;
+  tmux-*|ssh-*|.X11-unix|.ICE-unix|.font-unix|.XIM-unix|.Test-unix|cc-socks-*|systemd-*) giveup "it is a socket folder" ;;
+esac
+[ $((sz * 2)) -ge "$total" ] || for_now "no single entry holds half of /tmp ($total MB)"
+[ "$(stat -c %u "$dir" 2>/dev/null)" = "$me" ] || giveup "it is another user's"
+[ -n "$(find "$dir" -type s -print -quit 2>/dev/null)" ] && giveup "it holds a live socket"
+# the entry read is the entry there, about the size read (it may still be growing)
+[ -e "$dir" ] || exit 0
+[ $(($(num "$(du -sxm -- "$dir" 2>/dev/null | cut -f1)" 0) * 10)) -ge $((sz * 9)) ] || exit 0
+comm() { cat "/proc/$1/comm" 2>/dev/null; }
+ppid() { awk '$1 == "PPid:" { print $2 }' "/proc/$1/status" 2>/dev/null; }
+# never stopped: by name, or the box's own programs by their exact path
+spared() {
+  case $(comm "$1") in claude|tmux*|postgres|postmaster|tini|ttyd) return 0 ;; esac
+  a=$(tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | head -n 3 | tr '\n' ' ')
+  case " $a" in
+    *" /usr/local/bin/devteam-box "*|*" /usr/local/bin/devteam-dev "*|*" /opt/devteam/gateway.mjs "*|*" /usr/local/bin/box-healthwatch "*|*" /usr/local/bin/box-tmpguard "*) return 0 ;;
+    *"/devteam.mjs hub "*|*"/devteam.mjs dashboard "*|*"/cli.mjs hub "*|*"/cli.mjs dashboard "*) return 0 ;;
+  esac
+  return 1
+}
+# a pane's own shell (its parent is tmux); a claude session's tool shells may be stopped
+pane_shell() { case $(comm "$(ppid "$1")") in tmux*) return 0 ;; esac; return 1; }
+is_shell() { case $(comm "$1") in sh|bash|dash|zsh|ksh|fish) return 0 ;; esac; return 1; }
+# what writes there: a working folder inside it, or a file inside it open for writing. One pass over
+# /proc; each link's target compared as a plain prefix, never as a pattern.
+tab=$(printf '\t')
+holds=$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%p\t%l\n' 2>/dev/null | while IFS=$tab read -r link to; do
+  case $to in "$dir"|"$dir"/*) ;; *) continue ;; esac
+  i=${link#/proc/}; i=${i%%/*}
+  case $link in
+    */cwd) echo "$i" ;;
+    *) fl=$(awk '$1 == "flags:" { print $2 }' "/proc/$i/fdinfo/${link##*/}" 2>/dev/null)
+       case $fl in ''|*[!0-7]*) ;; *) [ $((0$fl & 3)) -ne 0 ] && echo "$i" ;; esac ;;
+  esac
+done | sort -un)
+holders=""
+for i in $holds; do
+  [ "$i" = "$$" ] && continue
+  [ "$(stat -c %u "/proc/$i" 2>/dev/null)" = "$me" ] || continue
+  holders="$holders $i"
+done
+for i in $holders; do
+  if spared "$i"; then giveup "pid $i ($(comm "$i")) writes there, and the box never stops it"; fi
+  if pane_shell "$i"; then giveup "pid $i ($(comm "$i")) writes there, and it is a pane's own shell"; fi
+done
+# room for the copy, before anything is stopped
+free=$(num "$(df -Pm "$HOME/tmp" 2>/dev/null | awk 'NR == 2 { print $4 }')" 0)
+[ "$free" -gt $((sz + 5120)) ] || for_now "$HOME/tmp has only $free MB free, too little to move $dir ($sz MB) with 5 GB to spare"
+# each writer, and its parent shells up to (never including) what is spared or a pane's shell
+stop=""; repo=""
+for i in $holders; do
+  stop="$stop $i"
+  c=$(readlink "/proc/$i/cwd" 2>/dev/null)
+  case $c in "$HOME"/code/?*) r=${c#"$HOME"/code/}; repo=${r%%/*} ;; esac
+  j=$(ppid "$i")
+  while [ -n "$j" ] && [ "$j" -gt 1 ] && [ "$(stat -c %u "/proc/$j" 2>/dev/null)" = "$me" ] && is_shell "$j" && ! spared "$j" && ! pane_shell "$j"; do
+    stop="$stop $j"
+    c=$(readlink "/proc/$j/cwd" 2>/dev/null)
+    [ -n "$repo" ] || case $c in "$HOME"/code/?*) r=${c#"$HOME"/code/}; repo=${r%%/*} ;; esac
+    j=$(ppid "$j")
+  done
+done
+stop=$(printf '%s\n' "$stop" | tr ' ' '\n' | grep -x '[0-9][0-9]*' | sort -un | tr '\n' ' ')
+stop=${stop% }
+if [ -n "$stop" ]; then
+  for k in $stop; do say "stop pid=$k comm=$(comm "$k") cwd=$(readlink "/proc/$k/cwd" 2>/dev/null)"; done
+  # shellcheck disable=SC2086
+  kill -TERM $stop 2>/dev/null
+  sleep 2
+  # only what is still there, and still the process it was
+  for k in $stop; do [ -d "/proc/$k" ] && [ "$(stat -c %u "/proc/$k" 2>/dev/null)" = "$me" ] && ! spared "$k" && kill -KILL "$k" 2>/dev/null; done
+fi
+said=${stop:+I stopped what wrote $dir (repo ${repo:-unknown}, pids $stop) and }
+# renamed inside /tmp first (the same file system: atomic), then copied, then removed
+name=${dir#"$tmpd"/}
+q="$tmpd/.tmpguard-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mv "$dir" "$q" 2>/dev/null || giveup "${said:+after stopping pids $stop, }it could not be renamed in /tmp"
+dest=$(mktemp -d "$HOME/tmp/tmpguard-$(date -u +%Y%m%dT%H%M%SZ)-XXXX") || { logged mv -T "$q" "$dir"; giveup "it could not make a folder in $HOME/tmp"; }
+# anything written inside after this mark was still being written: the copy would miss it
+stamp="$dest/.copy-started"
+: > "$stamp"
+if ! cp -a "$q" "$dest/$name" 2>/dev/null; then
+  # the partial copy goes, whatever modes cp gave it; the entry goes back
+  chmod -R u+rwX "$dest" 2>/dev/null
+  logged rm -rf "$dest"
+  [ -e "$dest" ] && say "could not remove the partial copy $dest"
+  logged mv -T "$q" "$dir"
+  [ -e "$q" ] && say "could not put $q back as $dir"
+  giveup "${said:+after stopping pids $stop, }the copy to $HOME/tmp failed, so nothing was removed"
+fi
+if [ -n "$(find "$q" -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+  rm -f "$stamp"
+  logged mv -T "$q" "$dir"
+  [ -e "$q" ] && say "could not put $q back as $dir"
+  giveup "${said:+after stopping pids $stop, }something still writes there (files changed during the copy); the copy is kept in $dest"
+fi
+rm -f "$stamp"
+chmod -R u+rwX "$q" 2>/dev/null
+logged rm -rf "$q"
+if [ -e "$q" ]; then
+  dir=$q; m=$(mark "$q")
+  giveup "${said:+after stopping pids $stop, }it was copied to $dest/$name, but the rest of $q could not be removed"
+fi
+moved="moved it to $dest/$name (nothing deleted)"
+say "/tmp at $total MB: $dir ($sz MB) $moved; stopped: ${stop:-none}; repo: ${repo:-unknown}"
+alert "/tmp reached $total MB of the platform's $limit MB limit. ${said:-Nothing was writing $dir; the box }$moved. See ~/.box/tmpguard.log."
+[ -n "$repo" ] && box-tell "$repo" "From the box: /tmp reached $total MB, and the platform evicts the box at $limit MB. It stopped what wrote $dir (pids $stop) and $moved. Put large scratch in \$TMPDIR ($HOME/tmp), never /tmp, and do not rerun it into /tmp on resume." >/dev/null 2>&1
+exit 0
 EOF
 # the owner's threads with the operator, from the hub's Overview: box-thread list --waiting, box-thread
 # show <id>, box-thread reply <id> "<words>" (kept in ~/operator/threads.jsonl). show says which
@@ -404,7 +662,7 @@ EOF
 # dev's, are anyone's: a program planted there would run inside it).
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-thread
 #!/bin/sh
-exec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs operator-thread "$@"
+exec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/cli.mjs operator-thread "$@"
 EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-pg
 #!/bin/sh
@@ -456,7 +714,8 @@ note() { echo "$(date -u +%FT%TZ) $*" >> "$HOME/box.log"; }
 # every build below inherit it. What a restart left there more than a day ago goes.
 mkdir -p "$HOME/tmp" && chmod 700 "$HOME/tmp"
 export TMPDIR="$HOME/tmp"
-find "$HOME/tmp" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} + 2>/dev/null
+# What box-tmpguard moved out of /tmp (tmpguard-<utc>) stays until someone looks at it and removes it.
+find "$HOME/tmp" -mindepth 1 -maxdepth 1 ! -name 'tmpguard-*' -mtime +1 -exec rm -rf {} + 2>/dev/null
 # Nothing runs git yet, so a lock in a repo is one a process killed by the restart left. Pane ids
 # start again at %0, so one noted before this boot could be another program's by now; its mark
 # (supervisor-pane-role) goes with it.
@@ -499,6 +758,8 @@ devteam box. Window 0 (operator) looks after the box: tell it what you want. Clo
   git config --global user.name '…' && git config --global user.email '…'
 Add a repo:  cd ~/code && gh repo clone <owner/repo> && cd <repo> && claude "Use github.com/sanctuarycomputer/devteam to set up a fleet in this repo"
 Tools: languages per project with mise (mise install; asdf works too). box-pg 16 starts another Postgres. ~/.box/boot.sh is what starts at boot.
+Figma: in Claude, /mcp, pick figma and log in once; new sessions then have it, with your Figma access. Use an account limited to the files the fleet needs.
+Context7: every session can look up current library docs (a lookup sends Context7 what the session writes). For more than its free rate: a key from context7.com alone on the first line of ~/.box/context7-key (chmod 600), then claude mcp remove -s user context7; rm ~/.box/context7-mcp; the next boot adds it. The key then sits in Claude Code's user config, readable by every agent here.
 Expo: npx expo start --tunnel for your phone; eas build for builds.
 Heroku: heroku login -i, with a token from heroku authorizations:create --expires-in <seconds> --scope <scopes> on your laptop as the password. It lands in ~/.netrc, readable by every agent here, so keep it narrow and short. (The browser login is refused from another IP.)
 tmux: C-b s lists every session (each repo's supervisor and its workers); C-b d leaves one. touch ~/.devteam-quiet hides this.
@@ -518,6 +779,85 @@ if [ -f "$up.boot.at" ]; then [ -f "$up.boot" ] && awk 'NR == FNR { r = $0; sub(
 # recover --machine leaves it out, and drops it from the list.
 if [ -s "$up" ]; then now=$(date +%s); sed "s/^/$now /" "$up" >> "$up.boot"; fi
 rm -f "$up"
+# figma-mcp start
+# Figma's MCP for new sessions on the box, with no token in it: the owner logs in once (/mcp, figma)
+# and Claude Code keeps that login on the disk and renews it. Before any session starts, since a
+# session rewrites the same config file. Once per disk, so a server the owner removed stays removed;
+# delete ~/.box/figma-mcp to add it again. Nothing here may stop the boot.
+mkdir -p .box 2>/dev/null || :
+if [ ! -e .box/figma-mcp ]; then
+  if timeout 30 claude mcp get figma 2>/dev/null | grep -q 'Scope: User config' \
+    || timeout 30 claude mcp add --transport http --scope user figma https://mcp.figma.com/mcp >> box.log 2>&1; then
+    touch .box/figma-mcp 2>/dev/null || note "could not mark the Figma MCP as added"
+  else
+    note "could not add the Figma MCP (see box.log); the next boot tries again"
+  fi
+fi
+# figma-mcp end
+# context7-mcp start
+# Context7's MCP for new sessions on the box: current docs for the libraries a session uses, so it
+# looks an API up instead of writing it from memory. Its hosted server, so nothing to install or pin.
+# What a lookup sends is whatever query text the session writes (meant as a library name and a
+# topic; nothing here limits it), Context7 can change its tools at any time, and its replies go
+# into the session as a third party's text. Without a key it is limited per address, which every
+# session here shares: with a key on the first line of ~/.box/context7-key (the owner makes it at
+# context7.com/dashboard) it goes as a header, and so lands in Claude Code's user config, readable
+# by every agent on the box. A key file with no key on its first line is noted and nothing is
+# added, so it is not quietly added keyless. Once per disk, as Figma's: delete ~/.box/context7-mcp
+# to add it again. Nothing here may stop the boot.
+if [ ! -e .box/context7-mcp ]; then
+  c7key=$(head -n 1 .box/context7-key 2>/dev/null | tr -d '[:space:]')
+  if [ -e .box/context7-key ] && [ -z "$c7key" ]; then
+    note "~/.box/context7-key has no key on its first line: Context7's MCP not added; the next boot tries again"
+  elif timeout 30 claude mcp get context7 2>/dev/null | grep -q 'Scope: User config'; then
+    touch .box/context7-mcp 2>/dev/null || note "could not mark the Context7 MCP as added"
+  # the keyed add's output is dropped, not logged: what a CLI version echoes of its header is its own
+  elif if [ -n "$c7key" ]; then
+      timeout 30 claude mcp add --transport http --scope user context7 https://mcp.context7.com/mcp --header "CONTEXT7_API_KEY: $c7key" >/dev/null 2>&1
+    else
+      timeout 30 claude mcp add --transport http --scope user context7 https://mcp.context7.com/mcp >> box.log 2>&1
+    fi; then
+    touch .box/context7-mcp 2>/dev/null || note "could not mark the Context7 MCP as added"
+  else
+    note "could not add the Context7 MCP; the next boot tries again"
+  fi
+  unset c7key
+fi
+# context7-mcp end
+# account-dialog start
+# Claude Code (2.1.337 on) stops every open session begun under one account at "This session belongs
+# to another account" once cswap switches the active one, and ends that session's background subagents
+# mid-work ("so nothing was sent"). Here a switch is routine (cswap rotates the box's accounts), so the
+# check is off: the image's ENV sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 for everything the boot
+# starts, and here it goes into Claude Code's user settings too (env), which every session on the box
+# reads, whatever its shell kept (claude-swap's `cswap config set claude.disableAccountDialog true`
+# writes the same). Every boot, before any session starts: merged into what is there (every other key
+# and env entry kept, the file's mode too), and written only when it isn't "1" yet. A file that isn't
+# a JSON object, or whose env isn't one, is noted and left alone. Nothing here may stop the boot. The
+# kit still restarts, fresh, a session that meets the dialog anyway (one started before this; kit-1486).
+if ! ad_out=$(/usr/local/bin/node -e '
+const fs = require("fs"), path = require("path");
+let f = process.argv[1];
+try { f = fs.realpathSync(f); } catch {}
+let text = "";
+try { text = fs.readFileSync(f, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+const s = text.trim() ? JSON.parse(text) : {};
+if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("it is not a JSON object");
+if (s.env !== undefined && (!s.env || typeof s.env !== "object" || Array.isArray(s.env))) throw new Error("its env is not an object");
+if (s.env && s.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG === "1") process.exit(0);
+s.env = { ...(s.env || {}), CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
+let mode = 0o600;
+try { mode = fs.statSync(f).mode & 0o777; } catch {}
+fs.mkdirSync(path.dirname(f), { recursive: true });
+const tmp = f + ".devteam-" + process.pid;
+fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode });
+fs.chmodSync(tmp, mode);
+fs.renameSync(tmp, f);
+' "$HOME/.claude/settings.json" 2>&1); then
+  note "could not turn off Claude Code's account dialog in ~/.claude/settings.json (left as it was): $(printf '%s' "$ad_out" | grep -m1 -E 'Error|error' || printf '%s' "$ad_out" | tail -n 1)"
+fi
+unset ad_out
+# account-dialog end
 # Window 0 is the operator (operator.md): the first thing the Terminal shows, and what checks the restore.
 # A window named operator in home is how the box knows it is up: one closed, even on purpose, is back
 # within a minute (the minute loop), and one renamed is no longer seen, so a second starts.
@@ -526,6 +866,26 @@ rm -f "$up"
 # .box/stopping is the box's stop under way (devteam-box marks it): a mark left from the last boot goes.
 mkdir -p operator .box
 rm -f .box/stopping
+# boot-ledger start
+# The boot ledger: a line a boot in ~/.box/boot-ledger (when, the platform's instance and service, the
+# deploy: its commit, else the image's kit release), and what the last boot's sampler read last, kept
+# as last-readings.prev before this boot's sampler starts. From them the kit words the operator's
+# restart notice (machine boot-notice): boots in the last hour, how long the last one lived, its last
+# /tmp, memory and oom kills, whether the deploy changed, and BOOT LOOP at 3 in an hour on one deploy.
+# On 2026-12-18 a box was evicted 137 times in 12 hours (/tmp past Render's 2 GB), and its operator,
+# told only "The box restarted." each time, never saw the loop. devteam-dev run again by hand counts
+# as a boot here too. Nothing here may stop the boot.
+boot_at=$(date -u +%FT%TZ)
+printf 'at=%s instance=%s service=%s deploy=%s\n' "$boot_at" "${RENDER_INSTANCE_ID:--}" "${RENDER_SERVICE_ID:--}" "${RENDER_GIT_COMMIT:-${DEVTEAM_KIT_RELEASE:--}}" >> .box/boot-ledger
+[ "$(wc -l < .box/boot-ledger)" -gt 1000 ] && tail -n 500 .box/boot-ledger > .box/boot-ledger.new && mv -f .box/boot-ledger.new .box/boot-ledger
+[ -f .box/last-readings ] && mv -f .box/last-readings .box/last-readings.prev
+# typed inside single quotes (start_operator): no quote or backslash gets through
+boot_notice=$(timeout 30 /usr/local/bin/node /opt/devteam/cli.mjs machine boot-notice 2>/dev/null | head -n 1 | tr -d "'\\\\")
+[ -n "$boot_notice" ] || boot_notice='The box restarted.'
+note "boot: $boot_notice"
+# the sampler: /tmp, memory and oom kills into ~/.box/last-readings every 10 s, and the /tmp guard
+BOX_BOOT_AT=$boot_at box-healthwatch >/dev/null 2>&1 < /dev/null &
+# boot-ledger end
 start_operator() {
   timeout 20 tmux list-windows -t =home -F '#{window_name}' 2>/dev/null | grep -qx operator && return 0
   if timeout 20 tmux has-session -t =home 2>/dev/null; then
@@ -534,16 +894,16 @@ start_operator() {
     timeout 20 tmux new-session -d -s home -n operator -c "$HOME/operator" || return 1
     timeout 20 tmux new-window -d -t '=home:' -n shell -c "$HOME"
   fi
-  ask='You are the sanctuarycomputer/devteam operator for this box. The boot has run box-recover, and what it printed is in ~/.box/recover.log: read it, sort out anything NOT started, and make sure your supervisors are all up and running.'
-  case $1 in lost) why='The tmux server on this box stopped, and every window on it went with it; it was started again as at a boot.' ;; *) why='The box restarted.' ;; esac
-  if ls "$HOME"/.claude/projects/-data-home-operator/*.jsonl >/dev/null 2>&1; then c='--continue'; ask="$why $ask"; else c=''; fi
+  ask='You are the sanctuarycomputer/devteam operator for this box. The boot is running box-recover, and what it prints lands in ~/.box/recover.log when it finishes (box-recover run by hand waits for it): read it, sort out anything NOT started, and make sure your supervisors are all up and running.'
+  case $1 in lost) why='The tmux server on this box stopped, and every window on it went with it; it was started again as at a boot.' ;; *) why=${boot_notice:-The box restarted.} ;; esac
+  if ls "$HOME"/.claude/projects/-data-home-operator/*.jsonl >/dev/null 2>&1; then c='--continue'; ask="$why $ask"; else c=''; case $why in 'BOOT LOOP:'*) ask="$why $ask" ;; esac; fi
   # its job is in its system prompt, so what it's told, and what the owner tells it, stays plain English
   # (and holds no ' : it is typed inside one)
   timeout 20 tmux send-keys -t '=home:operator' -l "export DEVTEAM_ROLE=operator; claude $c --dangerously-skip-permissions --append-system-prompt \"\$(cat /opt/devteam/operator.md)\" '$ask'"
   timeout 20 tmux send-keys -t '=home:operator' Enter
 }
 start_operator boot
-# The machine's hub, from the image's kit (devteam.mjs hub), in window home:hub: started here, so it
+# The machine's hub, from /opt/devteam/cli.mjs (devteam.mjs hub), in window home:hub: started here, so it
 # is up by the time the dashboards start (each steps back from the port: DEVTEAM_IMAGE_HUB), and
 # brought back by the minute loop below. Its cwd is $HOME and its kit has no repo, so nothing it
 # starts takes a writer from a checkout's branch. The command is made here, not by the pane's shell:
@@ -554,7 +914,7 @@ start_operator boot
 # current session. Started only if home has no hub window yet (devteam-dev run again by hand), as
 # the minute loop does; with no tmux server at all it starts none (the minute loop's restore
 # starts everything). hub_wait gives it ${DEVTEAM_HUB_WAIT_SECONDS:-15}s to answer, then goes on.
-hub_window() { case $DEVTEAM_KIT_RELEASE in *[!v0-9.]*) hub_rel= ;; *) hub_rel=$(printf '%s\n' "$DEVTEAM_KIT_RELEASE" | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+') ;; esac; hub_cmd="while :; do /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE -u DEVTEAM_HOME -u DEVTEAM_RUN -u DEVTEAM_PROJECT -u DEVTEAM_HUB_PORT HOME='$HOME' PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs hub --release '$hub_rel'; sleep 1; done"; if timeout 20 tmux has-session -t =home 2>/dev/null; then timeout 20 tmux new-window -d -t '=home:' -n hub -c "$HOME" "$hub_cmd"; elif timeout 20 tmux list-sessions >/dev/null 2>&1; then timeout 20 tmux new-session -d -s home -n hub -c "$HOME" "$hub_cmd"; fi; }
+hub_window() { case $DEVTEAM_KIT_RELEASE in *[!v0-9.]*) hub_rel= ;; *) hub_rel=$(printf '%s\n' "$DEVTEAM_KIT_RELEASE" | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+') ;; esac; hub_cmd="while :; do /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE -u DEVTEAM_HOME -u DEVTEAM_RUN -u DEVTEAM_PROJECT -u DEVTEAM_HUB_PORT HOME='$HOME' PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/cli.mjs hub --release '$hub_rel'; sleep 1; done"; if timeout 20 tmux has-session -t =home 2>/dev/null; then timeout 20 tmux new-window -d -t '=home:' -n hub -c "$HOME" "$hub_cmd"; elif timeout 20 tmux list-sessions >/dev/null 2>&1; then timeout 20 tmux new-session -d -s home -n hub -c "$HOME" "$hub_cmd"; fi; }
 hub_wait() { hub_w=${DEVTEAM_HUB_WAIT_SECONDS:-15}; case $hub_w in ''|*[!0-9]*|0?*) hub_w=15 ;; esac; hub_end=$(( $(date +%s) + hub_w )); while :; do curl -fsS --max-time 1 "http://127.0.0.1:$DEVTEAM_IMAGE_HUB/instances.json" 2>/dev/null | grep -q '"hub":1[,}]' && return 0; [ "$(date +%s)" -lt "$hub_end" ] || { note "hub: nothing answered hub 1 on 127.0.0.1:$DEVTEAM_IMAGE_HUB after ${hub_w}s; going on (see ~/.devteam/hub-$DEVTEAM_IMAGE_HUB.log)"; return 1; }; sleep 1; done; }
 timeout 20 tmux list-windows -t =home -F '#{window_name}' 2>/dev/null | grep -qx hub || hub_window
 # The operator's tick: typed into its window every 30 minutes. Never over someone's half-typed line, a
@@ -571,7 +931,7 @@ tick='Check on the box and your supervisors.'
     sleep "${DEVTEAM_OPERATOR_TICK_SECONDS:-1800}"
     n=0; s=
     while [ "$n" -lt "${DEVTEAM_OPERATOR_TICK_RETRIES:-10}" ]; do
-      p=$(timeout 20 tmux display-message -p -t home:operator '#{pane_id}' 2>/dev/null) && s=$(timeout 60 /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine pane-state "$p" 2>/dev/null) || s=gone
+      p=$(timeout 20 tmux display-message -p -t home:operator '#{pane_id}' 2>/dev/null) && s=$(timeout 60 /usr/local/bin/node /opt/devteam/cli.mjs machine pane-state "$p" 2>/dev/null) || s=gone
       case $s in ready|busy) if timeout 20 tmux send-keys -t "$p" -l "$tick" && timeout 20 tmux send-keys -t "$p" Enter; then s=; break; fi; s=stuck ;; esac
       n=$((n + 1))
       sleep "${DEVTEAM_OPERATOR_TICK_RETRY_SECONDS:-60}"
@@ -602,7 +962,7 @@ tick='Check on the box and your supervisors.'
   while :; do
     sleep "${DEVTEAM_OPERATOR_LIMIT_SECONDS:-60}"
     p=$(timeout 20 tmux display-message -p -t home:operator '#{pane_id}' 2>/dev/null) || continue
-    ls=$(timeout 90 /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine limit-state "$p" 2>/dev/null) || continue
+    ls=$(timeout 90 /usr/local/bin/node /opt/devteam/cli.mjs machine limit-state "$p" 2>/dev/null) || continue
     case $ls in room|none) if [ -n "$raised" ] && [ "$(cat "$HOME/.box/alert" 2>/dev/null)" = "$raised" ]; then box-alert --clear >/dev/null; fi; raised= ;; esac
     case $ls in
       room)
@@ -701,7 +1061,7 @@ start_dashboards() {
 owed="$HOME/.box/recover.owed"
 start_recover() {
   if [ "$1" = wait ]; then f='-w 3600'; else flock -n "$HOME/.box/recover.lock" true 2>/dev/null || { : > "$owed"; return 1; }; f=-n; fi
-  ( flock $f 9 || { : > "$owed"; note "box-recover: another run held it; this one did not run, the next minute tries again"; exit 1; }; /usr/local/bin/box-recover > "$HOME/.box/recover.log" 2>&1 ) 9> "$HOME/.box/recover.lock" &
+  ( flock $f 9 || { : > "$owed"; note "box-recover: another run held it; this one did not run, the next minute tries again"; exit 1; }; BOX_RECOVER_LOCKED=1 /usr/local/bin/box-recover > "$HOME/.box/recover.log" 2>&1 ) 9> "$HOME/.box/recover.lock" &
 }
 start_dashboards
 # The restore runs here, after boot.sh and the dashboards, not by the operator's hand: an operator
@@ -786,13 +1146,75 @@ ENV DEVTEAM_IMAGE_HUB=4320
 # the inactive cache the kernel drops first (the working set; devteam.mjs machineMemory). ENV, like
 # the hub's port: the boot, dev's sessions and every dashboard get it (as_dev keeps the environment).
 ENV DEVTEAM_MEMORY_COUNTS_CACHE=1
+# Claude Code's "This session belongs to another account" check, off: cswap switches this box's
+# active account whenever one runs low, and with the check on, every session begun under the old one
+# stops at that dialog and its background subagents end mid-work. The boot also writes it into
+# ~/.claude/settings.json (devteam-dev, account-dialog), and the kit passes it to every agent it starts.
+ENV CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
 
 # What this image is, for the gateway's /box.json and box-status: the kit release it was cut at (the
-# release-prep PR sets it, and box-pins verify checks it) and the tools' pins above. Last, so a new
-# stamp rebuilds nothing.
-ARG DEVTEAM_RELEASE=v0.72.0
+# release-prep PR sets it, and box-pins verify checks it) and the tools' pins above. Late, so a new
+# stamp rebuilds only what follows: the alpha's install for that release.
+ARG DEVTEAM_RELEASE=v0.128.0
 ENV DEVTEAM_KIT_RELEASE=$DEVTEAM_RELEASE \
     DEVTEAM_BOX_TOOLS="claude-code=$CLAUDE_CODE_VERSION claude-swap=$CLAUDE_SWAP_VERSION gh=$GH_VERSION ttyd=$TTYD_VERSION mise=$MISE_VERSION uv=$UV_VERSION"
+
+# The alpha hub (alpha@1): the stamped release's package, installed and checked by the kit's one install
+# step (kit-install@2) into /opt/devteam/alpha, which the gateway serves at the box's /next/ only while
+# its verified.json says both checks passed and names this stamp. It never fails the build: a release not
+# yet published (the release-prep PR's own build), a source that can't be reached or any refusal leaves
+# no folder, the install's line in the build log says why, and the gateway answers no-install. Run with no
+# DEVTEAM_HOME and outside any repo, so the package's name and upstream are the kit's own. Then root's and
+# readable by all, gw included; a folder that can't be made so is removed. After the stamp, so each stamp
+# installs its own release (a redeploy of the same stamp may reuse this layer: clear the build cache).
+# --source github (kit-install@2): until npm is set up, the package and its signed provenance come from the
+# release's GitHub files, checked by the kit as it checks npm's (the owner's one-way door names the box);
+# there is no fallback to npm. kit-1059 takes the flag out once npm has a release.
+RUN node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github \
+ || echo "alpha: not installed; the gateway answers no-install"; \
+ if [ -d /opt/devteam/alpha ]; then { chown -R root:root /opt/devteam/alpha && chmod -R u=rwX,go=rX /opt/devteam/alpha; } || rm -rf /opt/devteam/alpha; fi
+
+# What the box runs (kit-package-dist's C5): /opt/devteam/cli.mjs, a link that the hub's window, the
+# minute loop and the box's commands (box-recover, box-status, box-tell, box-alert, box-thread) run. It
+# names the alpha's install above when its verified.json is v1, says both checks passed, and names this
+# stamp and the kit's package: that package's scripts/cli.mjs for layout 2, its scripts/devteam.mjs (the
+# whole script) for layout 1, a file inside the install. Anything else names the kit's own entry,
+# scripts/cli.mjs where it is a file (the tree's; its devteam.mjs becomes the launcher, kit-966), else
+# its scripts/devteam.mjs, and the build log says why. It never fails the build: a stamp not yet published
+# (the release-prep PR's own build) runs the kit. Node runs a script from its real path, so the CLI's
+# own folder is the one the link names a file in.
+# The gateway's hub page is that install's hub app (DEVTEAM_HUB_APP); with no install, or one with no
+# hub app (layout 1), the gateway serves its notice.
+ENV DEVTEAM_HUB_APP=/opt/devteam/alpha/node_modules/@sanctuarycomputer/devteam/docs/devteam/apps/hub
+RUN <<'EOF'
+set -e
+entry=$(DEVTEAM_STAMP="$DEVTEAM_RELEASE" /usr/local/bin/node <<'JS'
+const fs = require('fs'), path = require('path');
+const A = '/opt/devteam/alpha', NAME = '@sanctuarycomputer/devteam';
+const stamp = String(process.env.DEVTEAM_STAMP ?? '').replace(/^v/, '');
+const why = (w) => { console.error(`box: no verified install of ${NAME}@${stamp} to run (${w}); the box runs the kit`); };
+let v;
+try { v = JSON.parse(fs.readFileSync(path.join(A, 'verified.json'), 'utf8')); } catch (e) { why(e.code === 'ENOENT' ? 'no /opt/devteam/alpha/verified.json' : `verified.json: ${e.message}`); process.exit(0); }
+if (!v || typeof v !== 'object' || v.v !== 1 || v.integrity_ok !== true || v.provenance_ok !== true) why('verified.json does not say both checks passed');
+else if (v.name !== NAME) why(`verified.json names ${JSON.stringify(v.name)}`);
+else if (v.version !== stamp) why(`verified.json names ${JSON.stringify(v.version)}, not the stamp`);
+else if (v.layout !== 1 && v.layout !== 2) why(`verified.json's layout is ${JSON.stringify(v.layout)}`);
+else {
+  const f = path.join(A, 'node_modules', NAME, 'docs', 'devteam', 'scripts', v.layout === 2 ? 'cli.mjs' : 'devteam.mjs');
+  let real = null;
+  try { real = fs.realpathSync(f); } catch {}
+  if (!real) why(`no ${f}`);
+  else if (!real.startsWith(`${fs.realpathSync(A)}/`) || !fs.statSync(real).isFile()) why(`${f} is not a file inside the install`);
+  else console.log(f);
+}
+JS
+) || entry=
+if [ -z "$entry" ]; then
+  if [ -f /opt/devteam/kit/scripts/cli.mjs ]; then entry=/opt/devteam/kit/scripts/cli.mjs; else entry=/opt/devteam/kit/scripts/devteam.mjs; fi
+fi
+ln -sfn "$entry" /opt/devteam/cli.mjs
+echo "box: the hub and the box's commands run $entry"
+EOF
 
 VOLUME /data
 EXPOSE 8080

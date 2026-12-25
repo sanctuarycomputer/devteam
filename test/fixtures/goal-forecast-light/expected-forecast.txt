@@ -1,0 +1,5 @@
+Forecast (computed):
+1. first: 4 gaps by 2026-06-25; 242 points left in fa, fb; 2 waves to here at 8 slots; ETA 2026-07-06 (after its date)
+2. second: 2 gaps by 2026-07-10; 70 points left in fc; 4 waves to here at 8 slots; ETA 2026-07-11 (after its date)
+3. third: 0 gaps; about 8 tickets, unplanned; 5 waves to here at 8 slots; ETA 2026-07-12
+ETA 2026-07-12.

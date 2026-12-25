@@ -1,0 +1,6 @@
+{
+  "file": "test/dashboard.threads-server.test.mjs",
+  "ticket": "kit-1532-hardening-leftovers",
+  "sha256": "1cf3ea9bf46f74a8b79d439e994cdeea7aefebb5859b8bef9d03295b032d8e5b",
+  "source_sha256": "13ec160c1e294d709b9f7fc0b75952ef792a6823dea2ba78b43f0a438968328f"
+}

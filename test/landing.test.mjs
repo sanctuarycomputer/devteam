@@ -28,7 +28,7 @@ test('validate: main\'s tree under the lines in force, declared components, touc
     tk('ops-07-g', { touches_components: ['web'] });
     const out = run(old, ['validate']).out;
     assert.doesNotMatch(out, /api-01-a: touches/, 'inside its own line');
-    assert.match(out, /web-02-b: touches "api\/app\.rb" lies in api's line, not web's \(list api in touches_components on a contract or integration ticket, or split the ticket\)/);
+    assert.match(out, /web-02-b: touches "api\/app\.rb" lies in api's line, not web's \(list api in touches_components on a contract or integration ticket, name every component in components on a chore, spike or fix, or split the ticket\)/);
     assert.match(out, /ghost-03-c: component "ghost" is not declared in settings\.components/);
     assert.match(out, /web-04-d: touches "\*\*\/\*\.js" has no static prefix, so it could be in any line/);
     assert.doesNotMatch(out, /api-05-e: touches/, 'a contract ticket may span the lines it names');
@@ -71,7 +71,7 @@ test('the ticket footprint: touches, and the component\'s line, and its own reco
     // touches that reach another line: refused at the footprint, whatever the globs claimed
     const reach = branch('web-03-reach', { touches: ['web/**', 'api/app.rb'] }, { 'api/app.rb': 'web edits api\n' });
     assert.match(reach, /changes files outside the line of web: api\/app\.rb \(api's line\)/, 'the file and its owner');
-    assert.match(reach, /drop those changes, plan them as a contract or integration ticket that lists api in touches_components, or split the ticket/, 'the fix');
+    assert.match(reach, /drop those changes, name every component in components \(api too\), or split the ticket/, 'the fix');
     // touches_components widens only a contract or integration ticket, here as in validate
     const wide = branch('api-06-build', { kind: 'build', touches: ['api/**', 'web/src/x.js'], touches_components: ['web'] }, { 'web/src/x.js': 'x\n' });
     assert.match(wide, /changes files outside the line of api: web\/src\/x\.js \(web's line\)/);

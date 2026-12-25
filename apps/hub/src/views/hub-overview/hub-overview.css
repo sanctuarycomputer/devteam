@@ -1,0 +1,88 @@
+  /* box-memory-css start */
+  /* the machine's memory under the head (kit-593): the bar with its ceiling, the words, the last 24
+     hours, and what holds it; amber at the ceiling */
+  #ov-body > .mem { margin-top: 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 12px 14px; }
+  .mem-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; }
+  .mem-words { max-width: var(--measure); min-width: 0; color: var(--fg); }
+  .mem-words .dim { color: var(--fg-2); }
+  .mem-words .amber { color: var(--amber-fg); }
+  .mem-bar { position: relative; width: 180px; height: 8px; border-radius: 4px; background: var(--well); flex: none; }
+  .mem-bar > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--series-1); }
+  .mem-bar > .ceil { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--fg-2); }
+  .mem.full .mem-bar > i { background: var(--amber); }
+  .mem-spark { flex: 1 1 220px; min-width: 160px; max-width: 360px; height: 34px; }
+  .mem-spark svg { display: block; width: 100%; height: 34px; overflow: visible; }
+  .mem-spark .gap { fill: var(--well); }
+  .mem-spark .ceil { stroke: var(--muted); stroke-dasharray: 3 3; stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .mem-spark .ws { fill: none; stroke: var(--series-1); stroke-width: 1.5; }
+  .mem-spark .ws.full { stroke: var(--amber); }
+  .mem-open { margin-left: auto; font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  .mem-open:hover { background: var(--hover); }
+  .mem-open:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .mem-holds { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; align-items: start; }
+  .mem-holds[hidden] { display: none; }
+  .mem-holds table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .mem-holds caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+  .mem-holds td { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .mem-holds td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 12px; }
+  .mem-holds td.share { width: 70px; padding-left: 12px; }
+  .mem-holds td.share span { display: block; height: 6px; border-radius: 3px; background: var(--series-1); min-width: 2px; }
+  .mem-holds tr.sub td:first-child { padding-left: 14px; color: var(--fg-2); }
+  @media (max-width: 560px) { .mem-bar { flex: 1 1 100%; width: auto; } .mem-spark { max-width: none; } .mem-open { margin-left: 0; } }
+  /* the box strip (kit-847): the lead, four tiles that each open a panel, the open panel, the foot */
+  #ov-body > .bh { margin-top: 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; color: var(--fg); }
+  .bh .amber { color: var(--amber-fg); }
+  .bh .dim { color: var(--fg-2); }
+  .bh-mark { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; }
+  .bh-lead { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-start; padding: 12px 14px; }
+  .bh-words { margin: 0; max-width: var(--measure); min-width: 0; }
+  .bh-big { font-size: 16px; font-weight: 600; }
+  .bh-asof { color: var(--muted); }
+  .bh-max { max-width: var(--measure); min-width: 0; overflow-wrap: anywhere; }
+  .bh-wk { margin: 8px 0 0; }
+  .bh-wk svg { display: block; width: 100%; height: 60px; overflow: visible; border-bottom: 1px solid var(--grid); }
+  .bh-wk path { fill: none; stroke-width: 2; }
+  .bh-wk path.wk-act { stroke: var(--series-1); }
+  .bh-wk path.wk-max { stroke: var(--amber-fg); stroke-dasharray: 4 3; }
+  .bh-wk path.wk-next { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+  .bh-wk figcaption { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--fg-2); }
+  .bh-wk figcaption span::before { content: ''; display: inline-block; width: 12px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px solid; }
+  .bh-wk figcaption .wk-act::before { border-color: var(--series-1); }
+  .bh-wk figcaption .wk-max::before { border-top-style: dashed; border-color: var(--amber-fg); }
+  .bh-wk figcaption .wk-next::before { border-top-width: 1px; border-color: var(--muted); }
+  .bh-tips { overflow-wrap: anywhere; margin: 6px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; }
+  .bh-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+  .bh-tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; padding: 10px 14px; border-right: 1px solid var(--line); cursor: pointer; min-width: 0; }
+  .bh-tile:last-child { border-right: 0; }
+  .bh-tile:hover, .bh-tile[aria-expanded="true"] { background: var(--hover); }
+  .bh-tile:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  .bh-k { display: flex; flex-wrap: wrap; gap: 8px; color: var(--fg-2); font-size: 12px; }
+  .bh-v { font-size: 18px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .bh-v small { font-size: 12px; font-weight: 400; color: var(--fg-2); letter-spacing: 0; }
+  .bh-tile svg:not(.bh-mark) { display: block; width: 100%; height: 26px; margin: 4px 0; overflow: visible; }
+  .bh-tile .ln { fill: none; stroke: var(--series-1); stroke-width: 2; }
+  .bh-tile .ln.full { stroke: var(--amber); }
+  .bh-s { font-size: 12px; color: var(--fg-2); }
+  .bh-open { border-top: 1px solid var(--line); padding: 12px 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+  .bh-open h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  .bh-open p { margin: 6px 0 0; max-width: var(--measure); color: var(--fg-2); }
+  .bh-open table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .bh-open caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+  .bh-open td { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .bh-open td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 12px; }
+  .bh-cores { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; }
+  .bh-cores i { height: 26px; background: var(--well); border-radius: 2px; position: relative; overflow: hidden; }
+  .bh-cores i::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: var(--h); background: var(--series-1); }
+  .bh-open .mem-spark { max-width: none; }
+  .bh-foot { display: flex; flex-wrap: wrap; gap: 2px 18px; border-top: 1px solid var(--line); padding: 8px 14px; color: var(--fg-2); font-size: 12px; }
+  @media (max-width: 760px) { .bh-tiles { grid-template-columns: 1fr 1fr; } .bh-tile:nth-child(2) { border-right: 0; } .bh-tile:nth-child(n+3) { border-top: 1px solid var(--line); } .bh-open { grid-template-columns: minmax(0, 1fr); } }
+  /* box-health-whatif-css start */
+  /* kit-850's what-if stepper */
+  /* box-health-whatif-css end */
+  /* box-health-claude-css start */
+  /* kit-848's Claude capacity */
+  /* box-health-claude-css end */
+  /* box-health-pool-css start */
+  /* kit-849's worker pool */
+  /* box-health-pool-css end */
+  /* box-memory-css end */

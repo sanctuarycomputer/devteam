@@ -1,0 +1,1191 @@
+{
+  "file": "test/apps-ui.test.mjs",
+  "source_sha256": "4707cc933954610ad91a56c6fe6dbe196a709b3f30a7753f89a3ee8764a70d8f",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests",
+    "kit-1771-apps-port-canvas-library-and-small",
+    "kit-1882-apps-ui-u9-on-chrome-159"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Good: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Good in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Good\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Low: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Low in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Low\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · High: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · High in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"High\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Medium: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Medium in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Medium\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Critical: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Critical in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Critical\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Hidden, with its own class: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Hidden, with its own class in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Hidden, with its own class\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Solid: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Solid in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Solid\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Ghost: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Ghost in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Ghost\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Icon: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Icon in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Icon\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Icon, pressed state and title: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Icon, pressed state and title in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Icon, pressed state and title\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Pressed: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Pressed in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Pressed\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Disabled: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Disabled in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Disabled\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · A static tab: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · A static tab in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"A static tab\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Hidden, with its own class: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Hidden, with its own class in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Hidden, with its own class\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Out of the tab order: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Out of the tab order in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Out of the tab order\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card · Flush: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card · Flush in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card specimen \"Flush\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card · Small: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card · Small in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card specimen \"Small\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card · Opens a record: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card · Opens a record in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card specimen \"Opens a record\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card-head · Title in the grow: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card-head · Title in the grow in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card-head specimen \"Title in the grow\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card-head · A grow with its id: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card-head · A grow with its id in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card-head specimen \"A grow with its id\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > context · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for context · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the context specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > dot · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for dot · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the dot specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > dot · Green: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for dot · Green in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the dot specimen \"Green\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > dot · Amber: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for dot · Amber in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the dot specimen \"Amber\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > dot · Red: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for dot · Red in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the dot specimen \"Red\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > dot · Blue: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for dot · Blue in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the dot specimen \"Blue\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > gate-dot · Passed: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for gate-dot · Passed in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the gate-dot specimen \"Passed\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > gate-dot · Failed: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for gate-dot · Failed in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the gate-dot specimen \"Failed\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > gate-dot · Flaky: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for gate-dot · Flaky in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the gate-dot specimen \"Flaky\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > loading · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for loading · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the loading specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > loading · With its id: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for loading · With its id in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the loading specimen \"With its id\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > loading · Other words: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for loading · Other words in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the loading specimen \"Other words\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > menu-pop · The card's menu: its hub.html line",
+      "tree": "absent",
+      "why": "It checks that hub.html still holds the line that built menu-pop · The card's menu (const m = el('div', 'menu-pop');). The package has no hub.html, so the part isn't made there. U5 checks, in the tree, that the menu-pop specimen \"The card's menu\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > menu-pop · A person's menu: its hub.html line",
+      "tree": "absent",
+      "why": "It checks that hub.html still holds the line that built menu-pop · A person's menu (const m = el('div', 'menu-pop oa-menu');). The package has no hub.html, so the part isn't made there. U5 checks, in the tree, that the menu-pop specimen \"A person's menu\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > menu-pop · Text to escape: its hub.html line",
+      "tree": "absent",
+      "why": "It checks that hub.html still holds the line that built menu-pop · Text to escape (const m = el('div', 'menu-pop');). The package has no hub.html, so the part isn't made there. U5 checks, in the tree, that the menu-pop specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > pill · A card's pill, with a title: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for pill · A card's pill, with a title in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the pill specimen \"A card's pill, with a title\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > pill · A card's pill, with an icon: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for pill · A card's pill, with an icon in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the pill specimen \"A card's pill, with an icon\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > pill · A card's pill, no tone: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for pill · A card's pill, no tone in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the pill specimen \"A card's pill, no tone\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > pill · A card's pill, regressed: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for pill · A card's pill, regressed in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the pill specimen \"A card's pill, regressed\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > hold-bar · Hold: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for hold-bar · Hold in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the hold-bar specimen \"Hold\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > hold-bar · Restoring: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for hold-bar · Restoring in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the hold-bar specimen \"Restoring\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > hold-bar · Mark met: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for hold-bar · Mark met in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the hold-bar specimen \"Mark met\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > row-inline · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for row-inline · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the row-inline specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > row-line · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for row-line · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the row-line specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > row-line · Opens a record: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for row-line · Opens a record in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the row-line specimen \"Opens a record\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > row-line · With its own class: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for row-line · With its own class in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the row-line specimen \"With its own class\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > rows · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for rows · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the rows specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > rows · With its own class: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for rows · With its own class in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the rows specimen \"With its own class\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > section · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for section · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the section specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > section · A group: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for section · A group in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the section specimen \"A group\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > segmented · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for segmented · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the segmented specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > segmented · Compact: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for segmented · Compact in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the segmented specimen \"Compact\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > segmented · One button: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for segmented · One button in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the segmented specimen \"One button\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > select · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for select · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the select specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > select · A chosen option: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for select · A chosen option in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the select specimen \"A chosen option\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stat · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stat · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stat specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stat · With a line under it: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stat · With a line under it in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stat specimen \"With a line under it\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > table · Numbers: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for table · Numbers in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the table specimen \"Numbers\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > table · Gate runs: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for table · Gate runs in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the table specimen \"Gate runs\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > table · With a data attribute: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for table · With a data attribute in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the table specimen \"With a data attribute\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > text-area · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for text-area · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the text-area specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > text-area · With a draft: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for text-area · With a draft in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the text-area specimen \"With a draft\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > text-area · Rows and a limit: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for text-area · Rows and a limit in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the text-area specimen \"Rows and a limit\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > text-area · With an id: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for text-area · With an id in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the text-area specimen \"With an id\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > timeline · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for timeline · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the timeline specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > timeline · Commits: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for timeline · Commits in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the timeline specimen \"Commits\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > title-link · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for title-link · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the title-link specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > title-link · A bold title: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for title-link · A bold title in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the title-link specimen \"A bold title\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Menu, expanded: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Menu, expanded in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Menu, expanded\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > button · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for button · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the button specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > badge · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for badge · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the badge specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card · With markup: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card · With markup in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card specimen \"With markup\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > card · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for card · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the card specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stat · With its grid span: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stat · With its grid span in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stat specimen \"With its grid span\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stat · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stat · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stat specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > row-line · A link: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for row-line · A link in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the row-line specimen \"A link\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > row-line · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for row-line · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the row-line specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > section · With markup: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for section · With markup in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the section specimen \"With markup\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > section · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for section · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the section specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > segmented · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for segmented · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the segmented specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > title-link · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for title-link · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the title-link specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > table · A head cell with markup: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for table · A head cell with markup in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the table specimen \"A head cell with markup\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > loading · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for loading · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the loading specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > table · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for table · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the table specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > tab-bar · Plain, with count ids: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for tab-bar · Plain, with count ids in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the tab-bar specimen \"Plain, with count ids\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > legend · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for legend · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the legend specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > legend · With its own class: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for legend · With its own class in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the legend specimen \"With its own class\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > legend · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for legend · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the legend specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > meter · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for meter · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the meter specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > meter · Empty: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for meter · Empty in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the meter specimen \"Empty\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > meter · Full: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for meter · Full in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the meter specimen \"Full\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > phase-strip · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for phase-strip · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the phase-strip specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > phase-strip · One phase: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for phase-strip · One phase in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the phase-strip specimen \"One phase\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > phase-strip · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for phase-strip · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the phase-strip specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > down-banner · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for down-banner · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the down-banner specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > down-banner · Hidden: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for down-banner · Hidden in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the down-banner specimen \"Hidden\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > drawer-head · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for drawer-head · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the drawer-head specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > drawer-head · Nothing at the end: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for drawer-head · Nothing at the end in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the drawer-head specimen \"Nothing at the end\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > no-shell · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for no-shell · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the no-shell specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > no-shell · A section: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for no-shell · A section in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the no-shell specimen \"A section\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > no-shell · A dialog: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for no-shell · A dialog in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the no-shell specimen \"A dialog\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > no-shell · The thread layer: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for no-shell · The thread layer in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the no-shell specimen \"The thread layer\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > no-shell · A slot: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for no-shell · A slot in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the no-shell specimen \"A slot\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > no-shell · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for no-shell · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the no-shell specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stepper · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stepper · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stepper specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stepper · No limit: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stepper · No limit in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stepper specimen \"No limit\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stepper · Disabled: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stepper · Disabled in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stepper specimen \"Disabled\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > stepper · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for stepper · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the stepper specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > drop-box · Default: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for drop-box · Default in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the drop-box specimen \"Default\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > drop-box · With pills: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for drop-box · With pills in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the drop-box specimen \"With pills\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > drop-box · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for drop-box · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the drop-box specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > attachment-pill · Uploaded: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for attachment-pill · Uploaded in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the attachment-pill specimen \"Uploaded\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > attachment-pill · Uploading: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for attachment-pill · Uploading in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the attachment-pill specimen \"Uploading\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > attachment-pill · Refused: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for attachment-pill · Refused in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the attachment-pill specimen \"Refused\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > attachment-pill · Long name: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for attachment-pill · Long name in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the attachment-pill specimen \"Long name\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > attachment-pill · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for attachment-pill · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the attachment-pill specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > file-chip · A file: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for file-chip · A file in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the file-chip specimen \"A file\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > file-chip · An image: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for file-chip · An image in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the file-chip specimen \"An image\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > file-chip · Gone: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for file-chip · Gone in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the file-chip specimen \"Gone\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > file-chip · Not stored: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for file-chip · Not stored in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the file-chip specimen \"Not stored\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > file-chip · Long name: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for file-chip · Long name in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the file-chip specimen \"Long name\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > file-chip · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for file-chip · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the file-chip specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · Takes files: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · Takes files in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"Takes files\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · Not on a Mac: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · Not on a Mac in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"Not on a Mac\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · With pills: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · With pills in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"With pills\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · No files: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · No files in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"No files\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · A text secret: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · A text secret in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"A text secret\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · A file secret: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · A file secret in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"A file secret\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    },
+    {
+      "name": "U2 each helper entry is its helper's output, and each template entry matches its template in index.html (a changed one a todo) > compound-box · Text to escape: its template",
+      "tree": "absent",
+      "why": "It checks this markup against the old page's template for compound-box · Text to escape in docs/devteam/dashboard/index.html. The package has no index.html, so the part isn't made there. U5 checks, in the tree, that the compound-box specimen \"Text to escape\" renders exactly this markup.",
+      "covered_by": {
+        "file": "test/apps-ui.test.mjs",
+        "name": "U5 in the tree: on /#design-system every specimen renders exactly its EXPECT markup, every class on it kit-988's, an icon, a word of a component's source or its specimen's, and every specimen has an entry"
+      }
+    }
+  ]
+}

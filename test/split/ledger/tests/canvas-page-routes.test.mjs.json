@@ -1,0 +1,7 @@
+{
+  "file": "test/canvas-page-routes.test.mjs",
+  "ticket": "kit-1866-five-ci-flakes-dec16",
+  "sha256": "a0279948317324f19f67f4e914cb68e116a5b19acf5ec4164a8b599a3e89ceed",
+  "source_sha256": "7959726e484ca37f981d57f04759a44937d53104dc5c181b2f1139ee523fa0ee",
+  "note": "kit-1783: C1 expects canvas's build bytes and the policy with the build's /view/canvas/ hashes."
+}

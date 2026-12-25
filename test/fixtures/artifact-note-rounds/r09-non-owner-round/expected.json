@@ -1,0 +1,15 @@
+{
+ "about": "a supervisor's round is refused by the fold: the note stays in the open round",
+ "notes": [
+  {
+   "thread": "t-20261126-100109000-owner",
+   "round": "open",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0
+ }
+}

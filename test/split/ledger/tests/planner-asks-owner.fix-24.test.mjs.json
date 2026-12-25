@@ -1,0 +1,7 @@
+{
+  "file": "test/planner-asks-owner.fix-24.test.mjs",
+  "ticket": "kit-1958-switch-tree-ts-tests-skip-old-node",
+  "sha256": "85355e5f0f516832fa441fa3b857b451acdf08be07cbc285941c9bf85677f5ae",
+  "source_sha256": "27a9221c51f6ce4101d4a691c6268b1e44abdf5182db19b39d6151e97b4e2885",
+  "note": "kit-1958: each case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20 (NO_STRIP, as apps-data-later.test.mjs does). Before: kit-1762-apps-port-planner-asks: the page cases cut their names out of the app's files (types taken off, the app's state objects over the test's globals) in place of index.html's text; every assertion as main has it"
+}

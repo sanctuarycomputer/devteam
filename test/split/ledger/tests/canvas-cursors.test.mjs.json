@@ -1,0 +1,7 @@
+{
+  "file": "test/canvas-cursors.test.mjs",
+  "ticket": "kit-1020-canvas-browser-e2e",
+  "sha256": "26f7983081f6c80d9e31924a5e5b078b9e9a673e315ff0b899553447c7e80847",
+  "source_sha256": "d92c416cfc4898ce79e6183b833a368489fc451d36065e0441cb3815da42985c",
+  "note": "kit-1020: a whole copy: the HIDDEN_MS case reads the constant from presence/cursors.ts and serves the built canvas chunk with its one hidden timer at 1e3."
+}

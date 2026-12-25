@@ -218,7 +218,7 @@ test('without lines, a key or link both main and the branch changed is refused, 
     edit((j) => { j.tick_minutes = 7; }); g(['commit', '-qam', 'tick 7'], old); g(['push', '-q', 'origin', 'main'], old);
     chore('tick9', (w) => edit((j) => { j.tick_minutes = 9; }, w), { from: mid });
     assert.match(merge('tick9', ['--dry-run']).text, /settings\.md: both main and this branch changed tick_minutes; merge main into the branch first/);
-    chore('tick7', (w) => edit((j) => { j.tick_minutes = 7; j.stale_after_minutes = 40; }, w), { from: mid });
+    chore('tick7', (w) => edit((j) => { j.tick_minutes = 7; }, w), { from: mid });
     const same = merge('tick7', ['--dry-run']);
     assert.equal(same.status, 0, `the same change on both sides: ${same.text}`);
   } finally { F.done(); }

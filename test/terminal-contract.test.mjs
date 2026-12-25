@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const contract = () => fs.readFileSync(path.join(here, 'contracts', 'terminal.md'), 'utf8');
+const contract = () => cliRead(fs.readFileSync, fs, path.join(here, 'contracts', 'terminal.md'), 'utf8');
 const has = (text, needle) => assert.ok(text.includes(needle), `the contract says ${JSON.stringify(needle)}`);
 // The text from the `## ` heading naming `word` to the next `## ` heading (a `###` never cuts it).
 function section(md, word) {
@@ -23,7 +24,7 @@ function section(md, word) {
 test('terminal C1: the contract states the routes', () => {
   const md = contract();
   for (const n of [
-    'terminal@1',
+    'terminal@1', 'terminal@1.1', '`session:<t>`', '100 columns by 40 rows', '`window-size` to `manual`',
     '`GET /api/term/token` answers `{ token }`', 'GET /api/term/<which>/screen', 'GET /api/term/<which>/history?before=<n>&count=<k>',
     'POST /api/term/<which>/keys', 'POST /api/term/shell/open',
     '`pane`', '`state`', '`cols`', '`rows`', '`cursor`', '`modes`', '`history_size`', '`lines`', '`etag`', '`held`',

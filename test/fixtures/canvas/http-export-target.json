@@ -1,0 +1,18 @@
+{
+  "fake": {
+    "canvases": {
+      "board": "doc-minimal.json"
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/canvas/export?slug=board&target=swiftui",
+    "headers": {}
+  },
+  "status": 400,
+  "requestKind": null,
+  "responseKind": "error-response",
+  "response": {
+    "why": "target"
+  }
+}

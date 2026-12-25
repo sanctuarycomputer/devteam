@@ -5,9 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as fake from './lib/canvas-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MODULE_FILE = path.join(here, '..', 'docs', 'devteam', 'scripts', 'canvas.mjs');
@@ -21,7 +23,7 @@ const TABLES = ['TYPES', 'PROPS', 'CLASSES', 'TOKEN_TYPES', 'DOC_RULES', 'OPS', 
 
 // ---- helpers (shared with the differential and done-when tests) ----
 
-const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const readJson = (file) => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
 const fixture = (name) => readJson(path.join(FIXTURES, name));
 const clone = (v) => structuredClone(v);
 const imageNames = () => (fs.existsSync(IMAGES_DIR) ? fs.readdirSync(IMAGES_DIR).sort() : []);
@@ -107,7 +109,7 @@ test('canvas module: Node built-ins only', () => {
   assert.deepEqual(specifiers(sample).specs.sort(), ['../../test/lib/canvas-fake.mjs', '../x.mjs', './side.mjs', 'node:fs', 'node:path', 'pkg', 'ws'].sort());
   assert.equal(specifiers('const m = require("fs");').requires, true);
   assert.equal(specifiers("import { createRequire } from 'node:module';\nconst r = createRequire(import.meta.url);").requires, true, 'createRequire counts as require');
-  const source = fs.readFileSync(MODULE_FILE, 'utf8');
+  const source = cliRead(fs.readFileSync, fs, MODULE_FILE, 'utf8');
   const { specs, requires } = specifiers(source);
   const bad = specs.filter((s) => !s.startsWith('node:'));
   assert.deepEqual(bad, [], 'every import names a node: module');
@@ -200,6 +202,8 @@ const FIXTURE_IMAGES = new Set(imageNames());
 // Every file under the fixtures folder in a named category: checked by the tests below, or holding no
 // document or edit (asserted so by `fixtureAccountProblems`). The first category whose pattern
 // matches a file's name is its category; the checked ones' patterns are the ones the tests list by.
+// The `text` ones are renders and exports of a document (contract §14: ref-, static-, golden-), read
+// as text: no JSON, so no document or edit to look for in them.
 export const FIXTURE_CATEGORIES = Object.freeze([
   { name: 'document', re: /^(?:doc-[^/]*|hostile)\.json$/, checked: true },
   { name: 'message edit', re: /^msg-edit[^/]*\.json$/, checked: true },
@@ -213,6 +217,9 @@ export const FIXTURE_CATEGORIES = Object.freeze([
   { name: 'other route', re: /^http-[^/]*\.json$/, checked: false },
   { name: 'presence', re: /^presence-[^/]*\.json$/, checked: false },
   { name: 'note anchor', re: /^note-anchor[^/]*\.json$/, checked: false },
+  { name: 'reference render', re: /^ref-[a-z0-9]+(?:-[a-z0-9]+)*\.html$/, checked: false, text: true },
+  { name: 'static page', re: /^static-[a-z0-9]+(?:-[a-z0-9]+)*\.html$/, checked: false, text: true },
+  { name: 'golden export', re: /^golden-(?:web|tokens|spec)-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:html|css|json|md)$/, checked: false, text: true },
 ]);
 const categoryOf = (name) => FIXTURE_CATEGORIES.find((c) => c.re.test(name)) || null;
 const fixturesIn = (dir, catName) => fs.readdirSync(dir).filter((f) => {
@@ -235,6 +242,7 @@ export function fixtureAccountProblems(dir) {
     const cat = categoryOf(name);
     if (!cat) { out.push(`${name}: in no named category`); continue; }
     if (cat.checked) continue;
+    if (cat.text) { if (!cliRead(fs.readFileSync, fs, path.join(dir, name), 'utf8').endsWith('\n')) out.push(`${name}: not text ending with a line feed`); continue; }
     let v;
     try { v = readJson(path.join(dir, name)); } catch { out.push(`${name}: not JSON`); continue; }
     const stack = [[v, '']];
@@ -344,10 +352,10 @@ function replayExchange(canvas, name, x) {
   const folderBytes = names.reduce((s, n) => s + fs.statSync(path.join(IMAGES_DIR, n)).size, 0);
   let doc = deepFreeze(fixture(x.canvas));
   let book = null; // the open session's seq book; null with no connection open
-  const conns = new Map(); // live connection name -> level
+  const conns = new Map(); // live connection name -> { person, level }
   let tracking = true; // no replace or restart yet
   const res = { records: [], applied: 0, refused: 0, docs: 0, judged: 0 };
-  // an edit answered by the sender's close is never judged; no fixture's edit is answered so today
+  // an edit answered by the sender's close is never judged (exchange-same-client.json's last)
   const closes = (expect, cn) => {
     const l = expect[cn];
     return Array.isArray(l) && l.length > 0 && isObj(l[l.length - 1]) && own(l[l.length - 1], '$close');
@@ -362,15 +370,18 @@ function replayExchange(canvas, name, x) {
       const welcomed = Array.isArray(expect[s.open]) && expect[s.open].some((m) => isObj(m) && m.t === 'welcome');
       if (status === 101 && welcomed) {
         if (conns.size === 0) book = fake.makeSeqBook();
-        conns.set(s.open, s.level === null ? 'full' : s.level);
+        conns.set(s.open, { person: s.person === null ? 'owner' : s.person.split(';')[0], level: s.level === null ? 'full' : s.level });
       }
     } else if (own(s, 'as')) {
       const m = s.send;
+      const who = conns.get(s.as);
+      // canvas@1 §5: a View person's edit is judged before the seq book is read, and not recorded
+      const fresh = () => who.level !== 'full' || book.judge(who.person, m.client, m.seq) === 'new';
       if (s.close === true) conns.delete(s.as);
-      else if (conns.has(s.as) && !closes(expect, s.as) && isObj(m) && m.t === 'edit' && book.judge(m.client, m.seq) === 'new') {
-        const opts = { images, folderBytes, level: conns.get(s.as) };
+      else if (conns.has(s.as) && !closes(expect, s.as) && isObj(m) && m.t === 'edit' && fresh()) {
+        const opts = { images, folderBytes, level: who.level };
         const r = judgeBoth(canvas, doc, clone(m.ops), opts, `${where} (edit ${m.client} ${m.seq})`);
-        book.record(m.client, m.seq, r.why);
+        if (who.level === 'full') book.record(who.person, m.client, m.seq, r.why);
         res.records.push({ from: where, doc, ops: m.ops, opts, why: r.why });
         res.judged += 1;
         if (r.why === null) doc = deepFreeze(r.doc);
@@ -1053,6 +1064,25 @@ test("canvas module: fixtures: every exchange's edits", async (t) => {
 test('canvas module: fixtures: every file accounted for', () => {
   assert.deepEqual(fixtureAccountProblems(FIXTURES), [], 'every fixture in a named category, no document or edit in the others');
   for (const c of FIXTURE_CATEGORIES.filter((x) => x.checked)) assert.ok(fixturesIn(FIXTURES, c.name).length >= 1, `a ${c.name} fixture found`);
+});
+
+test('canvas module: fixtures: renders and exports are accounted for as text, and nothing else is', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-account-'));
+  try {
+    const files = {
+      'ref-export.html': '<main></main>\n', 'static-every-type.html': '<p>\n', 'golden-web-export-checkout.html': '<p>\n', 'golden-web-export.css': ':root{}\n',
+      'golden-tokens-export.json': '{ "nodes": { "pages": 1 } }\n', 'golden-spec-hostile.md': '# a\n', 'golden-spec-hostile-cut.md': '# a',
+      'ref-export.json': '{}\n', 'static-export.css': 'a{}\n', 'golden-swiftui-export.swift': 'x\n', 'golden-swiftui-export.css': 'a{}\n', 'golden-web-Export.css': 'a{}\n', 'export.html': '<p>\n', 'golden-web.html': '<p>\n',
+    };
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    assert.deepEqual(['ref-export.html', 'static-every-type.html', 'golden-web-export-checkout.html', 'golden-web-export.css', 'golden-tokens-export.json', 'golden-spec-hostile.md'].map(categoryOf).map((c) => c?.name),
+      ['reference render', 'static page', 'golden export', 'golden export', 'golden export', 'golden export'], 'each kind its category');
+    assert.deepEqual(fixtureAccountProblems(dir), [
+      'export.html: in no named category', 'golden-spec-hostile-cut.md: not text ending with a line feed', 'golden-swiftui-export.css: in no named category', 'golden-swiftui-export.swift: in no named category',
+      'golden-web-Export.css: in no named category',
+      'golden-web.html: in no named category', 'ref-export.json: in no named category', 'static-export.css: in no named category',
+    ], 'the text kinds pass as text, read as no JSON; a file of no category still fails');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('canvas module: corpus: apply and validate agree with the fake', async (t) => {

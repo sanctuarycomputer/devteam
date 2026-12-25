@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line, hasTmux } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -72,7 +73,7 @@ test('a start records the accepted knowledge its prompt carried: fresh starts on
   const ticket = (id, component) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component, kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`${component}/**`], done_when: ['the tidy check passes in CI'] })], SUP);
   const starts = () => json(ok(old, ['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots');
   const startOf = (name) => starts().filter((a) => a.what.includes(` ${name} in `)).pop();
-  const rawLine = (id) => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).flatMap((f) => fs.readFileSync(path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n')).find((l) => l.includes(`"id":"${id}"`));
+  const rawLine = (id) => fs.readdirSync(path.join(old, 'docs/devteam/run/log')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n')).find((l) => l.includes(`"id":"${id}"`));
   try {
     // 61 accepted lessons for one component, written hours ago, in time order
     const many = Array.from({ length: 61 }, (_, i) => hand('owner', { type: 'knowledge', kind: 'lesson', statement: `lesson ${i} for the mn component`, scope: 'component:mn', status: 'accepted', evidence: [] }, (100 - i) * 60000));
@@ -87,7 +88,7 @@ test('a start records the accepted knowledge its prompt carried: fresh starts on
     const a = startOf('ch-01-tidy');
     assert.match(a.what, /^made worker ch-01-tidy in /, 'what is as LAUNCH_ACT reads it');
     assert.deepEqual(a.knowledge, [lesson]);
-    assert.ok(fs.readFileSync(path.join(old, 'docs/devteam/run/prompts/ch-01-tidy.txt'), 'utf8').includes(`(${lesson})`));
+    assert.ok(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/prompts/ch-01-tidy.txt'), 'utf8').includes(`(${lesson})`));
     // none in scope: no field
     ok(old, ['worker', 'ot-01-other'], SUP);
     assert.equal('knowledge' in startOf('ot-01-other'), false);
@@ -104,7 +105,8 @@ test('a start records the accepted knowledge its prompt carried: fresh starts on
     assert.deepEqual(m.knowledge, many.slice(1).reverse());
     assert.ok(Buffer.byteLength(rawLine(m.id)) < 4096, `${Buffer.byteLength(rawLine(m.id))} bytes`);
     // a planner's start too
-    const G = ok(old, ['goal', 'add', '--title', 'Tidy everything', '--outcome', 'nothing untidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a'], SUP).trim();
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'Tidy everything', '--outcome', 'nothing untidy', '--measure', 'untidy files', '--target', '0', '--unit', 'files', '--direction', 'down', '--source', 'prod', '--check', 'echo 0', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP).trim();
     const plan = ok(old, ['knowledge', 'add', '--kind', 'fact', '--statement', 'Plans name their goal', '--scope', 'project', '--owner']).trim();
     ok(old, ['planner', 'beta', '--goal', G], SUP);
     assert.deepEqual(startOf('plan-beta').knowledge, [plan]);
@@ -152,7 +154,7 @@ test('orientation debt: an incident fixed and verified owes a lesson or a ruling
     // a noise ruling naming the problem clears it; corrected, it owes again
     const n = ok(old, ['decide', '--class', 'orient-noise', '--refs', ruled.p, '--', 'nothing to keep'], SUP).trim();
     assert.deepEqual(debt(), []);
-    assert.match(ok(old, ['orient'], SUP), /^lessons for you to keep/, 'only the lesson citing it, waiting for the supervisor to keep');
+    assert.match(ok(old, ['orient'], SUP), /^signals since the last tick: .*\n(?: {4}.*\n)*lessons for you to keep/, 'after the signal digest, only the lesson citing it, waiting for the supervisor to keep');
     ok(old, ['correct', n, '--reason', 'there was a lesson in it']);
     assert.deepEqual(debt().map((y) => y.id), [ruled.p]);
     // a lesson the owner retired taught nothing: the incident owes one again
@@ -238,7 +240,7 @@ test('lessons: the agents\' own are the supervisor\'s to keep; only one sent to 
     assert.match(run(old, ['knowledge', 'add', '--kind', 'fact', '--statement', 'x', '--for-owner', '--plain', 'Words', '--owner']).err, /the supervisor sends the owner/);
 
     // a lesson about a call only the owner makes is theirs, however it is filed
-    const L = fs.readFileSync(path.join(old, 'docs/devteam/governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/);
+    const L = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const only = JSON.parse(L[1]).owner_only[0];
     assert.match(run(old, ['knowledge', 'add', '--kind', 'lesson', '--scope', `class:${only}`, '--statement', 'x', '--evidence', o1], SUP).err, /only the owner makes/);
     assert.match(run(old, ['knowledge', 'set', mine, '--scope', `class:${only}`], SUP).err, /only the owner makes/);

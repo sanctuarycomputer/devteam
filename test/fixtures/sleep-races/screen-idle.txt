@@ -1,0 +1,8 @@
+● Agent "Find kit transcript lookup code" finished · 19s
+
+● The research is back; the spec is next.
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

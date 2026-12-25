@@ -11,6 +11,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, sessionOf, line, hasTmux, write, json, fleetFixture, until } from './lib/kit.mjs';
+import { editKit } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('fleet park: every session stops with a handoff, and a clone elsewhere picks it up with parity', () => {
   const F = fleetFixture('park');
@@ -59,6 +61,12 @@ test('fleet park: every session stops with a handoff, and a clone elsewhere pick
     assert.match(run(old, ['planner', 'gamma'], SUP).err, /--goal <g-id>/);
     const findings = json(ok(old, ['metrics', '--json'])).findings;
     assert.ok(!findings.some((f) => ['idle-capacity', 'idle-planning', 'park-unsent'].includes(f.kind)), 'nothing new is suggested while parked, and the ruling was sent');
+    assert.ok(!findings.some((f) => f.kind === 'park-unsettled'), 'just told: not yet unsettled');
+    // told and still not parked past the settle time (0 here): a park doesn't wait on a reply, so it says to send the ruling again
+    const unsettled = json(ok(old, ['metrics', '--json'], { DEVTEAM_PARK_SETTLE_MINUTES: '0' })).findings.find((f) => f.kind === 'park-unsettled');
+    assert.equal(unsettled?.subject, ID, JSON.stringify(unsettled));
+    assert.match(unsettled.detail, /told to park \d+ min ago .* and still build: a park doesn't wait on a reply or an owner answer/);
+    assert.match(unsettled.suggestion, /goal park-sessions upkeep --again/);
     assert.match(ok(old, ['prompt', 'supervisor']), /^The fleet is parked .*This is the machine it was parked on/);
     assert.match(run(old, ['chore', 'start', 'retro-x'], SUP).err, /Upkeep is parked: no new upkeep chore starts/);
 
@@ -77,12 +85,13 @@ test('fleet park: every session stops with a handoff, and a clone elsewhere pick
     g(['add', '-A'], ww);
     g(['commit', '-qm', 'WIP: park'], ww);
     // a branch that forked before a kit upgrade carries an older script: the main checkout's runs
-    const wtScript = path.join(ww, 'docs/devteam/scripts/devteam.mjs');
-    fs.writeFileSync(wtScript, fs.readFileSync(wtScript, 'utf8').replace('handoff: cmdHandoff, ', ''));
+    // in the script of its kit that names the command (kit-line@1: devteam.mjs at the source, a module in the package)
+    const wtScript = editKit(path.join(ww, 'docs/devteam'), 'handoff: cmdHandoff, ', '');
     assert.match(run(ww, ['handoff'], { ...WRK, DEVTEAM_OWN_KIT: '1' }, '').err, /unknown command "handoff"/, 'the stale copy lacks the command');
     assert.match(run(ww, ['handoff'], WRK, '').err, /the note is empty/, 'the main checkout\'s kit ran');
-    g(['checkout', '--', 'docs/devteam/scripts/devteam.mjs'], ww);
+    g(['checkout', '--', path.relative(ww, wtScript)], ww);
     ok(ww, ['phase', 'parked', '--note', 'parked'], WRK);
+    assert.ok(!json(ok(old, ['metrics', '--json'], { DEVTEAM_PARK_SETTLE_MINUTES: '0' })).findings.some((f) => f.kind === 'park-unsettled'), 'parked: park-unsettled clears');
     st = json(ok(old, ['fleet', 'status', '--json'], SUP));
     assert.deepEqual(st.sessions.map((x) => [x.parked, x.pushed, x.clean, x.handoff]), [[true, false, true, false]]);
     const upkeepState = () => json(ok(old, ['goal', 'show', 'upkeep', '--json'])).hold_view.state;
@@ -170,9 +179,10 @@ test('fleet park: every session stops with a handoff, and a clone elsewhere pick
       assert.equal(rs.status, 0, rs.stderr);
       assert.match(rs.stderr, /no worker session to resume for ch-01-tidy: its worktree was just made here.*starting it fresh with agent_command and its handoff note/);
       assert.equal(g(['rev-parse', 'HEAD'], nw), g(['rev-parse', `origin/ticket/${ID}`], neu), 'the worktree continues the pushed branch, not main');
-      assert.match(fs.readFileSync(path.join(neu, `docs/devteam/run/prompts/${ID}.txt`), 'utf8'), /## Handoff from a parked session/);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(neu, `docs/devteam/run/prompts/${ID}.txt`), 'utf8'), /## Handoff from a parked session/);
     } else g(['worktree', 'add', '-q', '--track', '-b', `ticket/${ID}`, nw, `origin/ticket/${ID}`], neu);
     ok(nw, ['phase', 'build', '--task', 'T2'], WRK);
+    assert.ok(!json(ok(neu, ['metrics', '--json'], { DEVTEAM_PARK_SETTLE_MINUTES: '0' })).findings.some((f) => f.kind === 'park-unsettled'), 'unparked and building on the new machine: silent');
     assert.doesNotMatch(ok(neu, ['prompt', 'worker', ID]), /Handoff from a parked session/, 'after its first phase line the note is history');
   } finally {
     F.done();
@@ -228,11 +238,11 @@ test('a preview is gone with the worktree, stopped but kept on park, listed in t
   const WRK = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ID };
   const SERVER = 'node -e "require(\'http\').createServer((q,s)=>s.end(\'ok\')).listen(process.env.PORT)"';
   const dir = path.join(old, 'docs/devteam/run/previews');
-  const rec = (name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
+  const rec = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, `${name}.json`), 'utf8'));
   const has = (name) => fs.existsSync(path.join(dir, `${name}.json`));
   const windows = () => (spawnSync('tmux', ['list-windows', '-a', '-F', '#{window_id} #{window_name}'], { env: env(), encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean).map((l) => l.split(' ')[1]);
   const up = (name) => { const r = spawnSync('tmux', ['list-windows', '-a', '-F', '#{window_name}'], { env: env(), encoding: 'utf8' }); return (r.stdout ?? '').split('\n').includes(`dev~${name}`); };
-  const prompt = () => fs.readFileSync(path.join(old, 'docs/devteam/run/prompts', `${ID}.txt`), 'utf8');
+  const prompt = () => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/prompts', `${ID}.txt`), 'utf8');
   try {
     ok(old, ['ticket', 'add', ID, '--json', JSON.stringify({ title: 'tidy up', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['tidy/**'], done_when: ['the tidy check passes in CI'] })], SUP);
     const ww = path.join(old, '.worktrees', ID);
@@ -281,5 +291,62 @@ test('a preview is gone with the worktree, stopped but kept on park, listed in t
     assert.ok(has(theirs) && up(theirs));
     ok(old, ['preview', 'stop', theirs], SUP);
     assert.ok(!windows().some((n) => n?.startsWith('dev~')));
+  } finally { F.done(); }
+});
+
+// Review 15 F1: a park move over a goal the supervisor drained by hand (a hold of its own, which a move
+// never takes) reads as the park move it is, from the op's own mode: hello, fleet status and the claim
+// say parked, and the new machine is told fleet unpark, which ends the move and leaves the drain.
+test('a park move over a goal drained by hand reads parked, and the new machine unparks it', () => {
+  const F = fleetFixture('selfheld');
+  const { org, old, neu, run, ok, g, base } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  try {
+    ok(old, ['prompt', 'supervisor'], SUP);
+    const A = ok(old, ['goal', 'add', '--title', 'Alpha', '--owner']).split('\n')[0].trim();
+    const B = ok(old, ['goal', 'add', '--title', 'Beta', '--owner']).split('\n')[0].trim();
+    const until = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+    ok(old, ['goal', 'hold', B, 'drain', '--reason', 'waits', '--for', 'external:the vendor', '--until', until], SUP);
+    const said = ok(old, ['fleet', 'park', '--move'], SUP);
+    assert.match(said, new RegExp(`set to park, Upkeep included \\(a move holds it\\); left as they were, holding themselves: 1 goal\\(s\\) drained by hand \\(${B}\\)`), said);
+    assert.equal(json(ok(old, ['hello', '--json'])).fleet.mode, 'park', 'the op\'s own mode, not the hand drain');
+    assert.equal(json(ok(old, ['fleet', 'status', '--json', '--no-fetch'], SUP)).fleet?.mode, 'park');
+    assert.doesNotMatch(ok(old, ['prompt', 'supervisor'], SUP), /every goal is draining/);
+    F.land();
+    // the new machine
+    g(['clone', '-q', org, neu], base);
+    for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) g(['config', k, v], neu);
+    assert.match(ok(neu, ['prompt', 'supervisor']), /^The fleet is parked .*This looks like the machine it moved to\. Before anything else: \(1\) DEVTEAM_ROLE=supervisor node docs\/devteam\/scripts\/devteam\.mjs fleet unpark/);
+    const up = ok(neu, ['fleet', 'unpark'], SUP);
+    assert.match(up, /unparked the fleet \(f-\d{8}-\d{9}\)/, up);
+    assert.equal(json(ok(neu, ['hello', '--json'])).fleet.moving, false, 'the move is over');
+    const mode = (id) => json(ok(neu, ['goal', 'show', id, '--json'])).hold_view?.mode ?? 'run';
+    assert.deepEqual([mode(A), mode('upkeep'), mode(B)], ['run', 'run', 'drain'], 'the unpark puts back what the move wrote, and leaves the hand drain');
+    void run;
+  } finally { F.done(); }
+});
+
+// Review 16 F1: drain --move, park --move over it, unpark (the drain is a pause again), then past the
+// first move's bound park --move: a move made over the pause an undo put back starts afresh, so it holds
+// Upkeep and fleet status reaches "ready to move"
+test('a park move over the drain an unpark put back starts afresh and reaches ready to move', () => {
+  const F = fleetFixture('chainended');
+  const { old, run, ok } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor', DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.004' }; // 14.4 seconds
+  try {
+    ok(old, ['prompt', 'supervisor'], SUP);
+    ok(old, ['goal', 'add', '--title', 'Alpha', '--owner'], { DEVTEAM_UPKEEP_MOVE_STALE_HOURS: '0.004' });
+    ok(old, ['fleet', 'drain', '--move'], SUP);
+    ok(old, ['fleet', 'park', '--move'], SUP);
+    ok(old, ['fleet', 'unpark'], SUP);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
+    ok(old, ['fleet', 'park', '--move'], SUP);
+    assert.equal(json(ok(old, ['goal', 'show', 'upkeep', '--json'], SUP)).hold_view.mode, 'park', 'the new move holds Upkeep');
+    ok(old, ['handoff', '--supervisor'], SUP, '# Supervisor handoff\n\nWaiting on: nothing.\n');
+    F.land();
+    const st = json(ok(old, ['fleet', 'status', '--json'], SUP));
+    assert.deepEqual(st.blockers, []);
+    assert.equal(st.ready, true);
+    void run;
   } finally { F.done(); }
 });

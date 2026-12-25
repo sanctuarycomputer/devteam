@@ -1,0 +1,7 @@
+{
+  "file": "test/parity-tell.test.mjs",
+  "ticket": "kit-1874-parity-keeps-file-times",
+  "sha256": "44fa89ccb1dc303b95d15b1658ec84895c2c70da2c02da19084b9fa7979f9e4a",
+  "source_sha256": "fd28d241a3135095bc68369c6ecfa168ac5fbec6dabb12fb6709e39383729538",
+  "note": "kit-1874-parity-keeps-file-times: T10 checks an ou- and an ot- id stay two kinds (kit-1784 final-4 F1). Before: kit-1784-parity-tells-the-pr, which wrote the entry without a note"
+}

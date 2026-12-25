@@ -1,0 +1,51 @@
+/* kit-1075: index.html's css-chrome, css-planners and css-acts regions, moved as is from shell.css; regions.css loads them where index.html has them. */
+/* css-chrome start */
+  /* icons, title bars, menus */
+  [class^="icon-"], [class*=" icon-"] { line-height: 1; vertical-align: -2px; }
+  .nav .nl { display: inline-flex; align-items: center; gap: 8px; }
+  .nav .nl i { font-size: 15px; color: var(--muted); width: 16px; text-align: center; }
+  .nav a:hover .nl i { color: var(--fg-2); }
+  :where(.no-shell) .card-head { display: flex; align-items: center; gap: 8px; margin: -14px -16px 10px; padding: 9px 12px 9px 16px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--fg-2); }
+  :where(.no-shell) .card.small .card-head { margin: -10px -12px 8px; padding: 7px 10px 7px 12px; }
+  .card-head i { font-size: 14px; }
+  .card-head .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-head .badge { margin-right: 0; }
+  .icon-btn { margin: 0; height: 26px; width: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
+  details.menu { position: relative; }
+  details.menu > summary { list-style: none; cursor: pointer; margin: 0; width: 26px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+  details.menu > summary::-webkit-details-marker { display: none; }
+  details.menu > summary:hover { background: var(--hover); color: var(--fg); }
+  details.menu[open] > .pop { position: absolute; right: 0; top: 26px; z-index: 6; min-width: 240px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); font-size: 12px; color: var(--fg-2); }
+  .pop .kv { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 4px 8px; align-items: center; }
+  .pop code { overflow-wrap: anywhere; color: var(--fg); }
+  .pop button { height: 22px; font-size: 11px; margin: 6px 0 0; }
+  .card h4 a.title-link { color: inherit; }
+  .card h4 a.title-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* css-chrome end */
+/* css-planners start */
+  /* the planners strip above the Board (kit-91): four across, two below 1100px, one below 560px; each card in the
+     dashed outline, a flex column whose attention row sits at the bottom; stuck or held by a question, the dashed
+     outline in red */
+  #planners.planners { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  @media (max-width: 1100px) { #planners.planners { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { #planners.planners { grid-template-columns: minmax(0, 1fr); } }
+  #planners:empty { display: none; }
+  .plcard { cursor: pointer; text-align: left; height: auto; margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--line-2); background: var(--surface); color: var(--fg); font-weight: 400; font-size: 12px; display: flex; flex-direction: column; min-width: 0; white-space: normal; }
+  .plcard:hover { background: var(--hover); opacity: 1; }
+  .plcard:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .plcard .pl-head { margin: -10px -12px 6px; padding: 6px 12px; border-bottom: 1px dashed var(--line-2); }
+  .plcard.stuck, .plcard.blocked { --pl-red: color-mix(in srgb, var(--red) 45%, var(--line-2)); border: 1px dashed var(--pl-red); }
+  .plcard.stuck .pl-head, .plcard.blocked .pl-head { border-bottom-color: var(--pl-red); }
+  .plcard .pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .plcard .pill { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+  .plcard > .att { margin-top: auto; padding-top: 6px; min-width: 0; }
+  .plcard b { font-size: 12.5px; }
+
+/* css-planners end */
+/* css-acts start */
+  /* acts in plain words */
+  .act-head { font-weight: 500; }
+  .act-detail { color: var(--fg-2); font-size: 12.5px; margin-top: 2px; }
+
+/* css-acts end */

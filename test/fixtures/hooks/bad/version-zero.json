@@ -1,0 +1,8 @@
+{
+  "name": "old",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  },
+  "version": 0
+}

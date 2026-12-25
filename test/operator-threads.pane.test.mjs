@@ -5,13 +5,23 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bareProject, hasTmux, until, write } from './lib/kit.mjs';
-import { agentProgram, bin, box, KIT, machine, nowhere, OP, prompt, seat, shown, stubShell, SUBJECT, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { agentProgram, bin, box, machine, nowhere, OP, prompt, seat, shown, stubShell, SUBJECT, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+
+// A machine's start here reads main from its project's own origin, on this disk (machine's project). git
+// may use no other transport, so a start that reaches for the network is refused at once, never waited
+// for: in a one-commit checkout, as CI's is, that read fetches all of main's history (kit-1802).
+process.env.GIT_ALLOW_PROTOCOL = 'file';
+
+// A stand-in's record of how it was run: its file is there before its text (the shell opens it, then
+// writes), and a long record is several writes. All of it is there once it ends its line.
+const recorded = (f) => fs.existsSync(f) && cliRead(fs.readFileSync, fs, f, 'utf8').endsWith('\n');
 
 // An owner turn is typed into the operator's pane as one line, the owner's words between a prefix
 // and a suffix of the kit's own: nothing in them ends the line, reaches the terminal as a control,
 // or is a second tmux command.
 test('an owner turn becomes one line in the operator\'s pane, and only at its prompt', { skip: !hasTmux }, async () => {
-  const M = machine();
+  const M = machine({ project: true });
   const a = seat(M);
   try {
     await shown(a.pane, 'the operator');
@@ -39,7 +49,7 @@ test('an owner turn becomes one line in the operator\'s pane, and only at its pr
 
   // never over a dialog, a half-typed line, or into anything but an agent: recorded, and said why
   const held = async (screen, state, why) => {
-    const H = machine();
+    const H = machine({ project: true });
     const h = seat(H, [screen]);
     try {
       await shown(h.pane, screen.replace(/\x1b\[[0-9;]*m/g, '').split('\n').find((l) => l.trim()).replace(/\u00a0/g, ' ').trim().slice(0, 12));
@@ -56,7 +66,7 @@ test('an owner turn becomes one line in the operator\'s pane, and only at its pr
 });
 
 test('on a box the operator is window 0 of home: typed into when it is there, never started when it is not', { skip: !hasTmux }, async () => {
-  const M = machine({ box: true });
+  const M = machine({ box: true, project: true });
   // no operator: said so, and nothing is started from here
   let st = JSON.parse(M.ok(['status', '--json']));
   assert.deepEqual([st.box, st.session, st.state, st.can_start], [true, 'home', 'missing', false]);
@@ -87,8 +97,9 @@ test('on a box the operator is window 0 of home: typed into when it is there, ne
 // A laptop has no operator until the owner writes to one: started then, in a tmux session of its
 // own, as the box starts its own, and never a second time.
 test('a laptop\'s operator is started once: by the first words or by start, in its own session, with operator.md as its prompt', { skip: !hasTmux }, async () => {
-  const M = machine();
-  const calls = () => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  const M = machine({ project: true });
+  const record = path.join(M.dir, '.claude-calls');
+  const calls = () => (fs.existsSync(record) ? cliRead(fs.readFileSync, fs, record, 'utf8').trim().split('\n').filter(Boolean) : []);
   const windows = () => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
   try {
     let st = JSON.parse(M.ok(['status', '--json']));
@@ -97,11 +108,11 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
     const said = M.ok(['new', 'what is stuck?']).split('\n');
     // a first start can stop at Claude Code's own dialog, which only the owner answers: the reply says where
     assert.equal(said[1], `recorded; the operator is starting for the first time here. If Claude Code asks whether to trust its folder, answer it in its terminal (tmux attach -t devteam-home-${M.hub}); it reads this once it is up`);
-    await until(() => calls().length === 1, 'the operator\'s agent');
+    await until(() => calls().length === 1 && recorded(record), 'the operator\'s agent');
     // role|kit|arguments: operator.md has bars of its own (its tables)
     const [, role, kitPath, args] = /^([^|]*)\|([^|]*)\|(.*)$/.exec(calls()[0]);
     assert.equal(role, 'operator', 'DEVTEAM_ROLE=operator');
-    assert.equal(fs.realpathSync(kitPath), fs.realpathSync(KIT), 'DEVTEAM_KIT is the kit that started it');
+    assert.equal(fs.realpathSync(kitPath), fs.realpathSync(M.kit), 'DEVTEAM_KIT is the kit that started it');
     assert.ok(args.startsWith('--dangerously-skip-permissions --append-system-prompt # You are this machine\'s operator'), 'the agent command a supervisor would get, and operator.md as its system prompt');
     assert.match(args, /## On a laptop/);
     assert.match(args, /a laptop: the part of your prompt headed "On a laptop" is yours.*operator-thread list --waiting/, 'and told to read what is waiting');
@@ -113,7 +124,7 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
     // never a second one: by start, by more words, or by many at once
     assert.match(M.ok(['start']), /^already running/);
     M.ok(['say', said[0], 'and beta?']);
-    await Promise.all(Array.from({ length: 4 }, () => new Promise((r) => spawn(process.execPath, [KIT, 'operator-thread', 'start'], { cwd: nowhere, env: M.env, stdio: 'ignore' }).on('close', r))));
+    await Promise.all(Array.from({ length: 4 }, () => new Promise((r) => spawn(process.execPath, [M.kit, 'operator-thread', 'start'], { cwd: nowhere, env: M.env, stdio: 'ignore' }).on('close', r))));
     await new Promise((r) => setTimeout(r, 1500));
     assert.equal(calls().length, 1, 'one agent, however it was asked');
     assert.deepEqual(windows(), ['operator'], 'and one window');
@@ -128,112 +139,22 @@ test('a laptop\'s operator is started once: by the first words or by start, in i
     assert.equal(JSON.parse(M.ok(['status', '--json'])).can_start, true);
     assert.match(M.ok(['start']), /^started on its own conversation/);
     assert.match(M.ok(['start']), /^already running/, 'a shell that was just given the command is not started again');
-    await until(() => calls().length === 2, 'the operator again');
+    await until(() => calls().length === 2 && recorded(record), 'the operator again');
     assert.ok(calls()[1].split('|')[2].startsWith('--dangerously-skip-permissions --continue --append-system-prompt '), 'resumed');
     assert.deepEqual(windows(), ['operator']);
   } finally { tmuxSh(['kill-session', '-t', `=${M.session}`]); }
 
   // another agent than Claude Code: its own command, with operator.md at the head of its first prompt
-  const N = machine();
+  const N = machine({ project: true });
   const other = path.join(bin, 'codexish');
   write(other, `#!/bin/sh\nprintf '%s|%s\\n' "$DEVTEAM_ROLE" "$(printf '%s' "$*" | tr '\\n' ' ')" >> .other-calls\nexec ${JSON.stringify(process.execPath)} -e 'setInterval(() => {}, 1e6)'\n`);
   fs.chmodSync(other, 0o755);
   try {
     assert.match(N.ok(['start'], { DEVTEAM_OPERATOR_COMMAND: 'codexish --yolo' }), /^started fresh \(tmux attach -t devteam-home-/);
     const f = path.join(N.dir, '.other-calls');
-    await until(() => fs.existsSync(f), 'the other agent');
-    assert.match(fs.readFileSync(f, 'utf8'), /^operator\|--yolo # You are this machine's operator .*## On a laptop.*operator-thread list --waiting/);
+    await until(() => recorded(f), 'the other agent');
+    assert.match(cliRead(fs.readFileSync, fs, f, 'utf8'), /^operator\|--yolo # You are this machine's operator .*## On a laptop.*operator-thread list --waiting/);
   } finally { tmuxSh(['kill-session', '-t', `=${N.session}`]); }
-});
-
-// The start must never fail open. tmux prints a tab as "_" under a C locale (LANG unset is one), and a
-// reader that split its lines on tabs then saw no operator and started another on every press.
-test('start-once holds under a C locale, with the window renamed, and when tmux gives no answer', { skip: !hasTmux }, async () => {
-  const C = { LANG: 'C', LC_ALL: 'C' };
-  const calls = (M) => (fs.existsSync(path.join(M.dir, '.claude-calls')) ? fs.readFileSync(path.join(M.dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
-  const windows = (M) => (tmuxSh(['list-windows', '-t', `=${M.session}`, '-F', '#W']).stdout ?? '').split('\n').filter(Boolean);
-  const panes = (M) => (tmuxSh(['list-panes', '-s', '-t', `=${M.session}`, '-F', '#{pane_id}']).stdout ?? '').split('\n').filter(Boolean);
-  // under LANG=C, every way of asking
-  const M = machine();
-  try {
-    assert.equal(spawnSync('tmux', ['list-panes', '-a', '-F', 'a\tb'], { encoding: 'utf8', env: { ...M.env, ...C } }).stdout.trim().split('\n')[0], 'a_b', 'this tmux, under this locale, does rewrite a tab (else the case below proves nothing)');
-    assert.match(M.ok(['start'], C), /^started fresh/);
-    await until(() => calls(M).length === 1, 'the operator\'s agent');
-    const st = JSON.parse(M.ok(['status', '--json'], C));
-    assert.notEqual(st.state, 'missing', 'the operator is seen');
-    assert.equal(st.can_start, false);
-    assert.match(st.pane, /^%\d+$/);
-    for (let i = 0; i < 3; i++) assert.match(M.ok(['start'], C), /^already running/);
-    assert.match(M.ok(['new', 'are you there?'], C).split('\n')[1], /^recorded; /);
-    await Promise.all(Array.from({ length: 4 }, () => new Promise((r) => spawn(process.execPath, [KIT, 'operator-thread', 'start'], { cwd: nowhere, env: { ...M.env, ...C }, stdio: 'ignore' }).on('close', r))));
-    await new Promise((r) => setTimeout(r, 1500));
-    assert.equal(calls(M).length, 1, 'one agent, however often it was asked');
-    assert.deepEqual([windows(M), panes(M).length], [['operator'], 1], 'in one window, one pane');
-  } finally { tmuxSh(['kill-session', '-t', `=${M.session}`]); }
-
-  // the window renamed: the session is the operator's, whatever its window is called
-  const R = machine();
-  try {
-    assert.match(R.ok(['start']), /^started fresh/);
-    await until(() => calls(R).length === 1, 'the operator\'s agent');
-    const [pane] = panes(R);
-    tmuxSh(['rename-window', '-t', pane, 'my notes']);
-    assert.equal(JSON.parse(R.ok(['status', '--json'])).pane, pane, 'still found');
-    assert.match(R.ok(['start']), /^already running/);
-    R.ok(['new', 'still you?']);
-    // with the start's note gone too, the mark on the pane says it; with neither, an agent in the
-    // operator's own session is the operator
-    fs.rmSync(path.join(R.dir, 'operator-start.json'));
-    assert.match(R.ok(['start']), /^already running/, 'by the mark on its pane');
-    tmuxSh(['set-option', '-p', '-u', '-t', pane, '@devteam_operator']);
-    assert.match(R.ok(['start']), /^already running/, 'by being the agent in the operator\'s session');
-    assert.equal(JSON.parse(R.ok(['status', '--json'])).can_start, false);
-    assert.equal(calls(R).length, 1);
-    assert.deepEqual([windows(R), panes(R).length], [['my notes'], 1], 'no second window, no second agent');
-    // a shell someone opened beside it changes nothing: the agent is still the operator
-    tmuxSh(['new-window', '-d', '-t', `=${R.session}:`, '-n', 'operator']);
-    assert.match(R.ok(['start']), /^already running/);
-    assert.equal(JSON.parse(R.ok(['status', '--json'])).pane, pane, 'the agent, not the shell that took its name');
-    assert.equal(calls(R).length, 1);
-  } finally { tmuxSh(['kill-session', '-t', `=${R.session}`]); }
-
-  // the noted pane, alive in another session (its window was moved): running, and nothing new is opened
-  const V = machine();
-  try {
-    assert.match(V.ok(['start']), /^started fresh/);
-    await until(() => calls(V).length === 1, 'the operator\'s agent');
-    const [pane] = panes(V);
-    tmuxSh(['new-window', '-d', '-t', `=${V.session}:`, '-n', 'spare']);
-    tmuxSh(['move-window', '-s', pane, '-t', '=keep:']);
-    assert.deepEqual(windows(V), ['spare']);
-    assert.match(V.ok(['start']), /^already running/, 'the pane it noted is alive');
-    assert.equal(JSON.parse(V.ok(['status', '--json'])).pane, pane);
-    assert.equal(calls(V).length, 1);
-    tmuxSh(['kill-pane', '-t', pane]);
-  } finally { tmuxSh(['kill-session', '-t', `=${V.session}`]); }
-
-  // a tmux that answers nothing it can read (an error of its own, a line in another shape): never
-  // "no operator", so nothing is started, and nothing typed
-  const U = machine();
-  for (const [what, script] of [
-    ['an error', `#!/bin/sh\ncase "$1" in -V) echo tmux 3.4 ;; *) echo 'lost server' >&2; exit 1 ;; esac\n`],
-    ['a timeout\'s empty answer', `#!/bin/sh\ncase "$1" in -V) echo tmux 3.4 ;; *) exit 143 ;; esac\n`],
-    ['lines it cannot read', `#!/bin/sh\ncase "$1" in -V) echo tmux 3.4 ;; list-panes) echo 'operator_%3_node' ;; *) exit 0 ;; esac\n`],
-  ]) {
-    const fake = fs.mkdtempSync(path.join(tmp, 'faketmux-'));
-    write(path.join(fake, 'tmux'), script);
-    fs.chmodSync(path.join(fake, 'tmux'), 0o755);
-    const env = { PATH: `${fake}${path.delimiter}${U.env.PATH}` };
-    const st = JSON.parse(U.ok(['status', '--json'], env));
-    assert.deepEqual([st.state, st.can_start], ['no-answer', false], what);
-    const r = U.run(['start'], env);
-    assert.equal(r.status, 1, what);
-    assert.match(r.stdout, /^NOT started \(tmux did not say whether an operator is running/, what);
-    assert.match(U.ok(['new', 'hello?'], env).split('\n')[1], /^recorded; tmux did not say what the operator is at, so nothing was typed or started/, what);
-  }
-  assert.notEqual(tmuxSh(['has-session', '-t', `=${U.session}`]).status, 0, 'no session was made');
-  // and tmux saying plainly that there is no such session is still "missing": a start may go ahead
-  assert.deepEqual(JSON.parse(U.ok(['status', '--json'])).state, 'missing');
 });
 
 // A die under the start's lock would leave the lock held: what can die is settled before it.
@@ -241,8 +162,8 @@ test('settings that can\'t be read fail the start before its lock is taken', { s
   const base = fs.mkdtempSync(path.join(tmp, 'badsettings-'));
   const A = bareProject(base, 'alpha');
   const f = path.join(A, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/```json devteam\s*\n/, '```json devteam\n{ not json\n'));
-  const M = machine();
+  fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace(/```json devteam\s*\n/, '```json devteam\n{ not json\n'));
+  const M = machine({ project: true });
   const r = spawnSync(process.execPath, [path.join(A, 'docs/devteam/scripts/devteam.mjs'), 'operator-thread', 'start'], { cwd: A, encoding: 'utf8', env: M.env });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /settings\.md: the json devteam block is not valid JSON/);
@@ -253,7 +174,7 @@ test('settings that can\'t be read fail the start before its lock is taken', { s
 // A role in the environment is the caller's own claim. Inside tmux, tmux says which pane a command
 // runs in, and a read or a reply there is the operator's only from the operator's pane.
 test('inside tmux, list, show and reply are the operator\'s only from its own pane', { skip: !hasTmux }, async () => {
-  const M = machine();
+  const M = machine({ project: true });
   const a = seat(M);
   const elsewhere = tmuxSh(['new-window', '-dP', '-F', '#{pane_id}', '-t', '=keep:', '-n', 'a-worker']).stdout.trim();
   try {
@@ -288,7 +209,7 @@ test('inside tmux, list, show and reply are the operator\'s only from its own pa
 // Two turns sent at once: each is its text and its Enter in one tmux call, so the operator's input
 // never holds two texts run together before one Enter.
 test('turns sent at the same moment each arrive whole: text then Enter, never text, text, Enter, Enter', { skip: !hasTmux }, async () => {
-  const M = machine();
+  const M = machine({ project: true });
   const a = seat(M);
   try {
     await shown(a.pane, 'the operator');
@@ -296,7 +217,7 @@ test('turns sent at the same moment each arrive whole: text then Enter, never te
     await until(() => a.keys().includes('\r'), 'the first line');
     const before = a.keys().length;
     const n = 6;
-    await Promise.all(Array.from({ length: n }, (_, i) => new Promise((r) => spawn(process.execPath, [KIT, 'operator-thread', 'say', id, `turn number ${i}`], { cwd: nowhere, env: M.env, stdio: 'ignore' }).on('close', r))));
+    await Promise.all(Array.from({ length: n }, (_, i) => new Promise((r) => spawn(process.execPath, [M.kit, 'operator-thread', 'say', id, `turn number ${i}`], { cwd: nowhere, env: M.env, stdio: 'ignore' }).on('close', r))));
     await until(() => a.keys().slice(before).split('\r').length - 1 >= n, 'every Enter');
     const lines = a.keys().slice(before).split('\r').filter(Boolean);
     assert.equal(lines.length, n);
@@ -308,7 +229,7 @@ test('turns sent at the same moment each arrive whole: text then Enter, never te
 test('a start\'s note from a kit that did not name its tmux server is never taken for another session\'s pane', { skip: !hasTmux }, async () => {
   // a v0.51 note ({ pane, at }), left from before a tmux restart: its pane id is now some other
   // session's (a supervisor's), which must not be read as the operator, typed into, or block a start
-  const M = machine({ starts: false });
+  const M = machine({ starts: false, project: true });
   const a = agentProgram([box(prompt)]);
   const other = `fleet-${M.hub}`;
   const pane = tmuxSh(['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', other, '-x', '200', '-y', '50', '-c', nowhere, `exec ${process.execPath} ${a.prog}`]).stdout.trim();

@@ -15,13 +15,15 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ecKeys } from './lib/jwk.mjs';
 // the suite's shared env scrub and tmux shim, and this process's block of ports: DEVTEAM_PORT_BASE
 // is PORTS + 1, so the gateway's instances are PORTS + 1 … PORTS + 25
 import { PORTS } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
+const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 // imported after lib/kit.mjs has set the ports the gateway reads at load
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
@@ -93,8 +95,7 @@ function cbor(v) {
   throw new Error(`cbor: ${typeof v}`);
 }
 function authenticator() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { privateKey, jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   let count = 0;
@@ -156,11 +157,11 @@ async function gateway(name, extra = {}) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = opts.dir ?? path.join(tmp, tag);
-  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });
+  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), methodTypes: { stub }, ...opts });
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   // write-to-tmp-then-rename, so the store sees a replaced file and re-reads it
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   const raw = (method, route, { body, cookie = '', headers = {} } = {}) => new Promise((resolve, reject) => {
@@ -953,7 +954,8 @@ test('org-access A17: a provider claim alone links nobody', async () => {
 test('org-access A17: a redirect type finishes by GET, and next stays on the box', async () => {
   const { gw, ana } = await setup('c15', { methods: [stubMethod('k1')] });
   try {
-    const next = `${gw.inst(INSTANCE)}/some/page?x=1`;
+    // a project's address (project-hosts@1): safeNext keeps it by its shape, with no list read
+    const next = `${gw.inst('alpha')}/some/page?x=1`;
     const b = browser(gw);
     const st = await b.start('stub', { purpose: 'sign-in' });
     ok(st, 'sign-in start');
@@ -982,7 +984,7 @@ test('org-access A17: the table\'s seam: no replacing the passkey row, no bad na
     const ttydPage = path.join(tmp, `${tag}-ttyd.html`);
     fs.writeFileSync(ttydPage, 'ttyd');
     let g;
-    try { g = G.createGateway({ publicUrl: `http://box.localhost:${await freePort()}`, dir: path.join(tmp, tag), ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: () => {}, methodTypes }); } catch (e) { return e; }
+    try { g = G.createGateway({ publicUrl: `http://box.localhost:${await freePort()}`, dir: path.join(tmp, tag), ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: () => {}, methodTypes }); } catch (e) { return e; }
     g.server.close();
     return null;
   };

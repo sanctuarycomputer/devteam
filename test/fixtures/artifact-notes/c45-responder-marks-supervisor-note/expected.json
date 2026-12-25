@@ -1,0 +1,18 @@
+{
+ "about": "the responder's mark on a note handed to the supervisor counts for nothing",
+ "thread": "t-20261120-100045000-owner",
+ "view": {
+  "handed": {
+   "to": "supervisor",
+   "at": "2026-11-20T10:01:45.000Z"
+  },
+  "addressed": null,
+  "check": null,
+  "shot": null,
+  "noshot": null,
+  "unready": null,
+  "frame": null,
+  "waiting": "supervisor",
+  "with": "supervisor"
+ }
+}

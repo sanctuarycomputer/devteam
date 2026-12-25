@@ -78,7 +78,8 @@ test('the Inbox order: 2,000 open questions, a tenth of them settling the rest, 
   const { old, ok } = F;
   try {
     const SUP = { DEVTEAM_ROLE: 'supervisor' };
-    const G = ok(old, ['goal', 'add', '--title', 'Big', '--outcome', 'x'], SUP);
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'Big', '--outcome', 'x', '--from', O], SUP);
     ok(old, ['goal', 'impact', G, '3', '--rationale', 'W1'], SUP);
     // written straight to the log: 1,800 details and 200 gates, each gate settling nine details. As
     // many as this, so the command's own work (read, fold, rank) outweighs starting a process

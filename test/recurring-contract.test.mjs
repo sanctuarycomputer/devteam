@@ -1,5 +1,5 @@
 // The recurring contract (kit-161; design recurring-checks-and-chores-under-upkeep, C1, C2, C3, C5):
-// RECURRING_ENTRY_SHAPE@1 in devteam.mjs and validate's check of settings.md's recurring block, the
+// RECURRING_ENTRY_SHAPE@1 in devteam.mjs and validate's check of the jobs file (project/recurring.json, kit-162), the
 // run records in log.schema.json, recurring-edit as an owner-only class, and the fixtures
 // test/fixtures/recurring/{slots,peek,dashboard}.json@1 that kit-162 to kit-169 and kit-175 build
 // against. devteam.mjs exports nothing, so its rules are tested through validate and log-check on a
@@ -12,8 +12,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { kit, bareProject } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const bases = [];
 process.on('exit', () => { if (!process.env.DEVTEAM_TEST_KEEP) for (const b of bases) fs.rmSync(b, { recursive: true, force: true }); });
 // a commit needs an identity, which CI's runner may not have
@@ -34,14 +35,16 @@ const settingsFile = (dir) => path.join(dir, 'docs/devteam/project/settings.md')
 // settings.md's keys set as patch says (undefined removes one), the rest left as it is
 function withSettings(dir, patch) {
   const f = settingsFile(dir);
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const o = JSON.parse(BLOCK.exec(text)[1]);
   for (const [k, v] of Object.entries(patch)) if (v === undefined) delete o[k]; else o[k] = v;
   fs.writeFileSync(f, text.replace(BLOCK, () => `\`\`\`json devteam\n${JSON.stringify(o, null, 2)}\n\`\`\``));
 }
-const withRecurring = (dir, block) => withSettings(dir, { recurring: block });
+// the jobs file (kit-162: the jobs left settings.md): block written as the kit writes it; undefined removes the file
+const jobsFile = (dir) => path.join(dir, 'docs/devteam/project/recurring.json');
+const withRecurring = (dir, block) => { if (block === undefined) fs.rmSync(jobsFile(dir), { force: true }); else fs.writeFileSync(jobsFile(dir), `${JSON.stringify(block, null, 2)}\n`); };
 const validate = (dir) => cli(dir, ['validate']);
-const recurringLines = (out) => out.split('\n').filter((l) => /settings recurring/.test(l));
+const recurringLines = (out) => out.split('\n').filter((l) => /recurring\.json/.test(l));
 
 // A valid entry of each kind, with extra over it (a field set to undefined is left out).
 const check = (extra = {}) => ({ kind: 'check', title: 'T', what: 'W', every: '1d', run: 'npm test', ...extra });
@@ -176,58 +179,67 @@ test('validate refuses each case, naming the entry and field', () => {
   for (const [name, entry, field] of REFUSED) {
     withRecurring(dir, { 'fine-one': check(), [name]: entry });
     const r = validate(dir);
-    const want = `error: settings recurring.${name}${field ? `.${field}` : ''}: `;
+    const want = `error: recurring.json ${name}${field ? `.${field}` : ''}: `;
     assert.equal(r.status, 1, `${name}: ${r.out}`);
     assert.ok(r.out.split('\n').some((l) => l.startsWith(want)), `${name}: no line starting ${JSON.stringify(want)} in\n${r.out}`);
-    assert.ok(!r.out.includes('settings recurring.fine-one'), `${name}: the valid entry beside it is named\n${r.out}`);
+    assert.ok(!r.out.includes('recurring.json fine-one'), `${name}: the valid entry beside it is named\n${r.out}`);
   }
   for (const block of [[], 'x', 3, null]) {
     withRecurring(dir, block);
     const r = validate(dir);
     assert.equal(r.status, 1, `${JSON.stringify(block)}: ${r.out}`);
-    assert.ok(r.out.split('\n').some((l) => l.startsWith('error: settings recurring: ')), `${JSON.stringify(block)}: ${r.out}`);
+    assert.ok(r.out.split('\n').some((l) => l.startsWith('error: recurring.json in this checkout: not a JSON object')), `${JSON.stringify(block)}: ${r.out}`);
   }
   withRecurring(dir, undefined);
-  assert.equal(validate(dir).status, 0, 'no recurring key: nothing to check');
+  assert.equal(validate(dir).status, 0, 'no jobs file: nothing to check');
 });
 
 test('a run the owner\'s own scrub patterns would hide is refused, whatever their marker', () => {
   const dir = project('recur-scrub');
   withSettings(dir, {
     sensor_scrub: [{ pattern: 'ACME-[0-9a-z]{8}', as: '[ACME]' }, { pattern: 'ZED-[0-9]{4}', as: '[acme_id]' }, { pattern: 'QQ-[0-9]{4}', as: 'HIDDEN' }, 'PLAIN-[0-9]{4}', { pattern: 'GONE-[0-9]{4}', as: '' }, { pattern: 'KEEP-([0-9]{2})[0-9]{2}', as: 'KEEP-$1..' }, { pattern: 'LOC-[0-9]{4}', as: '[ip]' }],
-    recurring: { 'safe-one': check({ run: 'curl https://example.com/ACME' }) },
   });
+  withRecurring(dir, { 'safe-one': check({ run: 'curl https://example.com/ACME' }) });
   assert.equal(validate(dir).status, 0, 'a run with no match passes');
   for (const [name, run] of [['acme', 'tool --id ACME-1234abcd'], ['zed', 'tool --id ZED-1234'], ['qq', 'tool --id QQ-1234'], ['plain', 'tool --id PLAIN-1234'], ['gone', 'tool --id GONE-1234'], ['keep', 'tool --id KEEP-1234'], ['loc', 'tool --id LOC-1234']]) {
-    withSettings(dir, { recurring: { [name]: check({ run }) } });
+    withRecurring(dir, { [name]: check({ run }) });
     const r = validate(dir);
     assert.equal(r.status, 1, `${name}: ${r.out}`);
-    assert.match(r.out, new RegExp(`^error: settings recurring\\.${name}\\.run: `, 'm'), name);
+    assert.match(r.out, new RegExp(`^error: recurring\\.json ${name}\\.run: `, 'm'), name);
   }
 });
 
-test('validate checks this checkout\'s recurring block, whatever main has', () => {
+test('validate checks this checkout\'s jobs file, whatever main has', () => {
   const dir = project('recur-main');
   withRecurring(dir, { 'ci-main': check() });
   git(dir, ['add', '-A']);
   git(dir, ['commit', '-qm', 'a job on main']);
+  assert.equal(git(dir, ['ls-tree', '--name-only', 'HEAD', '--', 'docs/devteam/project/recurring.json']).trim(), 'docs/devteam/project/recurring.json', 'main has the jobs file');
   assert.equal(validate(dir).status, 0);
   withRecurring(dir, { 'ci-main': check({ every: '30m' }) });
   const r = validate(dir);
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /^error: settings recurring\.ci-main\.every: /m);
+  assert.match(r.out, /^error: recurring\.json ci-main\.every: /m);
+});
+
+test('a "recurring" key in settings.md is refused: the jobs live in recurring.json', () => {
+  const dir = project('recur-in-settings');
+  withSettings(dir, { recurring: { 'ci-main': check() } });
+  const r = validate(dir);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /^error: settings\.md has "recurring": the jobs live in docs\/devteam\/project\/recurring\.json; move them there/m);
 });
 
 test('the shape is a constant in devteam.mjs, with no new schema file', () => {
   const at = SRC.indexOf('\nconst RECURRING_ENTRY_SHAPE = Object.freeze({');
   assert.ok(at > 0, 'RECURRING_ENTRY_SHAPE is a frozen constant');
   assert.match(SRC.slice(at, at + 400), /\n {2}version: 1,/);
-  assert.match(SRC, /\nfunction recurringEntryProblems\(name, entry\) \{/);
+  assert.match(SRC, /\nfunction recurringEntryProblems\(name, entry(, prefix = 'recurring\.json')?\) \{/);
   assert.deepEqual(fs.readdirSync(path.join(kit, 'schema')).filter((f) => f.startsWith('recurring')), []);
 });
 
 // ===== C2, C3: the run records, the reopen line, recurring-edit =====
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(kit, 'schema/log.schema.json'), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'schema/log.schema.json'), 'utf8'));
 const OBS = SCHEMA.$defs.types.observation;
 // One hand-written observation line, as its writer's kit would append it: ids from a clock that
 // moves a millisecond per line, so no two repeat; an owner's line says where it was typed (cli); a
@@ -309,7 +321,7 @@ test('question.change names a recurring-edit change', () => {
 });
 
 test('recurring-edit is owner-only, on no ladder and in no standing rule', () => {
-  const text = fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8');
+  const text = cliRead(fs.readFileSync, fs, path.join(kit, 'governance/constitution.md'), 'utf8');
   const L = JSON.parse(BLOCK.exec(text)[1]);
   assert.ok(L.owner_only.includes('recurring-edit'), 'owner_only');
   assert.ok(!Object.keys(L.classes).includes('recurring-edit'), 'not on the ladder');
@@ -328,12 +340,13 @@ test('recurring-edit is owner-only, on no ladder and in no standing rule', () =>
 // schemaErrors as the kit has it, cut from its source (devteam.mjs exports nothing)
 const schemaErrors = new Function(`${/\nconst asList = .*\n/.exec(SRC)[0]}${/\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(SRC)[0]}; return schemaErrors;`)();
 const FIX = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures/recurring');
-const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
+const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, f), 'utf8'));
 const ISO = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$';
 const str = { type: 'string' };
 const time = { type: 'string', pattern: ISO };
 const closed = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
-const REGISTERED = closed({ qid: { type: 'string', pattern: '^q-' }, at: time });
+// null for a job on main with no answered landing, a hand edit (kit-168, ruling a-20261122-182138520-supervisor)
+const REGISTERED = { ...closed({ qid: { type: 'string', pattern: '^q-' }, at: time }), type: ['object', 'null'] };
 const PEEK_SHAPE = closed({
   name: str,
   entry: { type: 'object', properties: { kind: { enum: ['check', 'chore'] }, title: str, what: str, every: str, registered: REGISTERED }, required: ['kind', 'title', 'what', 'every', 'registered'] },
@@ -357,7 +370,7 @@ const DASHBOARD_SHAPE = closed({
       signals: { type: 'array', items: closed({ kind: { enum: SIGNALS }, since: time, text: str, may: str, evidence: { type: 'array', minItems: 1, items: { type: 'string', pattern: '^o-' } } }) },
     }),
   },
-  builtin: { type: 'array', items: closed({ name: { enum: ['retro', 'research', 'kit-sync', 'sensors'] }, every: str, last_at: { type: ['string', 'null'], pattern: ISO }, next_at: { type: ['string', 'null'], pattern: ISO }, note: { type: 'string', minLength: 1 }, setting: { enum: ['retro_every_days', 'research_every_days', 'upstream_check_hours', null] } }) },
+  builtin: { type: 'array', items: closed({ name: { enum: ['retro', 'research', 'kit-sync', 'sensors', 'prune'] }, every: str, last_at: { type: ['string', 'null'], pattern: ISO }, next_at: { type: ['string', 'null'], pattern: ISO }, next_due: { type: ['string', 'null'], pattern: ISO }, state: { enum: ['ok', 'due', 'overdue', null] }, overdue_days: { type: ['integer', 'null'], minimum: 0 }, note: { type: 'string', minLength: 1 }, setting: { enum: ['retro_every_days', 'research_every_days', 'upstream_check_hours', null] } }) },
   proposals: { type: 'array', items: closed({ qid: { type: 'string', pattern: '^q-' }, name: str, title: str, asked_at: time, status: { enum: ['open', 'registering', 'stopping'] } }) },
 });
 
@@ -497,8 +510,8 @@ test('dashboard.json is C5\'s upkeep.recurring', () => {
     if (h) assert.equal(e.next_at, isoOf(Date.parse(e.last.at) + Number(h[1]) * 3600e3), `${e.name}: next from the last start`);
   }
   // a job's runs and signals come after it was registered
-  for (const e of E) for (const t of [e.last?.at, ...e.signals.flatMap((g) => g.evidence.map(idTime))].filter(Boolean)) assert.ok(t > e.registered.at, `${e.name}: ${t} after registered`);
-  assert.deepEqual(d.builtin.map((b) => [b.name, b.setting]), [['retro', 'retro_every_days'], ['research', 'research_every_days'], ['kit-sync', 'upstream_check_hours'], ['sensors', null]]);
+  for (const e of E.filter((x) => x.registered)) for (const t of [e.last?.at, ...e.signals.flatMap((g) => g.evidence.map(idTime))].filter(Boolean)) assert.ok(t > e.registered.at, `${e.name}: ${t} after registered`);
+  assert.deepEqual(d.builtin.map((b) => [b.name, b.setting]), [['retro', 'retro_every_days'], ['research', 'research_every_days'], ['kit-sync', 'upstream_check_hours'], ['sensors', null], ['prune', null]]);
   assert.deepEqual(d.proposals.map((p) => p.status).sort(), ['open', 'registering', 'stopping']);
   for (const v of Object.values(peek)) {
     const { status, at, seconds, excerpt } = v.runs[0];
@@ -554,6 +567,7 @@ test('each dashboard state and signal is one the design\'s rules would give', ()
       if (g.kind === 'quiet') {
         const h = /^(\d+)h$/.exec(e.every);
         assert.ok(h && Number(h[1]) <= 6, `${where}: every 6 hours or less`);
+        assert.ok(e.registered, `${where}: a quiet job has an answered landing`);
         assert.ok(snapshot - Date.parse(e.registered.at) >= 90 * DAY && ev.length >= 100 && ev.every((id) => snapshot - at(id) <= 90 * DAY), `${where}: 100 passes in 90 days, landed 90 days ago`);
       }
       if (g.kind === 'idle') assert.ok(ev.length >= 3 && e.last.status === 'nothing', `${where}: its last 3 finished runs nothing`);

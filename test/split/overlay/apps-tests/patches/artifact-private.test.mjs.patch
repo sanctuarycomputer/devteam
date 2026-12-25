@@ -1,0 +1,78 @@
+diff --git a/test/artifact-private.test.mjs b/test/artifact-private.test.mjs
+--- a/test/artifact-private.test.mjs
++++ b/test/artifact-private.test.mjs
+@@ -10,9 +10,15 @@ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+ import os from 'node:os';
+ import path from 'node:path';
++import module from 'node:module';
+ import vm from 'node:vm';
++import { pathToFileURL } from 'node:url';
+ import { fleetFixture, kit, write, line, gitShim } from './lib/kit.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
++import { editKitAll, kitFileOf } from './lib/kit-line.mjs';
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
+ 
+ // nothing here writes under the real ~/.devteam: the kits under test get a scratch HOME
+ const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-home-'));
+@@ -87,12 +93,12 @@ test('the kit never offers a private artifact for publishing: its manifest is re
+     assert.equal(F.run(F.old, ['artifact', 'manifest', 'open', '--json']).status, 0, 'private: false publishes as before');
+     assert.equal(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins')?.private, true, 'the Library row says private');
+     // an older kit: this one with its manifest keys as they were before "private"
+-    const kitFile = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
++    // the kit's code wherever the tree keeps it (kit-line@1; kit-1771): each line's one file, kept to put back
++    const kitDir = path.join(F.old, 'docs/devteam');
+     const now = "const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind', 'private'];";
+-    const src = cliRead(fs.readFileSync, fs, kitFile, 'utf8');
+     const row = 'private: m?.private === true, ';
+-    assert.ok(src.includes(now) && src.includes(row), 'the key list and the Library row this test reverts');
+-    fs.writeFileSync(kitFile, src.replace(now, "const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];").replace(row, ''));
++    const kept = [...new Set([kitFileOf(kitDir, now), kitFileOf(kitDir, row)])].map((f) => [f, fs.readFileSync(f, 'utf8')]);
++    editKitAll(kitDir, [[now, "const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];"], [row, '']]);
+     refused(F.run(F.old, ['artifact', 'check', 'margins']), /margins\/artifact\.json: unknown key "private"/);
+     const old = F.run(F.old, ['artifact', 'manifest', 'margins', '--json']);
+     refused(old, /margins is broken on main: margins\/artifact\.json: unknown key "private"/);
+@@ -100,7 +106,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
+     // what the older kit caches for the tree (broken, no private) is described again by this one, never served
+     fs.unlinkSync(path.join(F.old, 'docs/devteam/run/cache/artifacts-landed.json'));
+     assert.match(JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins').error, /unknown key "private"/);
+-    fs.writeFileSync(kitFile, src);
++    for (const [f, text] of kept) fs.writeFileSync(f, text);
+     const healed = JSON.parse(F.ok(F.old, ['artifacts', '--json'])).find((a) => a.slug === 'margins');
+     assert.deepEqual([healed.error, healed.private], [null, true]);
+   } finally { F.done(); }
+@@ -500,11 +506,12 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
+   } finally { F.done(); }
+ });
+ 
+-test('the Library offers a private artifact nothing that publishes: only Unpublish for a copy the box still serves, or Forget', () => {
+-  const html = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard/index.html'), 'utf8');
+-  const block = (name) => html.slice(html.indexOf(`/* ${name} start */`), html.indexOf(`/* ${name} end */`));
+-  const ctx = vm.createContext({});
+-  vm.runInContext(`${block('preview-cards')}\n${block('public-states')}\n;globalThis.publicState = publicState;`, ctx);
++test('the Library offers a private artifact nothing that publishes: only Unpublish for a copy the box still serves, or Forget', { skip: NO_STRIP }, async () => {
++  // the tree has no index.html (kit-1771): publicState is the app's lib module (apps/dashboard/lib-dist, its build),
++  // and the viewer's tile and ⋯ menu are views/library/versions.ts's, their types taken off, run under node:vm
++  const app = path.join(kit, '..', '..', 'apps', 'dashboard');
++  const LIB = await import(pathToFileURL(path.join(app, 'lib-dist', 'lib', 'library-items.js')).href);
++  const ctx = vm.createContext({ publicState: LIB.publicState, publicLinks: LIB.publicLinks });
+   const me = { project: 'alpha', root: '/srv/alpha', port: 4321 };
+   const box = (artifacts) => ({ alpha: { root: '/srv/alpha', port: 4321, artifacts } });
+   const st = (a, pub) => { const r = ctx.publicState(a, pub, me); return [r.state, [...r.actions]]; };
+@@ -514,10 +521,11 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
+   assert.deepEqual(st({ ...priv, published: { tree: 't1' } }, box({})), ['none', ['forget']], 'a stale record: Forget, never Restore');
+   assert.deepEqual(st({ ...priv, published: { tree: 't0' } }, box({ margins: 't0' })), ['public', ['unpublish']], 'still served: only Unpublish');
+   // the viewer's Public tile and its ⋯ menu say the same: Forget for a stale record, Unpublish for a served copy
+-  const fn = (name) => { const i = html.indexOf(`\nfunction ${name}(`); return html.slice(i, html.indexOf('\n}\n', i) + 3); };
++  const versions = cliRead(fs.readFileSync, fs, path.join(app, 'src', 'views', 'library', 'versions.ts'), 'utf8');
++  const fn = (name) => { const i = versions.indexOf(`\nexport function ${name}(`); return module.stripTypeScriptTypes(versions.slice(i, versions.indexOf('\n}\n', i) + 3)).replace('\nexport ', '\n'); };
+   ctx.ME = me;
+-  vm.runInContext(`var esc = (s) => String(s), location = {}, VIEWER = false, AV_LIB = null, DATA = null, AV = null, PUBLIC = null; var avLib = () => DATA.library;\n${fn('avPublicTile')}\n${fn('avMoreItems')}\npublicHere = () => globalThis.ME;
+-globalThis.view = (row, pub) => { AV = { slug: row.slug, at: 'main' }; DATA = { library: { artifacts: [{ ...row, at: 'main' }] } }; PUBLIC = pub; return { tile: avPublicTile(), menu: avMoreItems().map((x) => x.label + (x.forget ? ':forget' : x.href ? ':link' : '')) }; };`, ctx);
++  vm.runInContext(`var esc = (s) => String(s), location = {}, viewer = () => false, viewerState = { AV: null }, shell = { DATA: null, PUBLIC: null }; var avLib = () => shell.DATA.library;\n${fn('avPublicTile')}\n${fn('avMoreItems')}\nvar publicHere = () => globalThis.ME;
++globalThis.view = (row, pub) => { viewerState.AV = { slug: row.slug, at: 'main' }; shell.DATA = { library: { artifacts: [{ ...row, at: 'main' }] } }; shell.PUBLIC = pub; return { tile: avPublicTile(), menu: avMoreItems().map((x) => x.label + (x.forget ? ':forget' : x.href ? ':link' : '')) }; };`, ctx);
+   const none = ctx.view(priv, box({}));
+   assert.match(none.tile, /disabled[^>]*>.*Private<\/button>/);
+   assert.deepEqual([...none.menu], ['Make public']);

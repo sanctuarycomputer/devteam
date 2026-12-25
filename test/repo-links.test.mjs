@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { line, write, json, multiFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('link add --kind repo asks the owner a governance-edit question and writes nothing until it is answered', () => {
   const F = multiFixture('link-repo');
@@ -18,10 +19,10 @@ test('link add --kind repo asks the owner a governance-edit question and writes 
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   const add = ['link', 'add', 'docs', '--kind', 'repo', '--remote', 'usbclub/docs', '--title', 'Docs site', '--main_branch', 'trunk'];
   try {
-    const before = fs.readFileSync(F.settingsFile, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, F.settingsFile, 'utf8');
     const draft = okIn(old, add, SUP);
     const qid = /q-[0-9]+-[0-9]+-supervisor/.exec(draft)[0];
-    assert.equal(fs.readFileSync(F.settingsFile, 'utf8'), before, 'nothing written before the answer');
+    assert.equal(cliRead(fs.readFileSync, fs, F.settingsFile, 'utf8'), before, 'nothing written before the answer');
     assert.match(okIn(old, add, SUP), new RegExp(`${qid}: already asked the owner about this exact change`), 'asking twice reuses the question');
     const q = json(okIn(old, ['questions', '--id', qid, '--json']))[0];
     assert.deepEqual([q.kind, q.class], ['owner-decision', 'governance-edit']);
@@ -31,7 +32,7 @@ test('link add --kind repo asks the owner a governance-edit question and writes 
     assert.match(runIn(old, ['link', 'add', 'docs', '--kind', 'repo', '--remote', 'usbclub/other', '--title', 'Docs site', '--approved', qid], SUP).err, /asked about another change; ask again for this one/, 'an answer approves the draft it was asked about');
     okIn(old, [...add, '--approved', qid], SUP);
     assert.match(okIn(old, [...add, '--approved', qid], SUP), /links\.docs is already that in settings\.md here/, 'a second apply is a no-op (the entry is in the raw block, not yet on main)');
-    assert.equal(JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(F.settingsFile, 'utf8'))[1]).links.docs.remote, 'usbclub/docs');
+    assert.equal(JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, F.settingsFile, 'utf8'))[1]).links.docs.remote, 'usbclub/docs');
     const act = json(okIn(old, ['log', '--type', 'act', '--json'])).find((a) => a.approved_by === qid);
     assert.deepEqual([act.class, act.refs], ['governance-edit', ['link:docs']]);
     // and the registry chore lands with that one answer
@@ -39,7 +40,7 @@ test('link add --kind repo asks the owner a governance-edit question and writes 
     g(['worktree', 'add', '-q', '-b', 'chore-registry', wt, 'origin/main'], old);
     // link land carries the entry the owner approved (and only an approved one)
     assert.match(okIn(old, ['link', 'land', 'registry'], SUP), /links\.docs \(added\)/);
-    assert.equal(JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(path.join(wt, 'docs/devteam/project/settings.md'), 'utf8'))[1]).links.docs.remote, 'usbclub/docs');
+    assert.equal(JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, path.join(wt, 'docs/devteam/project/settings.md'), 'utf8'))[1]).links.docs.remote, 'usbclub/docs');
     g(['commit', '-qam', 'chore-registry: docs repo'], wt);
     g(['push', '-q', 'origin', 'chore-registry'], wt);
     write(path.join(old, 'docs/devteam/run/pr/chore-registry.md'), '# chore-registry: docs repo\n\n## One-way doors\n\nNone.\n');
@@ -73,7 +74,7 @@ test('what the owner saw binds what lands: a hand-written act, or a question cha
     g(['worktree', 'add', '-q', '-b', 'chore-registry', wt, 'origin/main'], old);
     okIn(old, ['link', 'land', 'registry'], SUP);
     const wf = path.join(wt, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(wf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, wf, 'utf8');
     const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     const blk = JSON.parse(m[1]);
     const mainConsole = structuredClone(blk.links.console);
@@ -84,7 +85,7 @@ test('what the owner saw binds what lands: a hand-written act, or a question cha
     write(path.join(old, 'docs/devteam/run/pr/chore-registry.md'), '# chore-registry: docs repo\n\n## One-way doors\n\nNone.\n');
     const logDir = path.join(old, 'docs/devteam/run/log');
     const supFile = path.join(logDir, fs.readdirSync(logDir).find((f) => /^supervisor-/.test(f)));
-    const before = fs.readFileSync(supFile, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, supFile, 'utf8');
     // a hand-written act binding console's edited entry to the owner's yes about docs
     fs.appendFileSync(supFile, line({ id: 'a-20261105-120000001-supervisor', type: 'act', op: 'new', at: new Date().toISOString(), by: 'supervisor', class: 'governance-edit', what: 'links.console', refs: ['chore-registry', 'link:console'], reversible: true, approved_by: qid, entry_hash: hash(blk.links.console), prior_hash: hash(mainConsole) }));
     const forged = runIn(old, ['merge', '--chore', 'registry', '--dry-run', '--approved', qid], SUP);
@@ -115,7 +116,7 @@ test('the owner\'s "no" adds no repo link: link --approved and merge --approved 
     const r = runIn(old, [...add, '--approved', qid], SUP);
     assert.notEqual(r.status, 0);
     assert.match(r.err, /was answered "no, do not add it", not its recommendation \("yes"\): that approves nothing/);
-    assert.ok(!/"docs"/.test(fs.readFileSync(path.join(old, 'docs/devteam/project/settings.md'), 'utf8')), 'nothing written');
+    assert.ok(!/"docs"/.test(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/project/settings.md'), 'utf8')), 'nothing written');
     assert.ok(!json(okIn(old, ['log', '--type', 'act', '--json'])).some((a) => a.approved_by === qid), 'no act');
     const m = runIn(old, ['merge', '--chore', 'registry', '--dry-run', '--approved', qid], SUP);
     assert.notEqual(m.status, 0);
@@ -146,7 +147,7 @@ test('merge --approved lands only the repo link entries the answer approved: a h
     g(['worktree', 'add', '-q', '-b', 'chore-registry', wt, 'origin/main'], old);
     assert.match(okIn(old, ['link', 'land', 'registry'], SUP), /links\.docs \(added\)/);
     const wf = path.join(wt, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(wf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, wf, 'utf8');
     const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     const blk = JSON.parse(m[1]);
     blk.links.console.gates = { test: 'true' };
@@ -174,18 +175,19 @@ test('a repo measure names the link it runs in (measure.link): read on that repo
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   try {
     const rest = ['--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'it builds'];
-    const G = okIn(old, ['goal', 'add', '--title', 'Console sources', '--outcome', 'one entry point', '--measure', 'files in src/', '--target', '1', '--unit', 'files', '--direction', 'down', '--source', 'repo', '--link', 'console', '--check', 'ls src | wc -l', ...rest, '--priority', '7'], SUP);
+    const O = okIn(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+    const G = okIn(old, ['goal', 'add', '--title', 'Console sources', '--outcome', 'one entry point', '--measure', 'files in src/', '--target', '1', '--unit', 'files', '--direction', 'down', '--source', 'repo', '--link', 'console', '--check', 'ls src | wc -l', ...rest, '--priority', '7', '--from', O], SUP);
     assert.equal(json(okIn(old, ['goal', 'show', G])).measure.link, 'console');
     const trunk = g(['rev-parse', 'origin/trunk'], F.console);
     assert.match(okIn(old, ['goal', 'reading', G, '--run'], SUP), new RegExp(`recorded 1 for ${G} \\(console's main at ${trunk.slice(0, 12)}\\)`), "console's tree (home has no src/), at console's main");
     assert.deepEqual(json(okIn(old, ['goal', 'show', G])).readings.map((r) => [r.value, r.sha]), [[1, trunk]], "a reading counts when its sha is on its own repo's main");
     // home is the default: the same check on home's main finds no src/
-    const H = okIn(old, ['goal', 'add', '--title', 'Home sources', '--outcome', 'x', '--measure', 'files in api/', '--target', '1', '--unit', 'files', '--direction', 'up', '--source', 'repo', '--check', 'ls api | wc -l', ...rest, '--priority', '8'], SUP);
+    const H = okIn(old, ['goal', 'add', '--title', 'Home sources', '--outcome', 'x', '--measure', 'files in api/', '--target', '1', '--unit', 'files', '--direction', 'up', '--source', 'repo', '--check', 'ls api | wc -l', ...rest, '--priority', '8', '--from', O], SUP);
     assert.match(okIn(old, ['goal', 'reading', H, '--run'], SUP), new RegExp(`recorded 2 for ${H} \\(main at ${g(['rev-parse', 'origin/main'], old).slice(0, 12)}\\)`));
     // a link that is no repo, or a link on a measure that isn't a repo's: definition gaps
     okIn(old, ['goal', 'set', H, '--link', 'nope'], SUP);
     assert.match(okIn(old, ['goal', 'check', H]), /measure\.link "nope" is not a repo link/);
-    const P = okIn(old, ['goal', 'add', '--title', 'Prod', '--outcome', 'y', '--measure', 'm', '--target', '1', '--unit', 'n', '--direction', 'up', '--source', 'prod', '--link', 'console', '--check', 'echo 1', ...rest, '--priority', '9'], SUP);
+    const P = okIn(old, ['goal', 'add', '--title', 'Prod', '--outcome', 'y', '--measure', 'm', '--target', '1', '--unit', 'n', '--direction', 'up', '--source', 'prod', '--link', 'console', '--check', 'echo 1', ...rest, '--priority', '9', '--from', O], SUP);
     assert.match(okIn(old, ['goal', 'check', P]), /measure\.link is for a repo measure/);
     // no console checkout here: reading it fails fast, saying what to clone where
     write(path.join(old, 'docs/devteam/run/links.local.json'), JSON.stringify({ console: { path: path.join(F.base, 'not-cloned') } }));

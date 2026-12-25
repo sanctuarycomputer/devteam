@@ -1,0 +1,308 @@
+// The dashboard's Library (kit-92): the library-items block (LIB_KINDS, libraryGoalIndex, linkHost,
+// libraryItems and libraryKeep), run alone in vm with the preview-cards block beside it, over
+// libraryFixture()'s /api/data parts; then the page in real headless Chrome over a real dashboard on a
+// bare project whose /api/data is patched in the page with libraryFixture() (skipped where Chrome can't
+// run). The Library's polls, peeks, viewer, versions and Reload are its second half,
+// test/dashboard-library.viewer.test.mjs, and the helpers both use are test/lib/dashboard-library-fixture.mjs
+// (kit-925 split them so each file stays well inside run.mjs's 300 s watchdog).
+import { after, test as nodeTest } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dataPatchInit, libraryFixture } from './lib/kit.mjs';
+import './lib/chrome.mjs';
+import { CHROME, FILE, HEAD, IDS, READS_INIT, card, ctl, idsAre, itemsOf, libraryAll, libraryOn, oneChrome, pick } from './lib/dashboard-library-fixture.mjs';
+
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const libUrl = (...p) => pathToFileURL(path.join(LIB, ...p)).href;
+const POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 32 }, async (_, n) => ({ ...(await import(`${libUrl('lib', 'library-items.js')}?n=${n}`)), libraryState: (await import(`${libUrl('views', 'library', 'state.js')}?n=${n}`)).libraryState })));
+const libraryLib = ({ shell = {}, overviewState = {}, ...seams } = {}) => {
+  const L = POOL.shift();
+  if (!L) throw new Error('the pool of fresh library-items imports is spent');
+  L.wireLibrary({ shell, overviewState, libraryState: L.libraryState, ...seams });
+  return L;
+};
+
+// the file's one Chrome closes when the file ends
+after(() => FILE.chrome?.close());
+
+test('library-items: kinds, order, goals and keep', () => {
+  // the two blocks alone, with no page globals but URL and URLSearchParams
+  const L = libraryLib();
+  const vctx = { ...L, LIB_KINDS: L.libraryState.LIB_KINDS };
+  const { previewState, LIB_KINDS, libraryGoalIndex, linkHost, remoteWeb, libraryItems, libraryKeep } = vctx;
+  // stubs for the page's href helpers, so an href that isn't theirs shows
+  const ctx = {
+    previewState,
+    artHref: (s, at) => `#artifact/${at}/${s}`,
+    artViewer: (s, at) => `/view/artifact/${s}?at=${at}`,
+    pvViewer: (n) => `/view/preview/${n}`,
+    fileHref: (l) => `#file?path=${l.path}`,
+  };
+  const now = Date.parse('2026-11-19T12:00:00Z');
+  const { patch: data, ids } = libraryFixture({ now });
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+
+  // Archived (kit-936) is a pseudo-kind no item has: picked, it shows the archived items (test/library-archived.test.mjs)
+  assert.deepEqual(plain(LIB_KINDS), [['mock', 'Mock', 'layout-dashboard'], ['diagram', 'Diagram', 'workflow'], ['docs', 'Docs', 'book-open'], ['review', 'Review page', 'list-checks'], ['preview', 'Preview', 'monitor-play'], ['link', 'Link', 'link'], ['archived', 'Archived', 'archive']]);
+  const before = JSON.stringify(data);
+  // in this realm, so deepEqual compares values, not the vm's prototypes
+  const items = plain(libraryItems(data, now, ctx));
+  assert.equal(JSON.stringify(data), before, 'the data is not changed');
+  const byId = new Map(items.map((x) => [x.id, x]));
+  assert.equal(byId.size, items.length, 'one item per id');
+
+  // kind order, every kind held (but Archived, which no item has); the fixture lists them out of order
+  const order = LIB_KINDS.map((k) => k[0]);
+  const kinds = items.map((x) => x.kind);
+  assert.ok(kinds.every((k, i) => i === 0 || order.indexOf(kinds[i - 1]) <= order.indexOf(k)), `kind order: ${kinds.join(' ')}`);
+  for (const k of order.filter((k) => k !== 'archived')) assert.ok(kinds.includes(k), `a ${k} item`);
+  assert.ok(!kinds.includes('archived'), 'no item of the pseudo-kind Archived');
+  const rawKinds = data.library.artifacts.map((a) => a.kind ?? 'mock');
+  assert.ok(rawKinds.some((k, i) => i > 0 && order.indexOf(rawKinds[i - 1]) > order.indexOf(k === 'x' ? 'mock' : k)), 'the fixture lists artifacts out of kind order');
+  // artifacts in the server's order within a kind (first row of each slug)
+  const slugsOf = (k) => [...new Set(data.library.artifacts.filter((a) => (['mock', 'diagram', 'docs'].includes(a.kind) ? a.kind : 'mock') === k).map((a) => a.slug))];
+  for (const k of ['mock', 'diagram', 'docs']) assert.deepEqual(items.filter((x) => x.kind === k).map((x) => x.id), slugsOf(k).map((s) => `artifact:${s}`), `${k}: one per slug, in the server's order`);
+
+  // an unknown kind and a missing one read as Mock
+  assert.equal(byId.get(`artifact:${ids.unknownKind}`).kind, 'mock');
+  assert.equal(byId.get(`artifact:${ids.noKind}`).kind, 'mock');
+  assert.equal(byId.get(`artifact:${ids.diagram}`).kind, 'diagram');
+  assert.equal(byId.get(`artifact:${ids.docs}`).kind, 'docs');
+
+  // every item's hrefs are the page's helpers' (the block builds none of its own)
+  for (const x of items) {
+    if (x.kind === 'review') { assert.equal(x.href, `#review/${x.review.id}`); assert.equal(x.tab, null); continue; }
+    if (x.kind === 'preview') { assert.equal(x.href, `#preview/${x.preview.name}`); assert.equal(x.tab, ctx.pvViewer(x.preview.name)); continue; }
+    if (x.kind === 'link') {
+      const l = x.link;
+      assert.equal(x.href, l.url ? l.url : l.path && !l.remote ? ctx.fileHref(l) : null, `${x.id} href`);
+      assert.equal(x.tab, x.href ?? remoteWeb(l.remote) ?? `#lib/link%3A${l.id}`, `${x.id} tab: its href, else its remote's page, else its peek`);
+      assert.ok(x.tab, `${x.id}: a tab`);
+      continue;
+    }
+    if (x.error) { assert.equal(x.href, null, `${x.id}: a broken row opens nothing here`); assert.equal(x.tab, ctx.artViewer(x.art.slug, x.art.at), `${x.id}: its tab, the viewer`); continue; }
+    assert.equal(x.href, ctx.artHref(x.art.slug, x.art.at), `${x.id} href`);
+    assert.equal(x.tab, ctx.artViewer(x.art.slug, x.art.at), `${x.id} tab`);
+  }
+
+  // a slug landed with drafts in two worktrees: one item, the newer draft shown
+  const drafted = items.filter((x) => x.id === `artifact:${ids.drafted}`);
+  assert.equal(drafted.length, 1, 'one item for the drafted slug');
+  const d = drafted[0];
+  assert.equal(d.at, ids.wt2, 'the newer worktree\'s draft');
+  assert.equal(d.art.at, ids.wt2);
+  assert.equal(d.drafts.length, 2);
+  assert.deepEqual(d.drafts.map((r) => r.at).sort(), [ids.wt1, ids.wt2].sort());
+  assert.equal(d.landed?.at, 'main', 'its landed row');
+  assert.equal(d.href, `#artifact/${ids.wt2}/${ids.drafted}`);
+  assert.equal(d.title, data.library.artifacts.find((a) => a.slug === ids.drafted && a.at === ids.wt2).title, 'the draft\'s title');
+  // a draft of a slug that never landed
+  const only = byId.get(`artifact:${ids.draftOnly}`);
+  assert.equal(only.landed, null);
+  assert.equal(only.drafts.length, 1);
+  assert.equal(only.at, ids.wt1);
+  // a landed row with no drafts
+  const pub = byId.get(`artifact:${ids.public}`);
+  assert.equal(pub.at, 'main');
+  assert.deepEqual(pub.landed, pub.art);
+  assert.deepEqual(plain(pub.drafts), []);
+  // a broken row: its slug and its error
+  const broken = byId.get(`artifact:${ids.broken}`);
+  assert.ok(broken.error, 'the broken row carries its error');
+  assert.equal(broken.title, ids.broken, 'a broken row shows its slug');
+  for (const x of items.filter((y) => y.art && y.id !== `artifact:${ids.broken}`)) assert.equal(x.error, null, `${x.id} not broken`);
+
+  // reviews: one per open review question, none for a plain question
+  const reviewQs = data.questions.filter((q) => q.kind === 'review');
+  assert.equal(reviewQs.length, 2);
+  assert.ok(data.questions.length > reviewQs.length, 'plain questions beside them');
+  assert.deepEqual(items.filter((x) => x.kind === 'review').map((x) => x.id), reviewQs.map((q) => `review:${q.id}`));
+  const rv = byId.get(`review:${ids.reviewQ}`);
+  assert.equal(rv.href, `#review/${ids.reviewQ}`);
+  assert.equal(rv.tab, null);
+  assert.equal(rv.title, reviewQs.find((q) => q.id === ids.reviewQ).review.title);
+  const rv2 = items.find((x) => x.kind === 'review' && x.id !== `review:${ids.reviewQ}`);
+  assert.equal(rv2.title, rv2.review.question, 'no review title: the question');
+
+  // previews: as served, each with its state
+  assert.deepEqual(items.filter((x) => x.kind === 'preview').map((x) => x.preview.name), data.library.previews.map((p) => p.name));
+  const st = (n) => byId.get(`preview:${n}`).pstate.state;
+  assert.equal(st(ids.pvLive), 'live');
+  assert.equal(st(ids.pvChecking), 'checking');
+  assert.equal(st(ids.pvNotRunning), 'not-running');
+  assert.equal(st(ids.pvDown), 'not-answering');
+  assert.ok(byId.get(`preview:${ids.pvDown}`).pstate.since, 'down since');
+  assert.equal(st(ids.pvExpired), 'expired');
+  for (const p of data.library.previews) assert.match(p.name, /^[a-z]{3,7}-[a-z]{3,7}(-[1-9]\d?)?$/, 'a name openPreview accepts');
+
+  // links: as served, each with its host
+  assert.deepEqual(items.filter((x) => x.kind === 'link').map((x) => x.link.id), data.library.links.map((l) => l.id));
+  assert.equal(byId.get(`link:${ids.linkUrl}`).host, new URL(data.library.links.find((l) => l.id === ids.linkUrl).url).host);
+  assert.equal(byId.get(`link:${ids.linkRemote}`).host, 'github.com');
+  assert.equal(byId.get(`link:${ids.linkRemote}`).href, null, 'a remote-only link opens nothing here');
+  assert.equal(byId.get(`link:${ids.linkPath}`).host, null);
+  assert.match(byId.get(`link:${ids.linkPath}`).href, /^#file\?path=/);
+  // literally: a url link opens its url, here and in a new tab; a path link has no tab
+  const urlLink = byId.get(`link:${ids.linkUrl}`);
+  assert.equal(urlLink.href, 'https://www.figma.com/file/pay-flow');
+  assert.equal(urlLink.tab, 'https://www.figma.com/file/pay-flow');
+  assert.equal(byId.get(`link:${ids.linkPath}`).tab, '#file?path=docs/devteam/project/designs/pay.md', 'a path link\'s tab: the file peek');
+  assert.equal(byId.get(`link:${ids.linkRemote}`).tab, 'https://github.com/sanctuarycomputer/devteam', 'a remote-only link\'s tab: its web page');
+  // every item but a review has a tab
+  for (const x of items) assert.equal(!!x.tab, x.kind !== 'review', `${x.id}: a tab unless a review`);
+  // a link whose remote has no web page (local, file://): its ↗ opens its own peek
+  const local = { library: { links: [{ id: 'local-repo', kind: 'repo', title: 'Local', url: null, remote: '/srv/repo.git', path: null }, { id: 'file-repo', kind: 'repo', title: 'File', url: null, remote: 'file:///srv/repo.git', path: 'x.md' }, { id: 'git-repo', kind: 'repo', title: 'Git', url: null, remote: 'git://host.example/a/b.git', path: null }] } };
+  assert.deepEqual(plain(libraryItems(local, now, ctx).map((x) => x.tab)), ['#lib/link%3Alocal-repo', '#lib/link%3Afile-repo', 'https://host.example/a/b']);
+  // remoteWeb: http(s) as given, git://, scp and ssh forms as https://host/..., each less a trailing .git;
+  // a local path or file:// none
+  assert.equal(remoteWeb('https://bitbucket.org/a/b.git'), 'https://bitbucket.org/a/b');
+  assert.equal(remoteWeb('https://github.com/a/b'), 'https://github.com/a/b');
+  assert.equal(remoteWeb('http://git.example.com/a/b.git'), 'http://git.example.com/a/b');
+  assert.equal(remoteWeb('git://git.kernel.org/pub/scm/git/git.git'), 'https://git.kernel.org/pub/scm/git/git');
+  assert.equal(remoteWeb('file:///srv/repo.git'), null);
+  assert.equal(remoteWeb('../other-repo'), null);
+  assert.equal(remoteWeb('git@github.com:a/b.git'), 'https://github.com/a/b');
+  assert.equal(remoteWeb('git@GitHub.com:a/b'), 'https://github.com/a/b');
+  assert.equal(remoteWeb('ssh://git@gitlab.com/a/b.git'), 'https://gitlab.com/a/b');
+  assert.equal(remoteWeb('ssh://gitlab.com:2222/a/b'), 'https://gitlab.com/a/b');
+  assert.equal(remoteWeb('/srv/repo.git'), null);
+  assert.equal(remoteWeb(null), null);
+
+  // goals: a ref's goals
+  const goalsOf = libraryGoalIndex(data);
+  const sorted = (xs) => [...xs].sort();
+  assert.deepEqual(plain(goalsOf(`goal:${ids.goal2}`)), [ids.goal2]);
+  assert.deepEqual(plain(goalsOf(`ticket:${ids.tBuilding}`)), [ids.goal1], 'a ticket through its feature');
+  assert.deepEqual(plain(goalsOf(ids.tMergedReceipts)), [ids.goal2], 'a bare ticket id (a session)');
+  assert.deepEqual(plain(goalsOf(`feature:${ids.feat1}`)), [ids.goal1]);
+  assert.deepEqual(plain(goalsOf(`feature:${ids.feat2}`)), [ids.goal2]);
+  assert.deepEqual(plain(goalsOf(`plan-${ids.feat1}`)), [ids.goal1], 'a planner session by its feature');
+  assert.deepEqual(plain(goalsOf(`plan-${ids.planPromptQ}`)), [ids.goal2], 'a planner session by its planner row');
+  assert.deepEqual(plain(goalsOf(`ticket:${ids.tPlain}`)), [], 'a ticket of a feature in no goal');
+  assert.deepEqual(plain(goalsOf('component:x')), []);
+  assert.deepEqual(plain(goalsOf('supervisor')), []);
+  assert.deepEqual(plain(goalsOf('ticket:nope')), []);
+  // each item's goals
+  assert.deepEqual(sorted(byId.get(`artifact:${ids.diagram}`).goals), [ids.goal2]);
+  assert.deepEqual(sorted(byId.get(`artifact:${ids.public}`).goals), [ids.goal1]);
+  assert.deepEqual(plain(byId.get(`artifact:${ids.noGoal}`).goals), [], 'an artifact for nothing');
+  assert.deepEqual(plain(byId.get(`review:${ids.reviewQ}`).goals), [ids.goal2], 'a review question\'s goal');
+  assert.deepEqual(plain(rv2.goals), [ids.goal1], 'a review question\'s ticket\'s goal');
+  assert.deepEqual(plain(byId.get(`preview:${ids.pvLive}`).goals), [ids.goal1], 'a preview\'s session (a ticket)');
+  assert.deepEqual(plain(byId.get(`preview:${ids.pvChecking}`).goals), [ids.goal2], 'a preview\'s session (a planner)');
+  assert.deepEqual(plain(byId.get(`link:${ids.linkPath}`).goals), [ids.goal1], 'a link for a feature');
+
+  // libraryKeep: by kind, by goal, both; no goal kept only with no goal filter
+  const keep = (f) => items.filter((x) => libraryKeep(x, f)).map((x) => x.id);
+  assert.deepEqual(keep({}), items.map((x) => x.id), 'no filter: everything');
+  assert.deepEqual(keep({ kind: 'diagram' }), items.filter((x) => x.kind === 'diagram').map((x) => x.id));
+  assert.ok(keep({ kind: 'diagram' }).length > 0);
+  assert.deepEqual(keep({ goal: ids.goal1 }), items.filter((x) => x.goals.includes(ids.goal1)).map((x) => x.id));
+  assert.ok(keep({ goal: ids.goal1 }).length > 0 && keep({ goal: ids.goal1 }).length < items.length);
+  assert.deepEqual(keep({ kind: 'preview', goal: ids.goal2 }), [`preview:${ids.pvChecking}`], 'kind and goal');
+  const none = { kind: 'mock', goals: [] };
+  assert.equal(libraryKeep(none, {}), true);
+  assert.equal(libraryKeep(none, { kind: 'mock' }), true);
+  assert.equal(libraryKeep(none, { goal: ids.goal1 }), false);
+  assert.equal(libraryKeep(none, { kind: 'mock', goal: ids.goal1 }), false);
+  assert.equal(libraryKeep({ kind: 'docs', goals: [ids.goal1] }, { kind: 'mock', goal: ids.goal1 }), false);
+
+  // linkHost: a url, then a remote, else none
+  assert.equal(linkHost({ url: 'https://github.com/a/b' }), 'github.com');
+  assert.equal(linkHost({ remote: 'git@github.com:a/b.git' }), 'github.com');
+  assert.equal(linkHost({ remote: 'ssh://git@gitlab.com/a/b' }), 'gitlab.com');
+  assert.equal(linkHost({ remote: 'https://bitbucket.org/a/b.git' }), 'bitbucket.org');
+  assert.equal(linkHost({ url: 'https://docs.example.com/x', remote: 'git@github.com:a/b.git' }), 'docs.example.com');
+  assert.equal(linkHost({ path: 'x' }), null);
+  assert.equal(linkHost({ url: 'not a url' }), null);
+
+  // artifacts: n adds n landed mocks bulk-<i>
+  const big = libraryFixture({ now, artifacts: 3 });
+  assert.deepEqual(big.patch.library.artifacts.filter((a) => a.slug.startsWith('bulk-')).map((a) => [a.slug, a.at]), [['bulk-0', 'main'], ['bulk-1', 'main'], ['bulk-2', 'main']]);
+  assert.equal(libraryItems(big.patch, now, ctx).length, items.length + 3);
+});
+
+test('Kind is remembered by Library alone', { ...CHROME, timeout: 300000 }, async (t) => {
+  const { patch } = libraryFixture();
+  const { keep } = itemsOf(patch);
+  const { p, soon, go } = await libraryOn(t, { init: dataPatchInit(patch) });
+  await go('#overview');
+  await p.ev('localStorage.clear()');
+  await go('#library');
+  await soon(`!!${ctl('kind')}`, 'the Kind select');
+  await pick(p, 'kind', 'docs');
+  await soon("location.hash === '#library?kind=docs'", 'docs on Library');
+  await soon(idsAre(keep({ kind: 'docs' })), 'the Docs cards');
+  for (const page of ['board', 'progress', 'overview', 'loop']) {
+    await p.click(`.side a[href="#${page}"]`);
+    await soon(`PAGE_NOW === ${JSON.stringify(page)} && (${HEAD}).page === ${JSON.stringify(page)}`, page);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal((await p.ev(HEAD)).q.kind, undefined, `${page}: no kind`);
+  }
+  await p.click('.side a[href="#library"]');
+  await soon("location.hash === '#library?kind=docs'", 'back on Library: its kind');
+  await soon(idsAre(keep({ kind: 'docs' })), 'the Docs cards again');
+  assert.deepEqual(await p.ev('window.__errors'), []);
+});
+
+test('a poll leaves the grid alone; a changed card is replaced, its ⋯ open again', { ...CHROME, timeout: 300000 }, async (t) => {
+  const { patch, ids } = libraryFixture();
+  const { items } = itemsOf(patch);
+  const { p, soon, go } = await libraryOn(t, { init: `${dataPatchInit(patch)}\n${READS_INIT}` });
+  await go('#library');
+  await p.ev('localStorage.clear()');
+  await go('#library');
+  await soon(idsAre(items.map((x) => x.id)), 'every card');
+  const target = `artifact:${ids.docs}`, other = `artifact:${ids.diagram}`;
+  await p.ev(`(() => { const c = ${card(target)}, d = c.querySelector('.card-head details.menu'); d.open = true; d.__mark = 'kept'; c.__mark = 'kept'; ${card(other)}.__mark = 'other'; })()`);
+  // polls, not a fixed wait: three more reads of /api/data begun (the page's 300 ms poll), the earlier ones read and drawn
+  const reads = await p.ev('window.__dataReads');
+  await soon(`window.__dataReads >= ${reads + 3}`, 'two more polls');
+  assert.deepEqual(await p.ev(`(() => { const c = ${card(target)}, d = c.querySelector('.card-head details.menu'); return { card: c.__mark, menu: d.__mark, open: d.open, other: ${card(other)}.__mark }; })()`),
+    { card: 'kept', menu: 'kept', open: true, other: 'other' }, 'the same nodes, the menu still open');
+  // the card's summary changes: that card is drawn anew, its menu opened again; the others are kept
+  await p.ev(`window.__fx.library.artifacts.find((a) => a.slug === ${JSON.stringify(ids.docs)}).summary = 'Now it shows the new guide'`);
+  await soon(`${card(target)}.querySelector('.lib-body').textContent.includes('Now it shows the new guide')`, 'the new summary');
+  assert.deepEqual(await p.ev(`(() => { const c = ${card(target)}, d = c.querySelector('.card-head details.menu'); return { card: c.__mark ?? null, menu: d.__mark ?? null, open: d.open, other: ${card(other)}.__mark }; })()`),
+    { card: null, menu: null, open: true, other: 'other' }, 'a new node for the changed card, its menu open; the other kept');
+  assert.equal(await p.ev(idsAre(items.map((x) => x.id))), true, 'the order kept');
+  // an empty Library (no artifact, preview, review page or link): None
+  await p.ev("window.__fx.library = { ...window.__fx.library, artifacts: [], previews: [], links: [] }; window.__fx.questions = window.__fx.questions.filter((q) => q.kind !== 'review')");
+  await soon("document.getElementById('lib-grid').textContent.trim() === 'None'", 'None for an empty Library');
+  assert.equal(await p.ev(`${IDS}.length`), 0);
+  assert.equal(await p.ev("document.getElementById('n-library').textContent"), '', 'no count');
+  assert.deepEqual(await p.ev('window.__errors'), []);
+});
+
+test('a preview card keeps dev-links\' selectors', { ...CHROME, timeout: 300000 }, async (t) => {
+  const { p, patch, ids } = await libraryAll(t);
+  const live = patch.library.previews.find((x) => x.name === ids.pvLive);
+  const sel = `[data-preview="${ids.pvLive}"]`;
+  assert.deepEqual(await p.ev(`(() => { const c = document.querySelector('${sel}'); return { card: c.matches('#lib-grid > .lib-card'), live: !!c.querySelector('.badge.good'), copy: c.querySelector('[data-copy]').dataset.copy, copyText: c.querySelector('[data-copy]').textContent, open: c.querySelector('a.av-open').getAttribute('href') }; })()`),
+    { card: true, live: true, copy: `http://127.0.0.1:${live.port}/`, copyText: 'Copy link', open: `/view/preview/${ids.pvLive}` }, 'data-preview, the live .badge.good, Copy link the first [data-copy], ↗ as a.av-open');
+  // Copy link in the head, before ↗ and ⋯
+  assert.equal(await p.ev(`(() => { const h = document.querySelector('${sel} .card-head'), k = [...h.children]; return k.at(-3).matches('[data-copy]'); })()`), true);
+  // every preview card carries data-preview; no card has a preview's error span (the bar's alone)
+  for (const x of patch.library.previews) {
+    assert.equal(await p.ev(`document.querySelector('[data-preview="${x.name}"]')?.dataset.libId`), `preview:${x.name}`);
+    assert.equal(await p.ev(`document.querySelectorAll('[id="e-preview-${x.name}"]').length`), 0, `${x.name}: no e-preview span on the Library`);
+  }
+  assert.deepEqual(await p.ev('window.__errors'), []);
+});
+
+// Last in the file (kit-925): every test before this one ran in the file's one Chrome and left none of its
+// tabs open; and an origin an earlier page used starts with nothing in its storage. Run alone (a name
+// pattern), no test ran before it, and the first two hold trivially.
+test('one Chrome for the file: no tab left behind, and an origin used before starts empty (kit-925)', { ...CHROME, timeout: 300000 }, oneChrome);

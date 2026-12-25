@@ -1,0 +1,7 @@
+{
+  "name": "critic-word",
+  "on": "spec-ready",
+  "do": {
+    "critic": "be kind"
+  }
+}

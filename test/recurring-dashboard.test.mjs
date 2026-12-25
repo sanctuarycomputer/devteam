@@ -4,6 +4,9 @@
 // question. Driven in real headless Chrome over a real dashboard on a bare project; /api/data's
 // upkeep.recurring is test/fixtures/recurring/dashboard.json and /api/peek?kind=recurring answers from
 // test/fixtures/recurring/peek.json (kit-161's fixtures; kit-168 builds the real ones and matches them).
+// Ported (kit-998, the tests overlay; kit-1771): the page is the dashboard app's build, so INDEX is peek-kinds'
+// sources, read as the static case read index.html's text.
+// Nothing else changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -15,7 +18,7 @@ import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+const INDEX = ['tickets', 'goal-peek', 'goals', 'records', 'lineage', 'messages', 'files'].map((m) => fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'peek-kinds', `${m}.ts`), 'utf8')).join('\n');
 const DASH = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
 const PEEK_FX = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'recurring', 'peek.json'), 'utf8'));
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
@@ -101,6 +104,9 @@ async function openOn(t, { rec, peeks = clone(PEEK_FX), width = 1440, height = 9
   later(() => p.close());
   await p.send('Page.enable');
   await p.send('Runtime.enable');
+  // the page's CDN stylesheets block its own script until they answer: a slow CDN is not what is tested (kit-855)
+  await p.send('Network.enable');
+  await p.send('Network.setBlockedURLs', { urls: ['https://fonts.googleapis.com/*', 'https://cdn.jsdelivr.net/npm/lucide-static*'] });
   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const r = rec === undefined ? undefined : rec === 'fixture' ? fx.rec : rec(fx.rec);
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript(r, peeks, { open: [], answered: [] }) });
@@ -134,8 +140,8 @@ const PEEK = {
   computed: "(() => { const h = document.querySelector('#drawer-body section.attrs > h4.attrs-h'); const dl = h && h.nextElementSibling; return dl ? [...dl.children].filter((x) => x.tagName === 'DT').map((x) => x.textContent.trim()) : []; })()",
   // a property's value (the first dl's, else the Computed one's), by its key
   dd: (k) => `(() => { for (const dl of document.querySelectorAll('#drawer-body section.attrs > dl.props')) for (const dt of dl.children) if (dt.tagName === 'DT' && dt.textContent.trim() === ${J(k)}) return dt.nextElementSibling; return null; })()`,
-  sects: "[...document.querySelectorAll('#drawer-body > .card.psect')].map((c) => ({ gp: c.dataset.gp || null, head: c.querySelector(':scope > .card-head')?.textContent.trim() }))",
-  sect: (head) => `[...document.querySelectorAll('#drawer-body > .card.psect')].find((c) => c.querySelector(':scope > .card-head')?.textContent.trim() === ${J(head)})`,
+  sects: "[...document.querySelectorAll('#drawer-body > .card.psect')].map((c) => ({ gp: c.dataset.gp || null, head: (() => { const h = c.querySelector(':scope > .card-head')?.cloneNode(true); for (const a of h?.querySelectorAll('a') ?? []) a.remove(); return h?.textContent.trim(); })() }))",
+  sect: (head) => `[...document.querySelectorAll('#drawer-body > .card.psect')].find((c) => { const h = c.querySelector(':scope > .card-head')?.cloneNode(true); for (const a of h?.querySelectorAll('a') ?? []) a.remove(); return h?.textContent.trim() === ${J(head)}; })`,
   type: "document.querySelector('#drawer-bar-title .dtype .badge')?.textContent.trim()",
   title: "document.querySelector('#drawer-bar-title .dtitle')?.textContent.trim()",
 };
@@ -144,7 +150,8 @@ const WATCH = "window.__writes = 0; window.__wo?.disconnect(); window.__wo = new
 const heads = (sect) => `[...(${sect})?.querySelectorAll('table.db-t thead th') ?? []].map((th) => th.textContent.replace(/ [↑↓]$/, '').trim())`;
 const rows = (sect) => `[...(${sect})?.querySelectorAll('table.db-t tbody tr[data-row]') ?? []].map((tr) => [...tr.cells].map((td) => td.textContent.trim()))`;
 const AT_REST = "getComputedStyle(document.getElementById('drawer')).transform === 'none'";
-const upkeepReady = (more = 'true') => `location.hash.startsWith('#goal/upkeep') && DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden && ${AT_REST} && ${PEEK.keys}.includes('What it covers') && (${more})`;
+// Upkeep's peek in the address (kit-268): its p, over whatever page it opened on
+const upkeepReady = (more = 'true') => `parseHead(location.hash, SHELL_ROUTES).state?.p === 'goal/upkeep' && DRAWER.kind === 'goal' && !document.getElementById('drawer').hidden && ${AT_REST} && ${PEEK.keys}.includes('What it covers') && (${more})`;
 const jobReady = (name, more = 'true') => `DRAWER.kind === 'recurring' && DRAWER.id === ${J(name)} && !document.getElementById('drawer').hidden && ${AT_REST} && !!${PEEK.sect('Recent runs')} && !${PEEK.sect('Recent runs')}.querySelector('.loading') && (${more})`;
 
 test('the goal-peek block names the jobs sections, and openUpkeep draws none of them itself (done-when 7)', () => {
@@ -191,10 +198,10 @@ test('Upkeep\'s peek: Jobs and Proposed jobs computed rows, then Jobs, Built in 
   assert.match(jr[0][3], /^error /, 'ci-main\'s last run: error and its time');
   assert.equal(jr[4][3], 'not run yet');
   assert.equal(jr[8][4], 'waits for Upkeep', 'a held chore waits for Upkeep');
-  // Built in, the kit's four
+  // Built in, the kit's five
   const BI = PEEK.sect('Built in');
   assert.deepEqual(await p.ev(heads(BI)), ['Job', 'Every', 'Last', 'Next']);
-  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors']);
+  assert.deepEqual((await p.ev(rows(BI))).map((r) => r[0]), ['Retro', 'Research', 'Kit sync', 'Sensors', 'Prune']);
   // Proposed jobs
   const PJ = PEEK.sect('Proposed jobs');
   assert.deepEqual(await p.ev(heads(PJ)), ['Proposed job', 'Status', 'Asked']);
@@ -216,17 +223,19 @@ test('Upkeep\'s peek: Jobs and Proposed jobs computed rows, then Jobs, Built in 
   // a row opens its record: the job's peek
   await click(`#drawer-body [data-gp="jobs"] tbody tr[data-row="0"] td:nth-child(2)`);
   await soon(jobReady('ci-main'), 'ci-main\'s peek from its row');
-  assert.equal(await p.ev('location.hash'), '#recurring/ci-main');
+  assert.equal(await p.ev('location.hash'), '#goals?p=recurring%2Fci-main', 'the job in place of Upkeep, over Goals');
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
 
 test('a Built in row opens its peek; a job\'s peek has ID recurring.<name>; a proposal opens its question (done-when 3)', { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, go, fx, click } = await openOn(t, { rec: (r) => { r.proposals.push({ qid: 'q-20261116-000000000', name: 'old-no', title: 'An answered No', asked_at: '2026-11-16T10:00:00Z', status: 'declined' }); return r; } });
+  // a legacy head, cold: Upkeep's peek over its home, Goals
   await go('#goal/upkeep');
   await soon(upkeepReady(`!!${PEEK.sect('Built in')}`), 'Upkeep\'s peek');
+  assert.equal(await p.ev('location.hash'), '#goals?p=goal%2Fupkeep', 'rewritten to the peek over Goals');
   await click(`#drawer-body [data-gp="builtin"] tbody tr[data-row="0"] td:nth-child(1)`);
   await soon(`DRAWER.kind === 'builtin' && DRAWER.id === 'retro' && ${PEEK.keys}.includes('What it does')`, 'the retro\'s peek');
-  assert.equal(await p.ev('location.hash'), '#builtin/retro');
+  assert.equal(await p.ev('location.hash'), '#goals?p=builtin%2Fretro');
   assert.equal(await p.ev(PEEK.type), 'Built in');
   assert.deepEqual(await p.ev(PEEK.keys), ['ID', 'Title', 'What it does', 'Every', 'Set by', 'Goal', 'How it changes']);
   assert.equal(await p.ev(`${PEEK.dd('ID')}.textContent.trim()`), 'builtin.retro');
@@ -248,15 +257,15 @@ test('a Built in row opens its peek; a job\'s peek has ID recurring.<name>; a pr
   await go('#goal/upkeep');
   await soon(upkeepReady(`!!${PEEK.sect('Proposed jobs')}`), 'Upkeep\'s peek');
   assert.deepEqual((await p.ev(rows(PEEK.sect('Proposed jobs')))).map((r) => r[0]), ['The bundle stays under 300 kB', 'Stale issues are closed', 'The weekly report is sent'], 'the declined one is not listed');
-  // an open question's row: its card in the Inbox, as every open question's link does
+  // an open question's row: the question's side peek, with its card, as every open question's link does
   await click(`#drawer-body [data-gp="proposals"] tbody tr[data-row="0"] td:nth-child(1)`);
-  await soon(`/[?&]th=inbox/.test(location.hash) && document.getElementById('drawer').hidden && !!document.getElementById(${J(`q-${fx.ids.open}`)})`, 'the open question\'s Inbox card');
+  await soon(`DRAWER.kind === 'q' && DRAWER.id === ${J(fx.ids.open)} && !document.getElementById('drawer').hidden && !!document.querySelector(${J(`#drawer-body [id="p-q-${fx.ids.open}"]`)})`, 'the open question\'s peek');
   // a Yes still landing: the question's read-only peek
   await go('#goal/upkeep');
   await soon(upkeepReady(`!!${PEEK.sect('Proposed jobs')}`), 'Upkeep\'s peek');
   await click(`#drawer-body [data-gp="proposals"] tbody tr[data-row="1"] td:nth-child(1)`);
   await soon(`DRAWER.kind === 'q' && DRAWER.id === ${J(fx.ids.registering)} && !document.getElementById('drawer').hidden`, 'the answered question\'s peek');
-  assert.equal(await p.ev(`location.hash`), `#q/${encodeURIComponent(fx.ids.registering)}`);
+  assert.equal(await p.ev(`location.hash`), `#goals?p=${encodeURIComponent(`q/${fx.ids.registering}`)}`);
   assert.deepEqual(await p.ev('window.__errors'), []);
 });
 
@@ -425,12 +434,13 @@ test('text from the data that holds HTML is shown as text, never drawn (done-whe
 });
 
 test('the measure test lists Upkeep\'s peek with its jobs and a job\'s peek, in JOBS_PAGES spread into PAGES (done-when 9)', () => {
-  const src = fs.readFileSync(path.join(here, 'dashboard-measure.test.mjs'), 'utf8');
-  const a = src.indexOf('\nconst JOBS_PAGES = ');
+  // kit-1131: the measure test's page lists are in test/lib/measure.mjs, exported
+  const src = fs.readFileSync(path.join(here, 'lib', 'measure.mjs'), 'utf8');
+  const a = src.indexOf('\nexport const JOBS_PAGES = ');
   assert.ok(a >= 0, 'a top-level JOBS_PAGES');
   const body = src.slice(a, src.indexOf('\n];', a));
   for (const h of ["'#goal/upkeep'", "'#recurring/ci-main'", "'#recurring/deps-bump'", "'#builtin/retro'"]) assert.ok(body.includes(h), `JOBS_PAGES has ${h}`);
   assert.match(body, /fixtures\/recurring\/dashboard\.json|DASH_FX/, 'measured with the jobs fixture');
-  const pages = src.slice(src.indexOf('\nconst PAGES = ['), src.indexOf('\n];', src.indexOf('\nconst PAGES = [')));
+  const pages = src.slice(src.indexOf('\nexport const PAGES = ['), src.indexOf('\n];', src.indexOf('\nexport const PAGES = [')));
   assert.match(pages, /\.\.\.JOBS_PAGES\b/, 'spread into PAGES');
 });

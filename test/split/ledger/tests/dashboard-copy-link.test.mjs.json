@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-copy-link.test.mjs",
+  "ticket": "kit-1773-apps-port-thread-links-and-copy-link",
+  "sha256": "a243691c753949a3293df942671916cee52210b1c0bc6e8a5e30ddb4f341fe61",
+  "source_sha256": "f9babc907193bc491313c6fbb8eceeff3bf8a4e114bb939fd113a7df225466d6",
+  "note": "kit-1773-apps-port-thread-links-and-copy-link: C1 spares the one frame the Library refuses by design, the live preview's thumbnail at the preview's own port, by exact origin (as kit-1007's copies do). Every assertion is as main has it."
+}

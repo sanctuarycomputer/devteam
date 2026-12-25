@@ -1,0 +1,7 @@
+{
+  "file": "test/thread-send-error-kept.test.mjs",
+  "ticket": "kit-1804-apps-port-send-id-adopt",
+  "sha256": "941a0b0ff57ddeddb9864ba8dec1ac32911127ad6de633c479f8f4b08cfdd627",
+  "source_sha256": "6bf4c874b820d562a429bb5e410767457c61621c473f6c9d7e4c50e5d7c5efd6",
+  "note": "kit-1804: the page hook stops the poll by f === window.load and knows the Send's ticker by its words (the built app renames functions). Every assert is main's, word for word."
+}

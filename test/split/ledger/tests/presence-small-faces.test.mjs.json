@@ -1,0 +1,7 @@
+{
+  "file": "test/presence-small-faces.test.mjs",
+  "ticket": "kit-1773-apps-port-thread-links-and-copy-link",
+  "sha256": "538c21960130d06f77128f2af55243bee5a7152d041d0efc0db33dfea68fe6d0",
+  "source_sha256": "e38139957f263aa3d39f3b27fb9a6ee3d3b8b5321721e86c8d07cf19aca437fb",
+  "note": "kit-1773-apps-port-thread-links-and-copy-link: A42 adds its own paragraph once the page is up, not at DOMContentLoaded: React drops one added before it hydrates (kit-1772's diagnosis). Every assertion is as main has it. Before: kit-1565-apps-subpage-paths: A29 pins every top-level name main's does, SUBPAGES among them, now the app's shell has it. Before: kit-1764-apps-port-presence: A27 and A28 run on the app's built shell and presence client (lib-dist), wired as the app's views wire it, in place of index.html's devteam-shell-js; A29 runs it in an empty vm and pins the top-level names of both files, main's list but SUBPAGES (kit-1565 ports it) and the port's wiring; a frame refusal at the page's own origin, which the old page has too, is spared; every other assertion as main has it."
+}

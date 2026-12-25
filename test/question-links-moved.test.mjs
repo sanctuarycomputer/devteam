@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PORTS, write, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const mock = (title) => ({ 'artifact.json': JSON.stringify({ v: 1, title, summary: 'A page to ask about', by: 'supervisor', for: [] }), 'index.html': `<!doctype html><html><head><title>${title}</title></head><body><p>${title}</p></body></html>\n` });
 // Counts each read of an artifact's own folder, only in the dashboard's dashboard-data runs: the
@@ -40,6 +41,9 @@ test('an open question says when its linked page moved, once per log read', { ti
     CLAUDE_CONFIG_DIR: path.join(F.base, 'claude'), CODEX_HOME: path.join(F.base, 'codex'),
     // every GET waits for its own run, never the last run's data
     DEVTEAM_DATA_WAIT_MS: '600000',
+    // a build served again for 3 s after it ends (the kit's 20 s, kit-595, set back for tests): the
+    // second read below is timed to it
+    DEVTEAM_DATA_REUSE_MS: '3000',
     LM_COUNT: counts, NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import ${pathToFileURL(counter).href}`].filter(Boolean).join(' '),
   }));
   undo.push(() => dash.stop());
@@ -50,7 +54,7 @@ test('an open question says when its linked page moved, once per log read', { ti
     assert.equal(r.headers.get('x-devteam-stale'), null, 'its own run, not the last one');
     const data = await r.json();
     const reads = {};
-    for (const s of fs.readFileSync(counts, 'utf8').split('\n').filter(Boolean)) reads[s] = (reads[s] ?? 0) + 1;
+    for (const s of cliRead(fs.readFileSync, fs, counts, 'utf8').split('\n').filter(Boolean)) reads[s] = (reads[s] ?? 0) + 1;
     fs.writeFileSync(counts, '');
     return { data, reads };
   };

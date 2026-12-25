@@ -1,0 +1,19 @@
+{
+  "file": "test/split-pages-docs.test.mjs",
+  "source_sha256": "3f50923f733abc0b991ca841294660060b1a0f5bc2077d22f091f1e7b87087be",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "P3: where the README lines changed, the README patch is reported stale and the pages are still deleted",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the pages-docs overlay area's staleness report on a commit whose README moved: the split's own report. The package holds no overlay area; P1 and P2 check its pages and README in the tree.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

@@ -12,7 +12,8 @@ const SUP = { DEVTEAM_ROLE: 'supervisor' };
 // A ready goal read from source, its check or question given; approved by the owner.
 function readyGoal(F, { source, check, question, target = 0, direction = 'down', unit = 'gaps', milestones }) {
   const { old, ok } = F;
-  const G = ok(old, ['goal', 'add', '--title', `Floor ${source}`, '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', String(target), '--unit', unit, '--direction', direction, '--source', source, ...(check ? ['--check', check] : []), ...(question ? ['--question', question] : []), '--non-goals', 'none', '--preconditions', 'a', 'b'], SUP);
+  const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = ok(old, ['goal', 'add', '--title', `Floor ${source}`, '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', String(target), '--unit', unit, '--direction', direction, '--source', source, ...(check ? ['--check', check] : []), ...(question ? ['--question', question] : []), '--non-goals', 'none', '--preconditions', 'a', 'b', '--from', O], SUP);
   if (milestones) ok(old, ['goal', 'set', G, '--milestones', JSON.stringify(milestones)], SUP);
   ok(old, ['goal', 'decide', G, 'approve', '--force']);
   return G;

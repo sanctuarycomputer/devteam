@@ -1,0 +1,25 @@
+{
+ "about": "a gone draft's open note and a main open note share main's open round; a live draft's has its own",
+ "notes": [
+  {
+   "thread": "t-20261126-100104000-owner",
+   "round": "open",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100204000-owner",
+   "round": "open",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100304000-owner",
+   "round": "open",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 2,
+  "waiting": 0,
+  "ready": 0
+ }
+}

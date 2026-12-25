@@ -1,0 +1,36 @@
+diff --git a/test/apps-compat.test.mjs b/test/apps-compat.test.mjs
+--- a/test/apps-compat.test.mjs
++++ b/test/apps-compat.test.mjs
+@@ -254,13 +254,16 @@
+ // The terminal's xterm.js, as index.html pins it (TERM_LIB: the jsdelivr URL and its integrity), and its CSS, loaded
+ // as index.html's termLib() loads them, under the tree's dashboard policy (the builder's own text, the flag set, on
+ // the dashboard's base) and under policyFor's for the dashboard's /: no violation, and Terminal is defined (kit-1077).
+-// It needs the network (jsdelivr), as C3 does for the shell's fonts.
++// In the tree the app serves xterm itself (kit-1966): the files are its vendored public/vendor/xterm/, served here.
+ test("C6 index.html's xterm.js loads, integrity-checked, under the tree's dashboard policy and policyFor's, with no violation", { skip: canDrive ? false : 'no Chrome here', timeout: 60000 }, async (t) => {
+-  const page = cliRead(fs.readFileSync, fs, path.join(ROOT, 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+-  const m = /\nconst TERM_LIB = \{\n {2}js: '([^']+)', jsSri: '([^']+)',\n {2}css: '([^']+)', cssSri: '([^']+)',/.exec(page);
+-  assert.ok(m, "index.html's TERM_LIB names xterm.js and its CSS, each with its integrity");
++  // kit-1782: in the tree the pins are the dashboard app's (views/terminal/term.ts loads them); kit-1966: each file is
++  // the app's own vendored copy (termLib() puts the base path before it), under the integrity it had on jsdelivr
++  const page = cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', 'dashboard', 'src', 'lib', 'terminal-defs.ts'), 'utf8');
++  const m = /\nexport const TERM_LIB = \{\n {2}js: '([^']+)', jsSri: '([^']+)',\n {2}css: '([^']+)', cssSri: '([^']+)',/.exec(page);
++  assert.ok(m, "the app's TERM_LIB names xterm.js and its CSS, each with its integrity");
+   const [, js, jsSri, css, cssSri] = m;
+-  assert.match(js, /^https:\/\/cdn\.jsdelivr\.net\/npm\/@xterm\/xterm@5\.5\.0\/lib\/xterm\.js$/, 'TERM_LIB.js is @xterm/xterm@5.5.0 from jsdelivr');
++  assert.deepEqual([js, css], ['/vendor/xterm/xterm.js', '/vendor/xterm/xterm.css'], "TERM_LIB names the app's vendored xterm.js and xterm.css");
++  const files = Object.fromEntries([js, css].map((p) => [p, cliRead(fs.readFileSync, fs, path.join(ROOT, 'apps', 'dashboard', 'public', ...p.split('/').filter(Boolean)))]));
+   assert.match(jsSri, /^sha384-[A-Za-z0-9+/]{64}$/, "TERM_LIB.jsSri is a sha384 integrity");
+   const policies = {
+     tree: treeBuild()(`frame-src 'self'; frame-ancestors 'self' http://127.0.0.1:1`, [], false, true),
+@@ -268,7 +271,9 @@
+   };
+   const html = `<!doctype html><meta charset="utf-8"><title>term</title><link rel="stylesheet" href="${css}" integrity="${cssSri}" crossorigin="anonymous"><script src="${js}" integrity="${jsSri}" crossorigin="anonymous"></script>`;
+   const server = http.createServer((req, res) => {
+-    const csp = policies[new URL(req.url, 'http://x').pathname.slice(1)];
++    const at = new URL(req.url, 'http://x').pathname;
++    if (files[at]) { res.writeHead(200, { 'content-type': at.endsWith('.css') ? TYPES.css : TYPES.js }); res.end(files[at]); return; }
++    const csp = policies[at.slice(1)];
+     if (!csp) { res.writeHead(404, { 'content-type': TYPES.txt }); res.end('not found'); return; }
+     res.writeHead(200, { 'content-type': TYPES.html, 'content-security-policy': csp });
+     res.end(html);

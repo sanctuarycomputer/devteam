@@ -6,13 +6,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The parser, loaded from the script by itself.
 const fns = (() => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* pane question start */'), j = src.indexOf('/* pane question end */');
   assert.ok(i >= 0 && j > i, 'the pane question block in devteam.mjs');
-  const f = vm.runInContext(`${src.slice(i, j)}\n;({ paneQuestionIn, paneAskingIn, paneDraftIn, paneReadyIn })`, vm.createContext({ crypto }));
+  // the class of status marks the block reads with, declared outside it (kit-1836)
+  const mark = src.match(/^const PANE_MARK = .*$/m)?.[0] ?? '';
+  const f = vm.runInContext(`${mark}\n${src.slice(i, j)}\n;({ paneQuestionIn, paneAskingIn, paneDraftIn, paneReadyIn })`, vm.createContext({ crypto }));
   // as this realm's own objects, so deepEqual compares them
   const plain = (x) => JSON.parse(JSON.stringify(x ?? null));
   return Object.fromEntries(Object.entries(f).map(([k, g]) => [k, (l) => plain(g(l))]));
@@ -24,7 +27,7 @@ const DASH = '╌'.repeat(100);
 const idle = (said, draft = '') => `${said}\n\n${RULE}\n❯ ${draft}\n${RULE}\n  ⏸ manual mode on · ? for shortcuts`;
 // its Bash permission dialog, for a command
 const bash = (cmd) => `● Bash(x)\n  ⎿  Waiting…\n\n${RULE}\n Bash command\n Run it\n${DASH}\n${cmd.split('\n').map((l) => ` ${l}`).join('\n')}\n${DASH}\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend`;
-const REAL = fs.readFileSync(path.join(testDir, 'fixtures', 'pane', 'claude-code-permission.txt'), 'utf8');
+const REAL = cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'pane', 'claude-code-permission.txt'), 'utf8');
 
 test("a Claude Code permission menu, as its terminal showed it (2.1.325): the whole dialog, each option, the one under the cursor", () => {
   const q = fns.paneQuestionIn(screen(REAL));

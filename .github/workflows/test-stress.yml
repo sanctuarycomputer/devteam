@@ -3,9 +3,35 @@ name: test-stress
 # Daily on main it runs the chrome and rest groups three times; dispatched (gh workflow run
 # test-stress.yml --ref <branch> -f files=... -f repeat=... -f load=... -f node=...) it runs chosen
 # files, with CPU burners beside them if asked, on the Node major chosen (18 to 24; 24 by default, and on a
-# schedule). The job summary names every file that failed on any repeat.
-# Never a pull_request check and never required: test.yml is the gate.
+# schedule). The job summary names every file that failed on any repeat. The stress job is never a
+# pull request check.
+# The release check (kit-1201): dispatched with -f release_nodes=true (gh workflow run test-stress.yml
+# --ref <ref> -f release_nodes=true), and never on a schedule, it runs the whole suite on Node 18, 20 and
+# 22, the majors test.yml no longer runs on every push, in jobs that copy test.yml's kit job; its
+# release-check job is red unless every one succeeded and each major ran every test file once. Such a
+# dispatch runs nothing else but build-apps, the apps' one build. A release ships only when it and test.yml are
+# green at the release commit.
+# The rehearsal job (kit-1860) runs the whole cutover rehearsal, test/split/rehearsal.mjs with every case, on a
+# push to main that changes test/split/ or test/lib/entry-trace.mjs, and dispatched with -f rehearsal=true
+# (-f rehearsal_at=<sha> rehearses another commit); either runs nothing else. Each failing case is an error
+# annotation and a line of the job summary.
+# The parity jobs (parity@1, test/split/parity.mjs) run daily on main and on pull requests that touch
+# test/split/, apps/ or the root package.json, or the launcher devteam.mjs, and on no other pull request
+# (not on the CLI's modules: a split commit's tree is its own checkout): they build the cutover
+# tree, run test.yml's Node 24 parts in it beside the same parts at the commit, and keep the report
+# (parity.json, parity.md) as the run's parity-report artifact. Until the tree is at 1:1 the report job
+# is red by design. The stress and parity jobs are never required: test.yml is the gate.
+# On a pull request, parity-tell (kit-1784) then notes, in its job summary and one annotation, which
+# failing tests the pull request's report adds to main's last scheduled one, by file, each with its first
+# error line, or says in one line that it adds none. It reads only: no write permission and no secret,
+# so a fork's pull request can use it for neither, and it never fails, so it never blocks a merge.
 on:
+  pull_request:
+    paths: ['test/split/**', 'apps/**', 'package.json', 'docs/devteam/scripts/devteam.mjs']
+  # the rehearsal job only: no other job runs on a push
+  push:
+    branches: [main]
+    paths: ['test/split/**', 'test/lib/entry-trace.mjs']
   schedule:
     - cron: '23 6 * * *'
   workflow_dispatch:
@@ -31,13 +57,59 @@ on:
         options: ['18', '20', '22', '24']
         required: false
         default: '24'
+      release_nodes:
+        description: 'Run the release check instead: the whole suite on Node 18, 20 and 22 (the other inputs are ignored)'
+        type: boolean
+        required: false
+        default: false
+      rehearsal:
+        description: 'Run the cutover rehearsal instead (test/split/rehearsal.mjs, every case), and nothing else'
+        type: boolean
+        required: false
+        default: false
+      rehearsal_at:
+        description: 'The commit to rehearse (a full sha); empty is the dispatched commit'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
+# A newer push to a pull request cancels its older run (keyed on the PR's number, as test.yml). Other
+# runs share one group per ref and never cancel one in progress; GitHub keeps at most one pending
+# run per group, so a newer one replaces a run still waiting. A release check has a group of its own
+# per ref, so it neither waits behind a stress run nor replaces one; so has a rehearsal.
 concurrency:
-  group: test-stress-${{ github.ref }}
-  cancel-in-progress: false
+  group: test-stress-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}${{ inputs.release_nodes && '-release' || (github.event_name == 'push' || inputs.rehearsal) && '-rehearsal' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # the apps (apps@1), built once at the root (DEVTEAM_BASE_PATH empty) for the stress and release jobs, as
+  # test.yml's build-apps builds them for its kit jobs: each app's export (out/) and its library build
+  # (lib-dist/), handed on as one artifact. On the runs those jobs take: never on a pull request or a push, and
+  # not on a rehearsal dispatch unless it is also a release check (the rehearsal job then runs nothing).
+  build-apps:
+    if: github.event_name != 'pull_request' && github.event_name != 'push' && (inputs.release_nodes || !inputs.rehearsal)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: |
+          set -euo pipefail
+          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts && DEVTEAM_BASE_PATH= npm run build) || exit 1; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apps-build
+          path: |
+            apps/*/out
+            apps/*/lib-dist
+          if-no-files-found: error
+          retention-days: 7
   stress:
+    if: github.event_name != 'pull_request' && github.event_name != 'push' && !inputs.release_nodes && !inputs.rehearsal
+    # waits for the apps' one build
+    needs: build-apps
     runs-on: ubuntu-latest
     # a full scheduled run is about 30 to 40 minutes; run.mjs's own watchdog bounds each file
     timeout-minutes: 240
@@ -52,6 +124,22 @@ jobs:
         with:
           # a scheduled run has no inputs: 24
           node-version: ${{ inputs.node || '24' }}
+      # the built apps: each out/ where the kit serves it (docs/devteam/apps/<app>/), lib-dist/ back in
+      # its app (the download lands them at apps/<app>/out and apps/<app>/lib-dist); none placed fails
+      - uses: actions/download-artifact@v4
+        with:
+          name: apps-build
+          path: apps
+      - run: |
+          set -euo pipefail
+          n=0
+          for d in apps/*/; do a=$(basename "$d"); [ -d "$d/out" ] || continue; mkdir -p docs/devteam/apps; rm -rf "docs/devteam/apps/${a:?}"; mv "$d/out" "docs/devteam/apps/$a"; n=$((n + 1)); done
+          [ "$n" -gt 0 ] || { echo "no app build to place: apps-build held no apps/<app>/out" >&2; exit 1; }
+      # each app's dependencies, for the tests that run its own tools (test/lib/ui-forms.mjs's tsc, apps-build's
+      # B8 and apps-design-system's F1 their next); --ignore-scripts, as build-apps installs them
+      - run: |
+          set -euo pipefail
+          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts) || exit 1; done
       - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
       - name: stress
         shell: bash
@@ -61,6 +149,10 @@ jobs:
           REPEAT: ${{ inputs.repeat || '3' }}
           LOAD: ${{ inputs.load || '0' }}
           NODE: ${{ inputs.node || '24' }}
+          # test.yml's CONCURRENCY_HALVES, per group (kit-1200): rest files run at REST_HALVES halves of
+          # nproc and chrome files at CHROME_HALVES; run.test.mjs holds the two workflows to the same values
+          REST_HALVES: '2'
+          CHROME_HALVES: '3'
         run: |
           set -euo pipefail
           # --- inputs ---
@@ -158,10 +250,15 @@ jobs:
           done
           # --- end burners ---
           # --- run ---
-          export STRESS_TITLE="test-stress: ${SEL[*]}, repeat $REPEAT, load $LOAD, concurrency 4, node $NODE"
-          echo "+ node test/run.mjs ${SEL[*]} --repeat $REPEAT --concurrency 4 (burners: $LOAD)"
+          # files at once as test.yml runs them: chrome capped at CHROME's count within ALL, the larger of the
+          # two, so rest files fill up to it (when chrome's is the larger, more load than test.yml, never less)
+          REST=$(( $(nproc) * REST_HALVES / 2 ))
+          CHROME=$(( $(nproc) * CHROME_HALVES / 2 ))
+          ALL=$(( REST > CHROME ? REST : CHROME ))
+          export STRESS_TITLE="test-stress: ${SEL[*]}, repeat $REPEAT, load $LOAD, concurrency $ALL, chrome $CHROME, node $NODE"
+          echo "+ node test/run.mjs ${SEL[*]} --repeat $REPEAT --concurrency $ALL --chrome-concurrency $CHROME (burners: $LOAD)"
           set +e
-          node test/run.mjs "${SEL[@]}" --repeat "$REPEAT" --concurrency 4 2>&1 | tee "$RUNNER_TEMP/stress.log"
+          node test/run.mjs "${SEL[@]}" --repeat "$REPEAT" --concurrency "$ALL" --chrome-concurrency "$CHROME" 2>&1 | tee "$RUNNER_TEMP/stress.log"
           rc=${PIPESTATUS[0]}
           set -e
           n=${#BURNERS[@]}
@@ -172,3 +269,599 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           exit "$s"
           # --- end run ---
+  # ---- the release check (kit-1201): Node 18, 20 and 22, the whole suite, as test.yml's kit job runs it ----
+  release:
+    name: release (${{ matrix.node }}, ${{ matrix.part }})
+    if: github.event_name == 'workflow_dispatch' && inputs.release_nodes
+    # every shard waits for the apps' one build
+    needs: build-apps
+    # Shards dealt from test/timings.json's 18, 20 and 22 sections, 12 rest shards a major, at most
+    # test.yml's: no push waits on this run (kit-1210). The env and steps are test.yml's kit job's;
+    # the alone and test steps keep 25 minutes and the job 30, as before, well over what 12 shards'
+    # steps take.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { node: 18, part: chain, key: chain, groups: chain, shard: '' }
+          - { node: 18, part: rest 1/12, key: rest-1, groups: 'rest,chrome', shard: 1/12, alone: true, gitleaks: true }
+          - { node: 18, part: rest 2/12, key: rest-2, groups: 'rest,chrome', shard: 2/12, gitleaks: true }
+          - { node: 18, part: rest 3/12, key: rest-3, groups: 'rest,chrome', shard: 3/12, gitleaks: true }
+          - { node: 18, part: rest 4/12, key: rest-4, groups: 'rest,chrome', shard: 4/12, gitleaks: true }
+          - { node: 18, part: rest 5/12, key: rest-5, groups: 'rest,chrome', shard: 5/12, gitleaks: true }
+          - { node: 18, part: rest 6/12, key: rest-6, groups: 'rest,chrome', shard: 6/12, gitleaks: true }
+          - { node: 18, part: rest 7/12, key: rest-7, groups: 'rest,chrome', shard: 7/12, gitleaks: true }
+          - { node: 18, part: rest 8/12, key: rest-8, groups: 'rest,chrome', shard: 8/12, gitleaks: true }
+          - { node: 18, part: rest 9/12, key: rest-9, groups: 'rest,chrome', shard: 9/12, gitleaks: true }
+          - { node: 18, part: rest 10/12, key: rest-10, groups: 'rest,chrome', shard: 10/12, gitleaks: true }
+          - { node: 18, part: rest 11/12, key: rest-11, groups: 'rest,chrome', shard: 11/12, gitleaks: true }
+          - { node: 18, part: rest 12/12, key: rest-12, groups: 'rest,chrome', shard: 12/12, gitleaks: true }
+          - { node: 20, part: chain, key: chain, groups: chain, shard: '' }
+          - { node: 20, part: rest 1/12, key: rest-1, groups: 'rest,chrome', shard: 1/12, alone: true, gitleaks: true }
+          - { node: 20, part: rest 2/12, key: rest-2, groups: 'rest,chrome', shard: 2/12, gitleaks: true }
+          - { node: 20, part: rest 3/12, key: rest-3, groups: 'rest,chrome', shard: 3/12, gitleaks: true }
+          - { node: 20, part: rest 4/12, key: rest-4, groups: 'rest,chrome', shard: 4/12, gitleaks: true }
+          - { node: 20, part: rest 5/12, key: rest-5, groups: 'rest,chrome', shard: 5/12, gitleaks: true }
+          - { node: 20, part: rest 6/12, key: rest-6, groups: 'rest,chrome', shard: 6/12, gitleaks: true }
+          - { node: 20, part: rest 7/12, key: rest-7, groups: 'rest,chrome', shard: 7/12, gitleaks: true }
+          - { node: 20, part: rest 8/12, key: rest-8, groups: 'rest,chrome', shard: 8/12, gitleaks: true }
+          - { node: 20, part: rest 9/12, key: rest-9, groups: 'rest,chrome', shard: 9/12, gitleaks: true }
+          - { node: 20, part: rest 10/12, key: rest-10, groups: 'rest,chrome', shard: 10/12, gitleaks: true }
+          - { node: 20, part: rest 11/12, key: rest-11, groups: 'rest,chrome', shard: 11/12, gitleaks: true }
+          - { node: 20, part: rest 12/12, key: rest-12, groups: 'rest,chrome', shard: 12/12, gitleaks: true }
+          - { node: 22, part: chain, key: chain, groups: chain, shard: '' }
+          - { node: 22, part: rest 1/12, key: rest-1, groups: rest, shard: 1/12, alone: true, gitleaks: true }
+          - { node: 22, part: rest 2/12, key: rest-2, groups: rest, shard: 2/12, gitleaks: true }
+          - { node: 22, part: rest 3/12, key: rest-3, groups: rest, shard: 3/12, gitleaks: true }
+          - { node: 22, part: rest 4/12, key: rest-4, groups: rest, shard: 4/12, gitleaks: true }
+          - { node: 22, part: rest 5/12, key: rest-5, groups: rest, shard: 5/12, gitleaks: true }
+          - { node: 22, part: rest 6/12, key: rest-6, groups: rest, shard: 6/12, gitleaks: true }
+          - { node: 22, part: rest 7/12, key: rest-7, groups: rest, shard: 7/12, gitleaks: true }
+          - { node: 22, part: rest 8/12, key: rest-8, groups: rest, shard: 8/12, gitleaks: true }
+          - { node: 22, part: rest 9/12, key: rest-9, groups: rest, shard: 9/12, gitleaks: true }
+          - { node: 22, part: rest 10/12, key: rest-10, groups: rest, shard: 10/12, gitleaks: true }
+          - { node: 22, part: rest 11/12, key: rest-11, groups: rest, shard: 11/12, gitleaks: true }
+          - { node: 22, part: rest 12/12, key: rest-12, groups: rest, shard: 12/12, gitleaks: true }
+          - { node: 22, part: chrome 1/8, key: chrome-1, groups: chrome, shard: 1/8 }
+          - { node: 22, part: chrome 2/8, key: chrome-2, groups: chrome, shard: 2/8 }
+          - { node: 22, part: chrome 3/8, key: chrome-3, groups: chrome, shard: 3/8 }
+          - { node: 22, part: chrome 4/8, key: chrome-4, groups: chrome, shard: 4/8 }
+          - { node: 22, part: chrome 5/8, key: chrome-5, groups: chrome, shard: 5/8 }
+          - { node: 22, part: chrome 6/8, key: chrome-6, groups: chrome, shard: 6/8 }
+          - { node: 22, part: chrome 7/8, key: chrome-7, groups: chrome, shard: 7/8 }
+          - { node: 22, part: chrome 8/8, key: chrome-8, groups: chrome, shard: 8/8 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # the kit won't start a worker while the machine's memory is over its ceiling: the tests read a
+      # machine of their own (or none), never the runner's
+      DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
+      DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
+      # each file's watchdog 3 times its time in test/timings.json, 120 s to 300 s; the chain and the
+      # LONG files keep their 600: a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
+      DEVTEAM_TEST_FIT_TIMEOUTS: '1'
+      # this job's files, for both its --list and its run, so what release-check checks is what ran
+      # every rest shard deals knowing rest 1/n runs the alone step too: the alone files' times count
+      # against it 4 times (their step runs one at a time; the test step runs 4 at once on the
+      # runners' 4 CPUs at CONCURRENCY_HALVES 2), so it gets that much less of the rest (run.mjs)
+      RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}${{ contains(matrix.groups, 'rest') && ' --carry-alone 4' || '' }}
+      # files at once in the test step, per group, in halves of the runner's CPU count: 2 is nproc, 3 is
+      # 1.5 x nproc, 4 is 2 x nproc, rounded down (chrome for the chrome shards, rest for every other job;
+      # the chain is one file). kit-1200 ran each setting twice in full on one main (29e25d84), and took
+      # per group the fewest median summed job-minutes among the settings with no test failure (bar main's
+      # known flakes), base timeout or step limit, the lowest setting within 5% of it:
+      #   rest    2: 191.6 min (slowest job 9.2 min, cpu busy 64-91%)   chosen
+      #           3: 177.85 min (9.7, cpu 86-100%): out, base timeouts in world-approval,
+      #              session-start-from-origin and split-gateway
+      #           4: 181.35 min (9.7, cpu 85-100%): out, base timeouts in 11 files, test failures in
+      #              package-source-switch and box-health-pool
+      #   chrome  2: 59.45 min (8.9 min, cpu 60-88%)
+      #           3: 55.35 min (9.4 min, cpu 82-99%)   chosen
+      #           4: 50 min (8 min, cpu 80-99%): least, but out: in its two runs at the chosen settings
+      #              (the weights run) chrome hit a base timeout and a test failure no main run had shown;
+      #              an earlier series' run on another main had that test failure too; 5 of its 6 runs on
+      #              any main had a red chrome job, 2 with a failure the rule above does not excuse
+      # choice: rest 2, chrome 3 (kit-1200's verification.md has every run's table, and the ruling)
+      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '3' || '2' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      # the built apps: each out/ where the kit serves it (docs/devteam/apps/<app>/), lib-dist/ back in
+      # its app (the download lands them at apps/<app>/out and apps/<app>/lib-dist); none placed fails
+      - uses: actions/download-artifact@v4
+        with:
+          name: apps-build
+          path: apps
+      - run: |
+          set -euo pipefail
+          n=0
+          for d in apps/*/; do a=$(basename "$d"); [ -d "$d/out" ] || continue; mkdir -p docs/devteam/apps; rm -rf "docs/devteam/apps/${a:?}"; mv "$d/out" "docs/devteam/apps/$a"; n=$((n + 1)); done
+          [ "$n" -gt 0 ] || { echo "no app build to place: apps-build held no apps/<app>/out" >&2; exit 1; }
+      # each app's dependencies, for the tests that run its own tools (test/lib/ui-forms.mjs's tsc, apps-build's
+      # B8 and apps-design-system's F1 their next); --ignore-scripts, as build-apps installs them
+      - run: |
+          set -euo pipefail
+          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts) || exit 1; done
+      # the kit drives workers through tmux; the tests run it on servers of their own, through shims
+      # that refuse the machine's default server (test/lib/kit.mjs, test/run.mjs)
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      # test/gitleaks.test.mjs runs the kit's gitleaks config through gitleaks itself: a pinned
+      # release, checked against its published sha256, and required (DEVTEAM_TEST_GITLEAKS) so the
+      # test can't fall back to its regex-only check. In every rest job, wherever the shards put it.
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          V=8.30.1
+          SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL --retry 3 -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
+          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          gitleaks version
+      # test/secret-sops-key.test.mjs posts through real sops and age: pinned releases, each checked
+      # by sha256, and required (DEVTEAM_TEST_SOPS) so its tests can't skip themselves.
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          SOPS=3.13.3
+          SOPS_SHA=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+          AGE=1.3.2
+          AGE_SHA=cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+          curl -fsSL --retry 3 -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64"
+          echo "${SOPS_SHA}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          curl -fsSL --retry 3 -o /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz"
+          echo "${AGE_SHA}  /tmp/age.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+          sops --version --check-for-updates=false 2>/dev/null || sops --version
+          age-keygen --version
+      # what this job runs, for release-check's check that each major runs every file once
+      - name: list
+        run: |
+          set -euo pipefail
+          : > list.txt
+          if [ "${{ matrix.alone }}" = true ]; then node test/run.mjs --list --group alone >> list.txt; fi
+          # shellcheck disable=SC2086 # RUN_ARGS is several words
+          node test/run.mjs --list $RUN_ARGS >> list.txt
+          cat list.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: list-${{ matrix.node }}-${{ matrix.key }}
+          path: list.txt
+          if-no-files-found: error
+          # a re-run of failed jobs replaces its own list and still finds the others'
+          overwrite: true
+          retention-days: 7
+      # alone: bounds.test.mjs times the kit's code, so nothing else's load should count; a step of
+      # its own, so it is in rest 1/n whatever the shard weights say
+      - if: matrix.alone
+        timeout-minutes: 25
+        env:
+          DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
+          DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
+        run: node test/run.mjs --concurrency "$(nproc)" --group alone
+      # runs after a red alone step too, so one job shows every failure
+      - name: test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        env:
+          DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
+          DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
+        run: |
+          # shellcheck disable=SC2086 # RUN_ARGS is several words
+          node test/run.mjs --concurrency "$(( $(nproc) * CONCURRENCY_HALVES / 2 ))" $RUN_ARGS
+      # run.mjs names a hung file itself. This lists what is still running when a step's or the
+      # job's limit ends it instead (the runner itself hung): a step timeout signals only its shell.
+      - if: failure() || cancelled()
+        run: ps -eww -o pid,ppid,etimes,args
+  # The release check's one result: red unless every release job succeeded and each of Node 18, 20 and
+  # 22 ran every test file once. always(), so a failed or cancelled release job makes it red, never
+  # skipped; on any run but a release dispatch it is skipped with the release jobs.
+  release-check:
+    needs: release
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.release_nodes
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: needs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node -e '
+            const needs = JSON.parse(process.env.NEEDS);
+            let ok = Object.keys(needs).length > 0;
+            for (const [job, v] of Object.entries(needs)) { console.log(job + ": " + v.result); if (v.result !== "success") ok = false; }
+            process.exit(ok ? 0 : 1);
+          '
+      - if: always()
+        uses: actions/checkout@v5
+      - if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: list-*
+          path: lists
+      # Per Node major, the files its jobs listed, together, are test/*.test.mjs, each once: a file
+      # in no shard, or in two, makes the diff non-empty.
+      - name: coverage
+        if: always()
+        run: |
+          set -euo pipefail
+          printf '%s\n' test/*.test.mjs | sort > want.txt
+          bad=0
+          for n in 18 20 22; do
+            set -- lists/list-"$n"-*/list.txt
+            if [ ! -f "$1" ]; then echo "Node $n: no lists"; bad=1; continue; fi
+            cat "$@" | awk '{print $1}' | sort > "got-$n.txt"
+            if diff want.txt "got-$n.txt" > "diff-$n.txt"; then
+              echo "Node $n: $(wc -l < "got-$n.txt") files from $# jobs, each once"
+            else
+              echo "Node $n: the jobs' lists differ from test/*.test.mjs (< missing, > extra or repeated):"
+              cat "diff-$n.txt"
+              bad=1
+            fi
+          done
+          exit "$bad"
+  # ---- parity@1: build the tree once, run each Node 24 part in it and at the commit, then report ----
+  parity-build:
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # tells_only (kit-1784): true on a pull request that changes none of test/split/, apps/ or the root
+    # package.json, so reaches parity only through devteam.mjs. Then the parity jobs tell and
+    # never gate: every step after the scope, here, in parity-test and in parity-report, carries
+    # continue-on-error and a limit that, summed, stays under its job's, so no check of theirs is red (the
+    # merge gate refuses a red check). On any other run, false: the jobs gate as before.
+    outputs:
+      tells_only: ${{ steps.scope.outputs.tells_only }}
+    env:
+      # a pull request's own head, never the merge GitHub makes of it
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      # forgiven always: a failed checkout leaves tells_only unset, so the build after it fails and gates
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          fetch-depth: 0
+          ref: ${{ env.SHA }}
+      # the files the pull request changes, from its base to its head (a move lists both paths, so moving a file out
+      # of apps/ or test/split/ still gates; -z, so a name with a quote, a backslash, a control or non-ASCII character
+      # isn't quoted out of reach of the match); when they can't be read, false (gate)
+      - name: scope
+        id: scope
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          tells=false
+          if [ "$EVENT" = pull_request ] && files=$(git diff -z --no-renames --name-only "$BASE...$SHA" | tr '\0' '\n'); then
+            if ! grep -qE '^(test/split/|apps/|package\.json$)' <<< "$files"; then tells=true; fi
+          fi
+          echo "tells_only=$tells" >> "$GITHUB_OUTPUT"
+          echo "tells only: $tells"
+      - uses: actions/setup-node@v5
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 2 || 60 }}
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 3 || 60 }}
+      - name: build
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 40 || 60 }}
+        run: |
+          set -euo pipefail
+          node test/split/parity.mjs build --at "$SHA" --work "$RUNNER_TEMP/parity"
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/parity-work.tar" parity
+      - uses: actions/upload-artifact@v4
+        continue-on-error: ${{ steps.scope.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ steps.scope.outputs.tells_only == 'true' && 3 || 60 }}
+        with:
+          name: parity-work
+          overwrite: true
+          path: ${{ runner.temp }}/parity-work.tar
+          if-no-files-found: error
+          retention-days: 7
+  parity-test:
+    needs: parity-build
+    name: parity (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    # one part of test.yml's Node 24 column, twice: in the tree and at the commit. test.yml bounds each
+    # of a part's steps at 11 minutes (alone, then the part), so a part here is at most 44 minutes. With
+    # tells_only, every step carries continue-on-error and its limit (2 x 7 + 30 = 44, 6 under 50 for
+    # the runner's own set-up and post steps). A part has its own limit under the test step's (LIMIT, in minutes; it
+    # took 17 at most on 2026-12-24): past it parity.mjs names the files still running, keeps the results so far
+    # and fails, and the report and the tell name the part as missing (kit-1946)
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: chain, key: chain }
+          - { part: rest 1/15, key: rest-1, gitleaks: true }
+          - { part: rest 2/15, key: rest-2, gitleaks: true }
+          - { part: rest 3/15, key: rest-3, gitleaks: true }
+          - { part: rest 4/15, key: rest-4, gitleaks: true }
+          - { part: rest 5/15, key: rest-5, gitleaks: true }
+          - { part: rest 6/15, key: rest-6, gitleaks: true }
+          - { part: rest 7/15, key: rest-7, gitleaks: true }
+          - { part: rest 8/15, key: rest-8, gitleaks: true }
+          - { part: rest 9/15, key: rest-9, gitleaks: true }
+          - { part: rest 10/15, key: rest-10, gitleaks: true }
+          - { part: rest 11/15, key: rest-11, gitleaks: true }
+          - { part: rest 12/15, key: rest-12, gitleaks: true }
+          - { part: rest 13/15, key: rest-13, gitleaks: true }
+          - { part: rest 14/15, key: rest-14, gitleaks: true }
+          - { part: rest 15/15, key: rest-15, gitleaks: true }
+          - { part: chrome 1/8, key: chrome-1 }
+          - { part: chrome 2/8, key: chrome-2 }
+          - { part: chrome 3/8, key: chrome-3 }
+          - { part: chrome 4/8, key: chrome-4 }
+          - { part: chrome 5/8, key: chrome-5 }
+          - { part: chrome 6/8, key: chrome-6 }
+          - { part: chrome 7/8, key: chrome-7 }
+          - { part: chrome 8/8, key: chrome-8 }
+    env:
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PART: ${{ matrix.part }}
+      LIMIT: ${{ needs.parity-build.outputs.tells_only == 'true' && 25 || 40 }}
+      # as test.yml: in every rest part the gitleaks and sops tests run for real, never skip
+      DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
+      DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+        with:
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-node@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+      # test.yml's pinned gitleaks, sops and age, copied as they are (the parity test checks they match)
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          V=8.30.1
+          SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL --retry 3 -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
+          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          gitleaks version
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          SOPS=3.13.3
+          SOPS_SHA=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+          AGE=1.3.2
+          AGE_SHA=cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+          curl -fsSL --retry 3 -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64"
+          echo "${SOPS_SHA}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          curl -fsSL --retry 3 -o /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz"
+          echo "${AGE_SHA}  /tmp/age.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+          sops --version --check-for-updates=false 2>/dev/null || sops --version
+          age-keygen --version
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+      - uses: actions/download-artifact@v4
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+        with:
+          name: parity-work
+          path: ${{ runner.temp }}
+      - name: test
+        run: |
+          set -euo pipefail
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/parity-work.tar"
+          node test/split/parity.mjs test --work "$RUNNER_TEMP/parity" --part "$PART" --limit "$LIMIT"
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 30 || 50 }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-part-${{ matrix.key }}
+          overwrite: true
+          path: ${{ runner.temp }}/parity/parts/${{ matrix.key }}.json
+          if-no-files-found: warn
+          retention-days: 7
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+  parity-report:
+    needs: [parity-build, parity-test]
+    # after a failed or cancelled part too: a missing part is named in the report
+    if: always() && needs.parity-build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # the report is red until 1:1, and the merge gate refuses every red check: the run stays green,
+    # the red is the report step's own outcome, its summary and the parity-report artifact (the
+    # supervisor's ruling, kit-895). The step carries it too, so the job's check is green as well.
+    continue-on-error: true
+    # with tells_only, every step carries continue-on-error and its limit (2 x 4 + 3 + 1 = 12, 3 under 15)
+    env:
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
+        with:
+          fetch-depth: 0
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-node@v5
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
+        with:
+          name: parity-work
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 15 }}
+        with:
+          pattern: parity-part-*
+          path: ${{ runner.temp }}/parity/parts
+          merge-multiple: true
+      - name: report
+        run: |
+          set -uo pipefail
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/parity-work.tar"
+          # the report exits 1 until 1:1; GitHub runs this under bash -e, so catch it to write the summary
+          rc=0
+          node test/split/parity.mjs report --at "$SHA" --work "$RUNNER_TEMP/parity" > "$RUNNER_TEMP/report.txt" || rc=$?
+          cat "$RUNNER_TEMP/report.txt"
+          if [ -f "$RUNNER_TEMP/parity/parity.md" ]; then cat "$RUNNER_TEMP/parity/parity.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$rc"
+        continue-on-error: true
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 3 || 15 }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-report
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/parity/parity.json
+            ${{ runner.temp }}/parity/parity.md
+          if-no-files-found: error
+          retention-days: 30
+        continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 1 || 15 }}
+  # ---- kit-1784: the pull request hears which failing tests it adds to main's last parity report ----
+  parity-tell:
+    needs: [parity-build, parity-report]
+    # after a red or skipped report too (the note then says the report can't be read); never on a cancelled run
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    # over its steps' own limits (2 + 2 + 2 + 8 = 14) and the runner's set-up and post steps, so a step's limit,
+    # which continue-on-error forgives, comes first
+    timeout-minutes: 18
+    # it only reads, and its check is never red: the job and every step carry continue-on-error (a red step
+    # alone would leave the job's check red, as parity-report's comment says), each step has a limit under the
+    # job's, and the tell ends exit 0
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # the whole history and main's line, to pick a report of main in this pull request's history
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          fetch-depth: 0
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-node@v5
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: parity-report
+          path: ${{ runner.temp }}/pr
+      - name: tell
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          # read-only here, as the job's permissions say; a fork's pull request gets a read-only token whatever they say
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # main's last report: the newest of main's last 10 finished scheduled runs whose commit is in this
+          # pull request's history and whose parity-report still downloads; each gh call bounded
+          M="$RUNNER_TEMP/main"
+          mkdir -p "$M"
+          run=''
+          sha=''
+          why="no scheduled run among main's last 10 is in this pull request's history with its parity-report (update the branch with main)"
+          if rows=$(timeout 60 gh run list -R "$REPO" --workflow test-stress.yml --branch main --event schedule --status completed --limit 10 --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"'); then
+            while read -r id at; do
+              if [[ ! "$id" =~ ^[0-9]+$ || ! "$at" =~ ^[0-9a-f]{40}$ ]]; then continue; fi
+              git merge-base --is-ancestor "$at" "$SHA" 2> /dev/null || continue
+              if timeout 40 gh run download "$id" -R "$REPO" -n parity-report -D "$M/$id" > /dev/null 2>&1 && [ -f "$M/$id/parity.json" ]; then run="$id"; sha="$at"; break; fi
+            done <<< "$rows"
+          else
+            why="gh run list failed"
+          fi
+          args=(--pr "$RUNNER_TEMP/pr/parity.json" --summary "$GITHUB_STEP_SUMMARY")
+          if [ -n "$run" ]; then
+            args+=(--main "$M/$run/parity.json" --main-run "$GITHUB_SERVER_URL/$REPO/actions/runs/$run")
+            # merges main took after that report and before this pull request's base, when main's line is known
+            if base=$(git merge-base "$SHA" origin/main 2> /dev/null) && n=$(git rev-list --count --first-parent "$sha..$base" 2> /dev/null); then args+=(--main-behind "$n"); fi
+          else
+            args+=(--main-why "$why")
+          fi
+          node test/split/parity-tell.mjs "${args[@]}" || true
+          exit 0
+  # The cutover rehearsal (kit-897) against a scratch copy of the kit: read only, no secret, no publish.
+  rehearsal:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.rehearsal && !inputs.release_nodes)
+    runs-on: ubuntu-latest
+    # about 4 minutes when it passes
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      - name: rehearsal
+        timeout-minutes: 30
+        env:
+          AT: ${{ inputs.rehearsal_at || github.sha }}
+        run: node test/split/rehearsal.mjs --at "$AT" --work "$RUNNER_TEMP/rehearsal"
+      # a timed-out or crashed run has no FAIL line: its last line says where it stopped
+      - name: what failed
+        if: failure() || cancelled()
+        shell: bash
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/rehearsal/rehearsal.log"
+          if [ ! -s "$LOG" ]; then
+            FAILED='the rehearsal wrote no log: see the first failed step'
+          elif ! FAILED=$(grep -E '^(case|stage|rehearsal)\b.*: FAIL ' "$LOG"); then
+            FAILED="no case failed, but the run did not finish; its last line: $(tail -n 1 "$LOG")"
+          fi
+          { echo '## The rehearsal failed'; echo; echo '~~~'; printf '%s\n' "$FAILED"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+          # GitHub shows at most 10 error annotations a step: 9 lines, then how many more the summary holds
+          n=$(printf '%s\n' "$FAILED" | wc -l)
+          k=0
+          while IFS= read -r line; do
+            k=$((k + 1))
+            if [ "$k" -eq 10 ] && [ "$n" -gt 10 ]; then
+              printf '::error title=rehearsal::and %s more failed lines: see the job summary\n' "$((n - 9))"
+              break
+            fi
+            line=${line//%/%25}
+            printf '::error title=rehearsal::%s\n' "$line"
+          done <<< "$FAILED"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-log
+          path: ${{ runner.temp }}/rehearsal/rehearsal.log
+          if-no-files-found: warn
+          retention-days: 30

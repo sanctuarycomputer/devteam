@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, line, hasTmux, write, review, json, multiFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('a sibling ticket\'s records are read from its repo at the exact head', () => {
   const F = multiFixture('sibling-records');
@@ -32,8 +33,8 @@ test('a sibling ticket\'s records are read from its repo at the exact head', () 
     write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', h1));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w);
     const head = g(['rev-parse', 'HEAD'], w);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
-    okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     const r = runIn(old, ['check-ticket', 'console-01-a', '--sha', head, '--title', 'console-01-a: work', '--body-file', bodyF]);
     assert.equal(r.status, 0, r.out + r.err);
     assert.match(r.out, new RegExp(`meets the definition of done at ${head.slice(0, 12)}`), 'records come from console at the head');
@@ -81,8 +82,13 @@ test('views of a sibling ticket: status, approve-plan, timeline; a missing check
     write(path.join(tdir, 'spec.md'), '# spec\n');
     write(path.join(tdir, 'plan.md'), '# plan\n\n## TL;DR\n\n- one change\n');
     g(['add', '-A'], w); g(['commit', '-qm', 'console-01-a: plan'], w);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
-    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP), /^a-/, "approve-plan reads the plan from the ticket's repo");
+    // no console checkout here: a worker's review request still goes, with no note on a draft it can't read
+    write(path.join(old, 'docs/devteam/run/links.local.json'), JSON.stringify({ console: { path: path.join(F.base, 'not-cloned') } }));
+    const asked = runIn(old, ['send', 'supervisor', 'spec and plan ready', '--kind', 'review-request'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'console-01-a' });
+    assert.equal(asked.status, 0, `a review request from a ticket in an unreadable repo is sent: ${asked.err}`);
+    fs.rmSync(path.join(old, 'docs/devteam/run/links.local.json'));
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP), /^a-/, "approve-plan reads the plan from the ticket's repo");
     okIn(w, ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'console-01-a' });
     assert.match(okIn(old, ['status']), /building +console-01-a/);
     const tl = json(okIn(old, ['timeline', 'console-01-a', '--json']));
@@ -100,7 +106,7 @@ test('views of a sibling ticket: status, approve-plan, timeline; a missing check
     assert.ok(json(okIn(old, ['metrics', '--json'])).findings.some((x) => x.kind === 'link-unreachable' && x.subject === 'console'));
     assert.deepEqual(json(okIn(old, ['timeline', 'console-01-a', '--json'])).files, [], 'a view of an unreadable repo shows no files, and still runs');
     okIn(old, ['dashboard-data']);
-    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'again'], SUP).err, /repo console: no checkout/, 'an act fails fast');
+    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'again'], SUP).err, /repo console: no checkout/, 'an act fails fast');
     fs.rmSync(path.join(old, 'docs/devteam/run/links.local.json'));
   } finally { F.done(); }
 });
@@ -121,7 +127,7 @@ test('a sibling ticket\'s review worktree: under home/.worktrees, of its repo, s
     assert.equal(path.dirname(fs.realpathSync(rw)), fs.realpathSync(path.join(old, '.worktrees')));
     assert.equal(fs.realpathSync(g(['rev-parse', '--path-format=absolute', '--git-common-dir'], rw)), fs.realpathSync(path.join(F.console, '.git')), 'a worktree of console');
     assert.equal(g(['rev-parse', 'HEAD'], rw), sha);
-    assert.equal(fs.readFileSync(path.join(rw, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(rw, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
     assert.ok(fs.existsSync(path.join(rw, '.seeded-from-console')), "console's worktree_setup, with DEVTEAM_MAIN at console's root and DEVTEAM_HOME at home");
     assert.match(runIn(old, ['review-worktree', '--remove', w]).err, /is not a review worktree/, 'only what it made');
     okIn(old, ['review-worktree', '--remove', rw]);
@@ -149,9 +155,9 @@ test('a sibling ticket\'s worker: its worktree from its repo, home\'s kit by abs
       assert.equal(fs.realpathSync(g(['rev-parse', '--path-format=absolute', '--git-common-dir'], w)), fs.realpathSync(path.join(F.console, '.git')), 'a worktree of console');
       assert.equal(g(['rev-parse', '--abbrev-ref', 'HEAD'], w), 'ticket/console-01-a');
       assert.equal(g(['merge-base', 'HEAD', 'origin/trunk'], w), g(['rev-parse', 'origin/trunk'], F.console), "based on console's main");
-      assert.equal(fs.readFileSync(path.join(w, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(w, '.env'), 'utf8'), 'CONSOLE=1\n', "console's worktree_files");
       assert.ok(fs.existsSync(path.join(w, '.seeded-from-console')), "console's worktree_setup, with DEVTEAM_MAIN at console's root");
-      const prompt = fs.readFileSync(path.join(old, 'docs/devteam/run/prompts/console-01-a.txt'), 'utf8');
+      const prompt = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/prompts/console-01-a.txt'), 'utf8');
       assert.match(prompt, /node '[^']*\/old\/docs\/devteam\/scripts\/devteam\.mjs' ticket show console-01-a/, "home's kit by absolute path");
       assert.match(prompt, /keep this ticket's records under docs\/devteam\/project\/tickets\/console-01-a\/ in this repo/);
       assert.doesNotMatch(prompt, /Read the devteam section of AGENTS\.md/, 'a sibling has no devteam AGENTS.md section');

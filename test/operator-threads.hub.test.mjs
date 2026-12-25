@@ -9,6 +9,7 @@ import path from 'node:path';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { bareProject, hasTmux, kit, PORTS, startDashboard, until } from './lib/kit.mjs';
 import { agentProgram, box, cleanup, GW_PUBLIC, machine, nowhere, OP, otherKey, prompt, seat, shown, signedPress, SUBJECT, tmp, tmuxSh } from './lib/operator-threads-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ----- the hub's routes, and the Overview's dock and pin ------------------------------------------
 const ask = (port, method, route, { headers = {}, body } = {}) => new Promise((resolve, reject) => {
@@ -32,7 +33,7 @@ async function hubFixture(later, name, { box: boxed = false } = {}) {
   const a = agentProgram([box(prompt)]);
   const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(HUB), DEVTEAM_PORT_BASE: String(P), DEVTEAM_HUB_RETRY_MS: '500', DEVTEAM_TELL_SETTLE_SECONDS: '0.3', CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex'), ...(boxed ? { DEVTEAM_PUBLIC_URL: 'https://box.example.com', DEVTEAM_GATEWAY_THREAD_KEY: GW_PUBLIC } : {}) };
   const A = bareProject(base, 'alpha');
-  execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm init'], { cwd: A });
+  execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm init && git remote add origin "$PWD"'], { cwd: A }); // its own origin: the operator's start reads origin (kit-764)
   const dash = startDashboard(A, env);
   // last registered runs first: the dashboard stops, then its operator's session, as before
   later(() => tmuxSh(['kill-session', '-t', `=devteam-home-${HUB}`]));
@@ -46,8 +47,8 @@ async function hubFixture(later, name, { box: boxed = false } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(a.prog, path.join(dir, 'agent.cjs'));
   const kitOf = (args, extra = {}) => spawnSync(process.execPath, [path.join(A, 'docs/devteam/scripts/devteam.mjs'), 'operator-thread', ...args], { cwd: nowhere, encoding: 'utf8', env: { ...env, ...extra } });
-  const calls = () => (fs.existsSync(path.join(dir, '.claude-calls')) ? fs.readFileSync(path.join(dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
-  return { HUB, P, A, env, own, dir, keys: a.keys, kitOf, calls, store: () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? fs.readFileSync(path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []) };
+  const calls = () => (fs.existsSync(path.join(dir, '.claude-calls')) ? cliRead(fs.readFileSync, fs, path.join(dir, '.claude-calls'), 'utf8').trim().split('\n').filter(Boolean) : []);
+  return { HUB, P, A, env, own, dir, keys: a.keys, kitOf, calls, store: () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? cliRead(fs.readFileSync, fs, path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []) };
 }
 
 test('the hub takes the owner\'s turns only from its own page, within its caps, and starts the laptop\'s operator on the first', { skip: !hasTmux, timeout: 240000 }, async (t) => {
@@ -89,12 +90,15 @@ test('the hub takes the owner\'s turns only from its own page, within its caps, 
   assert.equal((await ask(HUB, 'POST', '/operator/constructor', { headers: own, body: {} })).status, 405, 'only the actions it has');
   assert.equal((await ask(HUB, 'PUT', '/operator/thread-new', { headers: own, body })).status, 405);
   // what a body may hold
-  const bad = async (route, b, why) => { const x = await post(route, b); assert.equal(x.status, 400, why); assert.equal(x.json.error, 'missing or invalid fields'); };
+  const bad = async (route, b, why) => { const x = await post(route, b); assert.equal(x.status, 400, why); assert.match(x.json.error, /^missing or invalid fields(?:: [a-z_]+)?$/); };
   await bad('thread-new', '{not json', 'bad JSON');
   await bad('thread-new', '[]', 'not an object');
   await bad('thread-new', { text: '' }, 'no words');
   await bad('thread-new', { text: 7 }, 'words are text');
-  await bad('thread-new', { text: 'x'.repeat(2001) }, 'a turn is at most 2000 bytes');
+  // a turn past 2000 bytes: refused in the owner's terms, how much to cut (long owner answers)
+  const long = await post('thread-new', { text: 'x'.repeat(2001) });
+  assert.equal(long.status, 400, 'a turn is at most 2000 bytes');
+  assert.match(long.json.error, /That message is 2,001 bytes, and the most it holds is 2,000: shorten it by 1 byte\. Your text is still in the box; nothing was saved\./);
   await bad('thread-new', { text: 'x', title: 't'.repeat(121) }, 'a title is at most 120 characters');
   await bad('thread-new', { text: 'x', title: 'two\nlines' }, 'a title is one line');
   await bad('thread-new', { text: 'x', subject: { kind: 'item', ref: 'goal:g-1' } }, 'a subject is the Overview\'s');
@@ -225,7 +229,7 @@ test('the Overview in Chrome: the Threads dock, a pin on what it is about across
   assert.equal(await p.ev(`document.getElementById('tl-pinbtn').getAttribute('aria-pressed')`), 'false', 'Esc ends pin mode');
   await p.ev(`document.getElementById('tl-c-text').focus()`);
   await p.type('what is alpha doing?');
-  await p.key('Enter');
+  await p.key('Enter', 2); // Ctrl+Enter sends (kit-721)
   await page('the thread, its turn and its pin', `document.querySelectorAll('#tl-pins .tl-pin').length === 1 && String(TL.open).startsWith('ot-') && document.querySelector('.tl-turn.owner .tl-text')?.textContent === 'what is alpha doing?'`);
   const [th] = F.store();
   assert.deepEqual([th.title, th.subject], ['alpha', { kind: 'overview', root: fs.realpathSync(F.A), name: 'alpha', anchor: { selector: 'name', label: 'alpha' } }], 'anchored by the project\'s root and the part\'s name, never by where it was drawn');
@@ -255,7 +259,7 @@ test('the Overview in Chrome: the Threads dock, a pin on what it is about across
   // and the owner's next turn is typed into the operator's session
   await p.ev(`document.getElementById('tl-c-text').focus()`);
   await p.type('thanks');
-  await p.key('Enter');
+  await p.key('Enter', 2);
   await until(() => F.keys().includes('\r'), 'typed into the operator\'s pane');
   assert.ok(F.keys().startsWith(`[devteam operator thread ${id} from the owner, via the hub] thanks (`));
   await page('Sent', `document.getElementById('tl-c-state').textContent === 'Sent.'`);
@@ -287,7 +291,7 @@ test('the Overview in Chrome: the Threads dock, a pin on what it is about across
   await page('a draft about the headline', `!document.getElementById('tl-card').hidden && document.getElementById('tl-c-title').textContent === document.querySelector('[data-pin="headline"]').textContent && TL.draft?.subject?.root === null`);
   await p.ev(`document.getElementById('tl-c-text').focus()`);
   await p.type('all of it');
-  await p.key('Enter');
+  await p.key('Enter', 2);
   await page('two pins', `document.querySelectorAll('#tl-pins .tl-pin').length === 2`);
   await until(() => F.store().filter((l) => l.type === 'thread').length === 2, 'the second thread kept');
   await page('and read back', `TL.pend.length === 0 && TL.raw.length === 2`);

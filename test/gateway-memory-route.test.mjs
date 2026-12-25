@@ -1,6 +1,6 @@
 // The box's gateway passes /memory.json through to the hub (kit-599): behind the owner's sign-in,
 // as /instances.json is, with since and after checked before the hub is asked, the hub's body
-// capped at 2 MB, and its own 502 when the hub isn't answering. The first tests run the real
+// capped at 8 MB (kit-756; 2 MB in kit-599), and its own 502 when the hub isn't answering. The first tests run the real
 // standalone hub (a copy of the kit in no repo, as the box image has it) over a fixture readings
 // file; the rest put a stand-in on the hub's port to see exactly what the gateway asks of it.
 // Run: node --test
@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort, kit, until } from './lib/kit.mjs';
 
 // The hub on this file's block (+2), its scan block (+50..+74) with nothing on it: set before the
@@ -25,7 +26,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-gwmem-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
-const CAP = 2 * 1024 * 1024;
+const CAP = 8 * 1024 * 1024;
 const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const DOWN = '{"error":"the hub isn\'t answering"}';
 
@@ -43,8 +44,7 @@ function cbor(v) {
 const sha = (b) => crypto.createHash('sha256').update(b).digest();
 const u = (b) => Buffer.from(b).toString('base64url');
 function authenticator() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
@@ -156,16 +156,21 @@ async function standIn(t, answer) {
 
 // Readings one a minute from 8 days and 2 hours back to a minute ago, each a whole reading as a box's
 // hub writes it with ten projects (the design's busy box; about 1.8 KB a line): a day thinned (about
-// 1 MB) is under 2 MB, 8 days thinned (about 2.5 MB) over it.
+// 1 MB) and 8 days thinned (about 2.5 MB) are both under the 8 MB cap.
 const NOW = Date.now();
 const PROJECTS = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`project-${String(i).padStart(2, '0')}`, { rss: 9315573760 + i, sessions: 10 + i, devteam: { dashboard: 110850048, wait: 336891904, fleet: 247758848 } }]));
 const n = (k, rss) => ({ n: k, rss });
 const KINDS = { agent: n(35, 13997387776), browser: n(8, 1031442432), devteam: n(18, 2801037312), node: n(26, 2129453056), other: n(156, 1877200896) };
 const DEVTEAM = { wait: n(5, 1113833472), sensor: n(1, 85176320), hub: n(1, 116973568), dashboard: n(6, 537415680), merge: n(1, 147361792), metrics: n(1, 230944768), fleet: n(1, 247758848), hello: n(2, 321572864) };
+// Each reading's time, ms, as the loop writes it: C1 counts its 6 hours from these.
+const ATS = [];
 const FIXTURE = (() => {
   const out = [];
   let i = 0;
-  for (let at = Math.ceil((NOW - 8 * DAY - 2 * HOUR) / MIN) * MIN; at <= NOW - MIN; at += MIN, i++) out.push(`${JSON.stringify({ v: 1, at: iso(at), working_set: 20e9 + ((i * 7919) % 1000) * 1e6, max: 51539607552, ceiling: 0.8, source: 'cgroup', sessions: 29, kinds: KINDS, devteam: DEVTEAM, projects: PROJECTS })}\n`);
+  for (let at = Math.ceil((NOW - 8 * DAY - 2 * HOUR) / MIN) * MIN; at <= NOW - MIN; at += MIN, i++) {
+    ATS.push(at);
+    out.push(`${JSON.stringify({ v: 1, at: iso(at), working_set: 20e9 + ((i * 7919) % 1000) * 1e6, max: 51539607552, ceiling: 0.8, source: 'cgroup', sessions: 29, kinds: KINDS, devteam: DEVTEAM, projects: PROJECTS })}\n`);
+  }
   return out.join('');
 })();
 
@@ -185,15 +190,23 @@ test('C1: the real hub behind the real gateway: since and after pass through a s
   await startHub(t, FIXTURE);
   const gw = await signedIn(t, 'real');
   // C1a: since=6h is the hub's 6 hours, byte for byte, and not its default 24 hours
+  const t0 = Date.now();
   const six = await throughAndDirect(gw, '/memory.json?since=6h');
+  const t1 = Date.now();
   assert.equal(six.direct.status, 200, six.direct.body.slice(0, 300));
   assert.equal(six.through.status, 200, six.through.body.slice(0, 300));
   assert.equal(six.through.headers['content-type'], 'application/json');
   assert.equal(six.through.headers['x-content-type-options'], 'nosniff');
   assert.equal(six.through.headers['cache-control'], 'no-store');
   assert.equal(six.through.body, six.direct.body, 'the hub\'s body as it sent it');
+  // The hub counts 6 hours back from its own now, taken while it served the call (so between t0 and
+  // t1), and keeps the readings at or after now - 6h. The fixture's last reading is the whole minute
+  // before NOW's, so a fixed count is off by one whenever the call crosses a minute (NOW late in its
+  // minute, or a slow runner): CI run 44733786696 counted 358. The count is the fixture's readings in
+  // that window for a now in [t0, t1]: one number, or two adjacent ones when the call crosses a minute.
+  const inSix = (now) => ATS.filter((a) => a >= now - 6 * HOUR).length;
   const n6 = six.through.json.readings.length;
-  assert.ok(n6 >= 359 && n6 <= 361, `${n6} readings in 6 hours`);
+  assert.ok(n6 >= inSix(t1) && n6 <= inSix(t0), `${n6} readings in 6 hours (the fixture holds ${inSix(t1)} to ${inSix(t0)} for the hub's now)`);
   const day = await throughAndDirect(gw, '/memory.json');
   assert.equal(day.through.status, 200);
   assert.ok(Buffer.byteLength(day.direct.body) < CAP, 'a day is under the cap');
@@ -248,20 +261,30 @@ test('C2: without a session, /memory.json is refused exactly as /instances.json 
   same(await bare.req('GET', '/memory.json?since=6h'), ulist, 'an unclaimed box');
 });
 
-test('C3: a hub body over 2 MB is refused with 502 and a log line, never truncated', async (t) => {
-  await startHub(t, FIXTURE);
+// A box past the cap (kit-756): 250 projects (a reading about 30 KB), one reading every 30 minutes for
+// 8 days, so the hub's 8 days (about 384 readings: none thinned away at that pace) are over 8 MB and
+// its day (48 readings, about 1.4 MB) under it.
+const BIG = (() => {
+  const projects = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`project-${String(i).padStart(3, '0')}`, { rss: 9315573760 + i, sessions: 10 + i % 7, devteam: { dashboard: 110850048, wait: 336891904, fleet: 247758848 } }]));
+  const out = [];
+  for (let at = Math.ceil((NOW - 8 * DAY + HOUR) / (30 * MIN)) * 30 * MIN; at <= NOW - MIN; at += 30 * MIN) out.push(`${JSON.stringify({ v: 1, at: iso(at), working_set: 20e9, max: 51539607552, ceiling: 0.8, source: 'cgroup', sessions: 29, kinds: KINDS, devteam: DEVTEAM, projects })}\n`);
+  return out.join('');
+})();
+
+test('C3: a hub body over 8 MB is refused with 502 and a log line, never truncated', async (t) => {
+  await startHub(t, BIG);
   const gw = await signedIn(t, 'big');
   const direct = await get(HUB, '/memory.json?since=8d');
   assert.equal(direct.status, 200);
-  assert.ok(Buffer.byteLength(direct.body) > CAP, `the hub's 8 days is ${Buffer.byteLength(direct.body)} bytes, over 2 MB`);
+  assert.ok(Buffer.byteLength(direct.body) > CAP, `the hub's 8 days is ${Buffer.byteLength(direct.body)} bytes, over 8 MB`);
   const before = gw.logs.length;
   const r = await gw.req('GET', '/memory.json?since=8d');
   assert.equal(r.status, 502);
   assert.equal(r.headers['content-type'], 'application/json');
-  assert.ok(r.json && typeof r.json.error === 'string' && /2 MB/.test(r.json.error), r.body.slice(0, 300));
+  assert.ok(r.json && typeof r.json.error === 'string' && /8 MB/.test(r.json.error), r.body.slice(0, 300));
   assert.equal(r.json.readings, undefined, 'none of the readings');
   assert.ok(r.body.length < 1000, 'its own short answer, not the start of the hub\'s');
-  assert.ok(gw.logs.slice(before).some((l) => /memory\.json/.test(l) && /2 MB/.test(l)), `a log line (${gw.logs.slice(before).join(' | ')})`);
+  assert.ok(gw.logs.slice(before).some((l) => /memory\.json/.test(l) && /8 MB/.test(l)), `a log line (${gw.logs.slice(before).join(' | ')})`);
   // and a day, under the cap, still passes
   assert.equal((await gw.req('GET', '/memory.json?since=24h')).status, 200);
 });
@@ -307,12 +330,12 @@ test('C5: since and after are checked before the hub is asked; only they pass, a
   }
 });
 
-test('C6: the cap is 2 MB exactly, and only JSON from the hub goes back', async (t) => {
+test('C6: the cap is 8 MB exactly, and only JSON from the hub goes back', async (t) => {
   let answer = null;
   const s = await standIn(t, (req, res) => answer(req, res));
   const gw = await signedIn(t, 'cap', { hubDeadlineMs: 1500 });
   const sized = (n) => { const head = '{"v":1,"readings":[],"pad":"'; return `${head}${'x'.repeat(n - head.length - 2)}"}`; };
-  // exactly 2 MB passes, whole; one byte more is refused, sent at once or in pieces
+  // exactly 8 MB passes, whole; one byte more is refused, sent at once or in pieces
   answer = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(sized(CAP)); };
   const at = await gw.req('GET', '/memory.json');
   assert.equal(at.status, 200);
@@ -322,7 +345,7 @@ test('C6: the cap is 2 MB exactly, and only JSON from the hub goes back', async 
   answer = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); const b = sized(CAP + 1); res.write(b.slice(0, 1000)); setTimeout(() => res.end(b.slice(1000)), 50); };
   const pieces = await gw.req('GET', '/memory.json');
   assert.equal(pieces.status, 502);
-  assert.match(pieces.json.error, /2 MB/);
+  assert.match(pieces.json.error, /8 MB/);
   // whatever else holds the port: a page, a 404, a reset, a 200 that isn't JSON, a hang
   const notReadings = [
     (req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<script>evil()</script>'); },

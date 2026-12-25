@@ -1,0 +1,7 @@
+{
+  "file": "test/lib/chain.mjs",
+  "ticket": "kit-1859-tree-fixtures-old-layout",
+  "sha256": "fe1708b8111d997243c781247ad71139f54b0d0fd372fa193dd1d56898e1347a",
+  "source_sha256": "e41b96826548d5e755e2b5a25e05ce9d6dad976bbe8fdedc93afea419080fb0a",
+  "note": "kit-1859-tree-fixtures-old-layout: the upstream-sync step gives main an old-layout kit for that step (test/lib/old-layout.mjs) and puts the launcher back after it, the same edit in the source and in this copy. Before: kit-1442-owner-answer-per-class, whose note read: PR #1332 (operator/door-wording), an operator PR with no ticket: the chain's re-ask step expects \"cite the answer instead, and only if it allows this plan\", the same edit in the source and in this copy. Before: kit-1442-owner-answer-per-class: the chain's owner-settings step asserts the split refusal."
+}

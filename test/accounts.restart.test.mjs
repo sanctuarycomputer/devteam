@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, FULL, MENU, ROOM } from './lib/accounts-fixture.mjs';
-import { hasTmux, json, until } from './lib/kit.mjs';
+import { hasTmux, json, kit, until } from './lib/kit.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
 
 test('restarting: a session at the limit menu is relaunched on the active account, no key reaching the menu, once there is room', { skip: !hasTmux }, async () => {
   const F = fixture('resume');
@@ -99,4 +100,78 @@ test('restarting: never on text that only reads like a limit, another harness, a
     assert.deepEqual(F.relaunched().sort(), ['plan-indented', 'plan-later', 'plan-scoped', 'plan-tasks'], 'nothing else');
     for (const p of [...panes, done, scoped, later, tasks, indented]) assert.equal(p.keys(), '');
   } finally { F.done(); }
+});
+
+// Claude Code 2.1.347 starts its status lines with ∷ (U+2237), as on kit-1210's and kit-1717's panes
+// on 2026-12-15 (kit-1836): the kit reads them as it reads the lines under the older marks.
+const PROMPT = 'The kit: your login changed and the account has room now. Carry on.';
+const STOP = 'Automatic continue stopped · your login changed or ended · send a prompt to continue';
+const WAITED = 'Usage limit reached · set to continue automatically at 12:30pm';
+const RULE = '─'.repeat(60);
+const BOX = [RULE, '❯ ', RULE];
+// ⎿ as Claude Code draws it, indented under a reply
+const MARKS = { new: '∷ ', hook: '  ⎿  ', stop: '■ ', cross: '✖ ', bang: '! ' };
+
+test('restarting: a login-change stop starting with ∷, or an older mark, gets one continue prompt; a pane without the stop gets none', { skip: !hasTmux }, async () => {
+  const F = fixture('glyph');
+  try {
+    const marks = { ...MARKS, reply: '⏺ ', dot: '● ', bare: '' };
+    const panes = Object.entries(marks).map(([n, m]) => [F.planner(`g-${n}`, [`${m}${WAITED}`, `${m}${STOP}`, ...BOX]), `plan-g-${n}`]);
+    const none = F.planner('g-none', BOX);
+    const waited = F.planner('g-waited', [`∷ ${WAITED}`, ...BOX]);
+    await until(() => [...panes.map(([p]) => p), none, waited].every((p) => p.shows().includes('❯')), 'the panes drawn');
+    const want = (p) => p.keys() === `${PROMPT}\r`;
+    let out = '';
+    for (let i = 0; i < 12 && !panes.every(([p]) => want(p)); i++) out += F.tick();
+    for (const [p, n] of panes) assert.ok(want(p), `${n}: the prompt and one Enter, got ${JSON.stringify(p.keys())}`);
+    for (const [, n] of panes) assert.match(out, new RegExp(`continued ${n}: its login changed`));
+    F.tick();
+    for (const [p, n] of panes) assert.equal(p.keys(), `${PROMPT}\r`, `${n}: once per stop`);
+    assert.equal(none.keys(), '', 'no stop line: nothing typed');
+    assert.equal(waited.keys(), '', 'the limit line alone: nothing typed');
+    assert.deepEqual(F.relaunched(), [], 'a prompt, never a relaunch');
+  } finally { F.done(); }
+});
+
+test("machine pane-state: Claude Code's usage-limit line starting with ∷, or an older mark, reads limit; a pane without it reads ready", { skip: !hasTmux }, async () => {
+  const F = fixture('glyph-state');
+  try {
+    const panes = Object.entries({ ...MARKS, bare: '' }).map(([n, m]) => [F.agent(`s-${n}`, [`${m}${WAITED}`, ...BOX]), n]);
+    const none = F.agent('s-none', BOX);
+    await until(() => [...panes.map(([p]) => p), none].every((p) => p.shows().includes('❯')), 'the panes drawn');
+    const state = (w) => {
+      const pane = execFileSync('tmux', ['display-message', '-p', '-t', `=${F.session}:${w}`, '#{pane_id}'], { encoding: 'utf8' }).trim();
+      const r = F.run(['machine', 'pane-state', pane]);
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    for (const [, n] of panes) assert.equal(state(`s-${n}`), 'limit', `${n}: the limit line under its mark`);
+    assert.equal(state('s-none'), 'ready', 'no limit line: at its prompt');
+  } finally { F.done(); }
+});
+
+// The four readers whose lines no pane has shown under ∷ yet, and the two stop readers: each is built
+// on the one class of marks, which takes ∷ and every older mark (kit-1836).
+test('pane readers: one class of status marks, taking ∷ and the older marks, heads every glyph-anchored reader', () => {
+  const body = (name) => kitDecl(kit, name).text;
+  const decl = body('PANE_MARK').match(/^const PANE_MARK = ('[^'\n]*');$/);
+  assert.ok(decl, 'PANE_MARK declared as one string');
+  const mark = new RegExp(`^${JSON.parse(decl[1].replace(/^'|'$/g, '"'))}$`);
+  for (const g of ['∷', '⎿', '■', '✖', '!']) assert.ok(mark.test(g), `the class takes ${g}`);
+  for (const g of ['⏺', '●', '│', 'a', ' ']) assert.ok(!mark.test(g), `the class leaves ${JSON.stringify(g)} to each reader`);
+  const readers = {
+    LIMIT_HIT: body('LIMIT_HIT'),
+    LIMIT_BANNER: body('LIMIT_BANNER'),
+    PANE_LIMIT_LINE: body('PANE_LIMIT_LINE'),
+    'otherAccountDialog notice': body('otherAccountDialog').match(/const notice = .*$/m)?.[0],
+    'otherAccountDialog own': body('otherAccountDialog').match(/const own = .*$/m)?.[0],
+    'otherAccountDialog cut': body('otherAccountDialog').match(/return own \? .*$/m)?.[0],
+    'loginChangedStop stopHead': body('loginChangedStop').match(/const stopHead = .*$/m)?.[0],
+    'launchAccount.loginStopped stopHead': body('launchAccount').match(/loginStopped:[\s\S]*?const stopHead = .*$/m)?.[0],
+  };
+  for (const [name, line] of Object.entries(readers)) {
+    assert.ok(line, `${name} found`);
+    assert.match(line, /\$\{PANE_MARK\}/, `${name} is built on PANE_MARK`);
+    assert.doesNotMatch(line, /\[[^\]]*[⎿■✖]/, `${name} keeps no class of marks of its own`);
+  }
 });

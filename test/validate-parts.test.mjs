@@ -7,11 +7,21 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { kit, fleetFixture, write, json } from './lib/kit.mjs';
+import { kit, fleetFixture, json } from './lib/kit.mjs';
+import { SUP, partsProject } from './lib/kit-1205-validate-parts.mjs';
+import { kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SUP = { DEVTEAM_ROLE: 'supervisor' };
+// The kit's split file these cases name parts of: the script that holds cmdReady, by its path in a project
+// (docs/devteam/scripts/devteam.mjs at the source, a module in the package); cmdWaves is a second part of the same file
+// on both layouts. GF holds the globs region (the same file at the source)
+const RF = `docs/devteam/${kitDecl(kit, 'cmdReady').file}`, GF = `docs/devteam/${kitDecl(kit, 'globsOverlap').file}`;
+assert.equal(kitDecl(kit, 'cmdWaves').file, kitDecl(kit, 'cmdReady').file, 'cmdReady and cmdWaves share a file');
+const KITF = [...new Set([RF, GF])];
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
 const DTREL = 'docs/devteam/scripts/devteam.mjs';
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 
 // The pure parts region of devteam.mjs, run on its own.
 function partsFns() {
@@ -349,55 +359,29 @@ test('split_files: a setting of its own, [] by default, on the Settings page', (
   } finally { F.done(); }
 });
 
-// A project whose main lists split files, with chore tickets on them. A ticket's touches are set
-// with ticket set; validate and ready are the supervisor's.
-const editSettings = (dir, fn) => {
-  const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
-  const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
-  const j = JSON.parse(m[1]);
-  fn(j);
-  fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
-};
-function partsProject(name, split) {
-  const F = fleetFixture(name);
-  F.split = (list) => {
-    editSettings(F.old, (j) => { j.split_files = list; });
-    F.g(['commit', '-qam', `split_files ${list.length}`], F.old);
-    F.g(['push', '-q', 'origin', 'main'], F.old);
-  };
-  F.split(split);
-  F.ticket = (id, touches, extra = {}) => F.ok(F.old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'app', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['the part is changed'], notes: 'a test ticket', ...extra })], SUP);
-  F.touches = (id, touches) => F.ok(F.old, ['ticket', 'set', id, '--json', JSON.stringify({ touches })], SUP);
-  F.validate = (env = {}) => { const r = F.run(F.old, ['validate'], { ...SUP, ...env }); return `${r.out}\n${r.err}`; };
-  F.d4 = (a, b, env) => F.validate(env).split('\n').filter((l) => l.includes(`${a} and ${b} can run concurrently`) || l.includes(`${b} and ${a} can run concurrently`));
-  return F;
-}
-const DT = 'docs/devteam/scripts/devteam.mjs';
-
 test('D4 and ready: different parts of one split file run together; the same part, a nested one, or the whole file do not', () => {
-  const F = partsProject('parts-d4', [DT]);
+  const F = partsProject('parts-d4', KITF);
   try {
-    F.ticket('app-01-ready', [`${DT}#cmdReady`]);
-    F.ticket('app-02-other', [`${DT}#cmdValidate`]);
+    F.ticket('app-01-ready', [`${RF}#cmdReady`]);
+    F.ticket('app-02-other', [`${RF}#cmdWaves`]);
     assert.deepEqual(F.d4('app-01-ready', 'app-02-other'), [], 'different parts: no D4');
-    F.touches('app-02-other', [`${DT}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdReady`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'the same part: D4');
-    F.touches('app-02-other', [DT]);
+    F.touches('app-02-other', [RF]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'a part and the whole file: D4');
-    F.touches('app-01-ready', [`${DT}#globs`]);
-    F.touches('app-02-other', [`${DT}#globsOverlap`]);
+    F.touches('app-01-ready', [`${GF}#globs`]);
+    F.touches('app-02-other', [`${GF}#globsOverlap`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'a region and a function inside it: D4');
-    F.touches('app-01-ready', [`${DT}#+cmdNew`]);
-    F.touches('app-02-other', [`${DT}#+cmdNew`]);
+    F.touches('app-01-ready', [`${RF}#+cmdNew`]);
+    F.touches('app-02-other', [`${RF}#+cmdNew`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'the same new part: D4');
-    F.touches('app-02-other', [`${DT}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdReady`]);
     assert.deepEqual(F.d4('app-01-ready', 'app-02-other'), [], 'a new part and an existing one: no D4');
-    // ready: with app-01 running on #cmdReady, a #cmdValidate ticket doesn't wait for it; a #cmdReady or whole-file one does
-    F.touches('app-01-ready', [`${DT}#cmdReady`]);
-    F.touches('app-02-other', [`${DT}#cmdValidate`]);
-    F.ticket('app-03-same', [`${DT}#cmdReady`], { depends_on: [] });
-    F.ticket('app-04-whole', [DT]);
+    // ready: with app-01 running on #cmdReady, a #cmdWaves ticket doesn't wait for it; a #cmdReady or whole-file one does
+    F.touches('app-01-ready', [`${RF}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdWaves`]);
+    F.ticket('app-03-same', [`${RF}#cmdReady`], { depends_on: [] });
+    F.ticket('app-04-whole', [RF]);
     F.ok(F.old, ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'app-01-ready' });
     const rows = Object.fromEntries(json(F.ok(F.old, ['ready', '--json'], SUP)).ready.map((r) => [r.id, r]));
     assert.ok(rows['app-02-other'], 'app-02-other is ready');
@@ -405,17 +389,17 @@ test('D4 and ready: different parts of one split file run together; the same par
     assert.deepEqual(rows['app-03-same']?.overlaps_active, ['app-01-ready'], 'the same part waits');
     assert.deepEqual(rows['app-04-whole']?.overlaps_active, ['app-01-ready'], 'the whole file waits');
     // a file main lacks: its parts can't be read, so they overlap (validate also refuses them)
-    F.split([DT, 'docs/devteam/scripts/nope.mjs', 'docs/devteam/scripts']);
+    F.split([...KITF, 'docs/devteam/scripts/nope.mjs', 'docs/devteam/scripts']);
     F.touches('app-01-ready', ['docs/devteam/scripts/nope.mjs#a']);
     F.touches('app-02-other', ['docs/devteam/scripts/nope.mjs#b']);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'a file missing at main: D4');
     // a part of a folder (listed itself) and a part of a file in it are different paths: D4
     F.touches('app-01-ready', ['docs/devteam/scripts#a']);
-    F.touches('app-02-other', [`${DT}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdReady`]);
     assert.equal(F.d4('app-01-ready', 'app-02-other').length, 1, 'different paths that overlap: D4');
-    F.touches('app-01-ready', [`${DT}#cmdReady`]);
-    F.touches('app-02-other', [`${DT}#cmdValidate`]);
-    F.split([DT]);
+    F.touches('app-01-ready', [`${RF}#cmdReady`]);
+    F.touches('app-02-other', [`${RF}#cmdWaves`]);
+    F.split(KITF);
     // split_files listing nothing changes nothing: any file splits by part
     F.split([]);
     assert.deepEqual(F.d4('app-01-ready', 'app-02-other'), [], 'an unlisted file splits too');
@@ -424,219 +408,46 @@ test('D4 and ready: different parts of one split file run together; the same par
 });
 
 test('validate: each named part exists at main, in any file; another ticket\'s part errors only warn under a gate', () => {
-  const KIT4 = [DT, 'docs/devteam/dashboard/index.html', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/supervisor.md'];
+  // kit-987: in the tree the pages are the apps (kit-package-apps): the dashboard's devteam-shell-js region moved
+  // with its markers to the shared shell, and the hub's tab bar is its own hubTab; both files, as the tree has them,
+  // go on the project's main beside the kit's
+  const DASH = 'apps/dashboard/src/shared/shell/shell.ts', HUB = 'apps/hub/src/views/hub-shell/route.ts';
+  const KIT4 = [...KITF, DASH, HUB, 'docs/devteam/process/supervisor.md'];
   const F = partsProject('parts-validate', [...KIT4, 'docs/devteam/scripts/nope.mjs']);
   try {
+    for (const f of [DASH, HUB]) {
+      fs.mkdirSync(path.dirname(path.join(F.old, f)), { recursive: true });
+      fs.writeFileSync(path.join(F.old, f), cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', f), 'utf8'));
+    }
+    F.g(['add', '-A'], F.old);
+    F.g(['commit', '-qm', 'the apps\' two files'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
     const errs = (id) => F.validate().split('\n').filter((l) => l.startsWith(`error: ${id}: touches`));
     const bad = {
-      'app-11-missing': [`${DT}#noSuchPart`, /has no part noSuchPart at main/],
-      'app-12-plus': [`${DT}#+cmdReady`, /already has a part cmdReady at main; name it without \+/],
+      'app-11-missing': [`${RF}#noSuchPart`, /has no part noSuchPart at main/],
+      'app-12-plus': [`${RF}#+cmdReady`, /already has a part cmdReady at main; name it without \+/],
       'app-13-unlisted': ['docs/devteam/process/worker.md#no-such-heading', /worker\.md has no part no-such-heading at main/],
       'app-18-folder': ['docs/devteam/scripts#cmdReady', /is not a file on main; a ticket that creates a file names it whole/],
       'app-14-glob': ['docs/devteam/scripts/*.mjs#x', /a part names one file, not a glob/],
       'app-15-nofile': ['docs/devteam/scripts/nope.mjs#x', /is not a file on main; a ticket that creates a file names it whole/],
-      'app-16-name': [`${DT}#a b`, /a part's name is letters, digits/],
-      'app-17-plus2': [`${DT}#++x`, /a part's name is letters, digits/],
+      'app-16-name': [`${RF}#a b`, /a part's name is letters, digits/],
+      'app-17-plus2': [`${RF}#++x`, /a part's name is letters, digits/],
     };
     for (const [id, [entry]] of Object.entries(bad)) F.ticket(id, [entry]);
     for (const [id, [, re]] of Object.entries(bad)) { const e = errs(id); assert.equal(e.length, 1, `${id}: ${e.join(' | ')}`); assert.match(e[0], re); }
     for (const id of Object.keys(bad)) F.touches(id, [`app/${id}.txt`]);
     // one part of each of the four files the done-when names, and a region
-    F.ticket('app-21-four', [`${DT}#cmdReady`, 'docs/devteam/dashboard/index.html#devteam-shell-js', 'docs/devteam/dashboard/hub.html#tabBar', 'docs/devteam/process/supervisor.md#3-the-tick', `${DT}#globs`]);
+    F.ticket('app-21-four', [`${RF}#cmdReady`, `${DASH}#devteam-shell-js`, `${HUB}#hubTab`,'docs/devteam/process/supervisor.md#3-the-tick', `${GF}#globs`]);
     assert.deepEqual(errs('app-21-four'), []);
     // a part a dependency adds
-    F.ticket('app-31-adds', [`${DT}#+cmdPartsProbe`]);
-    F.ticket('app-32-uses', [`${DT}#cmdPartsProbe`], { depends_on: ['app-31-adds'] });
+    F.ticket('app-31-adds', [`${RF}#+cmdPartsProbe`]);
+    F.ticket('app-32-uses', [`${RF}#cmdPartsProbe`], { depends_on: ['app-31-adds'] });
     assert.deepEqual(errs('app-32-uses'), [], 'named once a dependency adds it');
     assert.deepEqual(errs('app-31-adds'), []);
     // scoped: under another ticket's gate a part error warns; under its own it fails
-    F.touches('app-32-uses', [`${DT}#noSuchPart`]);
+    F.touches('app-32-uses', [`${RF}#noSuchPart`]);
     const under = (scope) => F.validate({ DEVTEAM_GATE_TICKET: scope }).split('\n').filter((l) => l.includes('app-32-uses: touches'));
     assert.match(under('app-31-adds').join('\n'), /^warning: app-32-uses: touches .*not app-31-adds's to fix$/m);
     assert.match(under('app-32-uses').join('\n'), /^error: app-32-uses: touches/m);
-  } finally { F.done(); }
-});
-
-test('any file splits: functions of an unlisted .mjs, Markdown headings, a Python region; a whole claim on a big file that orders two tickets warns', () => {
-  const F = partsProject('parts-any', []);
-  try {
-    // a Python file with # regions, and a small .mjs, on main
-    const PY = 'app/tool.py', SMALL = 'app/small.mjs';
-    write(path.join(F.old, PY), ['import os', '', '# fetch start', 'def fetch():', '    return 1', '# fetch end', '', '# store start', 'def store():', '    return 2', '# store end', ''].join('\n'));
-    write(path.join(F.old, SMALL), ['export function a() {}', 'export function b() {}', ''].join('\n'));
-    F.g(['add', '-A'], F.old);
-    F.g(['commit', '-qm', 'files with parts'], F.old);
-    F.g(['push', '-q', 'origin', 'main'], F.old);
-    const WMD = 'docs/devteam/process/worker.md';
-    F.ticket('app-01-a', [`${DT}#cmdReady`, `${WMD}#3-the-rules`, `${PY}#fetch`]);
-    F.ticket('app-02-b', [`${DT}#cmdValidate`, `${WMD}#4-the-loop-with-superpowers`, `${PY}#store`]);
-    assert.deepEqual(F.d4('app-01-a', 'app-02-b'), [], 'different functions, headings and regions of unlisted files: no D4');
-    assert.doesNotMatch(F.validate(), /error: app-0[12]-\S+: touches/, 'every part exists at main');
-    const one = (a, b) => { F.touches('app-01-a', a); F.touches('app-02-b', b); return F.d4('app-01-a', 'app-02-b').length; };
-    assert.equal(one([`${DT}#cmdReady`], [`${DT}#cmdReady`]), 1, 'the same function: D4');
-    assert.equal(one([`${DT}#cmdReady`], [DT]), 1, 'a function and the whole file: D4');
-    assert.equal(one([`${WMD}#3-the-rules`], [`${WMD}#3-the-rules`]), 1, 'the same heading: D4');
-    assert.equal(one([`${WMD}#3-the-rules`], [WMD]), 1, 'a heading and the whole file: D4');
-    assert.equal(one([`${PY}#fetch`], [`${PY}#fetch`]), 1, 'the same region: D4');
-    assert.equal(one([`${PY}#fetch`], [PY]), 1, 'a region and the whole file: D4');
-    assert.equal(one([`${PY}#fetch`], ['app/*.py']), 1, 'a region and a glob over the file: D4');
-    assert.equal(one([`${PY}#fetch`], [`${PY}#store`]), 0, 'two regions: no D4');
-    assert.equal(one([`${WMD}#worker`], [`${WMD}#+new-section`]), 1, 'a title heading holds the whole file: a new part overlaps it');
-    assert.equal(one([`${WMD}#3-the-rules`], [`${WMD}#+new-section`]), 0, 'a new part and a section: no D4');
-    // a missing part is refused, in an unlisted file too
-    F.touches('app-01-a', [`${PY}#nope`]);
-    assert.match(F.validate(), /error: app-01-a: touches "app\/tool\.py#nope": app\/tool\.py has no part nope at main/);
-    // ordered: app-02 depends on app-01, and app-01 claims the big kit script whole
-    F.touches('app-01-a', [DT]);
-    F.ok(F.old, ['ticket', 'set', 'app-02-b', '--json', JSON.stringify({ touches: [`${DT}#cmdValidate`], depends_on: ['app-01-a'] })], SUP);
-    const warn = () => F.validate().split('\n').filter((l) => /whole-file claim on a big file orders/.test(l));
-    assert.equal(warn().length, 1, 'a big file claimed whole orders them: a warning');
-    assert.match(warn()[0], /^warning: .*app-02-b depends on app-01-a, and they share only docs\/devteam\/scripts\/devteam\.mjs \(\d+ lines\), claimed whole/);
-    assert.doesNotMatch(F.validate(), /^error: .*whole-file claim/m, 'never an error');
-    F.touches('app-01-a', [`${DT}#cmdReady`]);
-    F.touches('app-02-b', [`${DT}#cmdReady`]);
-    assert.deepEqual(warn(), [], 'both name the same part: a real overlap, no warning');
-    F.touches('app-01-a', [DT, 'app/other.txt']);
-    F.touches('app-02-b', [`${DT}#cmdValidate`, 'app/other.txt']);
-    assert.deepEqual(warn(), [], 'they share another file too: no warning');
-    F.touches('app-01-a', [SMALL]);
-    F.touches('app-02-b', [`${SMALL}#b`]);
-    assert.deepEqual(warn(), [], 'a small file claimed whole: no warning');
-    F.split([SMALL]);
-    assert.equal(warn().length, 1, 'a small file split_files lists: a warning');
-  } finally { F.done(); }
-});
-
-// A branch ticket/<id> off main in a worktree of its own, with these edits (file -> text -> text),
-// committed; check-ticket runs from the main checkout, whose kit is untouched. Its footprint lines.
-function branchFootprint(F, id, edits) {
-  const w = path.join(F.base, `wt-${id}`);
-  F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, w, 'origin/main'], F.old);
-  for (const [file, fn] of edits) { const f = path.join(w, file); write(f, fn(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '')); }
-  F.g(['add', '-A'], w);
-  F.g(['commit', '-qm', `${id}: edits`], w);
-  const sha = F.g(['rev-parse', 'HEAD'], w);
-  F.g(['worktree', 'remove', '--force', w], F.old);
-  const r = F.run(F.old, ['check-ticket', id, '--sha', sha], SUP);
-  return `${r.out}\n${r.err}`.split('\n').filter((l) => /outside touches|changes parts of/.test(l)).join('\n');
-}
-const swap = (a, b) => (text) => { assert.ok(text.includes(a), `the file has ${a}`); return text.replace(a, b); };
-const inReady = swap('function cmdReady() {\n  const ts = tickets();', 'function cmdReady() {\n  const ts = tickets(); // edited');
-const inValidate = swap('function cmdValidate() {\n  const ts = tickets();', 'function cmdValidate() {\n  const ts = tickets(); // edited');
-const hello = swap('function cmdWaves() {', '// says hello\nfunction cmdPartsProbe() {\n  return 1;\n}\n\nfunction cmdWaves() {');
-
-test('the merge gate: a change to a part the ticket did not name is refused', () => {
-  const SUPMD = 'docs/devteam/process/supervisor.md';
-  const F = partsProject('parts-gate', [DT, SUPMD]);
-  try {
-    const run = (id, touches, edits) => { F.ticket(id, touches); return branchFootprint(F, id, edits); };
-    assert.equal(run('app-41-named', [`${DT}#cmdReady`], [[DT, inReady]]), '', 'only the named part changed');
-    const two = run('app-42-two', [`${DT}#cmdReady`], [[DT, (t) => inValidate(inReady(t))]]);
-    assert.match(two, /changes parts of docs\/devteam\/scripts\/devteam\.mjs the ticket doesn't name: cmdValidate \(/);
-    assert.match(two, /a part not named is a design-change to the supervisor/);
-    assert.doesNotMatch(two, /cmdReady/);
-    assert.match(run('app-43-new', [`${DT}#cmdReady`], [[DT, hello]]), /doesn't name: cmdPartsProbe/, 'a new function needs its #+name');
-    assert.equal(run('app-44-plus', [`${DT}#+cmdPartsProbe`], [[DT, hello]]), '', 'named with +');
-    assert.equal(run('app-45-whole', [DT], [[DT, (t) => hello(inValidate(inReady(t)))]]), '', 'a whole-file entry takes anything');
-    assert.match(run('app-46-rest', [`${DT}#cmdReady`], [[DT, swap("import os from 'node:os';", "import os from 'node:os'; // edited")]]), /doesn't name: the file's rest/);
-    assert.match(run('app-47-del', [`${DT}#cmdReady`], [[DT, (t) => t.replace(/\nfunction cmdValidate\(\) \{[\s\S]*?\n\}\n/, '\n')]]), /doesn't name: cmdValidate/, 'deleting a part is changing it');
-    assert.match(run('app-48-plusold', [`${DT}#+cmdReady`], [[DT, inReady]]), /doesn't name: cmdReady/, '+name never covers a part the base has');
-    const inGlobs = swap('function globsOverlap(a, b) {', 'function globsOverlap(a, b) { // edited');
-    const addGlobs = swap('/* globs end */', 'function globsNew() {}\n/* globs end */');
-    assert.equal(run('app-49-region', [`${DT}#globs`], [[DT, (t) => addGlobs(inGlobs(t))]]), '', 'a named region: edit and add inside it');
-    // headings
-    const underMon = swap('### Monitoring\n', '### Monitoring\n\nEdited.\n');
-    const underDrift = swap('## 4. Fixing drift\n', '## 4. Fixing drift\n\nEdited.\n');
-    assert.equal(run('app-51-tick', [`${SUPMD}#3-the-tick`], [[SUPMD, underMon]]), '', 'a sub-heading is its heading\'s');
-    assert.match(run('app-52-drift', [`${SUPMD}#3-the-tick`], [[SUPMD, underDrift]]), /changes parts of docs\/devteam\/process\/supervisor\.md the ticket doesn't name: supervisor\/4-fixing-drift/);
-    // a file split_files doesn't list is judged by its parts just the same
-    const WMD = 'docs/devteam/process/worker.md';
-    const inRules = swap('## 3. The rules\n', '## 3. The rules\n\nEdited.\n');
-    assert.equal(run('app-53-unlisted', [`${WMD}#3-the-rules`], [[WMD, inRules]]), '', 'an unlisted file: the named heading may change');
-    assert.match(run('app-54-unlisted-other', [`${WMD}#3-the-rules`], [[WMD, swap('## 2. Catch up before you act\n', '## 2. Catch up before you act\n\nEdited.\n')]]), /changes parts of docs\/devteam\/process\/worker\.md the ticket doesn't name: worker\/2-catch-up-before-you-act/, 'and another heading is refused');
-  } finally { F.done(); }
-});
-
-test('planning.md, worker.md, supervisor.md and the schema say the same about parts', () => {
-  const doc = (f) => fs.readFileSync(path.join(kit, f), 'utf8').replace(/\s+/g, ' ');
-  const planning = doc('process/planning.md'), worker = doc('process/worker.md'), supervisor = doc('process/supervisor.md');
-  for (const [name, d] of [['planning.md', planning], ['worker.md', worker], ['supervisor.md', supervisor]]) assert.match(d, /`path#name`/, `${name} names the path#name syntax`);
-  for (const [name, d] of [['planning.md', planning], ['supervisor.md', supervisor]]) {
-    assert.match(d, /`split_files`/, `${name} names split_files`);
-    assert.match(d, /1,500 lines/, `${name} names the big-file threshold`);
-  }
-  assert.match(planning, /Any file may be named by part/);
-  assert.match(planning, /`# name start` … `# name end`/);
-  assert.doesNotMatch(worker, /split_files/, 'a worker has no setting to read');
-  assert.match(planning, /`path#\+name`/);
-  assert.match(planning, /validate` checks each named part exists at main/);
-  for (const [name, d] of [['worker.md', worker], ['supervisor.md', supervisor]]) {
-    assert.match(d, /merges? (`origin\/main`|main) (into your branch )?before each review and before (you ask for the merge|asking for the merge)/, `${name}: merge main before each review and before merge`);
-    assert.match(d, /merge conflict in a part another ticket named/, `${name}: a conflict goes back to the worker`);
-  }
-  assert.match(worker, /one you find you must change is a `design-change`/);
-  assert.match(worker, /merge conflict in a part another ticket named is yours to resolve/, 'the worker resolves it');
-  assert.match(supervisor, /merge conflict in a part another ticket named goes back to that worker/, 'the supervisor sends it back');
-  const schema = json(fs.readFileSync(path.join(kit, 'schema/log.schema.json'), 'utf8'));
-  const find = (o) => (o && typeof o === 'object' ? (o.touches?.description ?? Object.values(o).map(find).find(Boolean)) : undefined);
-  assert.match(find(schema), /path#name names one part/);
-});
-
-test('validate: a mostly serial graph warns, and names the links that only serialize whole-file touches of a split file', () => {
-  const F = partsProject('parts-serial', [DT]);
-  try {
-    const serial = () => F.validate().split('\n').filter((l) => l.includes('mostly serial'));
-    const ids = Array.from({ length: 9 }, (_, i) => `app-${String(i + 41)}-step`);
-    ids.forEach((id, i) => F.ticket(id, [DT], { depends_on: i ? [ids[i - 1]] : [] }));
-    let w = serial();
-    assert.equal(w.length, 1, w.join(' | '));
-    assert.match(w[0], /^warning: the unmerged ticket graph is mostly serial: its longest dependency chain is 9 tickets deep \(app-41-step … app-49-step\)/);
-    assert.match(w[0], /8 of its 8 links only serialize whole-file touches of a file split_files lists, e\.g\. app-42-step on app-41-step \(docs\/devteam\/scripts\/devteam\.mjs\); app-43-step on app-42-step/);
-    assert.match(w[0], /name the parts each changes \(path#name\) and drop the dependencies that only serialize/);
-    assert.doesNotMatch(F.validate(), /^error: .*mostly serial/m, 'a warning, never an error');
-    // the same chain over a file split_files doesn't list: still serial, with no parts hint
-    for (const id of ids) F.touches(id, ['app/shared.txt']);
-    w = serial();
-    assert.equal(w.length, 1);
-    assert.doesNotMatch(w[0], /split_files/);
-    assert.match(w[0], /find dependencies a contract ticket or a split could break/);
-    // named parts and no serializing dependencies: wide, so no warning
-    ids.forEach((id) => F.ok(F.old, ['ticket', 'set', id, '--json', JSON.stringify({ touches: [`${DT}#+part${id.replace(/-/g, '')}`], depends_on: [] })], SUP));
-    assert.deepEqual(serial(), []);
-    // a short chain is not serial
-    ids.slice(1, 5).forEach((id, i) => F.ok(F.old, ['ticket', 'set', id, '--json', JSON.stringify({ depends_on: [ids[i]] })], SUP));
-    assert.deepEqual(serial(), []);
-  } finally { F.done(); }
-});
-
-test('validate: a deep chain beside enough ready tickets is not serial, and named parts that really overlap are not a serializing link', () => {
-  const F = partsProject('parts-serial-wide', [DT]);
-  try {
-    const serial = () => F.validate().split('\n').filter((l) => l.includes('mostly serial'));
-    const ids = Array.from({ length: 9 }, (_, i) => `app-${String(i + 41)}-step`);
-    ids.forEach((id, i) => F.ticket(id, [DT], { depends_on: i ? [ids[i - 1]] : [] }));
-    // 9 deep, 2 ready (app-41 and one free ticket): 9 >= 4 x 2, still serial
-    F.ticket('app-61-free', ['app/free-1.txt']);
-    let w = serial();
-    assert.equal(w.length, 1, w.join(' | '));
-    assert.match(w[0], /9 tickets deep .* while 2 of 10 are ready/);
-    // 3 ready: 9 < 4 x 3, wide enough, no warning
-    F.ticket('app-62-free', ['app/free-2.txt']);
-    assert.deepEqual(serial(), []);
-    // a dependency that has merged, or been superseded, doesn't hold a ticket back: the three are still ready
-    F.ticket('app-30-merged', ['app/merged.txt']);
-    F.g(['commit', '-q', '--allow-empty', '-m', 'app-30-merged: work'], F.old);
-    F.g(['push', '-q', 'origin', 'main'], F.old);
-    F.ticket('app-31-old', ['app/old.txt'], { superseded_by: 'app-30-merged' });
-    for (const id of ['app-41-step', 'app-61-free', 'app-62-free']) F.ok(F.old, ['ticket', 'set', id, '--json', JSON.stringify({ depends_on: ['app-30-merged', 'app-31-old'] })], SUP);
-    assert.deepEqual(serial(), [], 'merged and superseded dependencies leave the width at 3');
-    F.ok(F.old, ['ticket', 'set', 'app-62-free', '--json', JSON.stringify({ depends_on: ['app-61-free'] })], SUP);
-    assert.equal(serial().length, 1, 'back to 2 ready: serial again');
-    // every link names the same part on both sides: they really overlap, so none only serializes
-    for (const id of ids) F.touches(id, [`${DT}#cmdReady`]);
-    w = serial();
-    assert.equal(w.length, 1, w.join(' | '));
-    assert.doesNotMatch(w[0], /only serialize/);
-    assert.match(w[0], /find dependencies a contract ticket or a split could break/);
   } finally { F.done(); }
 });

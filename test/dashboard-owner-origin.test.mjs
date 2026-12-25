@@ -13,6 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { innerDecl, kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -30,7 +32,7 @@ async function fixture(t, name, offset) {
   const first = (s) => s.split('\n')[0].trim();
   const Q = first(dt(['ask', '--question', 'Ship it?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP));
   const Q2 = first(dt(['ask', '--question', 'And the docs?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP));
-  const G = first(dt(['goal', 'add', '--title', 'Alpha', '--priority', '1'], SUP));
+  const G = first(dt(['goal', 'add', '--title', 'Alpha', '--priority', '1', '--from', Q], SUP));
   const T = (dt(['thread', 'new', '--title', 'A thread', '--', 'first words']).match(/\bt-\d{8}-\d{9}-[a-z0-9-]+/) ?? [])[0];
   assert.ok(T, 'a thread to act on');
   const { dash, port } = await dashboardOnFreePort(root, env);
@@ -39,25 +41,22 @@ async function fixture(t, name, offset) {
   // every log line, from both log folders
   const logDirs = [path.join(root, 'docs/devteam/run/log'), path.join(root, 'docs/devteam/project/log')];
   const logFiles = () => logDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(d, f)) : []));
-  const logHash = () => crypto.createHash('sha256').update(logFiles().sort().map((f) => `${f}\0${fs.readFileSync(f, 'utf8')}`).join('\0')).digest('hex');
-  const lines = () => logFiles().flatMap((f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const logHash = () => crypto.createHash('sha256').update(logFiles().sort().map((f) => `${f}\0${cliRead(fs.readFileSync, fs, f, 'utf8')}`).join('\0')).digest('hex');
+  const lines = () => logFiles().flatMap((f) => cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   return { root, dt, dash, port, B, Q, Q2, G, T, logHash, lines, later };
 }
 
 // The action names, read from the dashboard's own source (dashboardActions' ACTIONS table), so an
 // action added later is covered here without anyone remembering to.
 function actionNames(root) {
-  const src = fs.readFileSync(path.join(root, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
-  const start = src.indexOf('  const ACTIONS = {\n', src.indexOf('function dashboardActions()'));
-  const end = src.indexOf('\n  };\n', start);
-  assert.ok(start > 0 && end > start, 'the ACTIONS table in devteam.mjs');
-  return [...src.slice(start, end).matchAll(/^ {4}'?([a-z][a-z-]*)'?: \(b\) =>/gm)].map((m) => m[1]);
+  return [...innerDecl(kitDecl(path.join(root, 'docs/devteam'), 'dashboardActions').text, 'ACTIONS', 'dashboardActions').matchAll(/^ {4}'?([a-z][a-z-]*)'?: \(b\) =>/gm)].map((m) => m[1]);
 }
 
 // A body each action would take and act on: refused, nothing may come of it.
 const bodies = (F) => ({
   answer: { id: F.Q, answer: 'Yes' },
   correct: { id: F.Q, reason: 'a bare client says so' },
+  'answer-unrebind': { id: F.Q },
   'goal-hold': { id: F.G, mode: 'park' },
   fleet: { op: 'drain', reason: 'a bare client says so' },
   'goal-met': { id: F.G },
@@ -73,6 +72,8 @@ const bodies = (F) => ({
   'thread-resolve': { id: F.T, outcome: 'forged' },
   'thread-reopen': { id: F.T },
   'thread-accept': { id: F.T, at: new Date().toISOString() },
+  'thread-accept-addressed': { id: F.T, at: new Date().toISOString() },
+  'artifact-handoff': { slug: 'pricing', at: 'main' },
 });
 
 const post = (B, name, body, headers) => fetch(`${B}/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });

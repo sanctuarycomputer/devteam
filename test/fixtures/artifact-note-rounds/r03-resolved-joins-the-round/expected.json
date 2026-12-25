@@ -1,0 +1,31 @@
+{
+ "about": "the hand-over makes the open round its round, the resolved note too (round alone): its pins carry over, and the next open round starts at 1",
+ "notes": [
+  {
+   "thread": "t-20261126-100103000-owner",
+   "round": "m-20261126-101003000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100203000-owner",
+   "round": "m-20261126-101003000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100303000-owner",
+   "round": "m-20261126-101003000-owner",
+   "pin": 3
+  },
+  {
+   "thread": "t-20261126-101103000-owner",
+   "round": "open",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

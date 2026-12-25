@@ -1,0 +1,18 @@
+/* kit-1075: index.html's css-loop-tabs (empty there too since kit-340) and css-loop-tables regions; regions.css loads them after css-inbox, as index.html has them. */
+/* css-loop-tabs start */
+
+/* css-loop-tabs end */
+/* css-loop-tables start */
+  /* Self Improvement's tables (kit-96): each tab one flush card holding its table, at the grid's width */
+  /* the tab bar is the Loop's first content: its tabs' text --page-top below the bar, as Goals' */
+  #loop > #loop-tabs:first-child > .tabbar { margin-top: -8px; }
+  .loop-panel { margin-top: 12px; }
+  .loop-panel .card.flush { max-width: none; }
+  /* a valence, red to green */
+  .sign { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sign.s-2 { color: var(--red-fg); } .sign.s-1 { color: color-mix(in srgb, var(--red-fg) 70%, var(--muted)); } .sign.s0 { color: var(--muted); }
+  .sign.s1 { color: color-mix(in srgb, var(--green-fg) 70%, var(--muted)); } .sign.s2 { color: var(--green-fg); }
+  /* the header's toggles (Orient's Needs orienting, Decide's two), pressed as the Board's Needs attention */
+  .pagebar .extra button[data-f="orient"], .pagebar .extra button[data-dec] { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }
+  .pagebar .extra button[data-f="orient"][aria-pressed="true"], .pagebar .extra button[data-dec][aria-pressed="true"] { background: var(--well); color: var(--fg); border-color: var(--fg-2); }
+/* css-loop-tables end */

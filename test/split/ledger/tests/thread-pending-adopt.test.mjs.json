@@ -1,0 +1,7 @@
+{
+  "file": "test/thread-pending-adopt.test.mjs",
+  "ticket": "kit-1804-apps-port-send-id-adopt",
+  "sha256": "f35aa6cab77f5871c31ecee5297a6c336b53e097e136031fc44950cb30e47655",
+  "source_sha256": "1916df1f69f52df2f5ceea975f482f22c39dd2e2e23934e17efb53c5b7a1a920",
+  "note": "kit-1804: the page hook stops the poll by f === window.load and knows the Send's ticker by its words (the built app renames functions); lsGet and tlDraftKey, no globals of the app, are defined in it. Every assert is main's, word for word."
+}

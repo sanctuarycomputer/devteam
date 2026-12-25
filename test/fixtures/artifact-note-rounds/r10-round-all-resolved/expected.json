@@ -1,0 +1,25 @@
+{
+ "about": "a round whose notes are all resolved counts nothing, and keeps its pins",
+ "notes": [
+  {
+   "thread": "t-20261126-100110000-owner",
+   "round": "m-20261126-101010000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100210000-owner",
+   "round": "m-20261126-101010000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100310000-owner",
+   "round": "m-20261126-101010000-owner",
+   "pin": 3
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0
+ }
+}

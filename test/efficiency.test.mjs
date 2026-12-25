@@ -1,6 +1,6 @@
 // The efficiency findings (supervisor.md §9) from records made to cross each threshold, and to stay
 // under it: waiting-heavy (over half of ticket hours waiting), review-churn (over 60% of a stage's
-// first passes rejected), mis-rated (an S ticket with 3 final passes), and top_blocking_rules by value.
+// first passes rejected), mis-rated (an S ticket with 2 rejected final reviews), and top_blocking_rules by value.
 // None of them needs measured spend: a fleet with no harness logs gets them too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +29,7 @@ test('efficiency findings fire over their thresholds and stay quiet under them, 
     put('e-02-calm', 'spec-1.md', rec('CHANGES', [['Critical', 'L-LOGIC-3', 'wrong rule'], ['Important', 'a long rule in prose that goes on well past forty characters', 'missing']]));
     put('e-01-churn', 'plan-1.md', rec('CHANGES', [['Important', 'L-TEST-1', 'no test']]));
     put('e-02-calm', 'plan-1.md', rec('APPROVE'));
-    // e-01 took three final passes: an S ticket rated low that wasn't
+    // e-01's final review was rejected twice: an S ticket rated low that wasn't
     for (const n of [1, 2]) put('e-01-churn', `final-${n}.md`, rec('CHANGES', [['Important', 'L-TEST-1', 'still']]));
     put('e-01-churn', 'final-3.md', rec('APPROVE'));
     put('e-02-calm', 'final-1.md', rec('APPROVE'));
@@ -50,7 +50,7 @@ test('efficiency findings fire over their thresholds and stay quiet under them, 
     assert.deepEqual(m.reviews.by_stage.spec.top_blocking_rules, [{ rule: 'L-LOGIC-3', count: 2 }, { rule: 'a long rule in prose that goes on well p', count: 1 }]);
     assert.deepEqual(m.reviews.by_stage.plan.top_blocking_rules, [{ rule: 'L-TEST-1', count: 1 }]);
     const mr = m.mis_rated.find((x) => x.id === 'e-01-churn');
-    assert.ok(mr && mr.why.includes('3 final-review passes'), JSON.stringify(m.mis_rated));
+    assert.ok(mr && mr.why.includes('2 rejected final reviews'), JSON.stringify(m.mis_rated));
     assert.ok(!m.mis_rated.some((x) => x.id === 'e-02-calm'));
     assert.ok(has('mis-rated', 'e-01-churn'));
     // an escaped defect traced to the calm ticket makes it mis-rated too
@@ -70,5 +70,30 @@ test('efficiency findings fire over their thresholds and stay quiet under them, 
     // under the default floors (5 merged tickets, 10 first passes) the two rate findings stay quiet
     const q = JSON.parse(F.sup(['metrics', '--json']));
     assert.ok(!q.findings.some((f) => ['waiting-heavy', 'review-churn'].includes(f.kind)), 'too little evidence to speak');
+  } finally { F.done(); }
+});
+
+// A ticket in flight with 3 final passes is medium review-churn; at 5 it is high, so wait wakes and
+// the loop ends in a re-plan, a split or a question (S28): each pass restarts the phase, so nothing
+// else ever calls it stale. Once its last pass approved it is medium again: it only waits to merge.
+test('review-churn on an unmerged ticket: medium at 3 final passes, high at 5, medium once the last approved', () => {
+  const F = threadsFixture('churn-cap');
+  try {
+    F.sup(['feature', 'add', 'eff', '--json', JSON.stringify({ title: 'Eff', goals: [F.goal], stories: [{ id: 'EF-S1', text: 'efficiency reads right', release: 'v1.0.0' }] })]);
+    const id = 'e-01-loop';
+    F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'eff', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['EF-S1'], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'] })]);
+    const dir = path.join(F.old, 'docs/devteam/project/tickets', id, 'reviews');
+    fs.mkdirSync(dir, { recursive: true });
+    const churn = () => JSON.parse(F.sup(['metrics', '--json'])).findings.filter((f) => f.kind === 'review-churn' && f.subject === id);
+    for (const n of [1, 2, 3]) fs.writeFileSync(path.join(dir, `final-${n}.md`), rec('CHANGES', [['Important', 'L-TEST-1', 'still']]));
+    assert.deepEqual(churn().map((f) => [f.severity, f.detail]), [['medium', '3 final review passes']]);
+    for (const n of [4, 5]) fs.writeFileSync(path.join(dir, `final-${n}.md`), rec('CHANGES', [['Important', 'L-TEST-1', 'still']]));
+    const [f, ...rest] = churn();
+    assert.deepEqual(rest, []);
+    assert.deepEqual([f.severity, f.detail], ['high', '5 final review passes']);
+    assert.match(f.suggestion, /re-plan it, split it, or ask the owner/);
+    // a 6th pass that approves ends the loop: it only waits to merge, so medium again, not high
+    fs.writeFileSync(path.join(dir, 'final-6.md'), rec('APPROVE'));
+    assert.deepEqual(churn().map((x) => [x.severity, x.detail]), [['medium', '6 final review passes']]);
   } finally { F.done(); }
 });

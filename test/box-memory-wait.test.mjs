@@ -5,84 +5,12 @@
 // (DEVTEAM_TEST_WAIT_TRACE: one JSON line per snapshot), with short cycles (DEVTEAM_TEST_WAIT_CYCLE_MS).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { threadsFixture, line, until, sessionOf, hasTmux, freePort, serverUp, write } from './lib/kit.mjs';
-
-const TICKET = 'mw-01-pane';
-const QUIET = [['metrics', '--json']];
-const MESSAGES = ['messages', '--open', '--to', 'supervisor', '--json'];
-const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
-
-// A project with one active ticket (a worker in build, written now) and no high finding open.
-function fixture(name) {
-  const F = threadsFixture(name);
-  F.sup(['feature', 'add', 'memwait', '--json', JSON.stringify({ title: 'Memory wait', goals: [F.goal], stories: [{ id: 'MW-S1', text: 'wait stays light', release: 'v1.0.0' }] })]);
-  F.sup(['ticket', 'add', TICKET, '--json', JSON.stringify({ title: TICKET, feature: 'memwait', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['MW-S1'], depends_on: [], touches: [`src/${TICKET}/**`], done_when: ['its test passes in CI'] })]);
-  phaseLine(F, 'starting', 'build');
-  const highs = () => JSON.parse(F.sup(['metrics', '--json'])).findings.filter((f) => f.severity === 'high');
-  for (const f of highs()) F.sup(['ack', f.kind, f.subject, '--reason', 'test']);
-  assert.deepEqual(highs().map((f) => `${f.kind} ${f.subject}`), [], 'no high finding open at the start');
-  return { F, name, ticket: TICKET, DT: path.join(F.old, 'docs/devteam/scripts/devteam.mjs') };
-}
-// a worker's phase line as the kit writes it, now
-function phaseLine(F, from, to, extra = {}) {
-  const d = new Date();
-  fs.mkdirSync(F.logDir, { recursive: true });
-  fs.appendFileSync(path.join(F.logDir, `${TICKET}.jsonl`), line({ id: `h-${stamp(d)}-${TICKET}`, type: 'phase', op: 'new', at: d.toISOString(), by: TICKET, from, to, ...extra }));
-}
-
-// a real wait (never F.run/F.ok, which go through a pre-started process that ignores NODE_OPTIONS)
-function startWait(X, envExtra = {}, minutes = 10) {
-  const trace = path.join(fs.mkdtempSync(path.join(X.F.base, 'trace-')), 'trace.jsonl');
-  const env = { ...X.F.env({ DEVTEAM_ROLE: 'supervisor' }), DEVTEAM_TEST_WAIT_TRACE: trace, DEVTEAM_TEST_WAIT_CYCLE_MS: '200', ...envExtra };
-  delete env.DEVTEAM_TICKET;
-  const child = spawn(process.execPath, [X.DT, 'wait', '--minutes', String(minutes)], { cwd: X.F.old, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let out = '';
-  let err = '';
-  child.stdout.on('data', (b) => { out += b; });
-  child.stderr.on('data', (b) => { err += b; });
-  const done = new Promise((r) => child.on('close', (code) => r({ code, out, err })));
-  const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  const kill = () => { try { child.kill('SIGKILL'); } catch {} };
-  return { child, lines, done, kill, out: () => out, err: () => err };
-}
-// the trace once it holds a line matching pred (the wait still running, or its last line written)
-async function untilLine(w, pred, what) {
-  await until(() => w.lines().some(pred) || w.child.exitCode !== null, what);
-  const hit = w.lines().find(pred);
-  assert.ok(hit, `${what}: wait ended first (${w.out()}${w.err()})`);
-  return hit;
-}
-// N: the cycle of the first snapshot started after t; a wait that ended before one started ended by N
-async function afterChange(w, t) {
-  await until(() => w.lines().some((l) => l.at > t) || w.child.exitCode !== null, 'a snapshot after the change');
-  return w.lines().find((l) => l.at > t)?.cycle ?? Infinity;
-}
-// what wait printed once it returned; a wait still running three cycles past N fails here, not at
-// the file's watchdog
-async function returned(w, N) {
-  await until(() => w.child.exitCode !== null || w.lines().some((l) => l.cycle > N + 3), 'wait to return');
-  assert.ok(w.child.exitCode !== null, `wait still running 3 cycles after cycle ${N}: ${JSON.stringify(w.lines().at(-1))}`);
-  return w.done;
-}
-const isQuiet = (l) => JSON.stringify(l.children) === JSON.stringify(QUIET) && l.log_reads === 0;
-const count = (l, args) => l.children.filter((c) => JSON.stringify(c) === JSON.stringify(args)).length;
-const git = (X, args) => execFileSync('git', args, { cwd: X.F.old, encoding: 'utf8' }).trim();
-
-// Each check: cycle 0 and a quiet line, the change at t, then the first line whose key differs from
-// cycle 0's, which must come by line N (the snapshot running at t may already catch it).
-async function keyChange(X, w, change) {
-  await untilLine(w, (l) => l.cycle >= 1, 'a quiet line');
-  const t = Date.now();
-  change();
-  const N = await afterChange(w, t);
-  const k0 = w.lines()[0].key;
-  const hit = await untilLine(w, (l) => l.key !== k0, 'a line with a new key');
-  assert.ok(hit.cycle <= N, `the key changed on cycle ${hit.cycle}, after the first snapshot started after the change (${N})`);
-  return hit;
-}
+import { line, write } from './lib/kit.mjs';
+import { TICKET, QUIET, MESSAGES, fixture, phaseLine, startWait, untilLine } from './lib/wait-trace.mjs';
+import { count, git, isQuiet, keyChange } from './lib/kit-1205-box-memory-wait.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('quiet cycles start only the metrics child and fold no log; the key holds while nothing changes', async (t) => {
   const X = fixture('mw-quiet');
@@ -91,7 +19,7 @@ test('quiet cycles start only the metrics child and fold no log; the key holds w
   try {
     await untilLine(w, (l) => l.cycle >= 3, 'four snapshots');
     const L = w.lines();
-    assert.equal(L[0].log_reads, 1, 'the first snapshot reads the log');
+    assert.equal(L[0].log_reads, 0, 'the first snapshot folds nothing in the wait: its messages child reads the log (kit-600)');
     assert.equal(count(L[0], MESSAGES), 1, 'and starts messages once');
     assert.equal(count(L[0], ['metrics', '--json']), 1);
     for (const l of L.slice(1, 4)) {
@@ -105,13 +33,13 @@ test('quiet cycles start only the metrics child and fold no log; the key holds w
   } finally { w.kill(); }
 });
 
-test('an append to run/log changes the key, reads the log once and starts messages once', async (t) => {
+test('an append to run/log changes the key, folds nothing in the wait and starts messages once', async (t) => {
   const X = fixture('mw-append');
   t.after(() => X.F.done());
   const w = startWait(X);
   try {
     const hit = await keyChange(X, w, () => phaseLine(X.F, 'build', 'build', { note: 'ping' }));
-    assert.equal(hit.log_reads, 1, 'one fold');
+    assert.equal(hit.log_reads, 0, 'no fold in the wait (kit-600)');
     assert.equal(count(hit, MESSAGES), 1, 'one messages child');
     assert.equal(count(hit, ['metrics', '--json']), 1, 'one metrics child');
     assert.equal(hit.children.length, 2);
@@ -135,136 +63,133 @@ test('a new file under project/log changes the key', async (t) => {
       write(file, line({ id: 'o-20260115-120000000-supervisor', type: 'observation', op: 'new', at: '2026-01-15T12:00:00.000Z', by: 'supervisor', subject: 'web', kind: 'note', detail: 'a line in a new log file', severity: 1, valence: 0 }));
     });
     assert.match(hit.key, /^project\/supervisor-2026-01\.jsonl \d+ /m, 'the new file is in the key');
-    assert.equal(hit.log_reads, 1);
+    assert.equal(hit.log_reads, 0);
+    assert.equal(count(hit, MESSAGES), 1, 'its messages child reads the new file');
   } finally { w.kill(); }
   X.F.ok(X.F.old, ['log-check']);
 });
 
-test('main moving changes the key with nothing in the checkout changed', async (t) => {
-  const X = fixture('mw-main');
+test('a wait a look ends starts no messages child for its report: the signals are scored from the last snapshot, and the owner line it said wakes no later wait as a signal (kit-600 final-2 F1)', async (t) => {
+  const X = fixture('mw-look-report');
   t.after(() => X.F.done());
-  assert.equal(git(X, ['status', '--porcelain']), '', 'a clean checkout');
-  const w = startWait(X);
-  let moved = null;
+  const fold = path.join(fs.mkdtempSync(path.join(X.F.base, 'fold-')), 'fold.jsonl');
+  // a minute's cycle: only a look ends it; the owner's line moves the log key past the startup snapshot's
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000', DEVTEAM_TEST_FOLD_TRACE: fold });
   try {
-    const hit = await keyChange(X, w, () => {
-      moved = git(X, ['commit-tree', 'origin/main^{tree}', '-p', 'origin/main', '-m', 'main moves']);
-      git(X, ['update-ref', 'refs/remotes/origin/main', moved]);
-    });
-    const [m0, ...rest0] = w.lines()[0].key.split('\n');
-    const [m1, ...rest1] = hit.key.split('\n');
-    assert.notEqual(m1, m0);
-    assert.equal(m1, `main ${moved}`, "the key names main's new sha");
-    assert.deepEqual(rest1, rest0, 'no log file changed');
-    assert.equal(hit.log_reads, 1, 'read again at the new sha');
+    await untilLine(w, (l) => l.cycle === 0, 'the startup snapshot');
+    const id = X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail: 'the owner, for a look', severity: 1, valence: 0 }, 0);
+    const { code, out } = await w.done;
+    assert.equal(code, 0);
+    assert.ok(out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${id} `), out);
+    const kids = new Set(cliRead(fs.readFileSync, fs, fold, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.cmd === 'messages').map((l) => l.pid));
+    assert.equal(kids.size, 1, `only the startup snapshot's messages child, none for the report: ${kids.size}`);
+    assert.match(out, /^signals since the last tick: /m, `the report still says the signals:\n${out}`);
+    assert.doesNotMatch(out, /signals couldn't be read/, out);
   } finally { w.kill(); }
-  assert.equal(git(X, ['status', '--porcelain']), '', 'still clean');
+  // the owner's note is a signal the look's report never scored: the next wait, to its tick, doesn't wake
+  // on it, and its report marks it as woken, so a later wait (wait-since moved) doesn't either
+  const w2 = startWait(X, {}, 0.1);
+  try {
+    const { code, out } = await w2.done;
+    assert.equal(code, 0);
+    assert.doesNotMatch(out, /a signal needs you/, `the line the look said woke the next wait as a signal:\n${out}`);
+    const marks = JSON.parse(cliRead(fs.readFileSync, fs, path.join(X.F.old, 'docs/devteam/run/wait-signals.json'), 'utf8'));
+    assert.ok(Object.keys(marks.keys).includes('note:web'), `its report marks the signal: ${JSON.stringify(marks)}`);
+    assert.match(out, /^ {4}\d\.\d\d {2}"note:web" {2}owed an answer by /m, `its report still shows the signal, never drops it:\n${out}`);
+  } finally { w2.kill(); }
 });
 
-test('a failed messages child is retried on the next cycle, not kept under the key', async (t) => {
-  const X = fixture('mw-fail');
+// The guards on a signal whose items a report said (ruling m-20261216-035829246-supervisor): n owner
+// notes on one subject said under the wait's since (run/wait-since and run/wait-said, as a look's report
+// writes them), and unsaid more on it written before that since, so no line is new to the wait; a wait
+// of 0.1 min then wakes on the signal or waits out its tick.
+const saidCase = async (name, n, unsaid) => {
+  const X = fixture(name);
+  try {
+    const ids = [];
+    for (let i = 0; i < n + unsaid; i++) ids.push(X.F.hand('owner', { type: 'observation', subject: 'said', kind: 'note', detail: `note ${i}`, severity: 1, valence: 0 }, 120000 - i));
+    const since = Date.now() - 1000;
+    write(path.join(X.F.old, 'docs/devteam/run/wait-since'), `${since}\n`);
+    write(path.join(X.F.old, 'docs/devteam/run/wait-said'), `${JSON.stringify({ since, ids: ids.slice(0, n) })}\n`);
+    const { code, out } = await startWait(X, {}, 0.1).done;
+    assert.equal(code, 0);
+    return out;
+  } finally { X.F.done(); }
+};
+const SIGNAL_WOKE = /^a signal needs you /m;
+
+test('a signal whose 50 items a report said wakes no wait, and shows at its report (the most a key carries ids for)', async () => {
+  const out = await saidCase('mw-said-all', 50, 0);
+  assert.doesNotMatch(out, SIGNAL_WOKE, out);
+  assert.match(out, /^ {4}\d\.\d\d {2}"note:said" {2}owed an answer by /m, `the report shows it:\n${out}`);
+});
+
+test('a signal with one item no report said still wakes the wait', async () => {
+  const out = await saidCase('mw-said-part', 2, 1);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"note:said"/, out);
+});
+
+test('a signal of 51 items, every one said, wakes the wait: past the cap the child gives no ids, and the wait fails open', async () => {
+  const out = await saidCase('mw-said-cap', 51, 0);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"note:said"/, out);
+});
+
+// The fail-open checks behind the guards (final-3 and final-3b): each case here wakes the wait, or says
+// why it can't score, where the check undone would hold a key back or fail quietly.
+const said = (X, ids) => {
+  const since = Date.now() - 1000;
+  write(path.join(X.F.old, 'docs/devteam/run/wait-since'), `${since}\n`);
+  write(path.join(X.F.old, 'docs/devteam/run/wait-said'), `${JSON.stringify({ since, ids })}\n`);
+};
+// the time a hand-written line's id carries (o-YYYYMMDD-HHMMSSmmm-…)
+const atOf = (id) => { const m = /^o-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)(\d{3})-/.exec(id); return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`; };
+
+test('a key whose kept item is a line its ids don\'t hold (a source_key written as a number) still wakes, every line said: the ids fail open', async (t) => {
+  const X = fixture('mw-said-mixed');
   t.after(() => X.F.done());
-  const w = startWait(X, { DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '1' });
-  try {
-    await untilLine(w, (l) => l.cycle >= 2, 'three snapshots');
-    const L = w.lines();
-    for (const l of L.slice(0, 2)) {
-      assert.equal(count(l, MESSAGES), 1, `cycle ${l.cycle} starts messages`);
-      assert.equal(l.log_reads, 1, `cycle ${l.cycle} reads the log`);
-    }
-    assert.ok(isQuiet(L[2]), `cycle 2 is quiet once messages answered: ${JSON.stringify(L[2])}`);
-  } finally { w.kill(); }
+  // the number's line first: the day's slot for the owner keeps it, and salienceOf keys it "7" as it keys
+  // the string's line, which is the only one signalKeyOf files under "7"
+  const a = X.F.hand('owner', { type: 'observation', subject: 'mixed', kind: 'note', source_key: 7, detail: 'as a number', severity: 1, valence: 0 }, 120000);
+  const b = X.F.hand('owner', { type: 'observation', subject: 'mixed', kind: 'note', source_key: '7', detail: 'as a string', severity: 1, valence: 0 }, 119000);
+  said(X, [a, b]);
+  const { code, out } = await startWait(X, {}, 0.1).done;
+  assert.equal(code, 0);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"7"/, out);
 });
 
-test('a due sensor adds exactly one sensor poll child, and none while it is not due', async (t) => {
-  const X = fixture('mw-sensor');
+test('a key already in the marks whose lines a report said is decided as before: risen past its mark, it wakes the wait', async (t) => {
+  const X = fixture('mw-said-marked');
   t.after(() => X.F.done());
-  const port = await freePort();
-  // in a child process: the test's own event loop is blocked during its synchronous kit calls
-  const srv = spawn(process.execPath, ['-e', `require('http').createServer((q, s) => s.end('ok')).listen(${port}, '127.0.0.1'); setTimeout(() => process.exit(0), 600000).unref()`], { stdio: 'ignore' });
-  let w = null;
-  try {
-    await serverUp(`http://127.0.0.1:${port}/`);
-    const sf = path.join(X.F.old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {', `"sensors": { "api": { "kind": "http", "url": "http://127.0.0.1:${port}/" } }, "gates": {`));
-    git(X, ['commit', '-qm', 'a sensor', '--', 'docs/devteam/project/settings.md']);
-    git(X, ['push', '-q', 'origin', 'HEAD:main']);
-    w = startWait(X);
-    await untilLine(w, (l) => l.cycle >= 3, 'four snapshots');
-    const L = w.lines();
-    const POLL = ['sensor', 'poll', '--due', '--json'];
-    assert.equal(count(L[0], POLL), 1, `the due sensor is polled once: ${JSON.stringify(L[0].children)}`);
-    assert.equal(count(L[0], MESSAGES), 1);
-    assert.equal(count(L[0], ['metrics', '--json']), 1);
-    assert.equal(L[0].children.length, 3);
-    for (const l of L.slice(1, 4)) assert.ok(isQuiet(l), `cycle ${l.cycle}: not due, quiet: ${JSON.stringify(l)}`);
-  } finally { w?.kill(); srv.kill(); }
+  // marked when it stood at S 0.1, two hours' lines since, every one said: risen by RISEN (0.2) or more, the
+  // old rule wakes on it, where a key new to the marks would be held back as said
+  const old = X.F.hand('owner', { type: 'observation', subject: 'marked', kind: 'note', detail: 'the first', severity: 1, valence: 0 }, 2 * 3600000);
+  const neu = X.F.hand('owner', { type: 'observation', subject: 'marked', kind: 'note', detail: 'a newer one', severity: 1, valence: 0 }, 120000);
+  const ago = Date.now() - 90 * 60000;
+  write(path.join(X.F.old, 'docs/devteam/run/wait-signals.json'), `${JSON.stringify({ keys: { 'note:marked': { at: ago, s: 0.1, since: atOf(old), from: ago, newest: Date.parse(atOf(old)) } }, woke: [], deferred: [] })}\n`);
+  said(X, [old, neu]);
+  // the two-hour-old line raises high findings (salient-unanswered, owner-unread): acked, as the fixture
+  // acks its own, so the report is the signal's
+  for (const x of JSON.parse(X.F.sup(['metrics', '--json'])).findings.filter((y) => y.severity === 'high')) X.F.sup(['ack', x.kind, x.subject, '--reason', 'test']);
+  const { code, out } = await startWait(X, {}, 0.1).done;
+  assert.equal(code, 0);
+  assert.match(out, SIGNAL_WOKE, out);
+  assert.match(out, /"note:marked"/, out);
 });
 
-test('a pane at a prompt wakes the wait on the next cycle, with the log unchanged', { skip: !hasTmux && 'tmux not installed' }, async (t) => {
-  const X = fixture('mw-pane');
-  const env = X.F.env();
-  const S = sessionOf(X.F.old, X.name);
-  t.after(() => { spawnSync('tmux', ['kill-session', '-t', `=${S}`], { env }); X.F.done(); });
-  const w = startWait(X);
-  try {
-    await untilLine(w, (l) => l.cycle >= 1, 'a quiet line');
-    spawnSync('tmux', ['new-session', '-d', '-s', S, '-n', TICKET, 'sh -c \'printf "Bash command\\n  rm -rf build\\nDo you want to proceed?\\n> 1. Yes\\n  2. No\\n"; exec sleep 600\''], { env });
-    await until(() => /proceed/.test(spawnSync('tmux', ['capture-pane', '-p', '-t', `=${S}:${TICKET}`], { env, encoding: 'utf8' }).stdout ?? ''), 'the pane shows its prompt');
-    const at = Date.now();
-    const N = await afterChange(w, at);
-    const { out } = await returned(w, N);
-    assert.match(out, new RegExp(`^something needs you:\\n[\\s\\S]*finding blocked-prompt ${TICKET}: `));
-    const L = w.lines();
-    assert.ok(L.at(-1).cycle <= N, `woke on cycle ${L.at(-1).cycle}, after the first snapshot started after the prompt (${N})`);
-    assert.equal(new Set(L.map((l) => l.key)).size, 1, 'the log key held throughout');
-  } finally { w.kill(); }
-});
-
-test('a worker gone stale as time passes wakes the wait on the next cycle, with the log unchanged', async (t) => {
-  const X = fixture('mw-stale');
+test('a wait a look ends before any snapshot read the signals says why its report has none', async (t) => {
+  const X = fixture('mw-look-unread');
   t.after(() => X.F.done());
-  // a fake clock: each new process reads the offset once at its start; wait itself started at 0
-  const dir = fs.mkdtempSync(path.join(X.F.base, 'clock-'));
-  const clock = path.join(dir, 'clock.mjs');
-  const offset = path.join(dir, 'offset');
-  write(offset, '0');
-  write(clock, `import fs from 'node:fs';
-let off = 0;
-try { off = Number(fs.readFileSync(process.env.DT_TEST_CLOCK, 'utf8')) || 0; } catch {}
-if (off) {
-  const Real = Date;
-  globalThis.Date = class extends Real {
-    constructor(...a) { if (a.length) super(...a); else super(Real.now() + off); }
-    static now() { return Real.now() + off; }
-  };
-}
-`);
-  const w = startWait(X, { NODE_OPTIONS: `--import ${clock}`, DT_TEST_CLOCK: offset });
+  // every messages child fails, so no snapshot scores the signals; a minute's cycle, so a look ends it
+  const w = startWait(X, { DEVTEAM_TEST_WAIT_CYCLE_MS: '60000', DEVTEAM_TEST_WAIT_FAIL_MESSAGES: '99' });
   try {
-    await untilLine(w, (l) => l.cycle >= 1, 'a quiet line');
-    write(offset, String((30 + 5) * 60000)); // stale_after_minutes (30) and five
-    const at = Date.now();
-    const N = await afterChange(w, at);
-    const { out } = await returned(w, N);
-    assert.match(out, new RegExp(`finding stale-worker ${TICKET}: silent for`));
-    const L = w.lines();
-    assert.ok(L.at(-1).cycle <= N, `woke on cycle ${L.at(-1).cycle}, after the first snapshot started after the clock moved (${N})`);
-    assert.equal(new Set(L.map((l) => l.key)).size, 1, 'the log key held throughout');
-  } finally { w.kill(); }
-});
-
-test("wait's memory holds over 20 cycles", async (t) => {
-  const X = fixture('mw-rss');
-  t.after(() => X.F.done());
-  const w = startWait(X);
-  try {
-    await untilLine(w, (l) => l.cycle >= 10, 'ten cycles');
-    phaseLine(X.F, 'build', 'build', { note: 'mid-run' }); // a read mid-run
-    const L20 = await untilLine(w, (l) => l.cycle >= 20, 'twenty cycles');
-    const L1 = w.lines()[1];
-    assert.ok(w.lines().slice(11).some((l) => l.log_reads === 1), 'the append was read');
-    const grew = L20.rss - L1.rss;
-    assert.ok(grew <= 30 * 1024 * 1024, `RSS grew ${Math.round(grew / 1048576)} MB from cycle 1 to cycle 20`);
+    await untilLine(w, (l) => l.cycle === 0, 'the startup snapshot');
+    const id = X.F.hand('owner', { type: 'observation', subject: 'web', kind: 'note', detail: 'the owner, for a look', severity: 1, valence: 0 }, 0);
+    const { code, out } = await w.done;
+    assert.equal(code, 0);
+    assert.ok(out.startsWith(`something needs you:\n  1 new line(s) from the owner: ${id} `), out);
+    assert.match(out, /^the signals couldn't be read, or their wake marks kept \("no snapshot has read them yet; the next wait does"\): signals --json$/m, out);
   } finally { w.kill(); }
 });

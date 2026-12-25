@@ -30,7 +30,7 @@ exit 0
     }
   ],
   "blockers": [
-    "the fleet is neither parked nor drained (Upkeep still running): run fleet park or fleet drain first"
+    "the fleet is neither parked nor drained (Upkeep still running): run fleet park --move or fleet drain --move first"
   ],
   "warnings": [
     "forge is git: the PR text for ticket/g1-01-a is only in run/pr here; copy run/pr/ to the new machine"

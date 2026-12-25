@@ -11,7 +11,8 @@ test("a goal whose check changed: readings under the old check aren't its baseli
   const F = fleetFixture('goal-baseline');
   const { old, ok } = F;
   try {
-    const G = ok(old, ['goal', 'add', '--title', 'Fewer gaps', '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'prod', '--check', 'echo 6', '--non-goals', 'none', '--preconditions', 'a', 'b', 'c', 'd', '--priority', '1'], SUP);
+    const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], SUP).split('\n')[0].trim();
+    const G = ok(old, ['goal', 'add', '--title', 'Fewer gaps', '--outcome', 'the floor holds', '--measure', 'floor gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'prod', '--check', 'echo 6', '--non-goals', 'none', '--preconditions', 'a', 'b', 'c', 'd', '--priority', '1', '--from', O], SUP);
     const check = () => json(ok(old, ['goal', 'show', G])).check;
     ok(old, ['goal', 'reading', G, '--run'], SUP);
     assert.ok(!check().definition.some((d) => /no baseline reading/.test(d)), 'read under its check: a baseline');

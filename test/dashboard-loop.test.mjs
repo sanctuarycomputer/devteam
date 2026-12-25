@@ -10,16 +10,24 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, threadsFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const idOf = (out) => out.split('\n')[0].trim();
-const read = (rel) => fs.readFileSync(path.join(kit, rel), 'utf8');
+const read = (rel) => cliRead(fs.readFileSync, fs, path.join(kit, rel), 'utf8');
 
 // The page's own polls every 300 ms; every POST kept in window.__posts.
 const INIT = `(() => {
   const si = window.setInterval;
   window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a);
   window.__posts = [];
+  // kit-340: every error the page throws, uncaught or a rejection, so a name it still calls after a removal shows
+  window.__errors = [];
+  addEventListener('error', (e) => window.__errors.push(String(e.message || e.error || e)));
+  addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason?.message || e.reason)));
+  // every navigation the page makes (a hash set, a traversal, each replaceState): Chrome's throttle counts them
+  window.__navn = 0;
+  navigation.addEventListener('navigate', () => { window.__navn++; });
   const rf = window.fetch;
   window.fetch = (u, o) => { if (String(o?.method || 'GET').toUpperCase() === 'POST') window.__posts.push(String(u && u.url ? u.url : u)); return rf(u, o); };
 })()`;
@@ -50,24 +58,49 @@ const cellsOf = (tab, col) => `${rowsOf(tab)}.map((tr) => tr.children[${col}]?.t
 // The Loop's parts of index.html (its touches, the parts it adds, and the Loop's own styles), read with the kit's
 // own parts reader, as dashboard-copy.test.mjs reads them.
 const LOOP_PARTS = ['html-loop', 'ooda-learning', 'ooda-observe', 'ooda-orient', 'ooda-decide', 'ooda-act', 'renderDecisions', 'decideRows', 'DEC_KIND', 'howItChanges', 'openLesson', 'openAct', 'openDecision', 'loop-tables', 'css-loop-tables'];
+// kit-987: in the tree the page is the dashboard app (kit-package-apps): each of LOOP_PARTS is read where the same
+// reader finds it, in whichever file; html-loop, index.html's Loop markup, is the Loop view's <section id="loop">
+// … </section> lines (kit-996's port). JSX's className reads as class, and a {/* … */} is a comment.
+const LOOP_VIEW = 'views/loop/index.tsx';
+function loopSection(lines) {
+  const from = lines.findIndex((l) => /^\s*<section id="loop"/.test(l));
+  if (from === -1) return null;
+  const indent = lines[from].match(/^\s*/)[0];
+  const to = lines.findIndex((l, i) => i > from && l === `${indent}</section>`);
+  return to === -1 ? null : { from: from + 1, to: to + 1 };
+}
+const uncommented = (lines) => {
+  let open = false;
+  return lines.map((l) => {
+    if (open) { open = !l.includes('*/'); return ''; }
+    if (!/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(l)) return l;
+    open = /^\s*\{?\/\*/.test(l) && !l.includes('*/');
+    return '';
+  });
+};
 function loopText() {
   const src = read('scripts/devteam.mjs');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const text = read('dashboard/index.html');
-  const P = fileParts(text, 'index.html');
-  const out = [], missing = [];
-  for (const name of LOOP_PARTS) {
-    const places = P.places.get(name);
-    if (!places?.length) { missing.push(name); continue; }
-    for (const { from, to } of places) out.push(P.lines.slice(from - 1, to).map((l) => (/^\s*(\/\/|\/\*|\*)/.test(l) ? '' : l)).join('\n'));
+  const root = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
+  const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name).split(path.sep).join('/')]));
+  const files = walk('').filter((r) => /\.(?:tsx?|css)$/.test(r) && !r.endsWith('.specimens.tsx')).sort();
+  const out = [], found = new Set();
+  for (const file of files) {
+    const text = cliRead(fs.readFileSync, fs, path.join(root, file), 'utf8').replace(/\bclassName=/g, 'class=');
+    const P = fileParts(text, path.basename(file));
+    for (const name of LOOP_PARTS) {
+      const at = name === 'html-loop' ? (file === LOOP_VIEW ? [loopSection(P.lines)].filter(Boolean) : []) : P.places.get(name) ?? [];
+      for (const { from, to } of at) { found.add(name); out.push(uncommented(P.lines.slice(from - 1, to)).join('\n')); }
+    }
   }
+  const missing = LOOP_PARTS.filter((name) => !found.has(name));
   // tooltips are not copy on the page
   return { text: out.join('\n').replace(/\btitle="[^"]*"/g, 'title=""').replace(/\.title = (['`])(?:(?!\1).)*\1/g, ".title = ''"), missing };
 }
 // kit-95's list and patterns, taken from its test so the two can't drift: GONE_INDEX, KEY_HINT, SUB_LINE
 function copyRules() {
-  const src = fs.readFileSync(new URL('./dashboard-copy.test.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('./dashboard-copy.test.mjs', import.meta.url), 'utf8');
   const grab = (name) => { const m = new RegExp(`^const ${name} = ([\\s\\S]*?);\\n`, 'm').exec(src); assert.ok(m, `dashboard-copy.test.mjs defines ${name}`); return vm.runInNewContext(`(${m[1]})`); };
   return { GONE: grab('GONE_INDEX'), KEY_HINT: grab('KEY_HINT'), SUB_LINE: grab('SUB_LINE') };
 }
@@ -85,7 +118,7 @@ test('the Loop\'s explanatory copy is gone (kit-95\'s list, on the Loop\'s parts
   ];
   assert.deepEqual(bad, []);
   // every part read: a renamed part can't narrow what is checked
-  assert.deepEqual(missing, [], 'index.html has each of the Loop\'s parts');
+  assert.deepEqual(missing, [], 'the dashboard has each of the Loop\'s parts');
 });
 
 test('Self Improvement: sortable record tables, Orient as knowledge, lessons you can follow, Correct as a thread', { skip: SKIP, timeout: 600000 }, async (t) => {
@@ -138,9 +171,22 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
   const soon = soonIn(p);
   const go = async (hash) => { await p.ev(`location.hash = ${JSON.stringify(hash)}; void 0`); await p.ev(FRAMES); };
+  // the head a peek link opened from the head at makes (kit-268): at's page and state with the link's p, by the page's
+  // own parseHead and headFor
+  const withPeek = (at, link) => `headFor((() => { const h = parseHead(${JSON.stringify(at)}, SHELL_ROUTES), l = parseHead(${JSON.stringify(link)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
+  const NAV_BUDGET = 120;
   const closePeek = async () => { await p.ev("document.getElementById('drawer-close')?.click(); void 0"); await soon("document.getElementById('drawer').hidden", 'the peek closed'); };
-  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#loop` });
-  await soonIn(p, 120000)('!!DATA && !document.querySelector("main.waiting")', 'the first data drawn');
+  // a visit: about:blank first, so the page is a new document even when only its hash would differ, and loaded
+  // (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every p.ev here)
+  // replace the entry rather than add one, so a Back or a close after it would land off the page
+  const visit = async (hash) => {
+    assert.deepEqual(await p.ev('window.__errors ?? []'), [], `the page threw nothing before the visit to ${hash}`);
+    await p.send('Page.navigate', { url: 'about:blank' });
+    await soon("location.href === 'about:blank'", 'about:blank');
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
+    await soonIn(p, 120000)('document.readyState === "complete" && !!DATA && !document.querySelector("main.waiting")', `${hash} drawn`);
+  };
+  await visit('#loop');
 
   await t.test('Observe, Orient, Decide and Act are dbTables with sortable headers and no type column', async () => {
     for (const tab of ['observe', 'orient', 'decide', 'act']) {
@@ -197,12 +243,12 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     // the Kind filter and the Needs orienting toggle sit in the page header, and each is in the URL
     assert.equal(await p.ev("!!document.querySelector('.pagebar .extra select[data-f=\"kind\"]') && !!document.querySelector('.pagebar .extra button[data-f=\"orient\"]')"), true, 'both in the page header');
     await p.ev("(() => { const s = document.querySelector('.pagebar .extra select[data-f=\"kind\"]'); s.value = 'lesson'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
-    await soon("location.hash === '#loop?lt=orient&kind=lesson'", 'the Kind filter in the URL');
+    await soon("location.hash === '#loop/orient?kind=lesson'", 'the Kind filter in the URL');
     await soon(`${cellsOf('orient', 1)}.length > 0 && ${cellsOf('orient', 1)}.every((k) => k === 'lesson')`, 'lessons only');
     await go('#loop?lt=orient');
     await soon(`${rowsOf('orient')}.length >= 6`, 'every kind again');
     await p.click('.pagebar .extra button[data-f="orient"]');
-    await soon("location.hash === '#loop?lt=orient&orient=1'", 'the toggle in the URL');
+    await soon("location.hash === '#loop/orient?orient=1'", 'the toggle in the URL');
     await soon(`document.querySelector('.pagebar .extra button[data-f="orient"]')?.getAttribute('aria-pressed') === 'true' && ${cellsOf('orient', 5)}.length === 3 && ${cellsOf('orient', 5)}.every((x) => x)`, 'only what needs orienting');
     // the header holds them on Orient only
     await go('#loop?lt=act');
@@ -233,21 +279,34 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
 
   await t.test('every row of Observe, Orient, Decide and Act opens its record\'s peek on a click or Enter', async () => {
     for (const tab of ['observe', 'orient', 'decide', 'act']) {
-      const head = tab === 'observe' ? '#loop' : `#loop?lt=${tab}`;
+      const head = tab === 'observe' ? '#loop' : `#loop/${tab}`;
       await go(head);
       await soon(`${rowsOf(tab)}.length > 0`, `${tab}'s rows`);
       const n = await p.ev(`${rowsOf(tab)}.length`);
       for (let i = 0; i < n; i++) {
         for (const how of ['click', 'Enter']) {
+          // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
+          // ("Throttling navigation to prevent the browser from hanging" on the console). Each click or Enter here
+          // costs 4 (the row's hash set, the router's stamp and its rewrite of the legacy head to p, the close's
+          // Back), so a walk done inside 10 s passes 200 near decide row 5: its Enter's hash set lands, the stamp and
+          // the rewrite are dropped, and the peek never opens. Past NAV_BUDGET the walk goes on from a fresh visit,
+          // as the peek tests' does (kit-88).
+          if (await p.ev('window.__navn') > NAV_BUDGET) await visit(head);
           await go(head);
           await soon(`${rowsOf(tab)}.length === ${n}`, `${tab}'s rows again`);
+          const at = await p.ev('location.hash');
           await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; tr.scrollIntoView({ block: 'center' }); tr.focus(); })()`);
           if (how === 'click') await p.ev(`${rowsOf(tab)}[${i}].children[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`);
           else await p.key('Enter');
           // its own record: the kind and id its row's subject names (a question is #q/…), a signal by its key
           const want = await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; const s = tr.querySelector('[data-subject]')?.dataset.subject; if (!s) return /web\\/e2e/.test(tr.textContent) ? ['signal', ${JSON.stringify(SIG)}] : null; const at = s.indexOf(':'); return [{ question: 'q' }[s.slice(0, at)] ?? s.slice(0, at), s.slice(at + 1)]; })()`);
           assert.ok(want, `${tab} row ${i} names its record`);
-          await soon(`location.hash === ${JSON.stringify(`#${want[0]}/${encodeURIComponent(want[1])}`)} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`);
+          const wantHead = withPeek(at, `#${want[0]}/${encodeURIComponent(want[1])}`);
+          await soon(`location.hash === ${wantHead} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`).catch(async (e) => {
+            // where the page was when the wait gave up: the head, the one expected, the peek, the focus and the entry's state
+            const was = await p.ev(`JSON.stringify({ hash: location.hash, want: ${wantHead}, drawer: { hidden: document.getElementById('drawer').hidden, id: DRAWER?.id ?? null }, active: { id: document.activeElement?.id ?? null, tag: document.activeElement?.tagName ?? null }, state: history.state })`).catch((x) => `unreadable: ${x.message}`);
+            assert.fail(`${e.message}; the page: ${was}`);
+          });
           await closePeek();
         }
       }
@@ -260,8 +319,11 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     assert.deepEqual(pk.given_to, [{ act: START, session: 'kit-01-pay', role: 'worker', at: pk.given_to?.[0]?.at, since: 1 }]);
     assert.ok(Date.parse(pk.given_to[0].at) > 0, 'when it was given');
     assert.equal(JSON.parse(F.owner(['peek', 'lesson', KFACT, '--json'])).given_to.length, 0, 'a fact given to no one');
-    await go(`#lesson/${K}`);
-    await soon("!document.getElementById('drawer').hidden && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body section.attrs')", 'the lesson peek');
+    // a legacy head assigned on the page: rewritten to the page's head plus p (kit-268)
+    const from = await p.ev('location.hash'), lessonLink = `#lesson/${K}`;
+    await go(lessonLink);
+    await soon(`location.hash === ${withPeek(from, lessonLink)} && !document.getElementById('drawer').hidden && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body section.attrs')`, 'the lesson peek, over the page');
+    const lessonAt = await p.ev('location.hash');
     const dts = await p.ev("[...document.querySelectorAll('#drawer-body section.attrs dt')].map((x) => x.textContent.trim())");
     for (const k of ['Status', 'Scope', 'Goes to']) assert.ok(dts.includes(k), `${k} (${dts.join(', ')})`);
     const sect = (head) => `[...document.querySelectorAll('#drawer-body .psect')].find((s) => s.querySelector('.card-head')?.textContent.trim() === ${JSON.stringify(head)})`;
@@ -284,21 +346,22 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     assert.match(given[0].at(-1), /^seen again 1 time since$/);
     // a session's row opens the start that carried it
     await p.ev(`${sect('Given to')}.querySelector('tbody tr[data-row]').children[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`);
-    await soon(`location.hash === '#act/${START}'`, 'the start\'s act');
+    const actLink = `#act/${START}`;
+    await soon(`location.hash === ${withPeek(lessonAt, actLink)}`, 'the start\'s act, in place of the lesson over the page');
     await closePeek();
   });
 
   await t.test('the Trust Score\'s lessons link lands on Orient filtered to lessons', async () => {
     await go('#trust');
-    await soon("!!document.querySelector('#trust a[href=\"#loop?lt=orient&kind=lesson\"]')", 'the lessons link');
-    await p.ev("document.querySelector('#trust a[href=\"#loop?lt=orient&kind=lesson\"]').click()");
-    await soon("location.hash === '#loop?lt=orient&kind=lesson' && document.querySelector('#loop-tabs [aria-selected=\"true\"]')?.dataset.tab === 'orient'", 'Orient');
+    await soon("!!document.querySelector('#trust a[href=\"#loop/orient?kind=lesson\"]')", 'the lessons link');
+    await p.ev("document.querySelector('#trust a[href=\"#loop/orient?kind=lesson\"]').click()");
+    await soon("location.hash === '#loop/orient?kind=lesson' && document.querySelector('#loop-tabs [aria-selected=\"true\"]')?.dataset.tab === 'orient'", 'Orient');
     await soon(`${cellsOf('orient', 1)}.length > 0 && ${cellsOf('orient', 1)}.every((k) => k === 'lesson') && document.querySelector('.pagebar .extra select[data-f="kind"]')?.value === 'lesson'`, 'filtered to lessons, the filter showing it');
   });
 
   await t.test('Self Improvement\'s kind and orient are never remembered: a nav click carries neither, and a Library Kind filter never lands on it', async () => {
     await go('#loop?lt=orient&kind=lesson&orient=1');
-    await soon("location.hash === '#loop?lt=orient&kind=lesson&orient=1'", 'filtered');
+    await soon("location.hash === '#loop/orient?kind=lesson&orient=1'", 'filtered');
     await go('#library');
     // the Library's Kind filter, remembered
     await p.ev("localStorage.setItem('devteam.board.filters', JSON.stringify({ kind: 'artifact' })); void 0");
@@ -370,7 +433,7 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     const th = JSON.parse(F.owner(['thread', 'show', T, '--json']));
     assert.deepEqual({ kind: th.subject.kind, ref: th.subject.ref }, { kind: 'item', ref: `decision:${D1}` });
     // the thread's opening words are no correction: the log has none on D1
-    const corrections = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === D1 && l.corrected);
+    const corrections = () => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === D1 && l.corrected);
     assert.deepEqual(corrections(), [], 'no correction from the click or the thread');
     const U = th.turns[0].id;
     F.sup(['correct', D1, '--from-turn', U, '--said', words]);
@@ -390,6 +453,10 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
       assert.equal(await p.ev("document.querySelectorAll('#loop svg, #loop .learning, #loop [data-learn], #loop .loop-intro, #loop h2 .sub').length"), 0, `${tab}: no charts, no Informed card, no explanations`);
     }
     assert.ok(!(await p.ev("document.getElementById('loop').textContent")).includes('Informed'), 'no Informed card');
+  });
+
+  await t.test('the page threw nothing since its last visit (kit-340)', async () => {
+    assert.deepEqual(await p.ev('window.__errors'), [], 'no error on any tab, row, peek or Correct');
   });
 });
 
@@ -418,7 +485,8 @@ test('Self Improvement: every table draws record text as text, never as markup',
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
   const soon = soonIn(p);
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#loop` });
-  await soonIn(p, 120000)('!!DATA && !document.querySelector("main.waiting")', 'the first data drawn');
+  // and loaded, as the first visit (kit-784)
+  await soonIn(p, 120000)('document.readyState === "complete" && !!DATA && !document.querySelector("main.waiting")', 'the first data drawn');
   for (const tab of ['observe', 'orient', 'decide', 'act']) {
     await p.ev(`location.hash = ${JSON.stringify(`#loop?lt=${tab}`)}; void 0`);
     await soon(`${rowsOf(tab)}.some((tr) => tr.textContent.includes('onerror=window.__xss'))`, `${tab}: the hostile record's text, drawn as text`);
@@ -427,4 +495,21 @@ test('Self Improvement: every table draws record text as text, never as markup',
   }
   assert.equal(await p.ev("document.querySelectorAll('img.hostile').length"), 0, 'no element made from record text anywhere on the page');
   assert.equal(await p.ev('window.__xss ?? null'), null, 'nothing from record text ran');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'the page threw nothing (kit-340)');
+});
+
+// kit-340: the code kit-96 left unused is gone from index.html (kit-96 final-1 F3), and the rule still in use stays:
+// .feed .card lays out the sensor and incident peeks' fingerprint rows.
+// kit-1772: in the tree the page is the dashboard app: its sources, and its stylesheets where index.html had one <style>
+test('kit-340: the Loop\'s leftover code is gone from index.html, and the live .feed .card stays', () => {
+  const root = path.join(kit, '..', '..', 'apps', 'dashboard', 'src');
+  const files = fs.readdirSync(root, { recursive: true }).map(String).sort();
+  const textOf = (re) => files.filter((f) => re.test(f)).map((f) => cliRead(fs.readFileSync, fs, path.join(root, f), 'utf8')).join('\n');
+  const text = textOf(/\.tsx?$/);
+  const named = ['decisionUnder', 'DECIDE_SHOWN', 'NO_ACT_CLASSES'].filter((n) => new RegExp(`\\b${n}\\b`).test(text));
+  assert.deepEqual(named, [], 'no line of the app names decisionUnder, DECIDE_SHOWN or NO_ACT_CLASSES');
+  const style = textOf(/\.css$/);
+  const rules = [/\.feed \.card\.corrected\b/, /(?:^|[\s,}])\.tabs[\s.{:[]/m, /\.loop-intro\b/].filter((r) => r.test(style)).map(String);
+  assert.deepEqual(rules, [], 'no rule of the old Loop feed and tabs is left in the page\'s <style>');
+  assert.match(style, /\.feed \.card \{ display: grid;/, '.feed .card stays: it lays out the fingerprint rows');
 });

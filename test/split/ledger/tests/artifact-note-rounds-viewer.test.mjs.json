@@ -1,0 +1,7 @@
+{
+  "file": "test/artifact-note-rounds-viewer.test.mjs",
+  "ticket": "kit-1478-apps-open-artifact-main-fallback",
+  "sha256": "c06f7b9f92eb6a37edfbf38781b04adc76e34befc8599b281ed9b4699e3d5312",
+  "source_sha256": "91c431e289a504ccdbf7fc484fdfb6760b3a9312ebba51d1c9bfe03eee037adc",
+  "note": "kit-1478-apps-open-artifact-main-fallback: V9 runs (the app's openArtifact falls back to main on a 404, kit-273's 2741bf434). Before: kit-1483-apps-port-not-saved-flashes: rebuilt on main 8dc21239 with V11 run and V8's Send-id assert back (the app's round card has kit-1468's Send id, tClientId, and press's Not saved flash since this ticket); region(), V4's canvas asserts and V9's skip kept then. Before: kit-1469-apps-port-note-rounds: kit-939's viewer test in the apps tree. region() reads the app's sources (note-rounds from viewer/notes/index.ts; the layer from every file of views/thread/ and views/threads-panel/); V4 adds two canvas asserts (a canvas node's note and one on a Library canvas are in no round); V7 runs since kit-1476 (the app's openArtifact takes tree/) and V9 skipped (the app's openArtifact has no 404-to-main fallback, kit-273's 2741bf434; kit-1478), by ruling d-20261211-080412723. Rebuilt on main 040ca9f5 (kit-1468's additions): its V8 Send-id assert left out and V11 skipped (no tClientId, no press refusal flash in the app), by ruling d-20261211-103311062; kit-1483 restores both."
+}

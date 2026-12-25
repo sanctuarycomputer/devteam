@@ -1,6 +1,6 @@
 // An owner-action card carries the owner's own controls for the records its context names (Retire it,
 // Keep it, Let go then Confirm let go), posting what the Knowledge and Goals pages post; its answers are
-// always Done and Can't right now, a recommendation is a line of text, and Done never answers while a
+// always Done and Can't right now, an owner-action carries no recommendation (kit-1085), and Done never answers while a
 // named record is unchanged. Real headless Chrome over a real dashboard; posts are recorded, not stubbed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +10,29 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+
+// kit-713: a card is hidden until its row is pressed. Open it from the feed (Back from another card first, the Resolved
+// filter first for an answered one), pressing the row once it is at rest.
+async function showCard(p, soon, key, el, filter) {
+  const shown = `(() => { const c = document.getElementById('${el}'); return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  if (await p.ev(shown)) return;
+  for (let i = 0; i < 3 && await p.ev("!!document.querySelector('#th-pane [data-tl-back]')"); i++) {
+    await p.click('#th-pane [data-tl-back]');
+    await p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+  }
+  if (filter) {
+    const f = `#th-pane .seg [data-thf="${filter}"]`;
+    await soon(`!!document.querySelector('${f}')`, `the filter's ${filter}`);
+    if (await p.ev(`document.querySelector('${f}').getAttribute('aria-pressed') !== 'true'`)) await p.click(f);
+    await soon(`document.querySelector('${f}').getAttribute('aria-pressed') === 'true'`, `the filter on ${filter}`);
+  }
+  const row = `#tl-list [data-feed="${key}"]`;
+  await soon(`!document.getElementById('tl-list').hidden && !!document.querySelector('${row}')`, `the row ${key}`);
+  await p.ev(`document.querySelector('${row}').scrollIntoView({ block: 'center' }); void 0`);
+  await soon(`(() => { const e = document.querySelector('${row}'); if (!e) return false; const r = e.getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__rowAt; window.__rowAt = k; return was === k; })()`, `the row ${key} at rest`);
+  await p.click(row);
+  await soon(shown, `${key}: its card shown`);
+}
 
 // the 10 s refresh at 300 ms, a poll counter, and every POST to /api/ recorded
 const initScript = `(() => {
@@ -49,7 +72,8 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   const mk = (args, role) => dt(args, role).split('\n')[0].trim();
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   const lesson = (statement, status) => { const id = mk(['knowledge', 'add', '--kind', 'fact', '--statement', statement], SUP); if (status) dt(['knowledge', 'set', id, '--status', status], SUP); return id; };
-  const goal = (title) => mk(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a'], SUP);
+  const O = mk(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP);
+  const goal = (title) => mk(['goal', 'add', '--title', title, '--outcome', `${title} holds`, '--measure', 'gaps', '--target', '0', '--unit', 'gaps', '--direction', 'down', '--source', 'repo', '--check', 'echo 3', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP);
   const KA = lesson('Deploys wait for a green build', 'accepted');
   const KB = lesson('Branches are named after tickets', 'accepted');
   const KC = lesson('Logs are kept for a week', 'accepted');
@@ -63,8 +87,10 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   const T = mk(['thread', 'new', 'Tidy the leftovers']);
   const Q = mk(['thread', 'ask', T, '--kind', 'owner-action', '--question', 'Please tidy six records on the dashboard',
     '--context', `- Retire ${KA} and ${KR}.\n- Keep ${KO}.\n- Let go ${G}, ${GT} and ${GL}.`,
-    '--recommendation', 'Do all four', '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
+    '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
   const Q2 = mk(['ask', '--kind', 'owner-action', '--question', 'Please renew the certificate', '--context', 'It expires next week.', '--goal', GQ, '--evidence', KE, '--stake', '1', '--urgency', '1'], SUP);
+  // a note sent with no pick (kit-1694): the words alone, no choice key
+  const Q4 = mk(['ask', '--kind', 'owner-action', '--question', 'Please sign the vendor form', '--context', 'Legal has the paper copy.', '--stake', '1', '--urgency', '1'], SUP);
   const Q3 = mk(['ask', '--kind', 'owner-action', '--question', 'Please look at one rule', '--context', `Retire ${KC} if it no longer holds.`, '--stake', '1', '--urgency', '1'], SUP);
   const statusOf = (id) => JSON.parse(dt(['log', '--type', 'knowledge', '--json'])).filter((o) => o.id === id).map((o) => o.status).filter(Boolean).pop();
 
@@ -82,7 +108,7 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   const soon = soonIn(p, 20000, () => dash.out());
   const polls = async (n = 2) => { const at = await p.ev('window.__polls'); await soon(`window.__polls >= ${at + n}`, `${n} polls`); };
   const card = (q) => `document.querySelector('#questions [data-qcard="${q}"]')`;
-  const tcard = (q) => `document.querySelector('#t-q-${q}')`;
+  const tcard = (q) => `document.querySelector('#tl-c-bar #t-qa-${q}')`;
   const row = (q, id, c = card) => `${c(q)}?.querySelector('[data-oa-rec="${id}"]')`;
   const done = (q, id, c = card) => `(${row(q, id, c)}?.querySelector('[data-oa-done]')?.textContent.trim() ?? '')`;
   const marked = (q, id, c = card) => `!!${row(q, id, c)}?.querySelector('[data-oa-notdone]')`;
@@ -92,12 +118,17 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   // card stays as its note until a redraw of data without it removes it, moving every card below up,
   // and that data makes the next card the next best step: wait for that redraw before the next click.
   const redrawnWithout = (q) => soon(`!DATA.questions.some((x) => x.id === ${JSON.stringify(q)}) && !${card(q)}`, `the Inbox redrawn without ${q}`);
+  // kit-713: a question asked in an open thread has no row of its own (the thread is its chat), so its card is pressed in the thread's copy
+  const inThread = async () => {
+    await p.ev(`location.hash = '#talk/${T}'`);
+    await soon(`!document.getElementById('tl-card').hidden && !!${tcard(Q)} && ${tcard(Q)}.getClientRects().length > 0`, 'the thread, with its copy of the question');
+  };
   await soon(`!!${card(Q)} && !!${card(Q2)} && !!${card(Q3)}`, 'the owner-action cards');
 
-  await t.test('answers: Done and Can\'t right now, the recommendation a line of text, a row per record its context names', async () => {
+  await t.test('answers: Done and Can\'t right now, no Suggested line, a row per record its context names', async () => {
     assert.deepEqual(await p.ev(`[...${card(Q)}.querySelectorAll('input[data-pick]')].map((x) => x.value)`), ['Done', 'Can’t right now']);
     assert.equal(await p.ev(`[...${card(Q)}.querySelectorAll('button, input, label.choice')].filter((x) => /Do all four/.test(x.textContent + (x.value || ''))).length`), 0, 'the recommendation is no button or choice');
-    assert.equal(await p.ev(`${card(Q)}.querySelector('[data-oa-suggest]')?.textContent.trim()`), 'Suggested: Do all four');
+    assert.equal(await p.ev(`${card(Q)}.querySelector('[data-oa-suggest]')`), null, 'an owner-action carries no recommendation, so no Suggested line (kit-1085, superseding kit-236)');
     assert.deepEqual(await p.ev(`[...${card(Q)}.querySelectorAll('[data-oa-rec]')].map((x) => x.dataset.oaRec)`), [KA, KR, KO, G, GT, GL], 'the context\'s records, not its evidence or its own goal');
     assert.match(await p.ev(`${row(Q, KO)}.textContent`), /The project is built with one standard tool/, 'an owner lesson in its plain words');
     assert.equal(await p.ev(`${card(Q2)}.querySelectorAll('[data-oa-rec]').length`), 0, 'a question citing a rule and serving a goal names no record');
@@ -114,8 +145,9 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
   await t.test('Done waits: not done yet beside each unchanged record, on both copies, and nothing posted', async () => {
     // the web fonts in first: a monospace face asked for once the cards first draw swaps in and reflows them
     await soon(`document.fonts.status === 'loaded'`, 'the page\'s fonts');
-    await p.click(`#questions [data-qcard="${Q}"] input[data-pick][value="Done"]`);
-    await p.click(`#questions [data-qcard="${Q}"] [data-answer]`);
+    await inThread();
+    await p.click(`#tl-c-bar #t-qa-${Q} input[data-pick][value="Done"]`);
+    await p.click(`#tl-c-bar #t-qa-${Q} [data-answer]`);
     await soon(`${marked(Q, KA)} && ${marked(Q, KO)} && ${marked(Q, G)} && ${marked(Q, GT)}`, 'not done yet on each unchanged record');
     assert.equal(await p.ev(`${marked(Q, KR)} || ${marked(Q, GL)}`), false, 'none on the done ones');
     assert.match(await p.ev(`${card(Q)}.querySelector('[data-oa-anyway]')?.textContent ?? ''`), /Not done yet/);
@@ -186,17 +218,21 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
 
   await t.test('Done goes through once every record is done; never while one is unchanged', async () => {
     await soon(`[${[KA, KR, KO, G, GT, GL].map((id) => done(Q, id)).join(', ')}].every(Boolean)`, 'every record of Q done');
-    await p.click(`#questions [data-qcard="${Q}"] input[data-pick][value="Done"]`);
-    await p.click(`#questions [data-qcard="${Q}"] [data-answer]`);
+    await inThread();
+    await p.click(`#tl-c-bar #t-qa-${Q} input[data-pick][value="Done"]`);
+    await p.click(`#tl-c-bar #t-qa-${Q} [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q)})`, 'Q answered on the first press');
-    assert.equal((await answers(Q))[0].body.answer, 'Done');
+    // the label goes as the pick, the note apart (kit-1694)
+    assert.deepEqual([(await answers(Q))[0].body.choice, (await answers(Q))[0].body.answer], ['Done', '']);
     await redrawnWithout(Q);
     // naming no record, Done posts at once
+    await showCard(p, soon, `q:${Q2}`, `q-${Q2}`);
     await p.click(`#questions [data-qcard="${Q2}"] input[data-pick][value="Done"]`);
     await p.click(`#questions [data-qcard="${Q2}"] [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q2)})`, 'Q2 answered');
     await redrawnWithout(Q2);
     // an unchanged record: Done never posts, however often Send is pressed; Can't right now is the way out
+    await showCard(p, soon, `q:${Q3}`, `q-${Q3}`);
     await p.click(`#questions [data-qcard="${Q3}"] input[data-pick][value="Done"]`);
     await p.click(`#questions [data-qcard="${Q3}"] [data-answer]`);
     await soon(marked(Q3, KC), 'not done yet');
@@ -211,6 +247,17 @@ test('owner-action: the named records\' own controls, Done and Can\'t right now,
     await soon(`${card(Q3)}?.querySelector('textarea[data-q]')?.value === 'keeping it'`, 'the note typed');
     await p.click(`#questions [data-qcard="${Q3}"] [data-answer]`);
     await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q3)})`, 'Q3 answered');
-    assert.equal((await answers(Q3))[0].body.answer, 'Can’t right now — keeping it');
+    assert.deepEqual([(await answers(Q3))[0].body.choice, (await answers(Q3))[0].body.answer], ['Can’t right now', 'keeping it']);
+    // no pick: the note alone, as words, with no choice key (kit-1694); Back only once Q3's redraw is in (kit-1293)
+    await redrawnWithout(Q3);
+    await showCard(p, soon, `q:${Q4}`, `q-${Q4}`);
+    await p.click(`#questions [data-qcard="${Q4}"] textarea[data-q]`);
+    await soon(`document.activeElement === ${card(Q4)}?.querySelector('textarea[data-q]')`, 'Q4\'s note focused');
+    await p.type('signed on paper');
+    await soon(`${card(Q4)}?.querySelector('textarea[data-q]')?.value === 'signed on paper'`, 'Q4\'s note typed');
+    await p.click(`#questions [data-qcard="${Q4}"] [data-answer]`);
+    await soon(`window.__posts.some((x) => x.url === '/api/answer' && x.body.id === ${JSON.stringify(Q4)})`, 'Q4 answered');
+    const b4 = (await answers(Q4))[0].body;
+    assert.deepEqual([Object.hasOwn(b4, 'choice'), b4.answer], [false, 'signed on paper'], 'a note with no pick: no choice key');
   });
 });

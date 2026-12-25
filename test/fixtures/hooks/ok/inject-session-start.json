@@ -1,0 +1,7 @@
+{
+  "name": "house-style",
+  "on": "session-start",
+  "do": {
+    "inject": "Read project/strategy.md first."
+  }
+}

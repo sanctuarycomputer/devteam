@@ -11,9 +11,10 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { schema as S, check, validate, message, refusalOf } from './fixtures/browser/check.mjs';
 import { startSites } from './lib/sites.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const dir = fileURLToPath(new URL('./fixtures/browser/', import.meta.url));
-const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8');
 const json = (f) => JSON.parse(read(f));
 const firstLine = (txt) => txt.split('\n')[0];
 
@@ -103,8 +104,8 @@ test('the schema uses only the keywords the kit\'s checker reads', () => {
     walk(def, name);
   }
   assert.deepEqual(Object.keys(S.$defs.shapes).sort(), [...SHAPES].sort());
-  assert.deepEqual(Object.keys(S.$defs.view.from_server).sort(), ['bye', 'frame', 'held', 'url']);
-  assert.deepEqual(Object.keys(S.$defs.view.from_page).sort(), ['back', 'forget', 'key', 'mouse', 'nav', 'paste', 'wheel']);
+  assert.deepEqual(Object.keys(S.$defs.view.from_server).sort(), ['bye', 'dialog', 'dialog_end', 'frame', 'held', 'url']);
+  assert.deepEqual(Object.keys(S.$defs.view.from_page).sort(), ['back', 'dialog', 'forget', 'key', 'mouse', 'nav', 'paste', 'wheel']);
   for (const s of SHAPES) assert.deepEqual(S.$defs.shapes[s].properties.browser.const, 1, `${s} carries browser: 1`);
 });
 
@@ -436,7 +437,7 @@ test('the fixture site runs from a shell, and says each session it issues', asyn
 // check.mjs must say what the kit's schemaErrors says: run the kit's own function, cut from
 // devteam.mjs (a CLI, so not importable), side by side with it.
 test('check.mjs agrees with the kit\'s schemaErrors', () => {
-  const src = fs.readFileSync(fileURLToPath(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url)), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, fileURLToPath(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url)), 'utf8');
   const fn = /\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(src)?.[0];
   const list = /\nconst asList = .*\n/.exec(src)?.[0];
   assert.ok(fn && list, 'schemaErrors and asList found in devteam.mjs');
@@ -465,6 +466,9 @@ test('every bound in the contract refuses what it should', () => {
   const st = json('state.json');
   const status = json('status.json');
   const frame = json('view-from-server.json').find((m) => m.t === 'frame');
+  const ask = json('view-from-server.json').find((m) => m.t === 'dialog' && m.kind === 'prompt');
+  const answer = json('view-from-page.json').find((m) => m.t === 'dialog');
+  const { id: _id, ...noId } = answer;
   const cases = [
     ['status', { ...status, held: 'q-123' }, 'status.held "q-123" does not match'],
     ['status', { ...status, instance: 'acme-shop' }, 'status.instance "acme-shop" does not match'],
@@ -478,6 +482,13 @@ test('every bound in the contract refuses what it should', () => {
     ['from_server', { ...frame, data: 'data:image/jpeg;base64,' + frame.data }, 'from_server.data "data:image/jpeg;base64,'],
     ['from_server', { ...frame, w: 0 }, 'from_server.w must be at least 1'],
     ['from_server', { t: 'held', qid: 'nope' }, 'from_server.qid "nope" does not match'],
+    ['from_server', { ...ask, kind: 'alert' }, 'from_server.kind must be one of confirm, prompt, beforeunload'],
+    ['from_server', { ...ask, text: 'x'.repeat(2001) }, 'from_server.text must be at most 2000 characters'],
+    ['from_server', { ...ask, default: 'x'.repeat(2001) }, 'from_server.default must be at most 2000 characters'],
+    ['from_server', { ...ask, frame: false }, 'from_server.frame must be true'],
+    ['from_page', { ...answer, id: 'd-1' }, 'from_page.id "d-1" does not match'],
+    ['from_page', noId, 'from_page.id is required'],
+    ['from_page', { ...answer, text: 'x'.repeat(10001) }, 'from_page.text must be at most 10000 characters'],
     ['from_page', { t: 'paste', text: 'x'.repeat(10001) }, 'from_page.text must be at most 10000 characters'],
     ['from_page', { t: 'nav', url: 'x'.repeat(2049) }, 'from_page.url must be at most 2048 characters'],
     ['from_page', { t: 'mouse', type: 'click', x: 8193, y: 1 }, 'from_page.x must be at most 8192'],

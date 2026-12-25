@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-host-links.test.mjs",
+  "ticket": "kit-1958-switch-tree-ts-tests-skip-old-node",
+  "sha256": "d7a65184ccca9c58b0bc41750192f3351db17ec24344855b59deb39f8b9704fb",
+  "source_sha256": "f7bbd87c0d7e2a892284f6742899f019cae182b05875a1179559331e65ec7e6f",
+  "note": "kit-1958: each case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20 (NO_STRIP, as apps-data-later.test.mjs does); html is not read below Node 22 (it was read at load). Before: kit-1002-dashboard-library."
+}

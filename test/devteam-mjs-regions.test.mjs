@@ -11,8 +11,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort, kit, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 
 // The pure parts region of devteam.mjs, run on its own (as validate-parts.test.mjs does).
 function partsFns() {
@@ -111,14 +112,17 @@ const cmdSpan = () => {
   return s;
 };
 
-// [key, handler text] from the COMMANDS table: from /* commandGroups start */ when there is one,
-// else from `const COMMANDS = {`, up to the `};` that ends COMMANDS, directly above /* dispatch start */.
+// [key, handler text] from the COMMANDS table, in its order, each `...COMMANDS_*` spread opened in place.
+// COMMANDS and its groups are consts in the single file; in the split tree init() assigns some (kit-891).
+const COMMANDS_DECL = /^(?:const )?(COMMANDS) = \{$/m;
 function commandPairs(text) {
-  const g = text.indexOf('/* commandGroups start */');
-  const a = g >= 0 ? g : text.indexOf('const COMMANDS = {');
-  const b = text.indexOf('\n};\n/* dispatch start */', a);
-  assert.ok(a >= 0 && b > a, 'COMMANDS ends directly above /* dispatch start */');
-  const table = blank(text.slice(a, b + 3), { strings: false });
+  const open = (re, what) => {
+    const s = declSpan(text, re);
+    assert.ok(s, `devteam.mjs declares ${what}`);
+    return blank(text.slice(s.from, s.to), { strings: false })
+      .replace(/\.\.\.(COMMANDS_\w+)/g, (_, n) => `\n${open(new RegExp(`^(?:const )?(${n}) = \\{$`, 'm'), n)}\n`);
+  };
+  const table = open(COMMANDS_DECL, 'COMMANDS');
   const pairs = [];
   for (const m of table.matchAll(/(?:^\s*|,\s*)(?:'([\w-]+)'|([A-Za-z]\w*)):\s/gm)) {
     let k = m.index + m[0].length, d = 0;
@@ -170,6 +174,9 @@ const dt = (root, env, args, script = path.join(root, 'docs/devteam/scripts/devt
 let mainMemo = null;
 let mainTmp = null;
 after(() => { if (mainTmp) fs.rmSync(mainTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+// Main has nothing to compare with once its regions are split (kit-322), or once its devteam.mjs is the
+// package's launcher, which has no COMMANDS (package.json devteam.layout 2, kit-1969).
+const mainSplit = (text) => text.includes('/* helpSections start */') || !COMMANDS_DECL.test(text);
 function mainKit() {
   if (mainMemo) return mainMemo;
   const tmp = (mainTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-regions-main-')));
@@ -184,8 +191,8 @@ function mainKit() {
   }
   const script = path.join(tmp, 'x', 'docs', 'devteam', 'scripts', 'devteam.mjs');
   if (!fs.existsSync(script)) return (mainMemo = { skip: 'origin/main not readable' });
-  const text = fs.readFileSync(script, 'utf8');
-  if (text.includes('/* helpSections start */')) return (mainMemo = { skip: 'main already split' });
+  const text = cliRead(fs.readFileSync, fs, script, 'utf8');
+  if (mainSplit(text)) return (mainMemo = { skip: 'main already split' });
   return (mainMemo = { script, text });
 }
 
@@ -213,6 +220,23 @@ test('A1: help prints the top line, the ten sections in order, and ends as befor
   assert.match(outText, /\n {2}hub \[--release vX\.Y\.Z\][^\n]*\n\n$/, 'ends with the hub line, then HELP\'s newline and out\'s');
 });
 
+// kit-891 (load-time): in the tree the CLI's load-time work runs in init(), so what reads another module's values at
+// load (HELP, HELP_SETUP, HELP_DECIDE, COMMANDS, COMMANDS_DASHBOARD) is a `let` above init(), assigned at column 0
+// inside it, and dispatch sits below init(). A2 and A4 check that the names that left their region exist there.
+function initSpan() {
+  const from = SRC.search(/^async function init\(\) \{$/m);
+  assert.ok(from >= 0, 'devteam.mjs has async function init() (kit-891)');
+  const to = braceEnd(CODE, SRC.indexOf('{', from));
+  assert.ok(to < SRC.indexOf('/* dispatch start */'), 'init() ends above /* dispatch start */ (kit-891)');
+  return { from, to };
+}
+// the names init() assigns at column 0 (re's first group), in order, each declared `let <name>;` above init()
+function initNames(S, re) {
+  const names = [...SRC.slice(S.from, S.to).matchAll(new RegExp(re.source, 'gm'))].map((m) => m[1]);
+  for (const n of names) assert.match(SRC.slice(0, S.from), new RegExp(`^let ${n};$`, 'm'), `${n} is a let above init() (kit-891)`);
+  return names;
+}
+
 test('A2: HELP is built from one HELP_* const per section, in helpSections, joined in region order', () => {
   const { fileParts, partLeaves } = partsFns();
   const P = fileParts(SRC, 'devteam.mjs');
@@ -225,13 +249,18 @@ test('A2: HELP is built from one HELP_* const per section, in helpSections, join
     assert.match(P.owner[c.line], new RegExp(`^d:.*${c.name}#\\d+$`), `${c.name} is its own leaf`);
     assert.ok(inRegion.has(P.owner[c.line]), `${c.name} inside helpSections`);
   }
-  const h = declSpan(SRC, /^const (HELP) = `/m);
-  assert.ok(h, 'devteam.mjs declares const HELP');
+  // kit-891: HELP and the sections that read load-time values are assigned in init(); the rest stay consts in the region
+  const S = initSpan();
+  const late = initNames(S, /^(HELP_\w+) = `/);
+  assert.deepEqual(initNames(S, /^(HELP) = `/), ['HELP'], 'init() assigns HELP (kit-891)');
+  const h = { from: S.from + SRC.slice(S.from, S.to).search(/^HELP = `/m) };
   const helpText = SRC.slice(h.from, SRC.indexOf('`;\n', h.from + 1) + 2);
   const joins = [...helpText.matchAll(/\$\{\[([^\]]*)\]\.join\('\\n\\n'\)\}/g)];
   assert.equal(joins.length, 1, "HELP has one [ … ].join('\\n\\n')");
-  assert.deepEqual(joins[0][1].split(',').map((s) => s.trim()).filter(Boolean), consts.map((c) => c.name), 'the join names every HELP_* const, in region order');
-  for (const c of consts) assert.equal(helpText.split(new RegExp(`\\b${c.name}\\b`)).length - 1, 1, `HELP names ${c.name} once`);
+  const joined = joins[0][1].split(',').map((s) => s.trim()).filter(Boolean);
+  assert.deepEqual([...joined].sort(), [...consts.map((c) => c.name), ...late].sort(), 'the join names every HELP_* const and every HELP_* init() assigns (kit-891)');
+  assert.deepEqual(joined.filter((n) => consts.some((c) => c.name === n)), consts.map((c) => c.name), 'the join names the HELP_* consts in region order');
+  for (const n of [...consts.map((c) => c.name), ...late]) assert.equal(helpText.split(new RegExp(`\\b${n}\\b`)).length - 1, 1, `HELP names ${n} once`);
 });
 
 test('A3: help is byte-for-byte main\'s', (t) => {
@@ -257,14 +286,21 @@ test('A4: COMMANDS is spread from one COMMANDS_* const per group, in commandGrou
     assert.match(P.owner[c.line], new RegExp(`^d:.*${c.name}#\\d+$`), `${c.name} is its own leaf`);
     assert.ok(inRegion.has(P.owner[c.line]), `${c.name} inside commandGroups`);
   }
-  const a = SRC.indexOf('const COMMANDS = {'), b = SRC.indexOf('\n};\n/* dispatch start */', a);
-  assert.ok(a >= 0 && b > a, 'COMMANDS ends directly above /* dispatch start */');
-  const body = NOCOMMENT.slice(a + 'const COMMANDS = {'.length, b + 1).split(',').map((s) => s.trim()).filter(Boolean);
+  // kit-891: COMMANDS and the groups that read load-time values are assigned in init(), and dispatch sits below it
+  const S = initSpan();
+  const late = initNames(S, /^(COMMANDS_\w+) = \{/);
+  assert.deepEqual(initNames(S, /^(COMMANDS) = \{/), ['COMMANDS'], 'init() assigns COMMANDS (kit-891)');
+  const a = SRC.indexOf('\nCOMMANDS = {', S.from) + 1, b = SRC.indexOf('\n};\n', a);
+  assert.ok(a > S.from && b > a && b < S.to, 'COMMANDS closes inside init(), above /* dispatch start */ (kit-891)');
+  const body = NOCOMMENT.slice(a + 'COMMANDS = {'.length, b + 1).split(',').map((s) => s.trim()).filter(Boolean);
   for (const s of body) assert.match(s, /^\.\.\.COMMANDS_\w+$/, `COMMANDS holds only spreads (${s.slice(0, 60)})`);
-  assert.deepEqual(body.map((s) => s.slice(3)), consts.map((c) => c.name), 'COMMANDS spreads each group once, in region order');
+  const spread = body.map((s) => s.slice(3));
+  assert.deepEqual([...spread].sort(), [...consts.map((c) => c.name), ...late].sort(), 'COMMANDS spreads each group once: the COMMANDS_* consts and those init() assigns (kit-891)');
+  assert.deepEqual(spread.filter((n) => consts.some((c) => c.name === n)), consts.map((c) => c.name), 'COMMANDS spreads the COMMANDS_* consts in region order');
   // the pairs of each group, and whose they are
   const where = new Map();
-  for (const c of consts) {
+  const groups = [...consts, ...late.map((name) => ({ name, line: SRC.slice(0, SRC.indexOf(`\n${name} = {`, S.from) + 1).split('\n').length }))];
+  for (const c of groups) {
     const open = CODE.indexOf('{', P.lines.slice(0, c.line - 1).reduce((x, l) => x + l.length + 1, 0));
     const inner = SRC.slice(open + 1, braceEnd(CODE, open));
     for (const [k, h] of commandPairs(`const COMMANDS = {\n${inner}\n};\n/* dispatch start */`)) {
@@ -277,6 +313,7 @@ test('A4: COMMANDS is spread from one COMMANDS_* const per group, in commandGrou
     }
   }
   assert.ok(where.size, 'the groups hold commands');
+  assert.deepEqual(commandPairs(SRC).map(([k]) => k).sort(), [...where.keys()].sort(), 'the reader opens every group (kit-1970)');
 });
 
 test('A5: the COMMANDS pairs are main\'s, in main\'s order', (t) => {
@@ -285,6 +322,17 @@ test('A5: the COMMANDS pairs are main\'s, in main\'s order', (t) => {
   const was = commandPairs(M.text);
   assert.ok(was.length > 50, 'main has its COMMANDS pairs');
   assert.deepEqual(commandPairs(SRC), was);
+});
+
+test('A5b: a launcher main is skipped, a single-file main is compared (kit-1970)', () => {
+  // read past cliRead: the launcher's own bytes, as mainKit reads main's
+  assert.equal(mainSplit(fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8')), true, 'the launcher is a split main');
+  const now = commandPairs(SRC);
+  assert.ok(now.length > 50, 'the kit has its COMMANDS pairs');
+  const single = `const COMMANDS = {\n${now.map(([k, h]) => `  '${k}': ${h},`).join('\n')}\n};\n/* dispatch start */\n`;
+  assert.equal(mainSplit(single), false, 'a single-file main is not skipped');
+  assert.equal(mainSplit(`/* helpSections start */\n${single}`), true, 'a main with the kit-322 marker is a split main');
+  assert.deepEqual(commandPairs(single), now);
 });
 
 test('A6: dispatch: an unknown command, whoami and ready', (t) => {

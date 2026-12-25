@@ -2,14 +2,27 @@
 // reply marks the newest owner turn picked up, `thread working` marks it responding, and the
 // holder's reply, ask or ready (or the owner's resolve, or --done) clears it. The record is
 // machine-local (run/thread-working.json), served on /api/threads and drawn on the open card.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { dashboardOnFreePort, hasTmux, kit, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 const WORKER = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'kit-9' };
 const RESPONDER = { DEVTEAM_ROLE: 'responder' };
@@ -303,14 +316,10 @@ test('a session that died mid-turn: its stage goes from /api/threads', { skip: h
   await within(4000, async () => !(T in await working()), 'the dead session\'s stage gone');
 });
 
-// The card's line, as the page draws it: the threads-core block in a vm, as kit-311's test loads it
+// The card's line, as the page draws it: threads-core's lib (lib-dist) wired alone, as kit-311's test loads it
 // (no TL, so the sup and working defaults must not throw).
-test('each stage shows for the right signal, and never hides the words for a newer turn', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  const ctx = vm.createContext({ TextEncoder, URL });
-  vm.runInContext(`${src}\n;globalThis.api = { tCardState };`, ctx);
-  const { tCardState } = ctx.api;
+test('each stage shows for the right signal, and never hides the words for a newer turn', async () => {
+  const { tCardState } = await threadsCore();
   const MIN = 60000;
   const now = Date.parse('2026-11-10T12:00:00Z');
   const iso = (min) => new Date(now - min * MIN).toISOString();
@@ -384,7 +393,8 @@ test('the card: each stage live and accessible, quiet between changes, and after
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   const state = `document.getElementById('tl-c-state')?.textContent`;
-  const spinOn = `(() => { const s = document.getElementById('tl-c-spin'); return !!s && !s.hidden && getComputedStyle(s).display !== 'none'; })()`;
+  // the three dots that end the chat while a session responds (kit-714): the last child of #tl-c-turns, shown
+  const dotsOn = `(() => { const c = document.getElementById('tl-c-turns'), d = c?.querySelector('.tl-typing'); return !!d && c.lastElementChild === d && d.querySelectorAll('.tl-dots i').length === 3 && getComputedStyle(d).display !== 'none'; })()`;
   const ev = async (x) => { try { return await p.ev(x); } catch { return undefined; } };
   const opened = (what) => within(30000, () => ev(`typeof TL !== 'undefined' && TL.have > 0 && !document.getElementById('tl-card').hidden && document.getElementById('tl-card').dataset.key === '${T}' && !!document.querySelector('#tl-c-turns .tl-turn.owner')`), what);
   const reads = async (words, what) => {
@@ -395,20 +405,22 @@ test('the card: each stage live and accessible, quiet between changes, and after
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#talk/${T}` });
   await opened('the card on the thread');
   assert.notEqual(await p.ev(state), 'The supervisor picked it up.', 'not before the pickup');
-  assert.equal(await p.ev(spinOn), false, 'no spinner before the session responds');
+  assert.equal(await p.ev(dotsOn), false, 'no dots before the session responds');
 
   F.sup(['thread', 'show', T]);
   await reads('The supervisor picked it up.', 'picked up, with no reload');
-  assert.equal(await p.ev(spinOn), false, 'no spinner for a pickup');
+  assert.equal(await p.ev(dotsOn), false, 'no dots for a pickup');
 
   F.sup(['thread', 'working', T]);
   await reads('The supervisor is responding…', 'responding, with no reload');
-  assert.equal(await p.ev(spinOn), true, 'the spinner while it responds');
+  assert.equal(await p.ev(dotsOn), true, 'the dots while it responds');
   assert.deepEqual(await p.ev(`(() => { const e = document.getElementById('tl-c-state'); return [e.getAttribute('role'), e.getAttribute('aria-live')]; })()`), ['status', 'polite']);
-  assert.equal(await p.ev(`document.getElementById('tl-c-spin').getAttribute('aria-hidden')`), 'true', 'the words carry it, not the spinner');
+  assert.equal(await p.ev(`document.querySelector('#tl-c-turns .tl-typing').getAttribute('aria-hidden')`), 'true', 'the words carry it, not the dots');
 
   // S4: 6 s of polls with the same stage change nothing in the region (P9: the polls did run)
   await p.ev(`(() => { const e = document.getElementById('tl-c-state'); window.__mut = 0; window.__obs = e; window.__seq0 = TL.seq; new MutationObserver((m) => { window.__mut += m.length; }).observe(e, { childList: true, characterData: true, subtree: true }); })()`);
+  // the card's 2 s poll rests while presence is live (kit-638): then two reads of the same stage are made here, in the window
+  await p.ev(`presence.live() && (setTimeout(tlRefresh, 1000), setTimeout(tlRefresh, 3000))`);
   await new Promise((r) => setTimeout(r, 6000));
   const [muts, same, grew] = await p.ev(`[window.__mut, document.getElementById('tl-c-state') === window.__obs, TL.seq - window.__seq0]`);
   assert.equal(muts, 0, 'no mutation of the live region between changes');
@@ -416,24 +428,24 @@ test('the card: each stage live and accessible, quiet between changes, and after
   assert.ok(grew >= 2, `the card polled meanwhile (${grew} reads)`);
   assert.equal(await p.ev(state), 'The supervisor is responding…');
 
-  // reduced motion slows the spinner as button.busy is, and the next draw undoes it when the preference goes
-  const dur = `getComputedStyle(document.getElementById('tl-c-spin')).animationDuration`;
+  // reduced motion slows the dots as button.busy is, and the next draw undoes it when the preference goes
+  const dur = `getComputedStyle(document.querySelector('#tl-c-turns .tl-dots i')).animationDuration`;
   const motion = async (value, want) => {
     await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
-    await within(4000, async () => (await ev(dur)) === want, `the spinner at ${want}`);
+    await within(4000, async () => (await ev(dur)) === want, `the dots at ${want}`);
   };
-  assert.equal(await p.ev(dur), '0.9s', 'the spinner turns at 0.9 s');
+  assert.equal(await p.ev(dur), '1s', 'the dots blink at 1 s');
   await motion('reduce', '2.5s');
-  await motion('no-preference', '0.9s');
+  await motion('no-preference', '1s');
 
   await p.ev(`window.__beforeReload = true`);
   await p.send('Page.reload');
   await within(30000, () => ev(`!window.__beforeReload`), 'a new document');
   await opened('the card again, after a reload');
   await reads('The supervisor is responding…', 'still responding after a reload');
-  assert.equal(await p.ev(spinOn), true, 'the spinner after a reload');
+  assert.equal(await p.ev(dotsOn), true, 'the dots after a reload');
 
   F.sup(['thread', 'reply', T, 'done']);
   await within(4000, async () => (await ev(state)) === '' && (await ev(`document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('done')`)), 'the line empty and the reply in the turns');
-  assert.equal(await p.ev(spinOn), false, 'the spinner gone with the reply');
+  assert.equal(await p.ev(dotsOn), false, 'the dots gone with the reply');
 });

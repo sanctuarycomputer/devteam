@@ -1,0 +1,364 @@
+// kit-135: project/exterior.md, what the project relates to; since kit-863 a plain document
+// (exterior@2), each ### entry with a dated source. exterior show prints main's; exterior check, chore
+// pr and check-pr refuse a draft holding a version 1 block, and on a repo not known to be private hold
+// a ### heading main's strategy or dependency names don't name whole, and each other capitalised word
+// and link host until named on the chore. A version 1 file still validates by its contract (its
+// quotes and blobs at the draft). metrics raises exterior-drift, exterior-stale and exterior-missing.
+// Each assertion names its check (A1…) in kit-135's acceptance table, as kit-863 moved it.
+// kit-1209: split from test/exterior.test.mjs (whole tests)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { write } from './lib/kit.mjs';
+import { P, SELF, STRAT, EXT, SELF_MD, EXTERIOR_MD, PARTS, STRATEGY_PLAIN, src, PLAIN_EXT, withProject, logLines, writeIn } from './lib/kit-1209-exterior.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+
+// the fixture self.md as a plain draft (self@2, kit-862): its block gone, its parts linked; a draft
+// of version 1 is refused, though main's version 1 file still validates
+// a plain self.md, situated in its world first (a lowercase ## world section, the world check)
+const PLAIN_SELF = SELF_MD.replace(/\n```self\n[\s\S]*?\n```\n?/, '\n').replace(/\n\n/, '\n\n## world\n\nEnterprise: the company this code is the product of.\n\nScale: mid, one small company.\n\n').replace('Its parts are the app people write in, the sync service', 'Its parts are [the app](../../../app/) people write in, [the sync service](../../../sync/)');
+// the plain fixture with one more entry, headed by a name nothing gives
+const ZENTRIX = `${PLAIN_EXT}\n## Who it works with\n\n### Zentrix Labs\n\nIt sponsors the yearly meetup ${src('meetup', 'meetup')}.\n`;
+// a plain exterior.md of one ### entry
+const onePlain = (heading, prose = 'It matters here') => `# Exterior\n\nWhat Quillmark relates to.\n\n## Who it serves\n\n### ${heading}\n\n${prose} ${src('notes', 'x')}.\n`;
+
+// A version 1 exterior.md of one entity, the prose naming it; on main's strategy and the fixture
+// self.md (for main only: a draft is plain).
+const oneEntity = (W, entity, prose = `It relates to ${entity.name}.`) => `# Exterior\n\n${prose}\n\n\`\`\`exterior\n${JSON.stringify({
+  exterior: 1, strategy_blob: W.blob(STRAT), self_blob: W.blob(SELF),
+  entities: [{ id: 'x', matters: 'It matters.', weight: 1, strategy: ['Independent researchers who write long notes and want them to last.'], signals: [], ...entity }],
+}, null, 2)}\n\`\`\`\n`;
+const NOT_NAMED = /\(a ### heading\) is not named whole in origin main's strategy/;
+
+const namesActs = (W) => logLines(W).filter((o) => o.type === 'act' && o.class === 'names-checked');
+// the plain fixture with one more clause of prose, every word in the strategy
+const REWORDED = PLAIN_EXT.replace('locks notes in', 'locks notes in, which researchers dislike');
+const inWt = (W, slug) => path.join(W.old, '.worktrees', `chore-${slug}`);
+const commitIn = (W, w, msg) => { W.g(['add', '-A'], w); W.g(['commit', '-qm', msg], w); return W.g(['rev-parse', 'HEAD'], w); };
+
+
+// final-1 F1: a name in a fenced block is read; F2: a version added then deleted is still read
+const SECRET = `${PLAIN_EXT}\n\`\`\`text\nZentrix Labs is our secret client.\n\`\`\`\n`;
+
+test('A9 exterior check holds an unnamed ### heading by visibility', withProject('exterior-names-vis', { strategy: STRATEGY_PLAIN }, async (W, check) => {
+  await check('A9 public and unknown: an error; private: nothing', () => {
+    W.writeTree(EXT, ZENTRIX);
+    const words = /"Zentrix Labs" \(a ### heading\) is not named whole in origin main's strategy\.md or its dependency names/;
+    W.setVisibility('public');
+    const p = W.run(['exterior', 'check']);
+    assert.equal(p.status, 1, `A9 public: exterior check exits 1\n${p.text}`);
+    assert.match(p.out, new RegExp(`^error: exterior\\.md: ${words.source}`, 'm'), 'A9 public: an error naming Zentrix Labs');
+    W.setVisibility('unknown');
+    const u = W.run(['exterior', 'check']);
+    assert.equal(u.status, 1, `A9 unknown: exterior check exits 1\n${u.text}`);
+    assert.match(u.out, new RegExp(`^error: exterior\\.md: ${words.source}.*\\(the repo's visibility is unknown`, 'm'), 'A9 unknown: an error naming Zentrix Labs, saying the visibility is unknown');
+    W.setVisibility('private');
+    const q = W.run(['exterior', 'check']);
+    assert.equal(q.status, 0, `A9 private: exterior check exits 0\n${q.text}`);
+    assert.doesNotMatch(q.out, /Zentrix/, `A9 private: no names-rule line and no word line\n${q.out}`);
+    W.writeTree(EXT, null);
+  });
+  await check('A9 the plain fixture, every name and host in the strategy, passes clean on a public repo', () => {
+    W.setVisibility('public');
+    W.writeTree(EXT, PLAIN_EXT);
+    const r = W.run(['exterior', 'check']);
+    assert.equal(r.status, 0, `A9 the fixture passes exterior check\n${r.text}`);
+    assert.doesNotMatch(r.out, /^(warn|error):/m, `A9 the fixture draws no line\n${r.out}`);
+    W.writeTree(EXT, null);
+  });
+}));
+
+test('A12 focus 3 focus 4 the names rule\'s cases', withProject('exterior-names-cases', {
+  visibility: 'public',
+  strategy: `${STRATEGY_PLAIN}- It reads from the zorblat archive.\n- The C++ Guild reviews its plugin interface.\n`,
+  files: { ...PARTS, 'package.json': JSON.stringify({ dependencies: { lodash: '1' }, devDependencies: { moment: '1', 'node.js': '1' } }), Gemfile: "source 'https://rubygems.org'\ngem 'rails'\n  gem \"faraday\", '~> 2'\ngem(\"puma\")\n", 'requirements.txt': '# pinned\nrequests==2.0\n' },
+}, async (W, check) => {
+  const run = (heading, prose) => { W.writeTree(EXT, onePlain(heading, prose)); return W.run(['exterior', 'check']); };
+  const allowed = (why, heading) => {
+    const r = run(heading);
+    assert.equal(r.status, 0, `A12 allowed: ${why}\n${r.text}`);
+    assert.doesNotMatch(r.out, NOT_NAMED, `A12 allowed: ${why}: no names-rule line\n${r.out}`);
+  };
+  const refused = (why, heading) => {
+    const r = run(heading);
+    assert.equal(r.status, 1, `A12 refused: ${why}\n${r.text}`);
+    const words = `"${heading}" (a ### heading) is not named whole in origin main's strategy.md or its dependency names`;
+    assert.ok(r.out.includes(`error: exterior.md: ${words}`), `A12 refused: ${why}: the rule's words\n${r.out}`);
+  };
+  await check('A12 allowed: in lower case in main\'s strategy', () => allowed('lower case', 'Zorblat Archive'));
+  await check('A12 allowed: a name in the dependency files (a plain file has no relation to require)', () => {
+    for (const name of ['lodash', 'moment', 'rails', 'faraday', 'puma', 'requests']) allowed(`dependency ${name}`, name);
+  });
+  await check('A12 refused: substrings, and the branch\'s own strategy', () => {
+    refused('a longer word', 'Acme Storages');
+    refused('a prefixed word', 'XAcme Storage');
+    refused('a name nothing gives', 'Zentrix Labs');
+    W.writeTree(STRAT, `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- It works with Zentrix Labs.\n`);
+    W.writeTree(EXT, onePlain('Zentrix Labs'));
+    const r = W.run(['exterior', 'check']);
+    assert.equal(r.status, 1, `A12 refused: named only in the branch's strategy\n${r.text}`);
+    assert.match(r.out, /^error: exterior\.md: "Zentrix Labs" \(a ### heading\) is not named whole in origin main's strategy\.md/m, 'A12 refused: the branch\'s strategy allows nothing');
+    W.g(['checkout', '--', STRAT], W.old);
+  });
+  await check('A12 a word in prose is held as a word, never the heading rule', () => {
+    // the name starts its sentence, so only the capitalised-word check (first word included) sees it
+    const r = run('Independent researchers', 'Zentrix customers are who it serves');
+    assert.equal(r.status, 0, `A12 warned: prose naming Zentrix exits 0\n${r.text}`);
+    assert.match(r.out, /^warn: exterior\.md: "Zentrix" \(word\)/m, 'A12 warned: the word Zentrix');
+    assert.doesNotMatch(r.out, NOT_NAMED, 'A12 prose is never checked by the heading rule');
+    W.onMain({ [STRAT]: `${cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8')}- Zentrix shops sell it.\n` }, 'strategy names Zentrix');
+    const a = run('Independent researchers', 'Zentrix customers are who it serves');
+    assert.equal(a.status, 0, `A12 allowed: Zentrix with Zentrix in main's strategy\n${a.text}`);
+    assert.doesNotMatch(a.out, /"Zentrix"/, `A12 allowed: no warning once main's strategy names Zentrix\n${a.out}`);
+  });
+  await check('focus 4 names with regex characters', () => {
+    allowed('C++ Guild in the strategy', 'C++ Guild');
+    allowed('Node.js in package.json', 'Node.js');
+  });
+  await check('focus 3 a package.json that is not JSON, or whose dependencies is a list', () => {
+    W.onMain({ 'package.json': '{not json' }, 'a broken package.json');
+    const r = run('Zorblat Archive');
+    assert.equal(r.status, 0, `focus 3 a broken package.json is no crash\n${r.text}`);
+    assert.equal(r.out.split('\n').filter((l) => /^warn: .*package\.json/.test(l)).length, 1, `focus 3 one warning names package.json\n${r.out}`);
+    W.onMain({ 'package.json': JSON.stringify({ dependencies: ['lodash'] }) }, 'dependencies as a list');
+    refused('a list of dependencies gives no names', 'lodash');
+  });
+}));
+
+test('A10 chore pr pushes nothing it refuses, in any commit since main', withProject('exterior-chore', { exterior: PLAIN_EXT, strategy: STRATEGY_PLAIN, visibility: 'public' }, async (W, check) => {
+  const main = () => W.g(['rev-parse', 'origin/main'], W.old);
+  await check('A10 public and unknown: refused before any commit, nothing pushed', () => {
+    for (const [slug, vis] of [['zp', 'public'], ['zu', 'unknown']]) {
+      W.setVisibility(vis);
+      const p = W.chorePr(slug, (w) => writeIn(w, EXT, ZENTRIX));
+      assert.equal(p.status, 1, `A10 ${vis}: chore pr refuses\n${p.text}`);
+      assert.match(p.text, /Zentrix Labs/, `A10 ${vis}: naming Zentrix Labs`);
+      if (vis === 'unknown') assert.match(p.text, /visibility is unknown/, 'A10 unknown: says the visibility is unknown');
+      assert.equal(p.pushed(), false, `A10 ${vis}: nothing pushed`);
+      assert.equal(p.sha(), main(), `A10 ${vis}: no commit made`);
+    }
+  });
+  await check('A10 --names-checked never clears the names rule', () => {
+    W.setVisibility('public');
+    const p = W.chorePr('zp', () => {}, ['--names-checked', 'Zentrix,Labs']);
+    assert.equal(p.status, 1, `A10 --names-checked: still refused\n${p.text}`);
+    assert.match(p.text, /"Zentrix Labs" \(a ### heading\) is not named whole/, 'A10 the names rule still speaks');
+    assert.equal(p.pushed(), false, 'A10 --names-checked: nothing pushed');
+  });
+  await check('A10 private: pushed', () => {
+    W.setVisibility('private');
+    const p = W.chorePr('zv', (w) => writeIn(w, EXT, ZENTRIX));
+    assert.equal(p.status, 0, `A10 private: chore pr pushes\n${p.text}`);
+    assert.equal(p.pushed(), true, 'A10 private: pushed');
+    W.setVisibility('public');
+  });
+  await check('A10 history 1: a name in a hand commit refuses before chore pr commits', () => {
+    W.ok(['chore', 'start', 'h1']);
+    const w = inWt(W, 'h1');
+    writeIn(w, EXT, ZENTRIX);
+    const hand = commitIn(W, w, 'a draft, by hand');
+    const p = W.chorePr('h1', (x) => writeIn(x, EXT, REWORDED));
+    assert.equal(p.status, 1, `A10 history 1: refused\n${p.text}`);
+    assert.ok(p.text.includes(hand.slice(0, 12)), `A10 history 1: names the hand commit ${hand.slice(0, 12)}\n${p.text}`);
+    assert.equal(p.sha(), hand, 'A10 history 1: no new commit');
+    assert.equal(p.pushed(), false, 'A10 history 1: nothing pushed');
+  });
+  await check('A10 history 2: a name put back since is still refused, until the branch is rewritten', () => {
+    W.ok(['chore', 'start', 'h2']);
+    const w = inWt(W, 'h2');
+    writeIn(w, EXT, ZENTRIX);
+    const first = commitIn(W, w, 'a draft naming it');
+    writeIn(w, EXT, PLAIN_EXT);
+    commitIn(W, w, 'put back');
+    const p = W.chorePr('h2', () => {});
+    assert.equal(p.status, 1, `A10 history 2: refused\n${p.text}`);
+    assert.ok(p.text.includes(first.slice(0, 12)), `A10 history 2: names ${first.slice(0, 12)}\n${p.text}`);
+    assert.equal(p.pushed(), false, 'A10 history 2: nothing pushed');
+    W.g(['reset', '-q', '--soft', 'origin/main'], w);
+    const q = W.chorePr('h2', (x) => writeIn(x, EXT, REWORDED));
+    assert.equal(q.status, 0, `A10 history 2: pushed once rewritten\n${q.text}`);
+    assert.equal(q.pushed(), true, 'A10 history 2: pushed');
+    assert.doesNotMatch(W.g(['log', '-p', 'origin/main..origin/chore-h2'], W.old) + W.g(['log', '-p', '-1', 'origin/chore-h2'], W.old), /Zentrix/, 'A10 history 2: the pushed branch never holds Zentrix');
+  });
+}));
+
+test('A11 check-pr and merge --chore hold every commit of a PR changing exterior.md', withProject('exterior-checkpr', { exterior: PLAIN_EXT, strategy: STRATEGY_PLAIN, visibility: 'public' }, async (W, check) => {
+  const plain = W.branchOf('chore-plain', (w) => writeIn(w, `${P}/designs/n.md`, 'n\n'));
+  const baseline = W.checkPr('chore-plain', plain).status;
+  assert.equal(baseline, 0, `check-pr passes a chore changing only a note\n${W.checkPr('chore-plain', plain).text}`);
+  const zx = W.branchOf('chore-zx', (w) => writeIn(w, EXT, ZENTRIX));
+  await check('A11 public: check-pr fails naming it', () => {
+    const r = W.checkPr('chore-zx', zx);
+    assert.equal(r.status, 1, `A11 public: check-pr fails\n${r.text}`);
+    assert.match(r.text, /^fail: .*"Zentrix Labs" \(a ### heading\) is not named whole/m, 'A11 public: a fail naming Zentrix Labs');
+  });
+  await check('A11 unknown: check-pr warns, its exit unchanged', () => {
+    W.setVisibility('unknown');
+    const r = W.checkPr('chore-zx', zx);
+    assert.equal(r.status, baseline, `A11 unknown: exit unchanged\n${r.text}`);
+    assert.match(r.out, /^warn: .*"Zentrix Labs" \(a ### heading\) is not named whole/m, 'A11 unknown: a warning naming Zentrix Labs');
+    W.setVisibility('public');
+  });
+  await check('A11 a range whose tip rewords it still fails on the earlier commit', () => {
+    const w = path.join(W.old, '.worktrees', 'chore-zx');
+    writeIn(w, EXT, REWORDED);
+    const tip = commitIn(W, w, 'reworded');
+    W.g(['push', '-q', 'origin', 'chore-zx'], w);
+    const r = W.checkPr('chore-zx', tip);
+    assert.equal(r.status, 1, `A11 the earlier commit fails check-pr\n${r.text}`);
+    assert.ok(r.text.includes(zx.slice(0, 12)), `A11 naming the earlier commit ${zx.slice(0, 12)}\n${r.text}`);
+  });
+  await check('A11 merge --chore --dry-run fails the same', () => {
+    const m = W.run(['merge', '--chore', 'zx', '--dry-run']);
+    assert.notEqual(m.status, 0, `A11 merge --chore refuses\n${m.text}`);
+    assert.match(m.text, /^(?!warn).*"Zentrix Labs" \(a ### heading\) is not named whole/m, 'A11 merge --chore names it, not as a warning');
+  });
+  await check('A11 a PR not changing exterior.md gets no exterior line, whatever main\'s names', () => {
+    W.onMain({ [EXT]: oneEntity(W, { name: 'lodash', relation: 'depends_on', kind: 'work' }), 'package.json': JSON.stringify({ dependencies: { lodash: '1' } }) }, 'an exterior on a dependency');
+    W.onMain({ 'package.json': JSON.stringify({ dependencies: {} }) }, 'the dependency removed');
+    const deps = W.branchOf('chore-deps', (w) => writeIn(w, `${P}/designs/m.md`, 'm\n'));
+    const r = W.checkPr('chore-deps', deps);
+    assert.equal(r.status, 0, `A11 chore-deps passes check-pr\n${r.text}`);
+    assert.doesNotMatch(r.text, /exterior\.md/, 'A11 chore-deps: no exterior.md line');
+  });
+}));
+
+test('A16 focus 1 exterior.md\'s capitalised words are held as self.md\'s', withProject('exterior-words', { exterior: PLAIN_EXT, strategy: STRATEGY_PLAIN, visibility: 'public' }, async (W, check) => {
+  const hosted = PLAIN_EXT.replace('It does the same job and locks notes in', 'It does the same job, which Zentrix hosts, and locks notes in');
+  const G = W.goal('Billing', 1);
+  W.feature('billing', G);
+  W.ticket('billing-01-a', 'billing');
+  const planSha = W.branchOf('plan/billing', (w) => writeIn(w, EXT, hosted));
+  const ticketSha = W.branchOf('ticket/billing-01-a', (w) => writeIn(w, EXT, hosted));
+  await check('A16 exterior check warns of the word', () => {
+    W.writeTree(EXT, hosted);
+    const r = W.run(['exterior', 'check']);
+    assert.equal(r.status, 0, `A16 exterior check exits 0\n${r.text}`);
+    assert.match(r.out, /^warn: exterior\.md: "Zentrix" \(word\)/m, 'A16 exterior check warns of the word Zentrix');
+    W.g(['checkout', '--', EXT], W.old);
+  });
+  await check('A16 chore pr holds the word until --names-checked names it, then logs the act', () => {
+    const p = W.chorePr('w', (w) => writeIn(w, EXT, hosted));
+    assert.equal(p.status, 1, `A16 chore pr refuses the unchecked word\n${p.text}`);
+    assert.match(p.text, /"Zentrix" \(word\)/, 'A16 naming the word');
+    assert.equal(p.pushed(), false, 'A16 nothing pushed');
+    const q = W.chorePr('w', () => {}, ['--names-checked', 'Zentrix']);
+    assert.equal(q.status, 0, `A16 --names-checked Zentrix pushes\n${q.text}`);
+    assert.equal(q.pushed(), true, 'A16 pushed');
+    assert.deepEqual(namesActs(W).map((a) => [a.scope, [...a.refs].sort()]), [['exterior', ['chore-w', 'name:Zentrix']]], `A16 the act is logged with scope exterior\n${JSON.stringify(namesActs(W))}`);
+    write(path.join(W.old, 'docs/devteam/run/pr/chore-w.md'), '# chore-w: x\n\n## One-way doors\n\nNone.\n');
+    const k = W.checkPr('chore-w', q.sha());
+    assert.equal(k.status, 0, `A16 check-pr passes the checked chore\n${k.text}`);
+  });
+  await check('A16 a plan or ticket PR with the word clears only by rewording', () => {
+    for (const [ref, sha] of [['plan/billing', planSha], ['ticket/billing-01-a', ticketSha]]) {
+      const r = W.checkPr(ref, sha);
+      assert.notEqual(r.status, 0, `A16 ${ref} fails\n${r.text}`);
+      assert.match(r.text, /^fail: .*names "Zentrix" \(word\)[^\n]*reword it/m, `A16 ${ref} fails on the word, saying reword it\n${r.text}`);
+    }
+  });
+  await check('A16 a lower-case name in prose draws no line (the accepted P6 risk)', () => {
+    W.writeTree(EXT, PLAIN_EXT.replace('locks notes in', 'locks notes in, and zentrix labs hosts it'));
+    const r = W.run(['exterior', 'check']);
+    assert.doesNotMatch(r.out, /zentrix/i, `A16 no line for a lower-case name\n${r.out}`);
+    W.g(['checkout', '--', EXT], W.old);
+  });
+  await check('focus 1 one --names-checked for self.md and exterior.md: each held on its own words, an act per scope', () => {
+    const both = (slug) => (w) => {
+      const self = PLAIN_SELF.replace('It controls its code', 'It mails through Quux.\n\nIt controls its code');
+      writeIn(w, SELF, self);
+      writeIn(w, EXT, hosted);
+      void slug;
+    };
+    const only = W.chorePr('both1', both('both1'), ['--names-checked', 'Zentrix']);
+    assert.equal(only.status, 1, `focus 1 naming only Zentrix still refuses\n${only.text}`);
+    assert.match(only.text, /Quux/, 'focus 1 on Quux');
+    assert.equal(only.pushed(), false, 'focus 1 nothing pushed');
+    const before = namesActs(W).length;
+    const all = W.chorePr('both2', both('both2'), ['--names-checked', 'Quux,Zentrix']);
+    assert.equal(all.status, 0, `focus 1 naming both pushes\n${all.text}`);
+    const acts = namesActs(W).slice(before).map((a) => [a.scope, [...a.refs].sort()]).sort();
+    assert.deepEqual(acts, [['exterior', ['chore-both2', 'name:Zentrix']], ['self', ['chore-both2', 'name:Quux']]], `focus 1 one act per scope\n${JSON.stringify(acts)}`);
+  });
+}));
+
+test('focus 2 focus 5 a deleted exterior.md, and a branch with no merge base', withProject('exterior-edges', { exterior: EXTERIOR_MD, visibility: 'public' }, async (W, check) => {
+  await check('focus 2 a branch deleting exterior.md gets no names line and no crash', () => {
+    const sha = W.branchOf('chore-del', (w) => fs.rmSync(path.join(w, EXT)));
+    const r = W.checkPr('chore-del', sha);
+    assert.doesNotMatch(r.text, /TypeError|ReferenceError|at file:/, `focus 2 no crash\n${r.text}`);
+    assert.doesNotMatch(r.text, /is not named|exterior\.md names|no merge base/, `focus 2 no exterior names line\n${r.text}`);
+  });
+  await check('focus 5 an orphan chore holding exterior.md: chore pr and check-pr refuse, naming why', () => {
+    W.ok(['chore', 'start', 'orph']);
+    const w = inWt(W, 'orph');
+    W.g(['checkout', '-q', '--orphan', 'orph-tmp'], w);
+    W.g(['commit', '-qm', 'unrelated history'], w);
+    W.g(['branch', '-qf', 'chore-orph', 'orph-tmp'], w);
+    W.g(['checkout', '-q', 'chore-orph'], w);
+    const p = W.chorePr('orph', (x) => writeIn(x, EXT, REWORDED));
+    assert.equal(p.status, 1, `focus 5 chore pr refuses\n${p.text}`);
+    assert.match(p.text, /no merge base/, 'focus 5 chore pr says no merge base');
+    assert.equal(p.pushed(), false, 'focus 5 nothing pushed');
+    W.g(['push', '-q', 'origin', 'chore-orph'], w);
+    write(path.join(W.old, 'docs/devteam/run/pr/chore-orph.md'), '# chore-orph: x\n\n## One-way doors\n\nNone.\n');
+    const k = W.checkPr('chore-orph', W.g(['rev-parse', 'HEAD'], w));
+    assert.equal(k.status, 1, `focus 5 check-pr refuses\n${k.text}`);
+    assert.match(k.text, /no merge base with main: exterior\.md's drafts can't be checked/, 'focus 5 check-pr says no merge base');
+  });
+  await check('focus 5 an orphan without exterior.md gets no exterior line', () => {
+    const w = inWt(W, 'orph');
+    W.g(['checkout', '-q', '--', '.'], w);
+    fs.rmSync(path.join(w, EXT), { force: true });
+    W.g(['checkout', '-q', '--orphan', 'orph-bare'], w);
+    W.g(['add', '-A'], w);
+    W.g(['commit', '-qm', 'unrelated, no exterior.md'], w);
+    W.g(['push', '-q', 'origin', 'orph-bare:chore-bare'], w);
+    write(path.join(W.old, 'docs/devteam/run/pr/chore-bare.md'), '# chore-bare: x\n\n## One-way doors\n\nNone.\n');
+    const k = W.checkPr('chore-bare', W.g(['rev-parse', 'HEAD'], w));
+    assert.doesNotMatch(k.text, /exterior\.md/, `focus 5 no exterior line\n${k.text}`);
+  });
+  await check('focus 5 an orphan that added exterior.md and deleted it: check-pr reads every version in its history', () => {
+    const w = inWt(W, 'orph');
+    writeIn(w, EXT, ZENTRIX);
+    commitIn(W, w, 'names a client');
+    fs.rmSync(path.join(w, EXT));
+    const sha = commitIn(W, w, 'and takes it back');
+    W.g(['push', '-q', 'origin', 'orph-bare:chore-back'], w);
+    write(path.join(W.old, 'docs/devteam/run/pr/chore-back.md'), '# chore-back: x\n\n## One-way doors\n\nNone.\n');
+    const k = W.checkPr('chore-back', sha);
+    assert.equal(k.status, 1, `focus 5 check-pr refuses\n${k.text}`);
+    assert.match(k.text, /"Zentrix Labs" \(a ### heading\) is not named whole/, `focus 5 the deleted version is read\n${k.text}`);
+    assert.doesNotMatch(k.text, /no merge base with main: exterior/, 'focus 5 nothing at the head to check the contract of');
+  });
+}));
+
+test('final-1 F1 F2 every fenced block and every version are read', withProject('exterior-final1', { strategy: STRATEGY_PLAIN, visibility: 'public' }, async (W, check) => {
+  await check('F1 a word in another fenced block is held by exterior check, chore pr and check-pr', () => {
+    W.writeTree(EXT, SECRET);
+    const x = W.run(['exterior', 'check']);
+    assert.match(x.out, /^warn: exterior\.md: "Zentrix" \(word\)/m, `F1 exterior check warns of the word in a text block\n${x.text}`);
+    W.writeTree(EXT, null);
+    const p = W.chorePr('fence', (w) => writeIn(w, EXT, SECRET));
+    assert.equal(p.status, 1, `F1 chore pr refuses\n${p.text}`);
+    assert.equal(p.pushed(), false, 'F1 nothing pushed');
+    const sha = W.branchOf('chore-fence2', (w) => writeIn(w, EXT, SECRET));
+    const k = W.checkPr('chore-fence2', sha);
+    assert.equal(k.status, 1, `F1 check-pr fails\n${k.text}`);
+    assert.match(k.text, /^fail: .*names "Zentrix" \(word\)/m, 'F1 check-pr names the word');
+  });
+  await check('F2 an exterior.md added then deleted on a branch, main having none, is still held', () => {
+    const added = W.branchOf('chore-ad', (w) => writeIn(w, EXT, ZENTRIX));
+    const w = path.join(W.old, '.worktrees', 'chore-ad');
+    fs.rmSync(path.join(w, EXT));
+    const tip = commitIn(W, w, 'deleted again');
+    W.g(['push', '-q', 'origin', 'chore-ad'], w);
+    const k = W.checkPr('chore-ad', tip);
+    assert.equal(k.status, 1, `F2 check-pr fails\n${k.text}`);
+    assert.match(k.text, /"Zentrix Labs" \(a ### heading\) is not named whole/, 'F2 check-pr names it');
+    assert.ok(k.text.includes(added.slice(0, 12)), `F2 naming the commit ${added.slice(0, 12)}`);
+    const m = W.run(['merge', '--chore', 'ad', '--dry-run']);
+    assert.notEqual(m.status, 0, `F2 merge --chore refuses\n${m.text}`);
+  });
+}));

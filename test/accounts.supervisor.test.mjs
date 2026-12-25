@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findings, fixture, FULL, MENU, ROOM } from './lib/accounts-fixture.mjs';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('a stopped supervisor: reported, in tmux or not, with or without cswap, and never typed into', { skip: !hasTmux }, async () => {
   const F = fixture('sup');
@@ -56,7 +57,7 @@ test('supervisor-session: the supervisor\'s own conversation, read from disk, an
   const id = () => { const r = F.run(['supervisor-session'], { DEVTEAM_ROLE: '' }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
   // the fixture's resume_command is a stand-in; this command only answers for Claude Code's
   const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-  const resumeWith = (cmd) => { fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/"resume_command": ".*?"/, `"resume_command": ${JSON.stringify(cmd)}`)); execFileSync('sh', ['-c', `git add -A && git -c user.email=t@t -c user.name=t commit -qm resume`], { cwd: F.root }); }; // owner settings count as committed on main
+  const resumeWith = (cmd) => { fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace(/"resume_command": ".*?"/, `"resume_command": ${JSON.stringify(cmd)}`)); execFileSync('sh', ['-c', `git add -A && git -c user.email=t@t -c user.name=t commit -qm resume`], { cwd: F.root }); }; // owner settings count as committed on main
   try {
     resumeWith('claude --continue --dangerously-skip-permissions');
     assert.equal(id(), '', 'no transcripts yet');
@@ -109,11 +110,11 @@ test("the supervisor's own pane: a lost Enter is pressed, at most three times, n
     deliver(3600);
     F.tick();
     await until(() => s.keys() === '\r', 'one Enter');
-    assert.equal(json(fs.readFileSync(sent, 'utf8')).tries, 1, 'kept for another try');
+    assert.equal(json(cliRead(fs.readFileSync, fs, sent, 'utf8')).tries, 1, 'kept for another try');
     F.tick();
     assert.equal(s.keys(), '\r', 'a second tick inside 30s presses nothing');
     // that Enter was lost too (the stand-in never takes it): 30s on, another, up to three in all
-    const later = () => { const r = json(fs.readFileSync(sent, 'utf8')); write(sent, JSON.stringify({ ...r, at: new Date(Date.now() - 60 * 1000).toISOString() })); };
+    const later = () => { const r = json(cliRead(fs.readFileSync, fs, sent, 'utf8')); write(sent, JSON.stringify({ ...r, at: new Date(Date.now() - 60 * 1000).toISOString() })); };
     later();
     F.tick();
     await until(() => s.keys() === '\r\r', 'a second Enter');
@@ -127,7 +128,7 @@ test("the supervisor's own pane: a lost Enter is pressed, at most three times, n
     write(sent, JSON.stringify({ text, at: new Date(Date.now() - 3600 * 1000).toISOString(), tries: -5 }));
     F.tick();
     await until(() => s.keys() === '\r\r\r\r', 'a first try');
-    assert.equal(json(fs.readFileSync(sent, 'utf8')).tries, 1, 'counted from zero');
+    assert.equal(json(cliRead(fs.readFileSync, fs, sent, 'utf8')).tries, 1, 'counted from zero');
     fs.rmSync(sent, { force: true });
     // a stale read: another process pressed and put the record back (a fresh time) between this
     // one's read and its claim; the claim reads it again and presses nothing
@@ -137,7 +138,7 @@ test("the supervisor's own pane: a lost Enter is pressed, at most three times, n
     write(sent, JSON.stringify({ text, at: new Date().toISOString(), tries: 1, typed_at: new Date(Date.now() - 3600 * 1000).toISOString() }));
     await slowDone;
     assert.equal(s.keys(), '\r\r\r\r', 'a record pressed a moment ago is not pressed again');
-    assert.equal(json(fs.readFileSync(sent, 'utf8')).tries, 1, 'and it is put back as it was');
+    assert.equal(json(cliRead(fs.readFileSync, fs, sent, 'utf8')).tries, 1, 'and it is put back as it was');
     fs.rmSync(sent, { force: true });
     // the echo of a submitted line, then the bottom changes after a press: a reply, or the owner typing
     // their own line (no client in a test, so only the bottom tells): no second or third Enter
@@ -172,7 +173,7 @@ test("the supervisor's own pane: a lost Enter is pressed again while only the ha
     const text = '[devteam answer q-1 from owner] read it with: devteam.mjs questions --id q-1';
     const sent = path.join(F.root, 'docs/devteam/run/sent', `${encodeURIComponent(`${F.session}:sup-chrome`)}.json`);
     const deliver = (agoSec) => write(sent, JSON.stringify({ text, at: new Date(Date.now() - agoSec * 1000).toISOString() }));
-    const later = () => { const r = json(fs.readFileSync(sent, 'utf8')); write(sent, JSON.stringify({ ...r, at: new Date(Date.now() - 60 * 1000).toISOString() })); };
+    const later = () => { const r = json(cliRead(fs.readFileSync, fs, sent, 'utf8')); write(sent, JSON.stringify({ ...r, at: new Date(Date.now() - 60 * 1000).toISOString() })); };
     let s;
     const pane = (shown) => {
       spawnSync('tmux', ['kill-window', '-t', `=${F.session}:sup-chrome`]);
@@ -187,7 +188,7 @@ test("the supervisor's own pane: a lost Enter is pressed again while only the ha
       if (n > 1) later();
       F.tick();
       await until(() => s.keys() === '\r', `Enter ${n} of 3`);
-      if (n < 3) assert.equal(json(fs.readFileSync(sent, 'utf8')).tries, n, `kept after try ${n}`);
+      if (n < 3) assert.equal(json(cliRead(fs.readFileSync, fs, sent, 'utf8')).tries, n, `kept after try ${n}`);
       else assert.ok(!fs.existsSync(sent), 'and then it stops');
     };
     const R = '─'.repeat(60);
@@ -243,7 +244,7 @@ function supPane(F, win, shown, { role = 'supervisor', cwd = F.root } = {}) {
   fs.mkdirSync(cwd, { recursive: true });
   execFileSync('tmux', ['new-window', '-d', '-t', `=${F.session}:`, '-n', win, '-c', cwd, '-e', `DEVTEAM_ROLE=${role}`, process.execPath, prog]);
   for (const n of ['supervisor-pane', 'supervisor-pane-role']) write(path.join(F.root, 'docs/devteam/run', n), `=${F.session}:${win}`);
-  return { keys: () => fs.readFileSync(keys, 'utf8'), shows: () => spawnSync('tmux', ['capture-pane', '-p', '-t', `=${F.session}:${win}`], { encoding: 'utf8' }).stdout };
+  return { keys: () => cliRead(fs.readFileSync, fs, keys, 'utf8'), shows: () => spawnSync('tmux', ['capture-pane', '-p', '-t', `=${F.session}:${win}`], { encoding: 'utf8' }).stdout };
 }
 const drawn = (...panes) => until(() => panes.every((p) => /Automatic|continue|\[y\/n\]|Stop and wait/.test(p.shows())), 'the panes drawn');
 
@@ -349,5 +350,70 @@ test("a login-change stop with someone's text in the input, quoted, as content, 
     for (let i = 0; i < 3; i++) F.tick();
     panes.forEach((x, i) => assert.equal(x.keys(), '', `left alone: pane ${i}`));
     assert.deepEqual(F.relaunched(), []);
+  } finally { F.done(); }
+});
+
+// The supervisor watchdog: wait is the loop that acts on findings, so one out of it with work owed
+// is told once a tick_minutes, never mid-turn or over a line, and after three looks the hub is told.
+test('a supervisor out of its wait loop with a move owed is nudged once a tick, and the hub told after three', { skip: !hasTmux }, async () => {
+  const F = fixture('quiet');
+  try {
+    const run = path.join(F.root, 'docs/devteam/run');
+    const waited = (minAgo) => write(path.join(run, 'wait-since'), `${Date.now() - minAgo * 60000}\n`);
+    const move = { subject: 'goal:g-1', move: 'merge-it', words: 'merge it', holder: 'supervisor', ref: null, title: 'g-1', since: new Date(Date.now() - 2 * 3600000).toISOString(), command: null, covered_by: [], quiet: null, via: null, flag: null, rung: 0 };
+    const cache = (moves) => write(path.join(run, 'cache/next-moves.json'), JSON.stringify({ next_move: 1, at: new Date().toISOString(), moves }));
+    // a look a tick_minutes ago, as the next due one finds it
+    // and the last line's time (run/watchdog.json, kit-295), as the next due look finds it
+    const age = () => { const f = path.join(run, 'accounts.json'); const s = json(cliRead(fs.readFileSync, fs, f, 'utf8')); s.supervisor_quiet.at = new Date(Date.now() - 16 * 60000).toISOString(); write(f, JSON.stringify(s)); if (fs.existsSync(path.join(run, 'watchdog.json'))) write(path.join(run, 'watchdog.json'), JSON.stringify({ last_at: s.supervisor_quiet.at })); };
+    const nudges = (keys) => (keys.match(/From the kit: you haven't run wait/g) ?? []).length;
+    const alert = () => json(F.run(['hello', '--json'], { DEVTEAM_ROLE: '' }).stdout).alert ?? '';
+    const s = supPane(F, 'sup', ['⏺ Done for now.', RULE, '❯ ', RULE]);
+    await until(() => s.shows().includes('Done for now'), 'the idle pane');
+    // a fresh wait: nothing
+    waited(1);
+    cache([move]);
+    F.tick();
+    assert.equal(s.keys(), '');
+    assert.equal(F.state().supervisor_quiet, null);
+    // quiet past two ticks, but nothing owed (a quiet move waits on purpose): nothing
+    waited(40);
+    cache([{ ...move, quiet: 'hold' }]);
+    F.tick();
+    assert.equal(s.keys(), '');
+    // quiet with a move owed: one nudge, naming it, with its Enter, and no second inside the tick
+    cache([move]);
+    F.tick();
+    await until(() => nudges(s.keys()) === 1, 'the nudge');
+    assert.match(s.keys(), /haven't run wait for 40 min and goal:g-1 merge-it is owed\. Run your tick \(supervisor\.md §3\), then keep the loop\.\r$/);
+    F.tick();
+    F.tick();
+    assert.equal(nudges(s.keys()), 1, 'at most once a tick_minutes');
+    assert.equal(F.state().supervisor_quiet.looks, 1);
+    assert.doesNotMatch(alert(), /supervisor-quiet/, 'one look is not yet news');
+    age();
+    F.tick();
+    await until(() => nudges(s.keys()) === 2, 'the second nudge');
+    assert.doesNotMatch(alert(), /supervisor-quiet/);
+    age();
+    F.tick();
+    await until(() => nudges(s.keys()) === 3, 'the third nudge');
+    assert.equal(F.state().supervisor_quiet.looks, 3);
+    assert.match(alert(), /supervisor-quiet: the supervisor of \S+ has not run wait for 40 min while goal:g-1 merge-it is owed \(3 nudges typed\)/);
+    // it ran wait: the watchdog is over, and the alert with it
+    waited(0);
+    age();
+    F.tick();
+    assert.equal(F.state().supervisor_quiet, null);
+    assert.doesNotMatch(alert(), /supervisor-quiet/);
+    assert.equal(nudges(s.keys()), 3);
+    // never into a running turn, nor over someone's half-typed line
+    for (const shown of [['⏺ Working.', '✻ Thinking… (esc to interrupt)', RULE, '❯ ', RULE], ['⏺ Done.', RULE, '❯ hold on, I am', RULE]]) {
+      spawnSync('tmux', ['kill-window', '-t', `=${F.session}:sup`]);
+      const b = supPane(F, 'sup', shown);
+      await until(() => b.shows().includes('⏺'), 'the pane');
+      waited(40);
+      F.tick();
+      assert.equal(b.keys(), '', `left alone: ${shown[1]}${shown[3]}`);
+    }
   } finally { F.done(); }
 });

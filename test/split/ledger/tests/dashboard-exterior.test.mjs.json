@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-exterior.test.mjs",
+  "ticket": "kit-1616-apps-port-overlay-flashes",
+  "sha256": "c687318763e7e1292b9f8a350bc18f42f8ea2c2331fa7946d3b3aadc3b6d73d9",
+  "source_sha256": "3fa8e58f500043ce07d395560a4245bae098ee7b6f85593529a70528b59bbee9",
+  "note": "kit-1616-apps-port-overlay-flashes: the app's file peek flashes a read that failed (file-load:), so the copy takes main's lines for it; nothing else changed. Before: kit-739-overlay-flashes: the source reads the overlay failures as flashes where it read a red line or #av-note; the tree's copy is left as main has it (the patch, if any, regenerated from this source to main's tree copy, as kit-734 did): the app's port of these flashes is a follow-up. Before:"
+}

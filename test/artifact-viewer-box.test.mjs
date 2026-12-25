@@ -21,27 +21,29 @@ const near = (a, b, d) => Math.hypot(a.x - b.x, a.y - b.y) <= d;
 test("the viewer's box, its narrowing for the panel, and the frames that fill a stage", { skip: SKIP, timeout: 900000 }, async (t) => {
   const { TA, TR, AV_A, PV, visit, sub } = await harness(t, 'artifact-viewer-box');
 
-  await sub('DW5: the modal sits under the page bar, 16px from the sides and bottom; 8px under 600px', async () => {
+  await sub('DW5: the modal sits under the page bar and the flash strip (flash@2), 16px from the sides and bottom; 8px under 600px, still under the strip', async () => {
     const V = await visit('#library');
     await V.open(AV_A);
     assert.equal(await V.p.ev(BAR_H), '49px', '--bar-h on :root');
-    for (const [w, h, box] of [[1280, 800, '49px/16px/16px/16px'], [700, 800, '49px/16px/16px/16px'], [500, 800, '8px/8px/8px/8px']]) {
+    for (const [w, h, box] of [[1280, 800, '98px/16px/16px/16px'], [700, 800, '98px/16px/16px/16px'], [500, 800, '98px/8px/8px/8px']]) {
       await V.size(w, h);
       await V.soon(`${BOX} === ${J(box)}`, `the box at ${w}x${h} is ${box}`).catch(async (e) => { assert.equal(await V.p.ev(BOX), box, `the box at ${w}x${h} (top/right/bottom/left): ${e.message}`); });
     }
     await V.size(1280, 800);
-    assert.equal(await V.p.ev(`${BOX}.split('/')[0] === ${BAR_H}`), true, 'top is --bar-h');
+    // flash@2: the page zone is one bar tall with no message, so the top is --bar-h and --flash-h
+    assert.equal(await V.p.ev(`${BOX}.split('/')[0] === (parseFloat(${BAR_H}) + parseFloat(getComputedStyle(document.body).getPropertyValue('--flash-h'))) + 'px'`), true, 'top is --bar-h + --flash-h');
   });
 
-  await sub('DW5: in the viewer tab the box is the bar, then the whole tab', async () => {
+  await sub('DW5: in the viewer tab the box is the bar and the strip, then the whole tab', async () => {
     const V = await visit('', { path: 'view/artifact/viewer-a' });
     await V.soon("TS.kind === 'artifact' && TS.slug === 'viewer-a' && TS.ready", "setup: the viewer tab's lens ready");
     assert.equal(await V.p.ev(BAR_H), '49px', '--bar-h on :root');
-    assert.equal(await V.p.ev(BOX), '49px/0px/0px/0px', "the viewer tab's box (top/right/bottom/left)");
+    assert.equal(await V.p.ev(BOX), '98px/0px/0px/0px', "the viewer tab's box (top/right/bottom/left): its zone is a strip too (flash@2, m-20261211-231929861)");
   });
 
   await sub('DW6: the Inbox panel narrows the viewer, and a pin and a new thread are placed from the narrowed frame', async () => {
-    const V = await visit('#library');
+    // tall enough that the page on the stage has no scrollbar under the bar's row of notes (kit-145)
+    const V = await visit('#library', { height: 900 });
     const p = V.p;
     await V.open(AV_A);
     // the panel, opened by #tt-peek (a real press)
@@ -50,7 +52,7 @@ test("the viewer's box, its narrowing for the panel, and the frames that fill a 
     assert.ok(peek.top, 'setup: #tt-peek is what is at its centre');
     await p.move(peek.x, peek.y);
     await p.clickAt(peek.x, peek.y);
-    await V.soon(`${BOX} === '49px/396px/16px/16px'`, 'the panel open: the box narrowed to right 396px, left 16px').catch(async (e) => { assert.equal(await p.ev(BOX), '49px/396px/16px/16px', `the box with the panel open (top/right/bottom/left): ${e.message}`); });
+    await V.soon(`${BOX} === '98px/396px/16px/16px'`, 'the panel open: the box narrowed to right 396px, left 16px').catch(async (e) => { assert.equal(await p.ev(BOX), '98px/396px/16px/16px', `the box with the panel open (top/right/bottom/left): ${e.message}`); });
     assert.equal(await p.ev(VIEWER_UP), true, 'the viewer is still up');
     // the frame's box at rest, and what the page inside says of itself once it knows its new size
     await V.soon("(() => { const r = tsFrame().getBoundingClientRect(), k = [r.left, r.top, r.width, r.height].join(); const was = window.__steady; window.__steady = k; return was === k; })()", "setup: the stage's frame at rest");
@@ -116,7 +118,7 @@ test("the viewer's box, its narrowing for the panel, and the frames that fill a 
     assert.ok(Math.abs(r.h - r.stage) <= 1, `#av-frame's height ${r.h} is #av-stage's ${r.stage}`);
     // a preview's tab (the relay is open already; a page that still says to reload is reloaded once, as the kit's preview test does)
     V = await visit('', { path: `view/preview/${PV.slice('#preview/'.length)}`, width: 1440, height: 900 });
-    if (await V.p.ev("!document.getElementById('av-note').hidden && document.getElementById('av-note').textContent === 'Reload to view this preview'")) await V.reload();
+    if (await V.p.ev("flashState().list().some((e) => e.text === 'Reload to view this preview')")) await V.reload();
     await V.soon("TS.kind === 'preview' && TS.ready", "setup: the preview tab's lens ready");
     r = await V.p.ev(fits('pv-frame'));
     assert.ok(Math.abs(r.bottom - r.inner) <= 1, `#pv-frame's bottom ${r.bottom} is the window's ${r.inner}`);

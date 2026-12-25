@@ -1,0 +1,128 @@
+{
+  "file": "test/split-tests-rewire.a.test.mjs",
+  "source_sha256": "f7279062129c72292d5254251ef0e5bf561d67f4112b8f7897ca13ccfad41984",
+  "authors": [
+    "kit-1778-retire-old-page-and-split-only-tests",
+    "kit-1781-tests-take-kit-code-by-name"
+  ],
+  "reviewer": "kit-1778's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "W1a: in tree A the tests area is applied whole, nothing of it stale, no conflict naming it",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W2: in tree A, cliSource() is the single file's source byte for byte",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W4r: in tree A with a stand-in shim, a rewired read of the CLI by any path form gets the single file's text; other files are read as they are",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W5: in tree A every node:fs read in a test file goes through the helper, by an oracle that is not the rule",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/pane-question.parse.test.mjs passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/box-health-claude.test.mjs passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/dashboard-loop.test.mjs \"explanatory copy is gone\" passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/dashboard-copy.test.mjs passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/box-health-park.test.mjs passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/box-health-room.test.mjs passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/project-hosts-contract.test.mjs \"every first segment the dashboard server answers is reserved\" passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, test/browser-lock.test.mjs \"the function is cut from devteam.mjs\" passes",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "W6: in tree A with a stand-in shim, the world fixture's checker cuts schemaErrors from the CLI's text",
+      "tree": "skipped",
+      "why": "It reads or splits the single-file kit (docs/devteam/scripts/devteam.mjs whole); a split tree (package.json devteam.layout 2), like the package, has its CLI in modules, so it skips there.",
+      "split_tool": {
+        "ships_nothing": "It checks the split's tests overlay area (the rewiring of the tests' reads of the single-file CLI) in a tree the tool generates at HEAD. The package has neither the tool nor the single file.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

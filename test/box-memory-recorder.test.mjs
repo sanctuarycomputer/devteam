@@ -14,14 +14,19 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { PORTS, bareProject, json, kit, startDashboard, testDir, until } from './lib/kit.mjs';
 import { PROCESSES } from './fixtures/box-memory/make-proc.mjs';
+import { kitDecl, kitDecls } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(testDir, 'fixtures', 'box-memory');
 const PROC = path.join(FIX, 'proc');
 const CGROUP = path.join(PROC, 'cgroup');
-const EXPECTED = json(fs.readFileSync(path.join(FIX, 'proc-expected.json'), 'utf8'));
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
-const region = () => cut('/* box-memory start */', '/* box-memory end */');
+const EXPECTED = json(cliRead(fs.readFileSync, fs, path.join(FIX, 'proc-expected.json'), 'utf8'));
+// the memory recorder's declarations, by their names
+// the region between the kit's box-memory markers: the memory* and MEMORY_* names, the two checks, and three it
+// names otherwise: recordMemory (one reading, written: the recorder's tick), serveMemory (the hub's /memory route)
+// and cmdMachineMemory (the machine memory command)
+const MEMORY = [/^(?:memory|MEMORY_)/, 'isBytes', 'isCount', 'recordMemory', 'serveMemory', 'cmdMachineMemory'];
+const region = () => kitDecls(kit, MEMORY);
 // the region's names, evaluated with nothing in scope: a part that reaches outside throws when called.
 // What they return is cloned into this realm: assert's deepEqual compares prototypes, and the vm's
 // Object.prototype isn't this one's.
@@ -48,7 +53,7 @@ let ports = 0;
 // Each hub its own port in this file's block (+2..+29); its scan block (+50..+74) has nothing on it.
 const nextPort = () => PORTS + 2 + (ports++ % 28);
 const memFile = (home, port) => path.join(home, '.devteam', `machine-${port}`, 'memory.jsonl');
-const linesOf = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+const linesOf = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
 
 function get(port, route, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -77,7 +82,7 @@ async function startHub(t, { proc = PROC, cgroup = CGROUP, roots = [], file = nu
   if (file !== null) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, file); }
   const e = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: proc, DEVTEAM_CGROUP: cgroup, DEVTEAM_MEMINFO: NOWHERE, ...env };
   for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete e[k];
-  if (record) delete e.DEVTEAM_MEMORY_RECORD;
+  if (record) e.DEVTEAM_MEMORY_RECORD = 'on';
   for (const [k, v] of Object.entries(e)) if (v === undefined) delete e[k];
   const p = spawn(process.execPath, [SCRIPT, 'hub'], { cwd: home, env: e, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   // a watcher holding a pipe from this process ends the hub's group if this process dies first (a
@@ -518,7 +523,7 @@ test('C3i: a stopped recorder writes no more lines; the hub\'s close stops it (f
   assert.deepEqual(logs, [], 'nothing went wrong');
   // only a dashboard's kit hand-over closes a hub, and its process ends after: what can be pinned
   // here is that the hub's close() stops its recorder
-  const close = /const handle = \{ close\(\) \{([^\n]*)\} \};/.exec(cut('function startHub(', '\n// ===== account rotation'))?.[1] ?? '';
+  const close = /const handle = \{ close\(\) \{([^\n]*)\} \};/.exec(kitDecl(kit, 'startHub').text)?.[1] ?? '';
   assert.match(close, /\brecorder\.stop\(\)/, "startHub's close() stops the recorder");
 });
 
@@ -532,12 +537,12 @@ test('C3j: a trim that fails part-way leaves the file as it was and no temp file
   fs.writeFileSync(f, text);
   const noRename = new Proxy(fs.promises, { get: (o, k) => (k === 'rename' ? () => Promise.reject(new Error('rename refused')) : o[k]) });
   await assert.rejects(trimWith(noRename)(f, Date.now()), /rename refused/);
-  assert.equal(fs.readFileSync(f, 'utf8'), text, 'the file as it was');
+  assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), text, 'the file as it was');
   assert.ok(!fs.existsSync(`${f}.tmp`), 'no temp file left');
   // the write itself fails (the temp path is a folder): the file as it was
   fs.mkdirSync(`${f}.tmp`);
   await assert.rejects(trimWith(fs.promises)(f, Date.now()));
-  assert.equal(fs.readFileSync(f, 'utf8'), text, 'the file as it was');
+  assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), text, 'the file as it was');
 });
 
 test('C3g: the trim runs again each day while the hub runs', async (t) => {
@@ -573,7 +578,14 @@ test('C3h: a 24-hour window over a file of long lines (over 2 MB a day) starts a
   const got = res.json.readings;
   const first = Date.parse(got[0].at);
   assert.ok(first >= t0 - DAY && first < t1 - DAY + 61000, `the first reading ${got[0].at} is the window's first`);
-  assert.ok(got.length >= 1439 && got.length <= 1441, `${got.length} readings`);
+  // The hub counts 24 hours back from its own now, taken while it served the call (so between t0 and
+  // t1), and keeps the readings at or after now - 24h. The file's last reading is the whole minute
+  // before now's, so a fixed count is off by one whenever the call crosses a minute (now late in its
+  // minute, or a slow runner): kit main CI run 44730646336 counted 1438. The count is the file's
+  // readings in that window for a now in [t0, t1]: one number, or two adjacent ones when the call
+  // crosses a minute (as kit-342 did for C1 in test/gateway-memory-route.test.mjs).
+  const inDay = (hubNow) => rs.filter((r) => Date.parse(r.at) >= hubNow - DAY).length;
+  assert.ok(got.length >= inDay(t1) && got.length <= inDay(t0), `${got.length} readings (the file holds ${inDay(t1)} to ${inDay(t0)} for the hub's now)`);
   for (let i = 1; i < got.length; i++) assert.ok(got[i].at > got[i - 1].at, 'oldest first');
 });
 
@@ -689,7 +701,7 @@ test('C4g: a hub that takes the port late (another held it) still records (plan-
   t.after(() => (closed ? undefined : new Promise((r) => holder.close(r))));
   const home = newHome();
   const e = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: NOWHERE, DEVTEAM_CGROUP: CGROUP, DEVTEAM_MEMINFO: NOWHERE, DEVTEAM_HUB_RETRY_MS: '200' };
-  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE', 'DEVTEAM_MEMORY_RECORD']) delete e[k];
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete e[k]; e.DEVTEAM_MEMORY_RECORD = 'on';
   const p = spawn(process.execPath, [SCRIPT, 'hub'], { cwd: home, env: e, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   // the same watcher as startHub's: a test process killed outright leaves no hub behind (plan-2 P2-3)
   const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -744,7 +756,7 @@ test('C5c: a dashboard started through the helpers records nothing', { timeout: 
 
 test('C5d: a dashboard started after peekFixture\'s DEVTEAM_* sweep records nothing (final-1 F1)', { timeout: 300000 }, async (t) => {
   // peekFixture's own sweep line, as test/lib/kit.mjs has it, run on this test's environment
-  const lib = fs.readFileSync(path.join(testDir, 'lib', 'kit.mjs'), 'utf8');
+  const lib = cliRead(fs.readFileSync, fs, path.join(testDir, 'lib', 'kit.mjs'), 'utf8');
   const at = lib.indexOf('export function peekFixture');
   assert.ok(at >= 0, 'peekFixture in test/lib/kit.mjs');
   const line = lib.slice(at).split('\n').find((l) => l.includes("startsWith('DEVTEAM_')"));

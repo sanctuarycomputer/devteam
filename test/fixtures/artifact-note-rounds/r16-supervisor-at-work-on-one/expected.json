@@ -1,0 +1,20 @@
+{
+ "about": "a round handed to the supervisor, one note answered (with it) and one not (waiting on it), counts once, as waiting",
+ "notes": [
+  {
+   "thread": "t-20261126-100116000-owner",
+   "round": "m-20261126-101016000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100216000-owner",
+   "round": "m-20261126-101016000-owner",
+   "pin": 2
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 1,
+  "ready": 0
+ }
+}

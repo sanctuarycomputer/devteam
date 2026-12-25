@@ -511,21 +511,218 @@ function shapeOk(doc) {
   return ok;
 }
 
+// ---- the rules validate runs on every node, and apply's quick judgement only on those an edit can break ----
+
+// keys: a node's own keys, and the override keys it holds
+function keysRule(nodes, id, n, add) {
+  const w = `nodes.${id}`;
+  for (const k of Object.keys(n)) {
+    if (STRUCTURAL.has(k)) {
+      if (k === 'id') add('keys', `${w}.id`, 'a node holds no id key (its key is its id)');
+      continue;
+    }
+    if (k.includes('.')) { add('keys', `${w}.${k}`, DOTTED_MESSAGE); continue; }
+    if (GROUPS[n.type].has(k)) {
+      if (!isObj(n[k])) { add('keys', `${w}.${k}`, 'a group that is not an object'); continue; }
+      for (const sub of Object.keys(n[k])) if (!own(PROPS[n.type], `${k}.${sub}`)) add('keys', `${w}.${k}.${sub}`, `not a property of a ${n.type}`);
+    } else if (!own(PROPS[n.type], k) || isTemplate(k)) add('keys', `${w}.${k}`, `not a property of a ${n.type}`);
+  }
+  // override keys not allowed there: a variant's (on a component) and an instance's
+  const idMaps = [];
+  if (n.type === 'component' && isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) idMaps.push([`${w}.variants.${vn}`, vm]);
+  if (n.type === 'instance') idMaps.push([`${w}.overrides`, n.overrides]);
+  for (const [wm, im] of idMaps) {
+    if (!isObj(im)) continue;
+    for (const [tid, o] of Object.entries(im)) {
+      if (!isObj(o)) continue;
+      for (const prop of Object.keys(o)) if (overrideKeyBad(nodes, tid, prop)) add('keys', `${wm}.${tid}.${prop}`, `${prop} may not be overridden on ${tid}`);
+    }
+  }
+}
+
+function requiredRule(id, n, add) {
+  for (const path of PLAIN[n.type]) if (PROPS[n.type][path].required && getPath(n, path) === undefined) add('required', `nodes.${id}.${path}`, 'required');
+}
+
+// classes: what is wrong with a node's values goes to `bad`; returns the refs they make
+function classesRule(nodes, id, n, bad) {
+  const refs = [];
+  for (const path of PLAIN[n.type]) {
+    const v = getPath(n, path);
+    if (v === undefined) continue;
+    const def = PROPS[n.type][path];
+    checkClass(nodes, bad, refs, `nodes.${id}.${path}`, def.class, v, def);
+  }
+  return refs;
+}
+
+// tokens: every token by its path, how many, and the deepest
+function tokensRule(tokens, add) {
+  const tokenAt = new Map(); // path -> token
+  let tokenCount = 0;
+  let tokenDepth = 0;
+  const tstack = [[tokens, []]];
+  while (tstack.length) {
+    const [g, at] = tstack.pop();
+    for (const k of Object.keys(g)) {
+      const path = [...at, k];
+      const w = `tokens.${path.join('.')}`;
+      if (!SEGMENT_RE.test(k)) { add('tokens', w, 'a segment not 1 to 40 of [A-Za-z0-9_-]'); continue; }
+      const v = g[k];
+      if (!isObj(v)) { add('tokens', w, 'neither a token nor a group'); continue; }
+      if (isTokenNode(v)) {
+        tokenCount += 1;
+        if (path.length > tokenDepth) tokenDepth = path.length;
+        const e = tokenProblem(v);
+        if (e) add('tokens', w, e);
+        tokenAt.set(path.join('.'), v);
+      } else tstack.push([v, path]);
+    }
+  }
+  return { tokenAt, tokenCount, tokenDepth };
+}
+
+// refs: one value's ref to an image or a token
+function refRule(r, tokenAt, images, add) {
+  if (r.kind === 'image') {
+    if (images && !images.has(r.file)) add('refs', r.where, `images/${r.file} is not in the folder`);
+    return;
+  }
+  const tok = tokenAt.get(r.path);
+  if (!tok) { add('refs', r.where, `no token ${r.path}`); return; }
+  if (tok.$type !== r.type) { add('refs', r.where, `${r.path} is a ${tok.$type}, not a ${r.type}`); return; }
+  if (r.min !== undefined) {
+    const v = r.type === 'dimension' ? (isObj(tok.$value) ? tok.$value.value : NaN) : tok.$value;
+    if (!num(v, r.min, r.max)) add('refs', r.where, `${r.path} is out of ${r.min}..${r.max} here`);
+  }
+}
+
+// refs between nodes: a component's prop targets and variants, an instance's component, variant, props
+// and overrides. `at(id)` is a node (of a sound shape) or undefined, `encl(id)` its nearest component.
+function wiringRule(id, n, at, encl, add) {
+  const inComp = (id, comp) => !!at(id) && encl(id) === comp;
+  const overrideRefs = (w, comp, m) => {
+    if (!isObj(m)) return;
+    for (const id of Object.keys(m)) if (!inComp(id, comp)) add('refs', `${w}.${id}`, `${id} is not a descendant of component ${comp}`);
+  };
+  const w = `nodes.${id}`;
+  if (n.type === 'component') {
+    if (isObj(n.props)) {
+      for (const [name, pd] of Object.entries(n.props)) {
+        if (!isObj(pd) || !isObj(pd.target)) continue;
+        const tg = pd.target.id;
+        if (!inComp(tg, id)) add('refs', `${w}.props.${name}.target`, `${tg} is not a descendant of the component`);
+        else if (pd.type === 'text' && at(tg).type !== 'text') add('refs', `${w}.props.${name}.target`, `a text prop aimed at a ${at(tg).type}`);
+      }
+    }
+    if (isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) overrideRefs(`${w}.variants.${vn}`, id, vm);
+  }
+  if (n.type === 'instance' && typeof n.component === 'string') {
+    if (at(n.component)?.type !== 'component') { add('refs', `${w}.component`, `${n.component} is not a component`); return; }
+    const comp = at(n.component);
+    if (typeof n.variant === 'string' && !(isObj(comp.variants) && own(comp.variants, n.variant))) add('refs', `${w}.variant`, `component ${n.component} has no variant ${n.variant}`);
+    if (isObj(n.props)) {
+      for (const [name, v] of Object.entries(n.props)) {
+        const pd = isObj(comp.props) && own(comp.props, name) ? comp.props[name] : null;
+        if (!pd) add('refs', `${w}.props.${name}`, `component ${n.component} has no prop ${name}`);
+        else if ((pd.type === 'text') !== (typeof v === 'string')) add('refs', `${w}.props.${name}`, `not a ${pd.type} value`);
+      }
+    }
+    overrideRefs(`${w}.overrides`, n.component, n.overrides);
+  }
+}
+
+function componentsRule(id, n, encl, add) {
+  if (n.type === 'component' && encl(id)) add('components', `nodes.${id}`, `a component inside component ${encl(id)}`);
+}
+
+// instance-cycle: edges component -> component it holds an instance of; what is left after pruning
+// sources and sinks lies on or between cycles.
+function cycleRule(nodes, at, encl, add) {
+  const edges = new Map();
+  const holders = [];
+  for (const [id, n] of nodes) {
+    if (n.type !== 'instance' || !encl(id) || at(n.component)?.type !== 'component') continue;
+    const from = encl(id);
+    if (!edges.has(from)) edges.set(from, new Set());
+    edges.get(from).add(n.component);
+    holders.push([id, from, n.component]);
+  }
+  if (holders.length) {
+    const live = new Set();
+    for (const [, a, b] of holders) { live.add(a); live.add(b); }
+    for (const dir of ['in', 'out']) {
+      const deg = new Map([...live].map((x) => [x, 0]));
+      const next = new Map([...live].map((x) => [x, []]));
+      for (const [a, outs] of edges) {
+        for (const b of outs) {
+          if (!live.has(a) || !live.has(b)) continue;
+          const [from, to] = dir === 'in' ? [a, b] : [b, a];
+          deg.set(to, deg.get(to) + 1);
+          next.get(from).push(to);
+        }
+      }
+      const q = [...live].filter((x) => deg.get(x) === 0);
+      while (q.length) {
+        const x = q.pop();
+        live.delete(x);
+        for (const y of next.get(x)) { deg.set(y, deg.get(y) - 1); if (deg.get(y) === 0) q.push(y); }
+      }
+    }
+    for (const [id, from, to] of holders) if (live.has(from) && live.has(to)) add('instance-cycle', `nodes.${id}`, `an instance of ${to} inside ${from}, which ${to} holds again`);
+  }
+}
+
+function countsRule({ nodeCount, pageCount, tokenCount, tokenDepth, maxDepth }, add) {
+  if (nodeCount > D.nodes) add('limits', 'nodes', `${nodeCount} nodes, over ${D.nodes}`);
+  if (pageCount < 1) add('limits', 'pages', 'no page');
+  if (pageCount > D.pages) add('limits', 'pages', `${pageCount} pages, over ${D.pages}`);
+  if (tokenCount > D.tokens) add('limits', 'tokens', `${tokenCount} tokens, over ${D.tokens}`);
+  if (tokenDepth > D.tokenDepth) add('limits', 'tokens', `a token ${tokenDepth} deep, over ${D.tokenDepth}`);
+  if (maxDepth > D.depth) add('limits', 'nodes', `depth ${maxDepth}, over ${D.depth}`);
+}
+
+// limits: one node's props, variants and override entries
+const entries = (m) => (isObj(m) ? Object.values(m).reduce((s, o) => s + (isObj(o) ? Object.keys(o).length : 0), 0) : 0);
+function nodeLimitsRule(id, n, add) {
+  const w = `nodes.${id}`;
+  if (n.type === 'component') {
+    if (isObj(n.props) && Object.keys(n.props).length > D.props) add('limits', `${w}.props`, `over ${D.props} props`);
+    if (isObj(n.variants)) {
+      if (Object.keys(n.variants).length > D.variants) add('limits', `${w}.variants`, `over ${D.variants} variants`);
+      for (const [vn, vm] of Object.entries(n.variants)) if (entries(vm) > D.overrideEntries) add('limits', `${w}.variants.${vn}`, `over ${D.overrideEntries} override entries`);
+    }
+  }
+  if (n.type === 'instance' && entries(n.overrides) > D.overrideEntries) add('limits', `${w}.overrides`, `over ${D.overrideEntries} override entries`);
+}
+
+function bytesRule(bytes, folderBytes, add) {
+  if (bytes > D.docBytes) add('limits', 'doc', `${bytes} bytes as written, over ${D.docBytes} bytes`);
+  if (bytes + folderBytes > D.folderBytes) add('limits', 'folder', `${bytes + folderBytes} bytes in the folder, over ${D.folderBytes} bytes`);
+}
+
+// Failures by rule, read in DOC_RULES order.
+function findings() {
+  const by = new Map(DOC_RULES.map((r) => [r.rule, []]));
+  return {
+    add: (rule, where, message) => by.get(rule).push({ where, message }),
+    list: () => DOC_RULES.flatMap(({ rule, code }) => by.get(rule).map((e) => ({ rule, code, where: e.where, message: e.message }))),
+  };
+}
+
 // The way `doc` breaks canvas-doc@1, rule by rule in DOC_RULES order. `images`: the file names under
 // `images/` (a Set, or an array made one), or null to skip the file check; `folderBytes`: every byte of
 // the folder but canvas.json (images and other files), counted with canvas.json as written against the
 // folder limit. The fake's `docErrors`.
-export function validate(doc, { images = null, folderBytes = 0 } = {}) {
+export function validate(doc, opts) {
+  return judge(doc, opts).errors;
+}
+// The errors, and for `apply` what was learned on the way: the refs each node's values make, the tokens, the bytes.
+function judge(doc, { images = null, folderBytes = 0 } = {}) {
   images = imageSet(images);
-  const by = new Map(DOC_RULES.map((r) => [r.rule, []]));
-  const add = (rule, where, message) => by.get(rule).push({ where, message });
-  const finish = () => {
-    const out = [];
-    for (const { rule, code } of DOC_RULES) for (const e of by.get(rule)) out.push({ rule, code, where: e.where, message: e.message });
-    return out;
-  };
+  const { add, list } = findings();
   const shaped = shapeRules(doc, add);
-  if (!shaped) return finish();
+  if (!shaped) return { errors: list() };
   const { pages, nodes, tokens, nodeIds, goodPages, good } = shaped;
 
   // id-form
@@ -540,49 +737,16 @@ export function validate(doc, { images = null, folderBytes = 0 } = {}) {
     if (own(nodes, pg.id)) add('id-unique', `pages.${pg.id}`, 'a page id that is also a node id');
   }
 
-  // keys
-  for (const [id, n] of good) {
-    const w = `nodes.${id}`;
-    for (const k of Object.keys(n)) {
-      if (STRUCTURAL.has(k)) {
-        if (k === 'id') add('keys', `${w}.id`, 'a node holds no id key (its key is its id)');
-        continue;
-      }
-      if (k.includes('.')) { add('keys', `${w}.${k}`, DOTTED_MESSAGE); continue; }
-      if (GROUPS[n.type].has(k)) {
-        if (!isObj(n[k])) { add('keys', `${w}.${k}`, 'a group that is not an object'); continue; }
-        for (const sub of Object.keys(n[k])) if (!own(PROPS[n.type], `${k}.${sub}`)) add('keys', `${w}.${k}.${sub}`, `not a property of a ${n.type}`);
-      } else if (!own(PROPS[n.type], k) || isTemplate(k)) add('keys', `${w}.${k}`, `not a property of a ${n.type}`);
-    }
-    // override keys not allowed there: a variant's (on a component) and an instance's
-    const idMaps = [];
-    if (n.type === 'component' && isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) idMaps.push([`${w}.variants.${vn}`, vm]);
-    if (n.type === 'instance') idMaps.push([`${w}.overrides`, n.overrides]);
-    for (const [wm, im] of idMaps) {
-      if (!isObj(im)) continue;
-      for (const [tid, o] of Object.entries(im)) {
-        if (!isObj(o)) continue;
-        for (const prop of Object.keys(o)) if (overrideKeyBad(nodes, tid, prop)) add('keys', `${wm}.${tid}.${prop}`, `${prop} may not be overridden on ${tid}`);
-      }
-    }
-  }
-
-  // required
-  for (const [id, n] of good) {
-    for (const path of PLAIN[n.type]) if (PROPS[n.type][path].required && getPath(n, path) === undefined) add('required', `nodes.${id}.${path}`, 'required');
-  }
+  // keys, required
+  for (const [id, n] of good) { keysRule(nodes, id, n, add); requiredRule(id, n, add); }
 
   // classes (and the refs values make, judged by the refs rule)
   const bad = [];
-  const refs = [];
-  pages.forEach((pg, i) => { if (isObj(pg) && own(pg, 'name')) checkClass(nodes, bad, refs, `pages[${i}].name`, 'name', pg.name); });
+  pages.forEach((pg, i) => { if (isObj(pg) && own(pg, 'name')) checkClass(nodes, bad, [], `pages[${i}].name`, 'name', pg.name); });
+  const refsOf = new Map(); // id -> the refs its values make, for each node making any
   for (const [id, n] of good) {
-    for (const path of PLAIN[n.type]) {
-      const v = getPath(n, path);
-      if (v === undefined) continue;
-      const def = PROPS[n.type][path];
-      checkClass(nodes, bad, refs, `nodes.${id}.${path}`, def.class, v, def);
-    }
+    const mine = classesRule(nodes, id, n, bad);
+    if (mine.length) refsOf.set(id, mine);
   }
   for (const e of bad) add('classes', e.where, e.message);
 
@@ -626,138 +790,27 @@ export function validate(doc, { images = null, folderBytes = 0 } = {}) {
   for (const id of good.keys()) if (!depth.has(id)) add('tree', `nodes.${id}`, 'not reached from a page');
 
   // components
-  for (const [id, n] of good) if (n.type === 'component' && encl.get(id)) add('components', `nodes.${id}`, `a component inside component ${encl.get(id)}`);
+  const at = (id) => good.get(id);
+  const enclOf = (id) => encl.get(id);
+  for (const [id, n] of good) componentsRule(id, n, enclOf, add);
 
   // tokens
-  const tokenAt = new Map(); // path -> token
-  let tokenCount = 0;
-  let tokenDepth = 0;
-  const tstack = [[tokens, []]];
-  while (tstack.length) {
-    const [g, at] = tstack.pop();
-    for (const k of Object.keys(g)) {
-      const path = [...at, k];
-      const w = `tokens.${path.join('.')}`;
-      if (!SEGMENT_RE.test(k)) { add('tokens', w, 'a segment not 1 to 40 of [A-Za-z0-9_-]'); continue; }
-      const v = g[k];
-      if (!isObj(v)) { add('tokens', w, 'neither a token nor a group'); continue; }
-      if (isTokenNode(v)) {
-        tokenCount += 1;
-        if (path.length > tokenDepth) tokenDepth = path.length;
-        const e = tokenProblem(v);
-        if (e) add('tokens', w, e);
-        tokenAt.set(path.join('.'), v);
-      } else tstack.push([v, path]);
-    }
-  }
+  const { tokenAt, tokenCount, tokenDepth } = tokensRule(tokens, add);
 
   // refs
-  for (const r of refs) {
-    if (r.kind === 'image') {
-      if (images && !images.has(r.file)) add('refs', r.where, `images/${r.file} is not in the folder`);
-      continue;
-    }
-    const tok = tokenAt.get(r.path);
-    if (!tok) { add('refs', r.where, `no token ${r.path}`); continue; }
-    if (tok.$type !== r.type) { add('refs', r.where, `${r.path} is a ${tok.$type}, not a ${r.type}`); continue; }
-    if (r.min !== undefined) {
-      const v = r.type === 'dimension' ? (isObj(tok.$value) ? tok.$value.value : NaN) : tok.$value;
-      if (!num(v, r.min, r.max)) add('refs', r.where, `${r.path} is out of ${r.min}..${r.max} here`);
-    }
-  }
-  const isComp = (id) => good.has(id) && good.get(id).type === 'component';
-  const inComp = (id, comp) => good.has(id) && encl.get(id) === comp;
-  const overrideRefs = (w, comp, m) => {
-    if (!isObj(m)) return;
-    for (const id of Object.keys(m)) if (!inComp(id, comp)) add('refs', `${w}.${id}`, `${id} is not a descendant of component ${comp}`);
-  };
-  for (const [id, n] of good) {
-    const w = `nodes.${id}`;
-    if (n.type === 'component') {
-      if (isObj(n.props)) {
-        for (const [name, pd] of Object.entries(n.props)) {
-          if (!isObj(pd) || !isObj(pd.target)) continue;
-          const tg = pd.target.id;
-          if (!inComp(tg, id)) add('refs', `${w}.props.${name}.target`, `${tg} is not a descendant of the component`);
-          else if (pd.type === 'text' && good.get(tg).type !== 'text') add('refs', `${w}.props.${name}.target`, `a text prop aimed at a ${good.get(tg).type}`);
-        }
-      }
-      if (isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) overrideRefs(`${w}.variants.${vn}`, id, vm);
-    }
-    if (n.type === 'instance' && typeof n.component === 'string') {
-      if (!isComp(n.component)) { add('refs', `${w}.component`, `${n.component} is not a component`); continue; }
-      const comp = good.get(n.component);
-      if (typeof n.variant === 'string' && !(isObj(comp.variants) && own(comp.variants, n.variant))) add('refs', `${w}.variant`, `component ${n.component} has no variant ${n.variant}`);
-      if (isObj(n.props)) {
-        for (const [name, v] of Object.entries(n.props)) {
-          const pd = isObj(comp.props) && own(comp.props, name) ? comp.props[name] : null;
-          if (!pd) add('refs', `${w}.props.${name}`, `component ${n.component} has no prop ${name}`);
-          else if ((pd.type === 'text') !== (typeof v === 'string')) add('refs', `${w}.props.${name}`, `not a ${pd.type} value`);
-        }
-      }
-      overrideRefs(`${w}.overrides`, n.component, n.overrides);
-    }
-  }
+  for (const refs of refsOf.values()) for (const r of refs) refRule(r, tokenAt, images, add);
+  for (const [id, n] of good) wiringRule(id, n, at, enclOf, add);
 
-  // instance-cycle: edges component -> component it holds an instance of; what is left after pruning
-  // sources and sinks lies on or between cycles.
-  const edges = new Map();
-  const holders = [];
-  for (const [id, n] of good) {
-    if (n.type !== 'instance' || !encl.get(id) || !isComp(n.component)) continue;
-    const from = encl.get(id);
-    if (!edges.has(from)) edges.set(from, new Set());
-    edges.get(from).add(n.component);
-    holders.push([id, from, n.component]);
-  }
-  if (holders.length) {
-    const live = new Set();
-    for (const [, a, b] of holders) { live.add(a); live.add(b); }
-    for (const dir of ['in', 'out']) {
-      const deg = new Map([...live].map((x) => [x, 0]));
-      const next = new Map([...live].map((x) => [x, []]));
-      for (const [a, outs] of edges) {
-        for (const b of outs) {
-          if (!live.has(a) || !live.has(b)) continue;
-          const [from, to] = dir === 'in' ? [a, b] : [b, a];
-          deg.set(to, deg.get(to) + 1);
-          next.get(from).push(to);
-        }
-      }
-      const q = [...live].filter((x) => deg.get(x) === 0);
-      while (q.length) {
-        const x = q.pop();
-        live.delete(x);
-        for (const y of next.get(x)) { deg.set(y, deg.get(y) - 1); if (deg.get(y) === 0) q.push(y); }
-      }
-    }
-    for (const [id, from, to] of holders) if (live.has(from) && live.has(to)) add('instance-cycle', `nodes.${id}`, `an instance of ${to} inside ${from}, which ${to} holds again`);
-  }
+  // instance-cycle
+  cycleRule(good, at, enclOf, add);
 
   // limits
-  if (nodeIds.length > D.nodes) add('limits', 'nodes', `${nodeIds.length} nodes, over ${D.nodes}`);
-  if (pages.length < 1) add('limits', 'pages', 'no page');
-  if (pages.length > D.pages) add('limits', 'pages', `${pages.length} pages, over ${D.pages}`);
-  if (tokenCount > D.tokens) add('limits', 'tokens', `${tokenCount} tokens, over ${D.tokens}`);
-  if (tokenDepth > D.tokenDepth) add('limits', 'tokens', `a token ${tokenDepth} deep, over ${D.tokenDepth}`);
-  if (maxDepth > D.depth) add('limits', 'nodes', `depth ${maxDepth}, over ${D.depth}`);
-  const entries = (m) => (isObj(m) ? Object.values(m).reduce((s, o) => s + (isObj(o) ? Object.keys(o).length : 0), 0) : 0);
-  for (const [id, n] of good) {
-    const w = `nodes.${id}`;
-    if (n.type === 'component') {
-      if (isObj(n.props) && Object.keys(n.props).length > D.props) add('limits', `${w}.props`, `over ${D.props} props`);
-      if (isObj(n.variants)) {
-        if (Object.keys(n.variants).length > D.variants) add('limits', `${w}.variants`, `over ${D.variants} variants`);
-        for (const [vn, vm] of Object.entries(n.variants)) if (entries(vm) > D.overrideEntries) add('limits', `${w}.variants.${vn}`, `over ${D.overrideEntries} override entries`);
-      }
-    }
-    if (n.type === 'instance' && entries(n.overrides) > D.overrideEntries) add('limits', `${w}.overrides`, `over ${D.overrideEntries} override entries`);
-  }
+  countsRule({ nodeCount: nodeIds.length, pageCount: pages.length, tokenCount, tokenDepth, maxDepth }, add);
+  for (const [id, n] of good) nodeLimitsRule(id, n, add);
   const bytes = writtenBytes(doc);
-  if (bytes > D.docBytes) add('limits', 'doc', `${bytes} bytes as written, over ${D.docBytes} bytes`);
-  if (bytes + folderBytes > D.folderBytes) add('limits', 'folder', `${bytes + folderBytes} bytes in the folder, over ${D.folderBytes} bytes`);
+  bytesRule(bytes, folderBytes, add);
 
-  return finish();
+  return { errors: list(), refsOf, tokens: { tokenAt, tokenCount, tokenDepth }, bytes };
 }
 const writtenBytes = (doc) => Buffer.byteLength(`${JSON.stringify(doc, null, 2)}\n`);
 
@@ -883,12 +936,21 @@ function flatten(type, node) {
   }
   return out;
 }
+// The object at `o[k]`, to write to: a frozen one (shared with the document the edit started from) is
+// replaced by its own copy first. `writableNode` also notes the node in `touched`.
+function writable(o, k) {
+  return Object.isFrozen(o[k]) ? put(o, k, structuredClone(o[k])) : o[k];
+}
+function writableNode(d, id, touched) {
+  touched.add(id);
+  return writable(d.nodes, id);
+}
 const pageIndex = (d, id) => d.pages.findIndex((pg) => pg.id === id);
-// The children list of a page or container, or null.
-function childList(d, id) {
+// The children list of a page or container, to write to, or null.
+function childList(d, id, touched) {
   const pi = pageIndex(d, id);
-  if (pi >= 0) return d.pages[pi].children;
-  if (own(d.nodes, id) && CONTAINERS.has(d.nodes[id].type)) return d.nodes[id].children;
+  if (pi >= 0) return writable(d.pages, pi).children;
+  if (own(d.nodes, id) && CONTAINERS.has(d.nodes[id].type)) return writableNode(d, id, touched).children;
   return null;
 }
 function insertAfter(list, item, after, key = (x) => x) {
@@ -896,7 +958,7 @@ function insertAfter(list, item, after, key = (x) => x) {
   const i = list.findIndex((x) => key(x) === after);
   if (i < 0) list.push(item); else list.splice(i + 1, 0, item);
 }
-function removeSubtrees(d, roots) {
+function removeSubtrees(d, roots, touched) {
   const stack = [...roots];
   while (stack.length) {
     const id = stack.pop();
@@ -904,23 +966,25 @@ function removeSubtrees(d, roots) {
     const n = d.nodes[id];
     // one at a time: a spread of a huge children list (a hand-edited file) would overflow the call stack
     if (CONTAINERS.has(n.type) && Array.isArray(n.children)) for (const c of n.children) stack.push(c);
+    touched.add(id);
     delete d.nodes[id];
   }
 }
 
+// Each op on the running copy `d`: a refusal code or null. Every node written, added or removed goes in `touched`.
 const APPLY = {
-  set(d, op) {
+  set(d, op, touched) {
     const pi = pageIndex(d, op.id);
     if (pi >= 0) {
       if (op.prop !== 'name') return 'prop';
       if (SIMPLE.name(op.value)) return 'value';
-      d.pages[pi].name = op.value;
+      writable(d.pages, pi).name = op.value;
       return null;
     }
     if (!own(d.nodes, op.id)) return 'missing';
-    return setProp(d, d.nodes[op.id], op.prop, op.value);
+    return setProp(d, writableNode(d, op.id, touched), op.prop, op.value);
   },
-  add(d, op) {
+  add(d, op, touched) {
     const nd = op.node;
     if (nd.type === 'page') {
       if (nd.parent !== null) return 'parent';
@@ -928,7 +992,7 @@ const APPLY = {
       for (const k of Object.keys(nd)) if (!['id', 'type', 'parent', 'name'].includes(k)) return 'prop';
       if (SIMPLE.name(nd.name)) return 'value';
       const pi = pageIndex(d, nd.id);
-      if (pi >= 0) { d.pages[pi].name = nd.name; return null; }
+      if (pi >= 0) { writable(d.pages, pi).name = nd.name; return null; }
       insertAfter(d.pages, { id: nd.id, name: nd.name, children: [] }, op.after, (pg) => pg.id);
       return null;
     }
@@ -937,32 +1001,34 @@ const APPLY = {
     if (own(d.nodes, nd.id)) {
       const ex = d.nodes[nd.id];
       if (ex.type !== nd.type || ex.parent !== nd.parent) return 'exists';
-      for (const [path, v] of flatten(nd.type, nd)) { const why = setProp(d, ex, path, v); if (why) return why; }
+      const mine = writableNode(d, nd.id, touched);
+      for (const [path, v] of flatten(nd.type, nd)) { const why = setProp(d, mine, path, v); if (why) return why; }
       return null;
     }
-    const list = childList(d, nd.parent);
+    const list = childList(d, nd.parent, touched);
     if (!list) return 'parent';
     const n = { type: nd.type, parent: nd.parent };
     if (CONTAINERS.has(nd.type)) n.children = [];
     for (const [path, v] of flatten(nd.type, nd)) { const why = setProp(d, n, path, v); if (why) return why; }
     put(d.nodes, nd.id, n);
+    touched.add(nd.id);
     insertAfter(list, nd.id, op.after);
     return null;
   },
-  del(d, op) {
+  del(d, op, touched) {
     const pi = pageIndex(d, op.id);
     if (pi >= 0) {
       const [pg] = d.pages.splice(pi, 1);
-      removeSubtrees(d, pg.children);
+      removeSubtrees(d, pg.children, touched);
       return null;
     }
     if (!own(d.nodes, op.id)) return null;
-    const list = childList(d, d.nodes[op.id].parent);
+    const list = childList(d, d.nodes[op.id].parent, touched);
     if (list) { const i = list.indexOf(op.id); if (i >= 0) list.splice(i, 1); }
-    removeSubtrees(d, [op.id]);
+    removeSubtrees(d, [op.id], touched);
     return null;
   },
-  move(d, op) {
+  move(d, op, touched) {
     const { id, parent, after } = op;
     const pi = pageIndex(d, id);
     if (pi >= 0) {
@@ -975,7 +1041,7 @@ const APPLY = {
     }
     if (!own(d.nodes, id)) return 'missing';
     if (parent === null) return 'parent';
-    const list = childList(d, parent);
+    const list = childList(d, parent, touched);
     if (!list) return 'parent';
     // into its own subtree: walk up from the new parent (bounded, in case of a broken chain)
     let cur = parent;
@@ -983,8 +1049,8 @@ const APPLY = {
       if (cur === id) return 'cycle';
       cur = d.nodes[cur].parent;
     }
-    const n = d.nodes[id];
-    const old = childList(d, n.parent);
+    const n = writableNode(d, id, touched);
+    const old = childList(d, n.parent, touched);
     if (old && n.parent === parent) {
       const i = old.indexOf(id);
       const prev = i > 0 ? old[i - 1] : null;
@@ -997,6 +1063,7 @@ const APPLY = {
   },
   token(d, op) {
     const segs = op.path.split('.');
+    writable(d, 'tokens');
     const chain = [[d.tokens, null]];
     let g = d.tokens;
     for (const seg of segs.slice(0, -1)) {
@@ -1022,6 +1089,160 @@ const APPLY = {
   },
 };
 
+// ---- what apply knows about a document it returned ----
+
+// Document -> what the next edit on it needs: `refsOf` (id -> the refs its values make), `tokens`
+// (tokensRule's answer), `wired` (the ids of components and instances), `count` (nodes) and `nodeBytes`
+// (what the nodes add to canvas.json). Only a valid document is here, its `tokens`, `pages` and `nodes`
+// deeply frozen and kept as `parts`, so none of it can go out of date: `knownOf` gives it while the
+// document still holds those very parts. It passes to the document an edit gives; the older one, edited
+// again, is judged whole.
+const KNOWN = new WeakMap();
+function knownOf(doc) {
+  const known = isObj(doc) ? KNOWN.get(doc) : undefined;
+  if (!known || Object.keys(doc).length !== 5 || doc.canvas !== 1 || !safeInt(doc.rev, 0)) return null;
+  return PARTS.every((k) => doc[k] === known.parts[k]) ? known : null;
+}
+const PARTS = ['tokens', 'pages', 'nodes'];
+const partsOf = (d) => ({ tokens: d.tokens, pages: d.pages, nodes: d.nodes });
+const isWired = (n) => n.type === 'component' || n.type === 'instance';
+
+// What a component's instances read of it: its props' names and types, and its variants' names.
+const offered = (n) => JSON.stringify([Object.entries(n.props ?? {}).map(([k, v]) => [k, v.type]), Object.keys(n.variants ?? {})]);
+
+// canvas.json's bytes are those of the document with no nodes, 2 more when there are any, and each node's own.
+const bareBytes = (d, count) => writtenBytes({ ...d, nodes: {} }) + (count ? 2 : 0);
+const NO_NODES = bareBytes({}, 1);
+const bytesOfNode = (id, n) => writtenBytes({ nodes: { [id]: n } }) - NO_NODES;
+
+// Where a node sits: its depth, and its nearest component or null. Each answer is kept, for `nodes` as it is now.
+function placer(nodes) {
+  const seen = new Map();
+  return (id) => {
+    const climb = [];
+    let cur = id;
+    while (own(nodes, cur) && !seen.has(cur)) { climb.push(cur); cur = nodes[cur].parent; }
+    let at = seen.get(cur) ?? { depth: 0, encl: null }; // a page
+    while (climb.length) {
+      const up = cur;
+      cur = climb.pop();
+      at = { depth: at.depth + 1, encl: ownGet(nodes, up)?.type === 'component' ? up : at.encl };
+      seen.set(cur, at);
+    }
+    return at;
+  };
+}
+
+// The whole document `d`, the copy an edit was made on: a refusal code, or null with `d`'s parts frozen and `d` known.
+// A document holding one object in two places (never one read from JSON) is frozen but not known: a
+// write to one place must show in both, as it does in a whole copy.
+function wholeJudge(d, files) {
+  const { errors, refsOf, tokens, bytes } = judge(d, files);
+  if (errors.length) return errors[0].code;
+  const ids = Object.keys(d.nodes);
+  const known = { refsOf, tokens, wired: new Set(ids.filter((id) => isWired(d.nodes[id]))), count: ids.length, nodeBytes: bytes - bareBytes(d, ids.length), parts: partsOf(d) };
+  let shared = false;
+  const stack = Object.values(known.parts);
+  while (stack.length) {
+    const v = stack.pop();
+    if (Object.isFrozen(v)) { shared = true; continue; }
+    Object.freeze(v);
+    for (const k of Object.keys(v)) if (v[k] !== null && typeof v[k] === 'object') stack.push(v[k]);
+  }
+  if (!shared) KNOWN.set(d, known);
+  return null;
+}
+
+// The same judgement of `d`, made by an edit on the known document `doc`: the same rules, run only where
+// the edit can have broken them. The ops themselves keep the shape, id and tree rules.
+function quickJudge(known, doc, d, touched, { images, folderBytes }) {
+  const { add, list } = findings();
+  const at = (id) => ownGet(d.nodes, id);
+  const wasPlaced = placer(doc.nodes);
+  const isPlaced = placer(d.nodes);
+  const encl = (id) => isPlaced(id).encl;
+  if (!safeInt(d.rev, 0)) add('top', 'doc.rev', 'not an integer >= 0');
+
+  // what the edit did to the nodes it touched
+  let { count, nodeBytes } = known;
+  const check = new Map(); // id -> node, each one to run the node rules on
+  const placed = []; // nodes added, moved to another parent or made again as another type
+  let rewired = false; // another component or instance may name what changed
+  let relinked = false; // an instance names another component
+  for (const id of touched) {
+    const was = ownGet(doc.nodes, id);
+    const is = at(id);
+    if (was) { count -= 1; nodeBytes -= bytesOfNode(id, was); }
+    if (is) { count += 1; nodeBytes += bytesOfNode(id, is); check.set(id, is); }
+    const stays = was && is && was.parent === is.parent && was.type === is.type;
+    if (is && !stays) placed.push(id);
+    // only a component, or a node inside one, is named by others
+    if (was && !stays && (was.type === 'component' || wasPlaced(id).encl)) rewired = true;
+    if (stays && is.type === 'component' && offered(was) !== offered(is)) rewired = true;
+    if (stays && is.type === 'instance' && was.component !== is.component) relinked = true;
+  }
+  const wired = new Map();
+  if (rewired || relinked || placed.length) {
+    for (const id of [...known.wired, ...touched]) { const n = at(id); if (n && isWired(n)) wired.set(id, n); }
+  }
+  if (rewired) for (const [id, n] of wired) check.set(id, n);
+
+  // the node rules
+  const bad = [];
+  const refsOf = new Map();
+  for (const [id, n] of check) {
+    keysRule(d.nodes, id, n, add);
+    requiredRule(id, n, add);
+    refsOf.set(id, classesRule(d.nodes, id, n, bad));
+    wiringRule(id, n, at, encl, add);
+    nodeLimitsRule(id, n, add);
+  }
+  for (const e of bad) add('classes', e.where, e.message);
+
+  // tokens, and the refs: those of the nodes checked, every image (the folder may have changed), and
+  // every token ref when the tokens changed
+  const retoken = d.tokens !== doc.tokens;
+  const tokens = retoken ? tokensRule(d.tokens, add) : known.tokens;
+  for (const refs of refsOf.values()) for (const r of refs) refRule(r, tokens.tokenAt, images, add);
+  for (const [id, refs] of known.refsOf) {
+    if (refsOf.has(id) || touched.has(id)) continue;
+    for (const r of refs) if (retoken || r.kind === 'image') refRule(r, tokens.tokenAt, images, add);
+  }
+
+  // where things sit: depth under what was placed, components, instance cycles
+  let maxDepth = 0;
+  const under = [...placed];
+  const seen = new Set();
+  while (under.length) {
+    const id = under.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    maxDepth = Math.max(maxDepth, isPlaced(id).depth);
+    const n = at(id);
+    if (CONTAINERS.has(n.type)) for (const c of n.children) under.push(c);
+  }
+  for (const [id, n] of wired) componentsRule(id, n, encl, add);
+  cycleRule(wired, at, encl, add);
+
+  countsRule({ nodeCount: count, pageCount: d.pages.length, tokenCount: tokens.tokenCount, tokenDepth: tokens.tokenDepth, maxDepth }, add);
+  bytesRule(bareBytes(d, count) + nodeBytes, folderBytes, add);
+  const errors = list();
+  if (errors.length) return errors[0].code;
+
+  // applied: frozen, and what is known passes on
+  for (const id of touched) { if (at(id)) deepFreeze(at(id)); else { known.refsOf.delete(id); known.wired.delete(id); } }
+  for (const [id, refs] of refsOf) {
+    if (refs.length) known.refsOf.set(id, refs); else known.refsOf.delete(id);
+    if (isWired(at(id))) known.wired.add(id); else known.wired.delete(id);
+  }
+  deepFreeze(d.tokens);
+  for (const pg of d.pages) deepFreeze(pg);
+  Object.freeze(d.pages);
+  Object.freeze(d.nodes);
+  KNOWN.set(d, Object.assign(known, { tokens, count, nodeBytes, parts: partsOf(d) }));
+  return null;
+}
+
 // The spec's whole-edit judgement: each op's own checks in order against the running copy, then
 // validate on the end state. Applied: a new document at rev + 1, why null. Refused: the same document
 // and the refusal code.
@@ -1030,22 +1251,27 @@ const APPLY = {
 // Beyond the fake: a `doc` that fails the shape rules is refused `shape` (after `view` and the ops' own
 // `shape`, before the ops' bytes) where the fake would throw; and `images` may be an array (it reaches
 // the rules only through `validate`, which makes it a Set).
+// The result's tokens, pages and nodes are deeply frozen, and `apply` keeps what it learned about it
+// (KNOWN), so the next edit on it checks only what that edit can break. Any other document is copied and
+// validated whole.
 export function apply(doc, ops, { images = null, folderBytes = 0, level = 'full', maxOpsBytes = LIMITS.editOpsBytes } = {}) {
   const no = (why) => ({ doc, why });
   if (level !== 'full') return no('view');
   if (!Array.isArray(ops) || ops.length === 0) return no('shape');
-  if (!shapeOk(doc)) return no('shape');
+  const known = knownOf(doc);
+  if (!known && !shapeOk(doc)) return no('shape');
   if (maxOpsBytes !== null && Buffer.byteLength(JSON.stringify(ops)) > maxOpsBytes) return no('limit');
-  const d = structuredClone(doc);
+  const d = known ? { ...doc, pages: [...doc.pages], nodes: { ...doc.nodes } } : structuredClone(doc);
+  const touched = new Set();
   for (const op of ops) {
     if (opErrors(op).length) return no('shape');
-    const why = APPLY[op.op](d, op);
+    const why = APPLY[op.op](d, op, touched);
     if (why) return no(why);
   }
   d.rev = doc.rev + 1;
-  const errs = validate(d, { images, folderBytes });
-  if (errs.length) return no(errs[0].code);
-  return { doc: d, why: null };
+  const files = { images: imageSet(images), folderBytes };
+  const code = known ? quickJudge(known, doc, d, touched, files) : wholeJudge(d, files);
+  return code ? no(code) : { doc: d, why: null };
 }
 
 // ---- resolve: an instance's tree, five levels (the fake's resolve) ----
@@ -1528,26 +1754,40 @@ const ALIGN_CSS = { start: 'flex-start', center: 'center', end: 'flex-end', stre
 const JUSTIFY_CSS = { start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between' };
 const isRef = (v) => isObj(v) && own(v, '$ref');
 
+// A typography token's five CSS properties, in order; each is also its variable's suffix (canvas-doc@1 §11).
+const TYPE_PARTS = ['font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing'];
+// A colour token's value as CSS: `rgb(r g b / a)`, the components times 255 rounded, `a` 1 when absent.
+const tokenRgb = (t) => {
+  const [r, g, b] = t.components.map((c) => Math.round(c * 255));
+  return `rgb(${r} ${g} ${b} / ${String(own(t, 'alpha') ? t.alpha : 1)})`;
+};
+
 // Checked values to CSS, with `$ref`s resolved against the document's tokens (a valid document's
-// refs all resolve to a token of the right type).
-function cssOf(tokens) {
+// refs all resolve to a token of the right type). The value writer: with `vars` (token path → its
+// export name, cssName's `token`), a `$ref` is written `var(--<name>)` instead of its value, and a
+// typography font as its five variables; `len` stays the number either way, since what a declaration
+// is written for (a stroke above 0, a radius not 0) is decided by the value, never the writing.
+function cssOf(tokens, vars = null) {
   const token = (path) => {
     let v = tokens;
     for (const seg of path.split('.')) v = ownGet(v, seg);
     return v.$value;
   };
-  const number = (v) => (isRef(v) ? token(v.$ref) : v); // fontWeight, number
+  const ref = (v) => `var(--${vars.get(v.$ref)})`;
+  const written = (v, literal) => (isRef(v) && vars ? ref(v) : literal(v));
+  const number = (v) => written(v, (x) => String(isRef(x) ? token(x.$ref) : x)); // fontWeight, number
   const len = (v) => (isRef(v) ? token(v.$ref).value : v); // dim, len: a number of px
-  const px = (v) => `${String(len(v))}px`;
-  const color = (v) => {
-    if (!isRef(v)) return v;
-    const t = token(v.$ref);
-    const [r, g, b] = t.components.map((c) => Math.round(c * 255));
-    return `rgb(${r} ${g} ${b} / ${String(own(t, 'alpha') ? t.alpha : 1)})`;
-  };
-  const family = (v) => FAMILY_CSS[isRef(v) ? token(v.$ref) : v];
+  const px = (v) => written(v, (x) => `${String(len(x))}px`);
+  const color = (v) => written(v, (x) => (isRef(x) ? tokenRgb(token(x.$ref)) : x));
+  const family = (v) => written(v, (x) => FAMILY_CSS[isRef(x) ? token(x.$ref) : x]);
   const track = (t) => (typeof t === 'number' ? `${String(t)}px` : t);
-  return { token, number, len, px, color, family, track };
+  // A typography token's five values, in the order its variables are named.
+  const typography = (f) => {
+    if (vars) return TYPE_PARTS.map((part) => `var(--${vars.get(f.$ref)}-${part})`);
+    const t = token(f.$ref);
+    return [FAMILY_CSS[t.fontFamily], `${String(t.fontSize.value)}px`, String(t.fontWeight), String(t.lineHeight), `${String(t.letterSpacing.value)}px`];
+  };
+  return { token, number, len, px, color, family, track, typography };
 }
 
 // A node's own values as `resolve` gives a descendant's: every plain property path, its default when
@@ -1616,12 +1856,11 @@ function textDecls(css, v) {
   const out = [['white-space', 'pre-wrap']];
   const f = v.font;
   if (isRef(f)) {
-    const t = css.token(f.$ref);
-    out.push(['font-family', FAMILY_CSS[t.fontFamily]], ['font-size', `${String(t.fontSize.value)}px`], ['font-weight', String(t.fontWeight)]);
-    out.push(['line-height', String(t.lineHeight)], ['letter-spacing', `${String(t.letterSpacing.value)}px`]);
+    const five = css.typography(f);
+    TYPE_PARTS.forEach((prop, i) => out.push([prop, five[i]]));
   } else {
-    out.push(['font-family', css.family(f.family)], ['font-size', css.px(f.size)], ['font-weight', String(css.number(f.weight))]);
-    out.push(['line-height', String(css.number(f.lineHeight))]);
+    out.push(['font-family', css.family(f.family)], ['font-size', css.px(f.size)], ['font-weight', css.number(f.weight)]);
+    out.push(['line-height', css.number(f.lineHeight)]);
   }
   out.push(['color', css.color(v.color)], ['text-align', v.align]);
   return out;
@@ -1793,4 +2032,622 @@ export function staticPage(doc) {
     + `<title>${escHtml(title)}</title><style>${STATIC_STYLE}</style></head>`
     + `<body><main${attr('data-page', page.id)}>${parts.join('')}</main></body></html>\n`;
   return { ok: true, html };
+}
+
+// ---- the exports (canvas-doc@1 §11): pure functions of a valid document, the same bytes every run ----
+
+// What one export's files may hold together, as JavaScript's `length` counts; past it, later instances
+// are cut, and an export whose text outside instances passes it alone is refused `limit`.
+export const EXPORT_MAX_CHARS = 16000000;
+
+// Every name an export uses, claimed from one set in document order (§11 Names): each page's name, then
+// its tree depth first, children in order (a component claiming `<name>` and `<name>-at` together); then
+// the tokens depth first in key order (a typography token claiming its five variables together).
+// `{ page: id → name, node: id → name, token: path → name, variant: component id → (variant → name) }`;
+// a component's `-at` is its name's, and a variant's name is claimed among its component's variants alone,
+// in key order, its class `<component>--<name>`.
+export function cssName(doc) {
+  const sanitise = (s, empty, lead = true) => {
+    let out = s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').replace(/-$/, '');
+    if (out === '') out = empty;
+    return lead && /^[0-9]/.test(out) ? `n${out}` : out;
+  };
+  const taken = new Set();
+  const next = new Map(); // a stem and its suffixes → the first number not yet tried, so a claim never rescans
+  const claim = (stem, ends) => {
+    const key = `${stem}\u0000${ends.join('\u0000')}`;
+    for (let k = next.get(key) ?? 1; ; k++) {
+      const name = k === 1 ? stem : `${stem}-${k}`;
+      if (ends.some((e) => taken.has(name + e))) continue;
+      for (const e of ends) taken.add(name + e);
+      next.set(key, k + 1);
+      return name;
+    }
+  };
+  const page = new Map();
+  const node = new Map();
+  const token = new Map();
+  for (const pg of doc.pages) {
+    page.set(pg.id, claim(sanitise(pg.name, 'page'), ['']));
+    const stack = [...pg.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      const n = doc.nodes[id];
+      node.set(id, claim(sanitise(n.name ?? '', n.type), n.type === 'component' ? ['', '-at'] : ['']));
+      if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
+  }
+  const walk = (group, segs, path) => {
+    for (const k of Object.keys(group)) {
+      const v = group[k];
+      const s = [...segs, sanitise(k, 'token', segs.length === 0)];
+      const p = path ? `${path}.${k}` : k;
+      if (isTokenNode(v)) token.set(p, claim(s.join('-'), v.$type === 'typography' ? TYPE_PARTS.map((x) => `-${x}`) : ['']));
+      else if (isObj(v)) walk(v, s, p);
+    }
+  };
+  walk(doc.tokens, [], '');
+  const variant = new Map();
+  for (const [id, n] of Object.entries(doc.nodes)) {
+    if (n.type !== 'component') continue;
+    const mine = new Set();
+    const vm = new Map();
+    for (const k of Object.keys(n.variants ?? {})) {
+      const stem = sanitise(k, 'variant');
+      let name = stem;
+      for (let i = 2; mine.has(name); i++) name = `${stem}-${i}`;
+      mine.add(name);
+      vm.set(k, name);
+    }
+    variant.set(id, vm);
+  }
+  return { page, node, token, variant };
+}
+
+// The tokens as one `:root` block (§11 The tokens export), the variables in the order their names are
+// claimed: `tokens.css`, and the first line of `canvas.css`. `names` is cssName's (made when absent).
+export function tokenVars(doc, names = cssName(doc)) {
+  const decls = [];
+  const walk = (group, path) => {
+    for (const k of Object.keys(group)) {
+      const v = group[k];
+      const p = path ? `${path}.${k}` : k;
+      if (!isTokenNode(v)) { if (isObj(v)) walk(v, p); continue; }
+      const name = names.token.get(p);
+      const x = v.$value;
+      if (v.$type === 'color') decls.push([name, tokenRgb(x)]);
+      else if (v.$type === 'dimension') decls.push([name, `${String(x.value)}px`]);
+      else if (v.$type === 'fontFamily') decls.push([name, FAMILY_CSS[x]]);
+      else if (v.$type === 'typography') {
+        const five = [FAMILY_CSS[x.fontFamily], `${String(x.fontSize.value)}px`, String(x.fontWeight), String(x.lineHeight), `${String(x.letterSpacing.value)}px`];
+        TYPE_PARTS.forEach((part, i) => decls.push([`${name}-${part}`, five[i]]));
+      } else decls.push([name, String(x)]); // number, fontWeight
+    }
+  };
+  walk(doc.tokens, '');
+  return `:root{${decls.map(([k, x]) => `--${k}:${x}`).join(';')}}`;
+}
+
+// The nodes placed by hand (§11 The report's `loose`): each child of a frame or component whose
+// `layout.mode` is `none`, once, where the document holds it, in document order, as { id, page, parent }.
+// A page's own children are not loose.
+export function looseNodes(doc) {
+  const out = [];
+  for (const pg of doc.pages) {
+    const stack = [...pg.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      const n = doc.nodes[id];
+      if (n.parent !== pg.id && ownValues(doc.nodes[n.parent])['layout.mode'] === 'none') out.push({ id, page: pg.id, parent: n.parent });
+      if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
+  }
+  return out;
+}
+
+// A component's variants as modifiers (§11 Components are classes). For each component in document
+// order, each variant in key order, and each of the component's descendants in document order: its values
+// as the variant resolves them (its own, then the variant's override; never a prop's default, which is an
+// instance's), its declarations from them under its parent's values so resolved; where those differ from
+// its base rule's, `.<component>--<variant> .<descendant>{…}` holding all of them, what its base rule sets
+// and they don't set back. `x` is exportWeb's: { declsOf, baseOf, whole, block, same, cls, compBox, room }.
+// `{ rules, size, given }`: the rule lines in order, their characters, and `given`, component id (every
+// component, in document order) → variant → descendant id → the declarations its rule holds ({ el, path },
+// before their set-backs), so an instance's rules compare against them. Once `size` passes `room`, the
+// characters left under the cap, it stops there, since the export is then refused whatever follows.
+function componentRules(doc, names, x) {
+  const nodes = doc.nodes;
+  const rules = [];
+  let size = 0;
+  const add = (s) => { rules.push(s); size += s.length; };
+  const given = new Map();
+  const comps = [];
+  for (const pg of doc.pages) {
+    const stack = [...pg.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      const n = nodes[id];
+      if (n.type === 'component') comps.push(id);
+      else if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
+  }
+  for (const cid of comps) {
+    const c = nodes[cid];
+    const byVariant = new Map();
+    given.set(cid, byVariant);
+    const order = [];
+    const stack = [...c.children].reverse();
+    while (stack.length) {
+      const id = stack.pop();
+      order.push(id);
+      const kids = nodes[id].children;
+      if (Array.isArray(kids)) for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    }
+    for (const [vk, overrides] of Object.entries(c.variants ?? {})) {
+      const mine = new Map();
+      byVariant.set(vk, mine);
+      const vals = new Map([[cid, ownValues(c)]]);
+      for (const id of order) {
+        const v = ownValues(nodes[id]);
+        for (const [prop, val] of Object.entries(own(overrides, id) ? overrides[id] : {})) v[prop] = val;
+        vals.set(id, v);
+      }
+      const sel = `.${x.cls(cid)}--${names.variant.get(cid).get(vk)} .`;
+      for (const id of order) {
+        const n = nodes[id];
+        const d = x.declsOf(n, vals.get(id), vals.get(n.parent)['layout.mode']);
+        const b = x.baseOf(id);
+        const fallback = n.type === 'instance' ? x.compBox(n.component) : null;
+        const el = !x.same(d.el, b.el);
+        const path = d.path && !x.same(d.path, b.path);
+        if (el) add(`${sel}${x.cls(id)}{${x.block(x.whole(d.el, b.el, fallback))}}\n`);
+        if (path) add(`${sel}${x.cls(id)} path{${x.block(x.whole(d.path, b.path, null))}}\n`);
+        if (size > x.room) return { rules, size, given };
+        if (el || path) mine.set(id, { el: el ? d.el : null, path: path ? d.path : null });
+      }
+    }
+  }
+  return { rules, size, given };
+}
+
+// The web export (§11 The web export): one `<page name>.html` per page, in page order, then
+// `canvas.css`, and the report `{ loose, cut, images }`; or `{ ok: false, errors }`, validate's list (the
+// file check skipped) or the cap's one entry. Every element a node writes carries its classes and
+// `data-node`, and `data-in` inside an instance's copy; no `style` attribute, no script. Each rule holds
+// the declarations staticPage writes, with every `$ref` as `var(--<token>)`. canvas.css: the tokens'
+// `:root` block, the reset, every node's base rule in document order (instances aside; a component's
+// root as `.<component>`, its box, then `.<component>-at`, where the definition sits), then every
+// component's variant rules (componentRules), then the instances' rules: an instance's own class (where it
+// sits), and for each element of its copy whose declarations, from the instance's resolved values, differ
+// from what its base and variant rules give, `.<instance> .<node>{…}` holding all of them, what those
+// rules set and they don't set back (on a nested instance to its component's box where that gives one,
+// else `display` to `block` and any other to `revert`). An instance's root carries its own class, its
+// component's and its variant's; instances are written expanded by an explicit stack, each instance's
+// rules once, where it is first expanded. Each page ends its `<main>` with a `<template
+// data-component>` of every component it holds, or holds an instance of at any depth, in document order: the
+// component's markup with its root's class alone. A template starts only while what is written is under
+// the cap, and what it writes counts as inside instances; one the cap stops is listed in `cut`, by its
+// component's id and the page.
+export function exportWeb(doc) {
+  const errors = validate(doc, { images: null });
+  if (errors.length) return { ok: false, errors };
+  const nodes = doc.nodes;
+  const names = cssName(doc);
+  const css = cssOf(doc.tokens, names.token);
+  const cls = (id) => names.node.get(id);
+  const resolved = new Map();
+  const resolveOf = (id) => {
+    if (!resolved.has(id)) resolved.set(id, resolve(doc, id));
+    return resolved.get(id);
+  };
+  const modeOf = (parent) => (own(nodes, parent) ? ownValues(nodes[parent])['layout.mode'] : 'page'); // a page's own children: 'page'
+  // A node's declarations from its values `v` under a parent of layout mode `pm`: { el, path } (`path`
+  // a vector's <path>, else null). An instance's are where it sits alone; a component's are its box, the
+  // reusable part (where its definition sits is atOf's).
+  const declsOf = (n, v, pm) => {
+    const common = commonDecls(css, v, pm, false);
+    const absolute = pm === 'page' || pm === 'none';
+    const hidden = v.visible === false;
+    switch (n.type) {
+      case 'frame': return { el: [...common, ...boxDecls(css, v, absolute, hidden)], path: null };
+      case 'component': return { el: boxDecls(css, v, false, false), path: null };
+      case 'instance': return { el: common, path: null };
+      case 'rect': return { el: [...common, ...paintDecls(css, v), ...radiusDecls(css, v)], path: null };
+      case 'ellipse': return { el: [...common, ...paintDecls(css, v), ['border-radius', '50%']], path: null };
+      case 'text': return { el: [...common, ...textDecls(css, v)], path: null };
+      case 'vector': {
+        const path = [['fill', v.fill === null ? 'none' : css.color(v.fill)]];
+        if (v.stroke !== null) path.push(['stroke', css.color(v.stroke)], ['stroke-width', css.px(v.strokeWidth)]);
+        return { el: [...common, ['overflow', 'visible']], path };
+      }
+      default: return { el: [...common, ['object-fit', v.fit], ...radiusDecls(css, v)], path: null }; // image
+    }
+  };
+  // A node's base declarations: its own values, under its own parent.
+  const baseOf = (id) => declsOf(nodes[id], ownValues(nodes[id]), modeOf(nodes[id].parent));
+  // A component definition's `-at`: where it sits, under its page or frame.
+  const atOf = (id) => commonDecls(css, ownValues(nodes[id]), modeOf(nodes[id].parent), false);
+  // A component's box as its `.<component>` gives it, property → value, for a nested instance's set-backs.
+  const compBox = (id) => new Map(declsOf(nodes[id], ownValues(nodes[id]), 'page').el);
+  const block = (decls) => decls.map(([k, x]) => `${k}:${x}`).join(';');
+  const same = (a, b) => a.length === b.length && a.every(([k, x], i) => b[i][0] === k && b[i][1] === x);
+  // `decls` whole, then each property `earlier` sets and `decls` doesn't, set back: to `fallback`'s value
+  // for it where it has one, else `display` to `block` and any other to `revert`.
+  const whole = (decls, earlier, fallback) => {
+    const set = new Set(decls.map(([k]) => k));
+    const back = [...new Set(earlier.map(([k]) => k))].filter((k) => !set.has(k))
+      .map((k) => [k, fallback && fallback.has(k) ? fallback.get(k) : k === 'display' ? 'block' : 'revert']);
+    return [...decls, ...back];
+  };
+  const baseRules = [];
+  const instRules = [];
+  const RESET = '*{box-sizing:border-box;margin:0;padding:0}img,svg{display:block}\n';
+  const root = `${tokenVars(doc, names)}\n`;
+  let chars = root.length + RESET.length; // everything written so far, every file together
+  let inside = 0; // of it, what instances' copies and the templates wrote (their elements and their rules)
+  const rule = (list, selector, decls, within) => {
+    const s = `${selector}{${block(decls)}}\n`;
+    list.push(s);
+    chars += s.length;
+    if (within) inside += s.length;
+  };
+  const refused = (message) => ({ ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message }] });
+  const variantRules = componentRules(doc, names, { declsOf, baseOf, whole, block, same, cls, compBox, room: EXPORT_MAX_CHARS - chars });
+  chars += variantRules.size;
+  if (chars > EXPORT_MAX_CHARS) return refused(`the export outside instances is at least ${chars} characters, past ${EXPORT_MAX_CHARS} (stopped after ${variantRules.rules.length} variant rules)`);
+  const pageNames = doc.pages.map((pg) => `${names.page.get(pg.id)}.html`);
+  const head = (pg) => `<!doctype html>\n<!-- Exported by the devteam kit from canvas.json. -->\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta${attr('name', 'viewport')}${attr('content', VIEWPORT)}>\n`
+    + `<link rel="stylesheet" href="canvas.css">\n<title>${escHtml(pg.name !== '' ? pg.name : pg.id)}</title>\n</head>\n<body>\n<main${attr('data-page', pg.id)}>\n`;
+  const TAIL = '</main>\n</body>\n</html>\n';
+  const comps = [...variantRules.given.keys()]; // the components in document order, for the templates
+  const expanded = new Set(); // instances whose rules are written
+  const ownRuled = new Set(); // instances whose own class is written
+  const cut = [];
+  const images = [];
+  const imageSeen = new Set();
+  const files = [];
+  for (const pg of doc.pages) {
+    const parts = [];
+    const write = (s, within) => { parts.push(s); chars += s.length; if (within) inside += s.length; };
+    const h = head(pg);
+    chars += h.length + TAIL.length;
+    const cutHere = new Set();
+    const held = new Set(); // the components this page holds, or holds an instance of, at any depth
+    // an instance's component, and those nested in it: a cut instance's copy isn't walked to find them
+    const hold = (cid) => {
+      const todo = [cid];
+      while (todo.length) {
+        const id = todo.pop();
+        const n = nodes[id];
+        if (n.type === 'instance') todo.push(n.component);
+        else if (Array.isArray(n.children) && !held.has(id)) {
+          if (n.type === 'component') held.add(id);
+          todo.push(...n.children);
+        }
+      }
+    };
+    const stack = [];
+    // an open item: { id, depth, inst (the resolve map its values come from, null outside instances),
+    // scope (that instance's id), pm (its parent's layout mode), within (the ids of the instances it is
+    // inside, outermost first), rules (whether this copy writes the scope's rules), tpl (written inside a
+    // template, so counted inside and holding nothing for the page), lift (a template's root) }; a close:
+    // { close, inside (whether it is counted inside instances, apart for the cap) }
+    const pushChildren = (ids, o) => { for (let i = ids.length - 1; i >= 0; i--) stack.push({ ...o, id: ids[i] }); };
+    const run = () => {
+      while (stack.length) {
+        const item = stack.pop();
+        if (own(item, 'close')) { write(item.close, item.inside); continue; }
+        const { id, depth, inst, scope, pm, within, tpl } = item;
+        const n = nodes[id];
+        const v = inst ? inst[id] : ownValues(n);
+        const d = declsOf(n, v, pm);
+        const name = cls(id);
+        const pad = '  '.repeat(depth);
+        const inCopy = within.length > 0;
+        const counted = inCopy || tpl;
+        if (!inCopy && !tpl) {
+          if (n.type === 'component') {
+            held.add(id);
+            rule(baseRules, `.${name}`, d.el, false);
+            rule(baseRules, `.${name}-at`, atOf(id), false);
+          } else if (n.type !== 'instance') rule(baseRules, `.${name}`, d.el, false);
+          if (d.path) rule(baseRules, `.${name} path`, d.path, false);
+        } else if (item.rules) {
+          const b = baseOf(id);
+          const g = item.given ? item.given.get(id) : null;
+          const fallback = n.type === 'instance' ? compBox(n.component) : null;
+          const giveEl = g && g.el ? g.el : b.el;
+          const givePath = g && g.path ? g.path : b.path;
+          if (!same(d.el, giveEl)) rule(instRules, `.${cls(scope)} .${name}`, whole(d.el, [...b.el, ...(g && g.el ? g.el : [])], fallback), true);
+          if (d.path && !same(d.path, givePath)) rule(instRules, `.${cls(scope)} .${name} path`, whole(d.path, [...b.path, ...(g && g.path ? g.path : [])], null), true);
+        }
+        let classes = name;
+        if (n.type === 'component') classes = item.lift ? name : `${name} ${name}-at`;
+        else if (n.type === 'instance') {
+          classes = `${name} ${cls(n.component)}`;
+          if (typeof n.variant === 'string') classes += ` ${cls(n.component)}--${names.variant.get(n.component).get(n.variant)}`;
+        }
+        const marks = `${attr('class', classes)}${inCopy ? attr('data-in', within.join('/')) : ''}${attr('data-node', id)}`;
+        switch (n.type) {
+          case 'frame':
+          case 'component':
+            write(`${pad}<div${marks}>\n`, counted);
+            stack.push({ close: `${pad}</div>\n`, inside: counted });
+            pushChildren(n.children, { depth: depth + 1, inst, scope, pm: v['layout.mode'], within, rules: item.rules, given: item.given, tpl });
+            break;
+          case 'instance': {
+            if (!ownRuled.has(id)) { ownRuled.add(id); rule(instRules, `.${name}`, baseOf(id).el, false); }
+            if (!tpl) hold(n.component);
+            // the cut, at every instance, nested ones included: once what is written reaches the cap
+            if (chars >= EXPORT_MAX_CHARS) {
+              write(`${pad}<div${marks}${attr('data-cut', 'true')}></div>\n`, counted);
+              if (!cutHere.has(id)) { cutHere.add(id); cut.push({ id, page: pg.id }); }
+              break;
+            }
+            const comp = nodes[n.component];
+            write(`${pad}<div${marks}>\n`, counted);
+            stack.push({ close: `${pad}</div>\n`, inside: counted }); // an instance's own element is where it sits
+            const first = !expanded.has(id) && !tpl;
+            if (first) expanded.add(id);
+            const given = typeof n.variant === 'string' ? variantRules.given.get(n.component).get(n.variant) : null;
+            pushChildren(comp.children, { depth: depth + 1, inst: resolveOf(id), scope: id, pm: ownValues(comp)['layout.mode'], within: [...within, id], rules: first, given, tpl });
+            break;
+          }
+          case 'text':
+            write(`${pad}<div${marks}>${escHtml(v.text)}</div>\n`, counted);
+            break;
+          case 'vector':
+            write(`${pad}<svg${marks}><path${attr('d', v.path)}></path></svg>\n`, counted);
+            break;
+          case 'image': {
+            const file = v.src.slice('images/'.length);
+            if (!imageSeen.has(file)) { imageSeen.add(file); images.push(file); }
+            write(`${pad}<img${marks}${attr('src', v.src)}${attr('alt', v.name)}>\n`, counted);
+            break;
+          }
+          default: // rect, ellipse
+            write(`${pad}<div${marks}></div>\n`, counted);
+        }
+      }
+    };
+    pushChildren(pg.children, { depth: 1, inst: null, scope: null, pm: 'page', within: [], rules: false, given: null, tpl: false });
+    run();
+    for (const cid of comps) {
+      if (!held.has(cid)) continue;
+      // past the cap the template isn't written, and is named in the report's cut list (ruling m-20261214-072813709)
+      if (chars >= EXPORT_MAX_CHARS) {
+        if (!cutHere.has(cid)) { cutHere.add(cid); cut.push({ id: cid, page: pg.id }); }
+        continue;
+      }
+      write(`  <template${attr('data-component', cid)}>\n`, true);
+      stack.push({ close: '  </template>\n', inside: true });
+      stack.push({ id: cid, depth: 2, inst: null, scope: null, pm: 'page', within: [], rules: false, given: null, tpl: true, lift: true });
+      run();
+    }
+    files.push({ name: pageNames[files.length], text: `${h}${parts.join('')}${TAIL}` });
+  }
+  if (chars - inside > EXPORT_MAX_CHARS) {
+    return refused(`the export outside instances is ${chars - inside} characters, past ${EXPORT_MAX_CHARS}`);
+  }
+  files.push({ name: 'canvas.css', text: `${root}${RESET}${baseRules.join('')}${variantRules.rules.join('')}${instRules.join('')}` });
+  return { ok: true, files, report: { loose: looseNodes(doc), cut, images } };
+}
+
+// The tokens export (§11 The tokens export): `tokens.json`, the document's tokens as stored (DTCG
+// 2025.10), and `tokens.css`, the `:root` block canvas.css opens with. The report is the web export's,
+// as every export's is; of a canvas too large for a web export, which writes nothing to cut or refer to,
+// its loose nodes alone. Or `{ ok: false, errors }`, validate's list. EXPORT_MAX_CHARS needs no check
+// here: LIMITS keeps any valid document's two files well under it.
+export function exportTokens(doc) {
+  const errors = validate(doc, { images: null });
+  if (errors.length) return { ok: false, errors };
+  const web = exportWeb(doc);
+  return {
+    ok: true,
+    files: [
+      { name: 'tokens.json', text: `${JSON.stringify(doc.tokens, null, 2)}\n` },
+      { name: 'tokens.css', text: `${tokenVars(doc)}\n` },
+    ],
+    report: web.ok ? web.report : { loose: looseNodes(doc), cut: [], images: [] },
+  };
+}
+
+// A free text (§2) in the spec's Markdown (§11 Free text in the spec): "empty"; or, one line of at most
+// 200 characters, a code span; or a fenced block, every line of it on a line of its own after `pad`, the
+// indent of the list item it goes under. Either fence is longer than any run of backticks in the text.
+// A block starts with a line feed, so it ends what its item says.
+export function mdCode(text, pad = '') {
+  if (text === '') return 'empty';
+  const run = (text.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 0);
+  if (!/[\n\r]/.test(text) && codePoints(text) <= 200) {
+    const fence = '`'.repeat(run + 1);
+    return `${fence} ${text} ${fence}`;
+  }
+  const fence = '`'.repeat(Math.max(3, run + 1));
+  return ['', fence, ...text.split(/\r\n|\r|\n/), fence].join(`\n${pad}`);
+}
+
+// The spec export (§11 The spec): `spec.md`, Markdown a planner reads, and the report. `slug` is the
+// canvas's; `tree` the git tree id of its folder on main, or null when it isn't there yet: either in
+// another form throws, since both are the caller's, never the document's. Every line is a heading, the
+// citation line, a list item, a blank or a line of a fenced block mdCode opened; what an item says is
+// the exporter's words, checked values and mdCode's. When the web export is refused (its pages alone
+// pass the cap) the spec still goes out, with the loose nodes and nothing cut.
+export function exportSpec(doc, { slug, tree = null } = {}) {
+  if (typeof slug !== 'string' || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug)) throw new TypeError('exportSpec: slug is not a canvas slug');
+  if (tree !== null && (typeof tree !== 'string' || !/^[0-9a-f]{40}$/.test(tree))) throw new TypeError('exportSpec: tree is not a git tree id');
+  const errors = validate(doc, { images: null });
+  if (errors.length) return { ok: false, errors };
+  const web = exportWeb(doc);
+  const report = web.ok ? web.report : { loose: looseNodes(doc), cut: [], images: [] };
+  const nodes = doc.nodes;
+  const css = cssOf(doc.tokens);
+
+  // Checked values in words; a `$ref` is its token's path.
+  const code = (s) => `\`${s}\``;
+  const plain = (v) => (isRef(v) ? code(v.$ref) : String(v));
+  const px = (v) => (isRef(v) ? code(v.$ref) : `${String(v)} px`);
+  const color = (v) => (v === null ? 'none' : code(isRef(v) ? v.$ref : v));
+  const yes = (v) => (v ? 'yes' : 'no');
+  const tracks = (v) => v.map((t) => (typeof t === 'number' ? px(t) : t)).join(', ') || 'none';
+  const font = (f) => (isRef(f) ? code(f.$ref) : `${plain(f.family)} ${px(f.size)}, weight ${plain(f.weight)}, line height ${plain(f.lineHeight)}`);
+  const padding = (v) => {
+    const [t, r, b, l] = v.map(px);
+    if (t === r && r === b && b === l) return `${t} in`;
+    return t === b && r === l ? `${t} in above and below, ${r} in at the sides` : `${t} in above, ${r} right, ${b} below, ${l} left`;
+  };
+  const size = (v) => [['w', 'the width', 'wide'], ['h', 'the height', 'high']].map(([axis, whole, across]) => {
+    const s = v[`size.${axis}`];
+    return s === 'hug' || s === 'fill' ? `${s}s ${whole}` : `${px(s)} ${across}`;
+  }).join(', ');
+  const ALIGN = { start: 'at the start', center: 'centered', end: 'at the end', stretch: 'stretched' };
+  const JUSTIFY = { start: 'packed at the start', center: 'packed at the center', end: 'packed at the end', between: 'spread out' };
+  const layout = (v) => {
+    const mode = v['layout.mode'];
+    if (mode === 'none') return 'no layout, its layers placed by hand';
+    const out = [];
+    if (mode === 'grid') {
+      const [cols, rows] = [v['layout.columns'], v['layout.rows']];
+      out.push(`a grid${cols.length ? `, columns ${tracks(cols)}` : ''}${rows.length ? `, rows ${tracks(rows)}` : ''}`);
+    } else out.push(`a ${v['layout.wrap'] ? 'wrapping ' : ''}${mode}`);
+    if (v['layout.gap'] !== 0) out.push(`${px(v['layout.gap'])} apart`);
+    if (v['layout.padding'].some((x) => x !== 0)) out.push(padding(v['layout.padding']));
+    if (mode !== 'grid') out.push(`children ${ALIGN[v['layout.align']]}`, JUSTIFY[v['layout.justify']]);
+    return out.join(', ');
+  };
+  // What one property of a layer is set to, by its class (a text goes through `free`, below).
+  const value = (cls, v) => {
+    switch (cls) {
+      case 'color': case 'paint': return color(v);
+      case 'dim': case 'len': return px(v);
+      case 'padding': return v.map(px).join(', ');
+      case 'sizing': return v === 'hug' || v === 'fill' ? v : px(v);
+      case 'tracks': return tracks(v);
+      case 'font': return font(v);
+      case 'bool': return yes(v);
+      case 'imageSrc': return code(v);
+      case 'pathData': return 'another path, in the web export';
+      default: return String(v); // enum, opacity
+    }
+  };
+
+  const parts = [];
+  let chars = 0; // past the cap nothing more is written, so a refused spec never grows far past it
+  const write = (s) => { if (chars <= EXPORT_MAX_CHARS) { parts.push(s); chars += s.length; } };
+  const item = (depth, s) => write(`${'  '.repeat(depth)}- ${s}\n`);
+  // An item that ends in a free text: "<words> <span>", or "<words>:" and the block under it.
+  const free = (depth, words, text) => {
+    const s = mdCode(text, '  '.repeat(depth + 1));
+    item(depth, s.startsWith('\n') ? `${words}:${s}` : `${words} ${s}`);
+  };
+  const fits = (text) => !mdCode(text).startsWith('\n');
+  // A layer named where it isn't the subject: its id, and its name when that is one short line.
+  const who = (id) => {
+    const name = nodes[id].name ?? '';
+    return name !== '' && fits(name) ? `${code(id)} ${mdCode(name)}` : code(id);
+  };
+  // The head of a page's, node's or component's own item, then its name's block if it needs one.
+  const head = (depth, id, name, type, words) => {
+    const named = name === '' ? ', name empty' : fits(name) ? '' : ', name below';
+    item(depth, `${code(id)}${name !== '' && fits(name) ? ` ${mdCode(name)}` : ''}${type ? `, ${type}` : ''}${named}${words ? `: ${words}` : ''}`);
+    if (named === ', name below') free(depth + 1, 'name', name);
+  };
+  // A variant's or an instance's changes, one item a property: { id: { prop: value } }.
+  const changes = (depth, map) => {
+    for (const [id, o] of Object.entries(map)) {
+      for (const [prop, v] of Object.entries(o)) {
+        const cls = PROPS[nodes[id].type][prop].class;
+        const words = `${who(id)}: ${code(prop)}`;
+        if (cls === 'text') free(depth, words, v);
+        else item(depth, `${words} ${value(cls, v)}`);
+      }
+    }
+  };
+
+  const wordsOf = (n, v) => {
+    const out = [];
+    if (CONTAINERS.has(n.type)) out.push(layout(v));
+    if (n.type === 'instance') out.push(`of ${who(n.component)}${v.variant === null ? '' : `, variant ${code(v.variant)}`}`);
+    if (n.type === 'image') out.push(`${code(v.src)}, ${v.fit}`);
+    out.push(size(v));
+    if (!own(nodes, n.parent) || ownValues(nodes[n.parent])['layout.mode'] === 'none') out.push(`at ${px(v.x)}, ${px(v.y)}`);
+    if (v.fill !== undefined && v.fill !== null) out.push(`fill ${color(v.fill)}`);
+    if (v.stroke !== undefined && v.stroke !== null && css.len(v.strokeWidth) > 0) out.push(`stroke ${color(v.stroke)}, ${px(v.strokeWidth)}`);
+    if (v.radius !== undefined && css.len(v.radius) !== 0) out.push(`corners ${px(v.radius)}`);
+    if (v.clip) out.push('clips its layers');
+    if (n.type === 'text') out.push(`font ${font(v.font)}`, `color ${color(v.color)}`, `aligned ${v.align}`);
+    if (v.opacity !== 1) out.push(`opacity ${String(v.opacity)}`);
+    if (v.visible === false) out.push('hidden');
+    return out.join('; ');
+  };
+
+  write(`# ${slug}\n\n${tree === null ? 'Not on main yet: cite it once it lands' : `Cite a node as \`canvas:${slug}@tree:${tree}#<node id>\``}\n\n## Pages\n\n`);
+  const components = [];
+  for (const pg of doc.pages) {
+    head(0, pg.id, pg.name, 'page', '');
+    const stack = [...pg.children].reverse().map((id) => ({ id, depth: 1 }));
+    while (stack.length) {
+      const { id, depth } = stack.pop();
+      const n = nodes[id];
+      const v = ownValues(n);
+      head(depth, id, v.name, n.type, wordsOf(n, v));
+      if (n.type === 'text') free(depth + 1, 'text', v.text);
+      if (n.type === 'component') components.push(id);
+      if (n.type === 'instance') {
+        for (const [name, x] of Object.entries(n.props ?? {})) {
+          if (typeof x === 'string') free(depth + 1, `prop ${code(name)}`, x);
+          else item(depth + 1, `prop ${code(name)} ${yes(x)}`);
+        }
+        changes(depth + 1, n.overrides ?? {});
+      }
+      if (Array.isArray(n.children)) for (let i = n.children.length - 1; i >= 0; i--) stack.push({ id: n.children[i], depth: depth + 1 });
+    }
+  }
+
+  write('\n## Components\n\n');
+  if (!components.length) item(0, 'None');
+  for (const id of components) {
+    const n = nodes[id];
+    head(0, id, n.name ?? '', '', '');
+    for (const [name, d] of Object.entries(n.props ?? {})) {
+      const words = `prop ${code(name)}, ${d.type === 'text' ? 'a text' : 'yes or no'}, sets ${who(d.target.id)} ${code(d.target.prop)}, default`;
+      if (d.type === 'text') free(1, words, d.default);
+      else item(1, `${words} ${yes(d.default)}`);
+    }
+    for (const [name, map] of Object.entries(n.variants ?? {})) {
+      item(1, `variant ${code(name)}`);
+      changes(2, map);
+    }
+  }
+
+  write('\n## Tokens\n\n');
+  let tokens = 0;
+  const walk = (group, path) => {
+    for (const [k, t] of Object.entries(group)) {
+      const p = path ? `${path}.${k}` : k;
+      if (!isTokenNode(t)) { walk(t, p); continue; }
+      const x = t.$value;
+      const words = t.$type === 'color' ? code(tokenRgb(x))
+        : t.$type === 'dimension' ? px(x.value)
+          : t.$type === 'typography' ? `${font({ family: x.fontFamily, size: x.fontSize.value, weight: x.fontWeight, lineHeight: x.lineHeight })}, letter spacing ${px(x.letterSpacing.value)}`
+            : String(x);
+      item(0, `${code(p)}, ${t.$type}: ${words}`);
+      tokens += 1;
+    }
+  };
+  walk(doc.tokens, '');
+  if (!tokens) item(0, 'None');
+
+  write('\n## Loose layers\n\n');
+  if (!report.loose.length) item(0, 'None: no layer in a frame or component is placed by hand');
+  for (const l of report.loose) item(0, `${who(l.id)} in ${who(l.parent)}, page ${code(l.page)}: placed by hand, so the code places it absolutely`);
+  write('\n## Cut layers\n\n');
+  if (!web.ok) item(0, 'None: the canvas is too long for the web export');
+  else if (!report.cut.length) item(0, 'None: the web export writes every layer whole');
+  for (const c of report.cut) item(0, `${who(c.id)}, page ${code(c.page)}: not written whole in the web export, which had reached its length limit`);
+
+  if (chars > EXPORT_MAX_CHARS) {
+    return { ok: false, errors: [{ rule: 'limits', code: 'limit', where: 'export', message: `the spec is ${chars} characters or more, past ${EXPORT_MAX_CHARS}` }] };
+  }
+  return { ok: true, files: [{ name: 'spec.md', text: parts.join('') }], report };
 }

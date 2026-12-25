@@ -1,19 +1,24 @@
 // Dashboard data derived on read and stored nowhere (kit-84): plain names for every kind of decision,
 // and the rest of what the overhaul's pages draw from. Each test builds its own fixture, drives the
-// CLI, and checks that its reads wrote nothing to the log.
+// CLI, and checks that its reads wrote nothing to the log. The last test (kit-595) drives a real
+// dashboard on a fake clock: when /api/data starts a dashboard-data child, and when it reuses a build. The one after it stops a
+// bare dashboard with SIGTERM while its warm build runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { threadsFixture, fleetFixture, multiFixture, line, write, json, dashboardOnFreePort, PORTS, kit } from './lib/kit.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { threadsFixture, fleetFixture, multiFixture, line, write, json, dashboardOnFreePort, PORTS, kit, freePort, serverUp, until } from './lib/kit.mjs';
+import { declIn, kitDecl } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // `/api/data` serves exactly this
 const data = (F) => json(F.ok(F.old, ['dashboard-data']));
 // every log file's bytes, to compare before and after a read
 const logBytes = (F) => {
   const dir = path.join(F.old, 'docs/devteam/run/log');
-  return new Map(fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => [f, fs.readFileSync(path.join(dir, f)).toString('base64')]));
+  return new Map(fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(dir, f)).toString('base64')]));
 };
 // kit.mjs's threadsFixture stamp, which it doesn't export
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -44,16 +49,25 @@ const NOT_CLASSES = new Set([
   'owner-only', // a reason
   'goal-definition', // a question kind
   'chore-registry', // a ref
+  'no-change', // a detail reading, on a carry-answer act's line (PR #961 round 8)
 ]);
 const knownClasses = () => {
-  const block = JSON.parse(fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+  const block = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
   const set = new Set([...Object.keys(block.classes), ...block.constitutional, ...block.owner_only]);
-  for (const l of fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8').split('\n')) {
+  for (const l of cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8').split('\n')) {
     if (/\bclass: |\bconst cls = |OWNER_ACTS = /.test(l)) for (const m of l.matchAll(/'([a-z][a-z0-9]*(?:-[a-z0-9]+)+)'/g)) set.add(m[1]);
   }
   for (const c of ['fleet-drain', 'fleet-park', 'fleet-undrain', 'fleet-unpark', 'owner-setting', 'settings-edit']) set.add(c);
   for (const c of NOT_CLASSES) set.delete(c);
   return set;
+};
+// the fixture's kit with one key's line taken out of a words table: the script changed, and its text before
+const cutKey = (F, table, line) => {
+  const { file, text: decl } = kitDecl(path.join(F.old, 'docs/devteam'), table);
+  assert.match(decl, line, `the key's line in ${table}`);
+  const copy = path.join(F.old, 'docs/devteam', file), text = cliRead(fs.readFileSync, fs, copy, 'utf8');
+  fs.writeFileSync(copy, text.replace(decl, () => decl.replace(line, '')));
+  return { copy, text };
 };
 const missingNames = (set, words) => [...set].filter((c) => !words?.[c]);
 const firstId = (s) => s.split('\n')[0].trim();
@@ -110,15 +124,8 @@ test('every kind of decision has a plain name, and no class id shows', { timeout
   assert.equal(rule.class_name, null);
 
   // the self-test: a class whose name is taken out is caught
-  const copy = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const text = fs.readFileSync(copy, 'utf8');
+  const { copy, text } = cutKey(F, 'CLASS_WORDS', /^\s*'goal-order': .*\n/m);
   undo.push(() => fs.writeFileSync(copy, text));
-  const lines = text.split('\n');
-  const start = lines.findIndex((l) => l.startsWith('const CLASS_WORDS = '));
-  const end = lines.findIndex((l, i) => i > start && l.startsWith('});'));
-  const at = lines.findIndex((l, i) => i > start && i < end && /^\s*'goal-order': /.test(l));
-  assert.ok(start >= 0 && at > start, "a 'goal-order': line in CLASS_WORDS");
-  fs.writeFileSync(copy, lines.filter((_, i) => i !== at).join('\n'));
   assert.deepEqual(missingNames(set, data(F).class_words), ['goal-order']);
   fs.writeFileSync(copy, text);
 
@@ -134,7 +141,7 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   F.sup(['feature', 'add', 'hb-work', '--json', JSON.stringify({ title: 'HB', goals: [F.goal], stories: [{ id: 'HB-S1', text: 'x', release: 'v1.0.0' }] })]);
   for (const id of ['app-01-a', 'app-02-b', 'app-03-c', 'app-04-d']) tk(id, 'hb-work', 'HB-S1');
   // a ticket on a second goal, to park (P1-4)
-  const g2 = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '3']);
+  const g2 = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '3', '--from', F.goal]);
   F.sup(['feature', 'add', 'hb-other', '--json', JSON.stringify({ title: 'HB other', goals: [g2], stories: [{ id: 'HB-S2', text: 'y', release: 'v1.0.0' }] })]);
   tk('app-05-e', 'hb-other', 'HB-S2');
 
@@ -184,6 +191,33 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   let all = findings();
   assert.ok(all.some((f) => f.kind === 'blocked' && f.severity === 'high' && f.subject === 'app-04-d'), 'blocked (high) for app-04-d');
   assert.ok(!all.some((f) => f.kind === 'blocked-without-question' && f.subject === 'app-04-d'), 'no blocked-without-question past the hour');
+  // held or superseded, as the finding asks: the supervisor acted, so no high blocked (3 fleets, 12-05)
+  const blockedD = () => findings().filter((f) => ['blocked', 'blocked-on-owner', 'blocked-without-question'].includes(f.kind) && f.subject === 'app-04-d');
+  F.sup(['ticket', 'hold', 'app-04-d', '--reason', 'waits on a', '--for', 'app-01-a']);
+  assert.deepEqual(blockedD(), [], 'held for a ticket: nothing for the supervisor');
+  F.sup(['ticket', 'release', 'app-04-d']);
+  assert.deepEqual(blockedD().map((f) => [f.kind, f.severity]), [['blocked', 'high']], 'released: blocked high again');
+  // held for an open owner question that names another ticket: it waits on the owner's answer
+  F.sup(['ticket', 'hold', 'app-04-d', '--reason', 'waits on the answer', '--for', qb, '--whole', 'all of it turns on b']);
+  assert.deepEqual(blockedD().map((f) => [f.kind, f.severity]), [['blocked-on-owner', 'medium']], 'held for an open question: blocked on the owner');
+  assert.match(blockedD()[0].detail, new RegExp(qb));
+  F.sup(['ticket', 'release', 'app-04-d']);
+  F.sup(['ticket', 'set', 'app-04-d', '--json', JSON.stringify({ superseded_by: 'app-01-a' })]);
+  assert.deepEqual(blockedD(), [], 'superseded: no longer live');
+  // awaiting the word while held: the hold is the supervisor's answer, so no waiting-on-supervisor
+  // (a fleet held four tickets for dated soaks and read 40-145 h of it, 12-10)
+  // (kinds only: an owed give-word move raises its cover high)
+  const wordA = () => findings().filter((f) => ['waiting-on-supervisor', 'blocked-on-owner'].includes(f.kind) && f.subject === 'app-01-a').map((f) => f.kind);
+  handLine(F, 'app-01-a', { type: 'phase', to: 'awaiting-word' }, 2 * 3600000, 'app-01-a.jsonl');
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'unheld: waiting on the supervisor');
+  const until = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+  F.sup(['ticket', 'hold', 'app-01-a', '--reason', 'waits for the staff soak', '--for', 'external:staff soak', '--until', until]);
+  assert.deepEqual(wordA(), [], 'held for a dated outside cause: nothing for the supervisor');
+  F.sup(['ticket', 'release', 'app-01-a']);
+  F.sup(['ticket', 'hold', 'app-01-a', '--reason', 'waits on the answer', '--for', qb, '--whole', 'all of it turns on b']);
+  assert.deepEqual(wordA(), ['blocked-on-owner'], 'held for an open question: blocked on the owner');
+  F.sup(['ticket', 'release', 'app-01-a']);
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'released: waiting on the supervisor again');
   // a question that blocks it: no finding
   F.sup(['ask', '--blocks', 'app-03-c', '--question', 'May c drop the legacy export?', '--recommendation', 'drop it', '--stake', '2', '--urgency', '2']);
   assert.deepEqual(bwq('app-03-c'), [], 'a question names app-03-c');
@@ -214,6 +248,16 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   // its goal parked: it waits by choice
   F.owner(['goal', 'hold', g3, 'park', '--owner']);
   assert.deepEqual(bwq('plan-hb-plan'), [], 'its goal parked, the planner waits by choice');
+  // app-01-a, still awaiting the word: an open question on a parked goal names it, so the owner's
+  // Inbox holds it (heldByMap), though it isn't one of the owner questions it reads blocked on
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'still waiting on the supervisor');
+  const qp = firstId(F.sup(['ask', '--goal', g3, '--blocks', 'app-01-a', '--question', 'Does a wait for the plan?', '--recommendation', 'yes', '--stake', '1', '--urgency', '1']));
+  assert.equal(heldBy('app-01-a'), qp, 'the question holds it');
+  assert.deepEqual(wordA(), [], 'held by a question: nothing for the supervisor');
+  F.sup(['withdraw', qp, '--reason', 'test']);
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'withdrawn: waiting on the supervisor again');
+  F.sup(['ticket', 'set', 'app-01-a', '--json', JSON.stringify({ superseded_by: 'app-02-b' })]);
+  assert.deepEqual(wordA(), [], 'superseded: no longer live');
 });
 
 test('threads by state, in the hello and the data', { timeout: 300000 }, async (t) => {
@@ -320,7 +364,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
     const proj = path.join(root, project ?? 'docs/devteam/project');
     assert.ok(fs.existsSync(path.join(proj, 'strategy.md')), "init's strategy template");
     const sf = path.join(proj, 'settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "agent_command": "true", "resume_command": "true"'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "agent_command": "true", "resume_command": "true"'));
     commit(root, 'init');
     return { root, org, pre, proj };
   };
@@ -338,8 +382,8 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   const A = govFixture('gov-sync', 'v0.1.0');
   const before = logAt(A.root);
   let files = gov(A);
-  assert.deepEqual(files.map((r) => r.path), [...kitFiles('governance'), ...kitFiles('process'), 'docs/devteam/project/strategy.md', 'docs/devteam/project/exterior.md'], 'every file, in its group, by name');
-  assert.deepEqual(files.map((r) => r.group), [...kitFiles('governance').map(() => 'governance'), ...kitFiles('process').map(() => 'process'), 'project', 'project']);
+  assert.deepEqual(files.map((r) => r.path), [...kitFiles('governance'), ...kitFiles('process'), 'docs/devteam/project/strategy.md', 'docs/devteam/project/self.md', 'docs/devteam/project/exterior.md'], 'every file, in its group, by name');
+  assert.deepEqual(files.map((r) => r.group), [...kitFiles('governance').map(() => 'governance'), ...kitFiles('process').map(() => 'process'), 'project', 'project', 'project']);
   const con = row(files, 'docs/devteam/governance/constitution.md');
   assert.equal(con.title, 'Constitution');
   assert.equal(con.differs, false, 'untouched since the sync');
@@ -361,7 +405,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
 
   // a second sync, to v0.2.0, that changes worker.md and leaves quality.md alone
   const sf = path.join(A.proj, 'settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"upstream_base": "v0.1.0"', '"upstream_base": "v0.2.0"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"upstream_base": "v0.1.0"', '"upstream_base": "v0.2.0"'));
   fs.appendFileSync(path.join(A.root, 'docs/devteam/process/worker.md'), '\nFrom the next release.\n');
   commit(A.root, 'chore-devteam-sync-v0.2.0: kit files verbatim from the tag; upstream_base v0.2.0');
   files = gov(A);
@@ -370,9 +414,9 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   assert.equal(row(files, 'docs/devteam/process/worker.md').state, null);
 
   // a settings edit that keeps the kit release is not a sync, so a kit file it carries is changed here (T5-1)
-  const was = fs.readFileSync(sf, 'utf8');
+  const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
   fs.writeFileSync(sf, was.replace('"forge": "git"', '"forge": "git", "tick_minutes": 20'));
-  assert.notEqual(fs.readFileSync(sf, 'utf8'), was, 'settings.md changed');
+  assert.notEqual(cliRead(fs.readFileSync, fs, sf, 'utf8'), was, 'settings.md changed');
   fs.appendFileSync(path.join(A.root, 'docs/devteam/process/worker.md'), '\nA local step.\n');
   commit(A.root, 'tick every 20 minutes, and a local step');
   files = gov(A);
@@ -398,7 +442,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   const B = govFixture('gov-none', null, 'docs/elsewhere');
   const beforeB = logAt(B.root);
   files = gov(B);
-  assert.deepEqual(files.map((r) => r.path), [...kitFiles('governance'), ...kitFiles('process'), 'docs/elsewhere/strategy.md', 'docs/elsewhere/exterior.md']);
+  assert.deepEqual(files.map((r) => r.path), [...kitFiles('governance'), ...kitFiles('process'), 'docs/elsewhere/strategy.md', 'docs/elsewhere/self.md', 'docs/elsewhere/exterior.md']);
   for (const r of files.filter((x) => x.group !== 'project')) {
     assert.equal(r.differs, null, `${r.path}: no sync commit`);
     assert.equal(r.state, null);
@@ -410,7 +454,7 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   // its first sync, which changes only worker.md: worker.md is the release's, and every file older
   // than the sync has no known release to compare with (F1)
   const sfB = path.join(B.proj, 'settings.md');
-  const nullBase = fs.readFileSync(sfB, 'utf8');
+  const nullBase = cliRead(fs.readFileSync, fs, sfB, 'utf8');
   assert.match(nullBase, /"upstream_base": null/);
   fs.writeFileSync(sfB, nullBase.replace('"upstream_base": null', '"upstream_base": "v0.1.0"'));
   fs.appendFileSync(path.join(B.root, 'docs/devteam/process/worker.md'), '\nFrom the first release.\n');
@@ -445,16 +489,20 @@ test('the governance listing, read-only, with what changed here', { timeout: 300
   assert.deepEqual(await get('/api/governance'), cli);
   const d = await get('/api/data');
   for (const k of ['class_words', 'threads', 'upkeep_days', 'settings_all']) assert.ok(k in d, `/api/data has ${k}`);
-  const h = await get('/api/hello');
+  // /api/hello answers at once from the dashboard's last `hello` child; until the first one lands, its
+  // threads, fleet and inbox are null (devteam.mjs refreshHello, helloBody). That child starts beside the
+  // warm dashboard-data build, and /api/data can answer first, so wait for the first hello: its fleet is
+  // never null (cmdHello). The assert below is unchanged.
+  const h = await until(async () => { const x = await get('/api/hello'); return x.fleet !== null && x; }, "the dashboard's first hello");
   for (const k of ['you', 'waiting', 'ready']) assert.equal(typeof h.threads?.[k], 'number', `/api/hello's threads.${k}`);
   assert.deepEqual(logAt(A.root), before, 'the dashboard\'s reads wrote nothing to the log');
 });
 
 // The settings groups, in the page's order
-const SETTING_GROUPS = ['Fleet and capacity', 'Agents and sessions', 'Merging and checks', 'Questions and findings', 'Upstream and releases', 'Production', 'Rhythm', 'Project and links'];
+const SETTING_GROUPS = ['Fleet and capacity', 'Agents and sessions', 'Merging and checks', 'Questions and findings', 'Upstream and releases', 'Production', 'Attention', 'Rhythm', 'Project and links'];
 const SETTINGS_BLOCK_RE = /```json devteam\s*\n([\s\S]*?)\n```/;
 // a const's object literal in the kit's source, from its opening line to the next `};`
-const sourceBlock = (src, start) => { const i = src.indexOf(start); assert.ok(i >= 0, `${start} in the kit`); const rest = src.slice(i); return rest.slice(0, rest.search(/^}\)?;/m) + 2); };
+const sourceBlock = (src, start) => declIn(src, start.match(/^const (\w+)/)[1]);
 // an entry the words check rejects: no name, no description, or a description longer than one short line
 const badWords = (all) => all.filter((e) => !e.name || e.name.startsWith('Unnamed setting') || !e.description || e.description.length > 140 || /\n/.test(e.description)).map((e) => e.key);
 
@@ -465,14 +513,15 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   undo.push(() => F.done());
 
   // The keys, from the source by regex: SETTINGS_DEFAULTS', OWNER_SETTINGS' and sensor_scrub
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const defaultsText = sourceBlock(src, 'const SETTINGS_DEFAULTS = {');
   const union = new Set([
     ...[...defaultsText.matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]),
     ...[...sourceBlock(src, 'const OWNER_SETTINGS = {').matchAll(/\b([a-z_]+): '/g)].map((m) => m[1]),
     'sensor_scrub',
   ]);
-  assert.equal(union.size, 49, 'every setting the kit reads, 49 today');
+  // kit-162 moved `recurring` out of SETTINGS_DEFAULTS into project/recurring.json: one fewer than main's count
+  assert.equal(union.size, 88, 'every setting the kit reads, 88 today (machine prune: agent_unattended_minutes, prune_off_box; kit-1303: production_sensors, salience, telemetry_kinds; worker_compact_window; kit-178: untracked_after_hours; kit-889: generated_regions; kit-177: chore_idle_days, chore_idle_open; selfcheck_timeout_minutes; IT-1: owner_sessions, session_idle_minutes, session_max_live; background_work_max_hours; review_build_nice, review_build_ionice, review_build_jobs; kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes; owed_message_minutes; suspend_idle_minutes; auto_start_ready, auto_start_max_load; kit-179: chore_max_lines; kit-577: answer_carry_since)');
   // every direct read names a key in the union (spec §6, F3-3: its reach)
   const reads = [...src.matchAll(/loadSettings\(\)\.([a-z_]+)/g), ...src.matchAll(/settingsAt\([^)]*\)\??\.([a-z_]+)/g)].map((m) => m[1]);
   assert.ok(reads.length > 50, `the read sites found (${reads.length})`);
@@ -486,7 +535,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const block = (text) => JSON.parse(text.match(SETTINGS_BLOCK_RE)[1]);
   const withBlock = (text, o) => text.replace(SETTINGS_BLOCK_RE, () => `\`\`\`json devteam\n${JSON.stringify(o, null, 2)}\n\`\`\``);
-  const init = fs.readFileSync(sf, 'utf8');
+  const init = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const cmd = 'claude --token ghp_PLANTED1';
   const TOKEN = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
   // a sensor id the scrubber catches: a names key that reads withheld (T6-1)
@@ -529,7 +578,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const all = data(F).settings_all;
   assert.ok(Array.isArray(all), 'settings_all');
   // keys
-  assert.equal(all.length, 49);
+  assert.equal(all.length, 88);
   assert.deepEqual(new Set(all.map((e) => e.key)), union);
   // order: each group once, in the page's order
   const groups = all.map((e) => e.group).filter((g, i, a) => g !== a[i - 1]);
@@ -537,7 +586,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 32, hidden: 6, names: 8, count: 3 });
+  assert.deepEqual(kinds, { value: 68, hidden: 7, names: 8, count: 5 }); // machine prune: agent_unattended_minutes and prune_off_box are values; kit-1303: salience a value, production_sensors names, telemetry_kinds a count; worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-577: answer_carry_since is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);
@@ -584,15 +633,8 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   noCredential(a, '(c)');
 
   // the self-test: a key whose words are taken out is caught, and its value hidden
-  const copy = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
-  const text = fs.readFileSync(copy, 'utf8');
+  const { copy, text } = cutKey(F, 'SETTINGS_WORDS', /^\s*tick_minutes: .*\n/m);
   undo.push(() => fs.writeFileSync(copy, text));
-  const lines = text.split('\n');
-  const start = lines.findIndex((l) => l.startsWith('const SETTINGS_WORDS = '));
-  const end = lines.findIndex((l, i) => i > start && l.startsWith('});'));
-  const at = lines.findIndex((l, i) => i > start && i < end && /^\s*tick_minutes: /.test(l));
-  assert.ok(start >= 0 && at > start, 'a tick_minutes: line in SETTINGS_WORDS');
-  fs.writeFileSync(copy, lines.filter((_, i) => i !== at).join('\n'));
   const cut = data(F).settings_all;
   fs.writeFileSync(copy, text);
   const tick = entry(cut, 'tick_minutes');
@@ -601,6 +643,18 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   assert.deepEqual(badWords(cut), ['tick_minutes']);
 
   assert.deepEqual(logNow(), before, 'the reads wrote nothing to the log');
+});
+
+// kit-868: the page reads self.md and exterior.md as documents, so dashboard-data carries neither, and
+// the builders of its old blocks are gone from the source
+test('kit-868: dashboard-data carries no self or exterior key; selfDashboard and exteriorDashboard are gone', { timeout: 300000 }, async (t) => {
+  const F = fleetFixture('no-world-keys');
+  t.after(() => F.done());
+  const d = data(F);
+  assert.ok(Array.isArray(d.tickets) && Object.hasOwn(d, 'ooda'), 'the whole data');
+  for (const k of ['self', 'exterior']) assert.ok(!Object.hasOwn(d, k), `dashboard-data has no ${k} key: ${JSON.stringify(d[k])}`);
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  for (const f of ['selfDashboard', 'exteriorDashboard']) assert.doesNotMatch(src, new RegExp(`\\b${f}\\b`), `${f} is gone from devteam.mjs`);
 });
 
 // kit-91: the Board's Repo filter reads each ticket's repo: its component's repo link, 'home' for home's lines
@@ -622,4 +676,209 @@ test('each ticket row says its repo', { timeout: 300000 }, async (t) => {
   const one = data(F);
   assert.ok(one.tickets.length && one.progress.tickets.length, 'rows to check');
   for (const r of [...one.tickets, ...one.progress.tickets]) assert.equal(r.repo, 'home', `${r.id}: one repo, home`);
+});
+
+// ---- kit-595: dashboard-data reused for 20 s after a build, and one build as the dashboard starts ----
+// The seam (the same probe as test/box-memory-dashboard.test.mjs, which says how it works): every
+// node process loads it, and in the dashboard it puts interval timers and Date.now on a fake clock
+// the test moves (<dir>/clock), writes each child it starts to <dir>/kids (fake ms, command, timeout,
+// kill signal) and each end, and writes <dir>/ack every 20 ms (fake ms reached, children running).
+const CLOCK_PROBE = `import fs from 'node:fs';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const dir = process.env.ZK_DIR;
+if (dir && process.argv[2] === 'dashboard') {
+  const say = (f, o) => fs.appendFileSync(dir + '/' + f, JSON.stringify(o) + '\\n');
+  const realNow = Date.now.bind(Date);
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  let fake = 0;
+  let seq = 0;
+  let live = 0;
+  Date.now = () => realNow() + fake;
+  const timers = new Set();
+  class FakeInterval {
+    constructor(f, ms, args) { this.f = f; this.ms = Math.max(1, Number(ms) || 1); this.args = args; this.due = fake + this.ms; timers.add(this); }
+    unref() { return this; }
+    ref() { return this; }
+    hasRef() { return false; }
+    refresh() { this.due = fake + this.ms; return this; }
+    close() { timers.delete(this); return this; }
+  }
+  globalThis.setInterval = (f, ms, ...args) => new FakeInterval(f, ms, args);
+  globalThis.clearInterval = (t) => (t instanceof FakeInterval ? void timers.delete(t) : realClearInterval(t));
+  for (const name of ['execFile', 'spawn']) {
+    const real = cp[name];
+    cp[name] = function (file, args, ...rest) {
+      const c = real.call(this, file, args, ...rest);
+      const o = rest.find((x) => x && typeof x === 'object') ?? {};
+      // a kit child under the gentle prefix (nice -n N ionice -c2 -n7 node …) is still a node child
+      let [f0, a0] = [file, Array.isArray(args) ? args : []]; while (f0 === 'nice' || f0 === 'ionice') { let i = 0; while (i < a0.length && a0[i].startsWith('-')) i += a0[i] === '-n' ? 2 : 1; [f0, a0] = [a0[i], a0.slice(i + 1)]; }
+      const node = f0 === process.execPath;
+      const cmd = node ? a0.slice(1).join(' ') : String(file);
+      const id = ++seq;
+      live += 1;
+      say('kids', { ev: 'start', id, at: fake, node, cmd, timeout: o.timeout ?? null, kill: o.killSignal ?? null });
+      c.once('close', () => { live -= 1; say('kids', { ev: 'end', id, at: fake, node, cmd }); });
+      return c;
+    };
+  }
+  syncBuiltinESMExports();
+  let acks = 0;
+  realSetInterval(() => {
+    let target = NaN;
+    try { target = Number(fs.readFileSync(dir + '/clock', 'utf8')); } catch {}
+    if (Number.isFinite(target) && target > fake) {
+      for (;;) {
+        let next = null;
+        for (const t of timers) if (t.due <= target && (!next || t.due < next.due)) next = t;
+        if (!next) break;
+        fake = next.due;
+        next.due += next.ms;
+        try { next.f(...next.args); } catch (e) { say('errors', { at: fake, e: String(e?.stack ?? e) }); }
+      }
+      fake = target;
+    }
+    fs.writeFileSync(dir + '/ack.tmp', JSON.stringify({ n: ++acks, fake, live, rss: process.memoryUsage().rss }));
+    fs.renameSync(dir + '/ack.tmp', dir + '/ack');
+  }, 20).unref();
+}
+`;
+const zkLines = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const zkAck = (dir) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'ack'), 'utf8')); } catch { return null; } };
+// the dashboard-data children the dashboard started
+const builds = (dir) => zkLines(path.join(dir, 'kids')).filter((k) => k.ev === 'start' && k.node && k.cmd.split(' ')[0] === 'dashboard-data');
+// the fake clock moved to ms, then settled: no child running, on three acks in a row
+async function zkSettle(dir, ms, said) {
+  fs.writeFileSync(path.join(dir, 'clock'), String(ms));
+  let quiet = 0;
+  let last = 0;
+  const end = Date.now() + 120000;
+  for (;;) {
+    const a = zkAck(dir);
+    if (a && a.n !== last) {
+      last = a.n;
+      quiet = a.fake === ms && a.live === 0 ? quiet + 1 : 0;
+      if (quiet >= 3) return a;
+    }
+    if (Date.now() > end) assert.fail(`timed out: the dashboard at fake ${ms} ms with no child running (${JSON.stringify(a)}; ${said()})`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('kit-595: one build as the dashboard listens; a build reused for 20 s after it ends, then a new one; concurrent reads share one; a 5-minute limit by default', { timeout: 300000 }, async (t) => {
+  const F = fleetFixture('dd-reuse');
+  const dir = path.join(F.base, 'probe');
+  fs.mkdirSync(dir);
+  const probe = path.join(F.base, 'probe.mjs');
+  write(probe, CLOCK_PROBE);
+  const env = F.env({
+    DEVTEAM_HUB_PORT: String(PORTS + 10), DEVTEAM_PORT_BASE: String(PORTS + 11), DEVTEAM_IMAGE_HUB: String(PORTS + 10),
+    CLAUDE_CONFIG_DIR: path.join(F.base, 'claude'), CODEX_HOME: path.join(F.base, 'codex'),
+    // every read waits for its own build, never the last good data
+    DEVTEAM_DATA_WAIT_MS: '600000',
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import ${pathToFileURL(probe).href}`].filter(Boolean).join(' '),
+    ZK_DIR: dir,
+  });
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'DEVTEAM_HOME', 'DEVTEAM_PROJECT', 'DEVTEAM_DATA_REUSE_MS', 'TMUX', 'TMUX_PANE']) delete env[k];
+  const { dash, port } = await dashboardOnFreePort(F.old, env);
+  t.after(async () => { await dash.stop(); F.done(); });
+  const said = () => dash.out().slice(-400);
+  const get = async () => { const r = await fetch(`http://127.0.0.1:${port}/api/data`); return { status: r.status, stale: r.headers.get('x-devteam-stale'), body: await r.text() }; };
+  const fresh = (r, what) => { assert.equal(r.status, 200, `${what}: 200`); assert.equal(r.stale, null, `${what}: not marked stale`); assert.ok(JSON.parse(r.body).generated_at, `${what}: a dashboard-data body`); };
+  const log = () => { try { return fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => `${f}:${fs.statSync(path.join(F.old, 'docs/devteam/run/log', f)).size}`).join('|'); } catch { return ''; } };
+
+  // (4) the warm start: one build as it listens, before any read
+  await zkSettle(dir, 0, said);
+  assert.equal(builds(dir).length, 1, `one dashboard-data build as the dashboard starts listening, before any read (${builds(dir).length})`);
+  const log0 = log();
+  // (4) a first read 5 s after it: that build, no child
+  await zkSettle(dir, 5000, said);
+  const w = await get();
+  fresh(w, 'the first read');
+  assert.equal(builds(dir).length, 1, 'a first read within 20 s of the warm build starts no child');
+
+  // (3b) a read 21 s after a build ended: a new one
+  await zkSettle(dir, 21000, said);
+  const b = await get();
+  fresh(b, 'the read 21 s on');
+  assert.equal(builds(dir).length, 2, 'a read 21 s after the last build ended starts a new one');
+  // (3a) a read 5 s after that build finished: its result, no child
+  await zkSettle(dir, 26000, said);
+  const a = await get();
+  fresh(a, 'the read 5 s on');
+  assert.equal(builds(dir).length, 2, 'a read 5 s after a build finished starts no child');
+  assert.equal(a.body, b.body, 'and gets that build\'s result');
+
+  // (3c) five reads at once, 21 s on: one new build, shared
+  await zkSettle(dir, 47000, said);
+  const five = await Promise.all(Array.from({ length: 5 }, () => get()));
+  five.forEach((r, i) => fresh(r, `read ${i + 1} of 5`));
+  assert.equal(builds(dir).length, 3, 'five reads at once start one build');
+  assert.equal(new Set(five.map((r) => r.body)).size, 1, 'and share it');
+
+  // (C13) a preview that appears, once the preview tick has seen it, makes the kept build stale: a
+  // read under 20 s after that build has the preview from a new one. Without that, every read for
+  // 20 s would be the build from before the record (the poll gives up after 5 s of real time).
+  const pvName = 'zqx-tiger';
+  const pvAt = new Date().toISOString();
+  write(path.join(F.old, 'docs/devteam/run/previews', `${pvName}.json`), JSON.stringify({ v: 1, name: pvName, project: 'dd-reuse', session: 'supervisor', label: '', port: 65020, cwd: fs.realpathSync(F.old), at: pvAt, expires: new Date(Date.now() + 7 * 864e5).toISOString() }));
+  const n4 = builds(dir).length;
+  await zkSettle(dir, 50000, said); // the preview tick, every 10 s of fake time
+  const pvEnd = Date.now() + 5000;
+  let seen = null;
+  for (;;) {
+    const r = await get();
+    fresh(r, 'a read after the preview tick');
+    if ((JSON.parse(r.body).library?.previews ?? []).some((p) => p.name === pvName)) { seen = r; break; }
+    if (Date.now() > pvEnd) break;
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  assert.ok(seen, `a read 3 s after the last build, once the preview tick saw a new record, has it (${builds(dir).length - n4} builds since)`);
+  assert.equal(builds(dir).length, n4 + 1, 'from one new build');
+
+  // (3d) a build is stopped after 5 minutes by default (DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets another, 0 none), with SIGKILL: a hung one can't hold the slot for good
+  for (const k of builds(dir)) assert.deepEqual([k.timeout, k.kill], [300000, 'SIGKILL'], `build at fake ${k.at} ms: a 5-minute limit`);
+  assert.equal(log(), log0, 'nothing wrote run/log meanwhile (a change there would make a build stale, not old)');
+  assert.deepEqual(zkLines(path.join(dir, 'errors')), [], 'no timer threw');
+});
+
+// A dashboard-data child that holds for 30 s before it runs, and says its pid: a build still running
+// when its dashboard is stopped.
+const HOLD_PROBE = `import fs from 'node:fs';
+if (process.argv[2] === 'dashboard-data' && process.env.ZK_HOLD) {
+  fs.appendFileSync(process.env.ZK_HOLD, process.pid + '\\n');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+}
+`;
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+test('kit-595: a dashboard stopped by SIGTERM stops its running dashboard-data build, and still exits 0', { timeout: 120000 }, async (t) => {
+  const F = fleetFixture('dd-stop');
+  const probe = path.join(F.base, 'hold.mjs');
+  write(probe, HOLD_PROBE);
+  const pids = path.join(F.base, 'pids');
+  const env = F.env({
+    DEVTEAM_HUB_PORT: String(PORTS + 12), DEVTEAM_PORT_BASE: String(PORTS + 13), DEVTEAM_IMAGE_HUB: String(PORTS + 12),
+    CLAUDE_CONFIG_DIR: path.join(F.base, 'claude'), CODEX_HOME: path.join(F.base, 'codex'),
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import ${pathToFileURL(probe).href}`].filter(Boolean).join(' '),
+    ZK_HOLD: pids,
+  });
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'DEVTEAM_HOME', 'DEVTEAM_PROJECT', 'TMUX', 'TMUX_PANE']) delete env[k];
+  const port = await freePort();
+  // spawned bare, as test/multirepo-views.test.mjs spawns one, and stopped with a plain kill: no group
+  const srv = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', '--port', String(port)], { cwd: F.old, env, stdio: 'ignore' });
+  const read = () => { try { return cliRead(fs.readFileSync, fs, pids, 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
+  let held = [];
+  t.after(() => { for (const pid of [srv.pid, ...held]) { try { process.kill(pid, 'SIGKILL'); } catch {} } F.done(); });
+  await serverUp(`http://127.0.0.1:${port}/`);
+  for (let i = 0; i < 300 && !read().length; i++) await new Promise((r) => setTimeout(r, 100));
+  held = read();
+  assert.equal(held.length, 1, 'the warm build is running');
+  const ended = new Promise((r) => srv.once('exit', (code, sig) => r({ code, sig })));
+  srv.kill('SIGTERM');
+  // processLog's handler: the stop logged, exit 0
+  assert.deepEqual(await ended, { code: 0, sig: null }, 'the dashboard ends as before on SIGTERM (exit 0)');
+  for (let i = 0; i < 30 && alive(held[0]); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(alive(held[0]), false, 'its dashboard-data build is gone within 3 s, not left writing run/cache');
 });

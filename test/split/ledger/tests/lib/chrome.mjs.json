@@ -1,0 +1,6 @@
+{
+  "file": "test/lib/chrome.mjs",
+  "ticket": "kit-1900-newpage-sends-page-enable",
+  "sha256": "4b42bafe553b894a81280f1ff7de0500a5d42dd5e376ec78649f661bdcf92b7b",
+  "source_sha256": "5c777de100eb52b24345e414daa966631513b9cb2866ab9f05998be5e75ca1e8"
+}

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -72,7 +73,7 @@ test('provenance and stage are computed for every writer; observe --source keeps
     const seen = new Map(d.ooda.observations.map((o) => [o.id, o]));
     assert.deepEqual(seen.get(cases[0].id).provenance, { from: 'sensor', ref: 'web' });
     assert.equal(seen.get(cases[0].id).stage, 'observe');
-    const S = json(fs.readFileSync(path.join(old, 'docs/devteam/schema/log.schema.json'), 'utf8'));
+    const S = json(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/schema/log.schema.json'), 'utf8'));
     assert.equal(S['x-ooda'].stages.act, 'act');
     assert.ok(S['x-ooda'].sources.includes('owner-chat'));
     // a peek of an observation carries them as well
@@ -93,7 +94,7 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
   fs.mkdirSync(path.join(F.old, 'docs/devteam/project/sensors'), { recursive: true });
   fs.writeFileSync(path.join(F.old, 'docs/devteam/project/sensors/fake.mjs'), probe);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": { "kind": "probe", "probe": "project/sensors/fake.mjs", "every_minutes": 5, "params": { "mode": ${JSON.stringify(mode)} } } }, "gates": {}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"sensors": { "fake": { "kind": "probe", "probe": "project/sensors/fake.mjs", "every_minutes": 5, "params": { "mode": ${JSON.stringify(mode)} } } }, "gates": {}`));
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'a sensor'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -101,7 +102,7 @@ for (const l of fs.readFileSync(p.mode, 'utf8').split('\\n').filter(Boolean)) co
   const emit = (...events) => fs.writeFileSync(mode, events.map((e) => JSON.stringify(e)).join('\n'));
   const poll = () => F.ok(F.old, ['sensor', 'poll', '--name', 'fake'], SUP);
   const file = (f) => path.join(dir, f);
-  const read = (f, d = {}) => (fs.existsSync(file(f)) ? json(fs.readFileSync(file(f), 'utf8')) : d);
+  const read = (f, d = {}) => (fs.existsSync(file(f)) ? json(cliRead(fs.readFileSync, fs, file(f), 'utf8')) : d);
   const put = (f, v) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file(f), JSON.stringify(v)); };
   return { mode, dir, emit, poll, read, put };
 }
@@ -207,7 +208,7 @@ test('set-asides cite what they set aside: an ack its finding\'s observations, a
   } finally { F.done(); }
 });
 
-test('sensor-untriaged: a sensor\'s escalation nobody folded, ignored or ruled noise, while the supervisor runs', () => {
+test('sensor-untriaged: a sensor\'s escalation nobody folded, ignored or ruled noise, once the supervisor has run here, up or down', () => {
   const F = fleetFixture('ooda-untriaged');
   const { old, ok } = F;
   const hand = handFor(F);
@@ -227,7 +228,7 @@ test('sensor-untriaged: a sensor\'s escalation nobody folded, ignored or ruled n
     ok(old, ['sensor', 'ignore', 'fake:log:U5', '--reason', 'bots'], SUP);
     ok(old, ['decide', '--class', 'orient-noise', '--refs', 'fake:log:U6', u6, '--', 'a health check, by design'], SUP);
     const findings = () => json(ok(old, ['metrics', '--json'])).findings.filter((x) => ['sensor-untriaged', 'incident-unowned'].includes(x.kind));
-    assert.deepEqual(findings(), [], 'nothing while the supervisor is not running');
+    assert.deepEqual(findings(), [], 'nothing while wait has never run here (a new setup)');
     // the supervisor's wait is alive
     fs.writeFileSync(path.join(old, 'docs/devteam/run/sensors/.wait-alive'), '');
     const [f, ...rest] = findings();
@@ -236,6 +237,21 @@ test('sensor-untriaged: a sensor\'s escalation nobody folded, ignored or ruled n
     assert.equal(f.subject, 'fake:log:U1');
     assert.match(f.detail, /severity 3/);
     assert.match(f.suggestion, /fold it into an incident, ignore it, or rule it noise/);
+    // the supervisor goes down (wait last ran two hours ago): still raised, saying so, not hidden
+    const ago = new Date(Date.now() - 2 * H);
+    fs.utimesSync(path.join(old, 'docs/devteam/run/sensors/.wait-alive'), ago, ago);
+    const down = findings();
+    assert.deepEqual(down.map((x) => [x.kind, x.subject]), [['sensor-untriaged', 'fake:log:U1']], 'raised while the supervisor is down too');
+    assert.match(down[0].detail, /the supervisor's wait has not run since/);
+    assert.match(down[0].suggestion, /^start the supervisor/);
+    // the fleet moved: another machine holds the host claim (as last fetched), so this machine's old
+    // .wait-alive raises nothing
+    const claim = { devteam_host: 1, machine: 'm-elsewhere-1234', hostname: 'other-box', at: new Date().toISOString(), since: new Date().toISOString(), fleet: null };
+    const tree = F.g(['mktree'], old);
+    const sha = F.g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', JSON.stringify(claim)], old);
+    F.g(['update-ref', 'refs/devteam/host-origin', sha], old);
+    assert.deepEqual(findings(), [], 'another machine supervises it now');
+    F.g(['update-ref', '-d', 'refs/devteam/host-origin'], old);
     // an incident takes it: untriaged stops, and incident-unowned takes over after its hour
     hand('supervisor', { type: 'problem', title: 'payment errors', severity: 3, realized: true, status: 'open', threatens: [], refs: [u1], fingerprints: ['fake:log:U1'], sensor: 'fake' }, 2 * H);
     assert.deepEqual(findings().map((x) => x.kind), ['incident-unowned']);

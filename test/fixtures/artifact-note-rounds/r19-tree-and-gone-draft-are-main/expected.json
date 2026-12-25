@@ -1,0 +1,40 @@
+{
+ "about": "a tree's note and a gone draft's are main's version: numbered with main's in its open round, and handed with them as one round",
+ "notes": [
+  {
+   "thread": "t-20261126-100119000-owner",
+   "round": "m-20261126-101019000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100219000-owner",
+   "round": "m-20261126-101019000-owner",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100319000-owner",
+   "round": "m-20261126-101019000-owner",
+   "pin": 3
+  },
+  {
+   "thread": "t-20261126-101119000-owner",
+   "round": "open",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-101219000-owner",
+   "round": "open",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-101319000-owner",
+   "round": "open",
+   "pin": 3
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 1,
+  "ready": 0
+ }
+}

@@ -1,0 +1,104 @@
+diff --git a/.github/workflows/test-stress.yml b/.github/workflows/test-stress.yml
+index 6036161ae03d42936e46e10ef316decdc7808898..932194906332c367332b4d5ae99d5da1ed875ab5 100644
+--- a/.github/workflows/test-stress.yml
++++ b/.github/workflows/test-stress.yml
+@@ -9,7 +9,8 @@ name: test-stress
+ # --ref <ref> -f release_nodes=true), and never on a schedule, it runs the whole suite on Node 18, 20 and
+ # 22, the majors test.yml no longer runs on every push, in jobs that copy test.yml's kit job; its
+ # release-check job is red unless every one succeeded and each major ran every test file once. Such a
+-# dispatch runs nothing else. A release ships only when it and test.yml are green at the release commit.
++# dispatch runs nothing else but build-apps, the apps' one build. A release ships only when it and test.yml are
++# green at the release commit.
+ # The rehearsal job (kit-1860) runs the whole cutover rehearsal, test/split/rehearsal.mjs with every case, on a
+ # push to main that changes test/split/ or test/lib/entry-trace.mjs, and dispatched with -f rehearsal=true
+ # (-f rehearsal_at=<sha> rehearses another commit); either runs nothing else. Each failing case is an error
+@@ -81,8 +82,34 @@ concurrency:
+   group: test-stress-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}${{ inputs.release_nodes && '-release' || (github.event_name == 'push' || inputs.rehearsal) && '-rehearsal' || '' }}
+   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+ jobs:
++  # the apps (apps@1), built once at the root (DEVTEAM_BASE_PATH empty) for the stress and release jobs, as
++  # test.yml's build-apps builds them for its kit jobs: each app's export (out/) and its library build
++  # (lib-dist/), handed on as one artifact. On the runs those jobs take: never on a pull request or a push, and
++  # not on a rehearsal dispatch unless it is also a release check (the rehearsal job then runs nothing).
++  build-apps:
++    if: github.event_name != 'pull_request' && github.event_name != 'push' && (inputs.release_nodes || !inputs.rehearsal)
++    runs-on: ubuntu-latest
++    timeout-minutes: 20
++    steps:
++      - uses: actions/checkout@v5
++      - uses: actions/setup-node@v5
++        with:
++          node-version: 24
++      - run: |
++          set -euo pipefail
++          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts && DEVTEAM_BASE_PATH= npm run build) || exit 1; done
++      - uses: actions/upload-artifact@v4
++        with:
++          name: apps-build
++          path: |
++            apps/*/out
++            apps/*/lib-dist
++          if-no-files-found: error
++          retention-days: 7
+   stress:
+     if: github.event_name != 'pull_request' && github.event_name != 'push' && !inputs.release_nodes && !inputs.rehearsal
++    # waits for the apps' one build
++    needs: build-apps
+     runs-on: ubuntu-latest
+     # a full scheduled run is about 30 to 40 minutes; run.mjs's own watchdog bounds each file
+     timeout-minutes: 240
+@@ -97,6 +124,22 @@ jobs:
+         with:
+           # a scheduled run has no inputs: 24
+           node-version: ${{ inputs.node || '24' }}
++      # the built apps: each out/ where the kit serves it (docs/devteam/apps/<app>/), lib-dist/ back in
++      # its app (the download lands them at apps/<app>/out and apps/<app>/lib-dist); none placed fails
++      - uses: actions/download-artifact@v4
++        with:
++          name: apps-build
++          path: apps
++      - run: |
++          set -euo pipefail
++          n=0
++          for d in apps/*/; do a=$(basename "$d"); [ -d "$d/out" ] || continue; mkdir -p docs/devteam/apps; rm -rf "docs/devteam/apps/${a:?}"; mv "$d/out" "docs/devteam/apps/$a"; n=$((n + 1)); done
++          [ "$n" -gt 0 ] || { echo "no app build to place: apps-build held no apps/<app>/out" >&2; exit 1; }
++      # each app's dependencies, for the tests that run its own tools (test/lib/ui-forms.mjs's tsc, apps-build's
++      # B8 and apps-design-system's F1 their next); --ignore-scripts, as build-apps installs them
++      - run: |
++          set -euo pipefail
++          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts) || exit 1; done
+       - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+       - name: stress
+         shell: bash
+@@ -230,6 +273,8 @@ jobs:
+   release:
+     name: release (${{ matrix.node }}, ${{ matrix.part }})
+     if: github.event_name == 'workflow_dispatch' && inputs.release_nodes
++    # every shard waits for the apps' one build
++    needs: build-apps
+     # Shards dealt from test/timings.json's 18, 20 and 22 sections, 12 rest shards a major, at most
+     # test.yml's: no push waits on this run (kit-1210). The env and steps are test.yml's kit job's;
+     # the alone and test steps keep 25 minutes and the job 30, as before, well over what 12 shards'
+@@ -323,6 +368,22 @@ jobs:
+       - uses: actions/setup-node@v5
+         with:
+           node-version: ${{ matrix.node }}
++      # the built apps: each out/ where the kit serves it (docs/devteam/apps/<app>/), lib-dist/ back in
++      # its app (the download lands them at apps/<app>/out and apps/<app>/lib-dist); none placed fails
++      - uses: actions/download-artifact@v4
++        with:
++          name: apps-build
++          path: apps
++      - run: |
++          set -euo pipefail
++          n=0
++          for d in apps/*/; do a=$(basename "$d"); [ -d "$d/out" ] || continue; mkdir -p docs/devteam/apps; rm -rf "docs/devteam/apps/${a:?}"; mv "$d/out" "docs/devteam/apps/$a"; n=$((n + 1)); done
++          [ "$n" -gt 0 ] || { echo "no app build to place: apps-build held no apps/<app>/out" >&2; exit 1; }
++      # each app's dependencies, for the tests that run its own tools (test/lib/ui-forms.mjs's tsc, apps-build's
++      # B8 and apps-design-system's F1 their next); --ignore-scripts, as build-apps installs them
++      - run: |
++          set -euo pipefail
++          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts) || exit 1; done
+       # the kit drives workers through tmux; the tests run it on servers of their own, through shims
+       # that refuse the machine's default server (test/lib/kit.mjs, test/run.mjs)
+       - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)

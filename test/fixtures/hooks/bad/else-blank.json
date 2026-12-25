@@ -1,0 +1,8 @@
+{
+  "name": "blank-else",
+  "on": "build-done",
+  "do": {
+    "check": "true"
+  },
+  "else": " "
+}

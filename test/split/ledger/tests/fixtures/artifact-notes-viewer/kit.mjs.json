@@ -1,0 +1,7 @@
+{
+  "file": "test/fixtures/artifact-notes-viewer/kit.mjs",
+  "ticket": "kit-1586-apps-port-kit-273-rest",
+  "sha256": "6fe9d070c672c26d041c6dcc68aafe875bb4b30120e1e742729e0f00b3cf567c",
+  "source_sha256": "b0f5def9c610ef86875d6aa68c50989308c3da6b0dd1b84cc454c4693cc08a18",
+  "note": "kit-1586-apps-port-kit-273-rest: the tree's copy takes back main's AV_WT_P and AV_MAIN_P (the p heads), which the app now writes. Before: kit-1609-notes-press-settled-live-flake: tabOf gives each tab the scrim with no backdrop blur (NOBLUR), in the source and in this copy alike; the copy is otherwise unchanged. Before: kit-273-viewer-permalinks: the source adds AV_WT_P and AV_MAIN_P, the viewers' own heads (#library?p=…); the tree's copy is main's text with the two bound to the old heads (AV_WT, AV_MAIN), as the files with no copy import them: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1005-thread-view"
+}

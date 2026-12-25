@@ -161,7 +161,11 @@ exit 0
       "refs": [
         "g1-01-a"
       ],
-      "reversible": true
+      "reversible": true,
+      "selfcheck": {
+        "skipped": "a test fixture: no worker draft to check",
+        "draft": "<sha>"
+      }
     },
     {
       "v": 1,
@@ -174,7 +178,11 @@ exit 0
       "refs": [
         "g1-01-a"
       ],
-      "reversible": true
+      "reversible": true,
+      "selfcheck": {
+        "skipped": "a test fixture: no worker draft to check",
+        "draft": "<sha>"
+      }
     },
     {
       "v": 1,

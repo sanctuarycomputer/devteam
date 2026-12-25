@@ -6,8 +6,9 @@
 // tested on. Tree walks use explicit stacks and queues, never recursion. Then the fake server
 // (`startCanvasFake`: the `/canvas` socket and the `/api/canvas/…` routes), its client (`openCanvas`),
 // `request` over `net`, `playHttp` for the http-*.json fixtures, and `exchangeOptions`, `exchangeProblems`
-// and `playExchange` for the exchange-*.json ones. Node built-ins only; consumes
-// presence@1 through its fake's `ID_RE`, `CONN_RE`, `cutName` and `shapeErrors`.
+// and `playExchange` for the exchange-*.json ones. Node built-ins only, but for the
+// export route, which loads `canvas.mjs`'s exporters; consumes presence@1 through its fake's `ID_RE`,
+// `CONN_RE`, `cutName` and `shapeErrors`.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { ID_RE as PERSON_ID_RE, CONN_RE, cutName, shapeErrors as presenceShapeErrors } from './presence-fake.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -214,13 +216,20 @@ export const DOC_RULES = deepFreeze([
 export const OPS = Object.freeze(['set', 'add', 'del', 'move', 'token']);
 export const PAGE_KINDS = Object.freeze(['edit', 'select', 'pong']);
 export const SERVER_KINDS = Object.freeze(['welcome', 'ops', 'saved', 'refused', 'selections', 'paused', 'resumed', 'reload', 'closed', 'ping']);
-export const HTTP_KINDS = Object.freeze(['doc-response', 'image-request', 'image-response', 'local-request', 'local-response', 'error-response']);
+export const HTTP_KINDS = Object.freeze(['doc-response', 'image-request', 'image-response', 'local-request', 'local-response', 'export-response', 'error-response']);
 export const REFUSALS = Object.freeze(['shape', 'prop', 'value', 'missing', 'parent', 'exists', 'cycle', 'ref', 'limit', 'view']);
 export const PAUSE_WHYS = Object.freeze(['branch-moved', 'worktree-gone', 'index-dirty']);
 export const CLOSE_WHYS = Object.freeze(['landed', 'removed']);
 const VIAS = ['page', 'apply', 'take'];
-// The local route's own whys, beside the refusal codes.
-const ROUTE_WHYS = ['no-session', 'closed'];
+// The routes' own whys, beside the refusal codes: the local route's (paused and commit its 409 to the
+// CLI's own body, kit-657), and target, the export route's 400; its 413's limit is a refusal code (kit-1487).
+export const ROUTE_WHYS = Object.freeze(['no-session', 'closed', 'paused', 'commit', 'target']);
+
+// §11's exports: the characters all of one export's files may hold together, each target's files in
+// order, and a ticket's citation of a node in one version of a canvas.
+export const EXPORT_MAX_CHARS = 16000000;
+export const EXPORT_TARGETS = deepFreeze({ web: ['<page name>.html', 'canvas.css'], tokens: ['tokens.json', 'tokens.css'], spec: ['spec.md'] });
+export const CITE_RE = /^canvas:[a-z][a-z0-9]*(-[a-z0-9]+)*@tree:[0-9a-f]{40}#[A-Za-z0-9_-]{1,40}$/;
 
 export const ROUTES = deepFreeze([
   { key: 'doc', method: 'GET', path: '/api/canvas/doc', fake: true },
@@ -228,7 +237,7 @@ export const ROUTES = deepFreeze([
   { key: 'image-get', method: 'GET', path: '/api/canvas/image/<slug>/<file>', fake: true },
   { key: 'local', method: 'POST', path: '/api/canvas/local', fake: true },
   { key: 'import', method: 'POST', path: '/api/canvas/import', fake: true },
-  { key: 'export', method: 'GET', path: '/api/canvas/export', fake: false },
+  { key: 'export', method: 'GET', path: '/api/canvas/export', fake: true },
   { key: 'edit', method: 'POST', path: '/api/canvas/edit', fake: false },
 ]);
 
@@ -1069,28 +1078,35 @@ export function applyEdit(doc, ops, { images = null, folderBytes = 0, level = 'f
   return { doc: d, why: null };
 }
 
-// ---- the edit bookkeeping of one session: applied and refused seqs per client ----
+// ---- the edit bookkeeping of one session: applied and refused seqs per person and client ----
 
-// One per session (a new session starts a new book). `judge(client, seq)`: 'new' (judge it), 'reack'
+// One per session (a new session starts a new book), kept by person id and client: every `ops` shows each
+// page's client to everyone, so a client alone names nobody.
+// `judge(person, client, seq)`: 'new' (judge it), 'reack'
 // (at or below the highest applied, not a refusal it remembers: ack again with ops []), or
-// { refused: why } (a seq it refused: refuse it again, same why, never re-ack). `record(client, seq, why)`
-// after judging a new edit: why null when applied. Refused seqs are remembered while within
+// { refused: why } (a seq it refused: refuse it again, same why, never re-ack). `record(person, client, seq, why)`
+// after judging a new edit: why null when applied; an edit refused for its sender's level is never
+// recorded. Refused seqs are remembered while within
 // LIMITS.refusedMemory of the client's highest seq seen, so the book stays bounded.
 export function makeSeqBook() {
-  const clients = new Map();
-  const of = (client) => {
-    if (!clients.has(client)) clients.set(client, { applied: 0, seen: 0, refused: new Map() });
-    return clients.get(client);
+  const pages = new Map(); // person id and client -> its numbers
+  const keyOf = (person, client) => {
+    if (typeof person !== 'string' || !CLIENT_RE.test(client)) throw new TypeError('the seq book takes a person id, then a client');
+    return JSON.stringify([person, client]);
+  };
+  const of = (key) => {
+    if (!pages.has(key)) pages.set(key, { applied: 0, seen: 0, refused: new Map() });
+    return pages.get(key);
   };
   return {
-    judge(client, seq) {
-      const c = clients.get(client);
+    judge(person, client, seq) {
+      const c = pages.get(keyOf(person, client));
       if (!c) return 'new';
       if (c.refused.has(seq)) return { refused: c.refused.get(seq) };
       return seq <= c.applied ? 'reack' : 'new';
     },
-    record(client, seq, why) {
-      const c = of(client);
+    record(person, client, seq, why) {
+      const c = of(keyOf(person, client));
       if (why === null) {
         if (seq > c.applied) c.applied = seq;
         c.refused.delete(seq);
@@ -1098,7 +1114,7 @@ export function makeSeqBook() {
       if (seq > c.seen) c.seen = seq;
       for (const s of c.refused.keys()) if (s < c.seen - LIMITS.refusedMemory) c.refused.delete(s);
     },
-    highest: (client) => (clients.has(client) ? clients.get(client).applied : 0),
+    highest: (person, client) => pages.get(keyOf(person, client))?.applied ?? 0,
   };
 }
 
@@ -1214,7 +1230,10 @@ const CHECK = {
   }),
   select: msg('select', ['t', 'ids'], 'select', (e, m) => { ids(e, 'select.ids', m.ids); size(e, 'select', m, LIMITS.pageMsgBytes); }),
   pong: msg('pong', ['t'], 'pong'),
-  welcome: msg('welcome', ['t', 'canvas', 'session', 'rev', 'you'], 'welcome', (e, m) => {
+  // paused is there only while saving is paused; null reads the same as none
+  welcome: (e, m) => msg('welcome', ['t', 'canvas', 'session', 'rev', 'you', ...(isObj(m) && own(m, 'paused') ? ['paused'] : [])], 'welcome', (_, w) => {
+    if (w.paused && keys(e, 'welcome.paused', w.paused, ['why'])) oneOf(e, 'welcome.paused.why', w.paused.why, PAUSE_WHYS);
+    else if (!w.paused && w.paused !== null && w.paused !== undefined) e.push('welcome.paused: not an object or null');
     eq(e, 'welcome.canvas', m.canvas, 1);
     re(e, 'welcome.session', m.session, SESSION_RE, '16 of [0-9a-z]');
     int(e, 'welcome.rev', m.rev, 0);
@@ -1222,7 +1241,7 @@ const CHECK = {
       re(e, 'welcome.you.id', m.you.id, PERSON_ID_RE, 'a person id');
       re(e, 'welcome.you.conn', m.you.conn, CONN_RE, 'a conn');
     }
-  }),
+  })(e, m),
   ops: msg('ops', ['t', 'rev', 'by', 'ack', 'ops'], 'ops', (e, m) => {
     int(e, 'ops.rev', m.rev, 1);
     if (keys(e, 'ops.by', m.by, ['id', 'name', 'via'])) {
@@ -1298,6 +1317,34 @@ const CHECK = {
     int(e, 'local-response.rev', m.rev, 0);
     int(e, 'local-response.edits', m.edits, 1);
     if (typeof m.saved !== 'boolean') e.push('local-response.saved: not a boolean');
+  }),
+  // §11: the target's files in their order, each ending with one line feed, and the report
+  'export-response': msg('export-response', ['target', 'rev', 'tree', 'files', 'report'], null, (e, m) => {
+    oneOf(e, 'export-response.target', m.target, Object.keys(EXPORT_TARGETS));
+    int(e, 'export-response.rev', m.rev, 0);
+    if (m.tree !== null) re(e, 'export-response.tree', m.tree, /^[0-9a-f]{40}$/, 'null or 40 of [0-9a-f]');
+    if (!Array.isArray(m.files)) e.push('export-response.files: not an array');
+    else {
+      m.files.forEach((f, i) => {
+        const w = `export-response.files[${i}]`;
+        if (!keys(e, w, f, ['name', 'text'])) return;
+        if (typeof f.text !== 'string' || !/[^\n]\n$/.test(f.text)) e.push(`${w}.text: not text ending with one line feed`);
+      });
+      const got = m.files.map((f) => (isObj(f) ? f.name : undefined));
+      if (m.target === 'web') {
+        const pages = got.slice(0, -1);
+        if (got.at(-1) !== 'canvas.css' || pages.length < 1 || !pages.every((n) => typeof n === 'string' && /^[a-z][a-z0-9]*(-[a-z0-9]+)*\.html$/.test(n)) || new Set(pages).size !== pages.length) e.push('export-response.files: not a page file per page, then canvas.css');
+      } else if (own(EXPORT_TARGETS, m.target) && JSON.stringify(got) !== JSON.stringify(EXPORT_TARGETS[m.target])) e.push(`export-response.files: not ${EXPORT_TARGETS[m.target].join(', ')}`);
+    }
+    if (!keys(e, 'export-response.report', m.report, ['loose', 'cut', 'images'])) return;
+    for (const [list, want] of [['loose', ['id', 'page', 'parent']], ['cut', ['id', 'page']]]) {
+      const w = `export-response.report.${list}`;
+      if (!Array.isArray(m.report[list])) { e.push(`${w}: not an array`); continue; }
+      m.report[list].forEach((x, i) => { if (keys(e, `${w}[${i}]`, x, want)) for (const k of want) re(e, `${w}[${i}].${k}`, x[k], NODE_ID_RE, 'an id'); });
+      if (new Set(m.report[list].map((x) => JSON.stringify(x))).size !== m.report[list].length) e.push(`${w}: one listed twice`);
+    }
+    const images = m.report.images;
+    if (!Array.isArray(images) || !images.every((f) => typeof f === 'string' && IMAGE_FILE_RE.test(f)) || new Set(images).size !== images.length) e.push('export-response.report.images: not image file names, each once');
   }),
   'error-response': msg('error-response', ['why'], null, (e, m) => oneOf(e, 'error-response.why', m.why, [...REFUSALS, ...ROUTE_WHYS])),
   'note-anchor': msg('note-anchor', ['node'], null, (e, m) => {
@@ -1741,7 +1788,7 @@ const exactKeys = (o, want) => isObj(o) && Object.keys(o).length === want.length
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export async function startCanvasFake({
-  canvases = {}, main = {}, images = {}, folderBytes = {}, repo = { name: null, public: null }, ownerName = 'Owner',
+  canvases = {}, main = {}, trees = {}, images = {}, folderBytes = {}, repo = { name: null, public: null }, ownerName = 'Owner',
   token = crypto.randomBytes(16).toString('hex'), clock = 'real', serve,
 } = {}) {
   const clk = makeClock(clock);
@@ -1771,6 +1818,7 @@ export async function startCanvasFake({
     conns: [], people: new Map(), paused: null, savedCancel: null, selCancel: null,
   });
   for (const [slug, d] of Object.entries(canvases)) { valid(slug, d, 'canvas'); live.set(slug, newCanvas(slug, d)); }
+  for (const [slug, t] of Object.entries(trees)) if (typeof t !== 'string' || !/^[0-9a-f]{40}$/.test(t)) throw new Error(`startCanvasFake: trees ${slug}: not 40 of [0-9a-f]`);
   for (const [slug, d] of Object.entries(main)) { valid(slug, d, 'main'); mains.set(slug, structuredClone(d)); }
 
   const hostOk = (req) => req.headers.host === `127.0.0.1:${port}` || req.headers.host === `localhost:${port}`;
@@ -1901,7 +1949,7 @@ export async function startCanvasFake({
     cv.conns.push(c);
     if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
     cv.people.get(who.id).n += 1;
-    send(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
+    send(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn }, ...(cv.paused ? { paused: { why: cv.paused } } : {}) });
     every(c, 'second', 1000, () => { c.sec = 0; });
     every(c, 'ping', LIMITS.pingMs, () => ping(c));
     const take = (d) => { if (!c.open) return; c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : Buffer.from(d); parse(c); };
@@ -1989,17 +2037,19 @@ export async function startCanvasFake({
     return undefined; // any other t is ignored
   }
 
-  // §5: the seq book, then the whole-edit judgement; an applied edit to every connection, a refusal to its sender.
+  // §5: the sender's level, the seq book, then the whole-edit judgement;
+  // an applied edit to every connection, a refusal to its sender.
   function edit(c, m) {
     if (typeof m.client !== 'string' || !CLIENT_RE.test(m.client) || !safeInt(m.seq, 1)) return kill(c, 1008);
     const cv = c.cv;
     const by = { id: c.who.id, name: c.who.name, via: 'page' };
     const ack = { client: m.client, seq: m.seq };
-    const j = cv.book.judge(m.client, m.seq);
+    if (c.who.level !== 'full') return send(c, { t: 'refused', client: m.client, seq: m.seq, why: 'view' });
+    const j = cv.book.judge(c.who.id, m.client, m.seq);
     if (j === 'reack') return send(c, { t: 'ops', rev: cv.doc.rev, by, ack, ops: [] });
     if (isObj(j)) return send(c, { t: 'refused', client: m.client, seq: m.seq, why: j.refused });
     const r = applyEdit(cv.doc, m.ops, { ...folderOf(cv.slug), level: c.who.level });
-    cv.book.record(m.client, m.seq, r.why);
+    cv.book.record(c.who.id, m.client, m.seq, r.why);
     if (r.why) return send(c, { t: 'refused', client: m.client, seq: m.seq, why: r.why });
     cv.doc = r.doc;
     toAll(cv, { t: 'ops', rev: cv.doc.rev, by, ack, ops: m.ops });
@@ -2063,6 +2113,25 @@ export async function startCanvasFake({
     const cv = at === null && slug !== null ? live.get(slug) : null;
     if (!cv) return reply(res, 404);
     return reply(res, 200, { session: cv.session, rev: cv.doc.rev, doc: cv.doc, repo: repoOut });
+  }
+
+  // §8's export route (kit-1496): canvas.mjs's own exporters on the fake's document, in §8's order: the data
+  // guards, the target, the document as the doc route finds it, the cap. Main's tree is `trees`' for its slug,
+  // else a stand-in, the SHA-1 of the document's text. No child process: the fake has no time limit.
+  async function exportRoute(req, res, q) {
+    const g = dataGuard(req);
+    if (g) return reply(res, g);
+    const target = q.get('target');
+    if (target === null || !own(EXPORT_TARGETS, target)) return reply(res, 400, { why: 'target' });
+    const slug = q.get('slug');
+    const at = q.get('at');
+    const d = slug === null ? null : at === 'main' ? mains.get(slug) : at === null ? live.get(slug)?.doc : null;
+    if (!d) return reply(res, 404);
+    const tree = at !== 'main' ? null : own(trees, slug) ? trees[slug] : crypto.createHash('sha1').update(JSON.stringify(d)).digest('hex');
+    const C = await import(new URL('../../docs/devteam/scripts/canvas.mjs', import.meta.url).href);
+    const r = target === 'web' ? C.exportWeb(d) : target === 'tokens' ? C.exportTokens(d) : C.exportSpec(d, { slug, tree });
+    if (!r.ok) return r.errors.some((e) => e.code === 'limit') ? reply(res, 413, { why: 'limit' }) : reply(res, 500);
+    return reply(res, 200, { target, rev: d.rev, tree, files: r.files, report: r.report });
   }
 
   async function imagePost(req, res, q) {
@@ -2169,12 +2238,14 @@ export async function startCanvasFake({
     const q = u ? u.searchParams : new URLSearchParams();
     if (raw === '/canvas') return reply(res, guardSocket(req, false));
     if (req.method === 'GET' && raw === '/api/canvas/doc') return docRoute(req, res, q);
+    if (req.method === 'GET' && raw === '/api/canvas/export') return exportRoute(req, res, q);
+    if (req.method === 'POST' && raw === '/api/canvas/export') { const g = ownerGuard(req); return g ? early(res, g) : reply(res, 404); }
     if (req.method === 'POST' && raw === '/api/canvas/image') return imagePost(req, res, q);
     if (req.method === 'GET' && raw.startsWith('/api/canvas/image/')) return imageGet(req, res, raw);
     if (req.method === 'POST' && raw === '/api/canvas/local') return localRoute(req, res, q);
     if (req.method === 'POST' && raw === '/api/canvas/import') return importRoute(req, res);
     if (serve) return serve(req, res);
-    return reply(res, 404); // export, edit and the rest: later tickets'
+    return reply(res, 404); // edit and the rest: later tickets'
   }
 
   const server = http.createServer((req, res) => {
@@ -2487,15 +2558,15 @@ export function request(url, { method = 'GET', headers = {}, body, contentLength
 // ---- the HTTP fixtures (§14) ----
 
 const HTTP_FIXTURE_KEYS = ['fake', 'request', 'status', 'requestKind', 'responseKind'];
-const FAKE_FIXTURE_KEYS = ['canvases', 'main', 'images', 'folderBytes', 'repo', 'ownerName', 'token', 'clock'];
+const FAKE_FIXTURE_KEYS = ['canvases', 'main', 'trees', 'images', 'folderBytes', 'repo', 'ownerName', 'token', 'clock'];
 // The fake's options from a fixture's `fake`: documents and images named by fixture file.
 function fixtureOptions(fake, fixturesDir) {
   const out = { clock: 'manual' };
-  const readDoc = (f) => JSON.parse(fs.readFileSync(path.join(fixturesDir, f), 'utf8'));
+  const readDoc = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixturesDir, f), 'utf8'));
   for (const k of Object.keys(fake)) {
     if (!FAKE_FIXTURE_KEYS.includes(k)) throw new Error(`fake: an option ${JSON.stringify(k)} a fixture can't give`);
     if (k === 'canvases' || k === 'main') out[k] = Object.fromEntries(Object.entries(fake[k]).map(([slug, f]) => [slug, readDoc(f)]));
-    else if (k === 'images') out[k] = Object.fromEntries(Object.entries(fake[k]).map(([slug, names]) => [slug, Object.fromEntries(names.map((n) => [n, fs.readFileSync(path.join(fixturesDir, 'images', n))]))]));
+    else if (k === 'images') out[k] = Object.fromEntries(Object.entries(fake[k]).map(([slug, names]) => [slug, Object.fromEntries(names.map((n) => [n, cliRead(fs.readFileSync, fs, path.join(fixturesDir, 'images', n))]))]));
     else out[k] = fake[k];
   }
   return out;
@@ -2507,7 +2578,7 @@ function fixtureOptions(fake, fixturesDir) {
 export async function playHttp(file, { fixturesDir }) {
   const where = path.isAbsolute(file) ? file : path.join(fixturesDir, file);
   const name = path.basename(where);
-  const fx = JSON.parse(fs.readFileSync(where, 'utf8'));
+  const fx = JSON.parse(cliRead(fs.readFileSync, fs, where, 'utf8'));
   assert.ok(isObj(fx), `${name}: an object`);
   for (const k of HTTP_FIXTURE_KEYS) assert.ok(own(fx, k), `${name}: has ${k}`);
   for (const k of Object.keys(fx)) assert.ok([...HTTP_FIXTURE_KEYS, 'response'].includes(k), `${name}: no key ${k}`);
@@ -2552,11 +2623,11 @@ const CONTROLS = ['save', 'pause', 'resume', 'replace', 'land', 'remove', 'resta
 const BROKEN_BODY = [403, 413, 400]; // a local step's statuses that may exercise a broken body
 const DOC_FIXTURE_RE = /^(?:doc-[a-z0-9-]+|hostile)\.json$/;
 const actionOf = (s) => Object.keys(STEP_KEYS).filter((k) => own(s, k));
-const readFixture = (fixturesDir, f) => JSON.parse(fs.readFileSync(path.join(fixturesDir, f), 'utf8'));
+const readFixture = (fixturesDir, f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixturesDir, f), 'utf8'));
 // The folder an exchange's documents are judged with: its images, by name, and their bytes.
 function exchangeFolder(x, fixturesDir) {
   const names = Array.isArray(x.images) ? x.images : [];
-  const bytes = Object.fromEntries(names.map((n) => [n, fs.readFileSync(path.join(fixturesDir, 'images', n))]));
+  const bytes = Object.fromEntries(names.map((n) => [n, cliRead(fs.readFileSync, fs, path.join(fixturesDir, 'images', n))]));
   return { bytes, images: new Set(names), folderBytes: Object.values(bytes).reduce((s, b) => s + b.length, 0) };
 }
 

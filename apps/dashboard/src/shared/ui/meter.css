@@ -1,0 +1,3 @@
+/* meter: its rules, moved unchanged from views/board/board.css (kit-1042) */
+.meter { height: 6px; background: var(--well); border-radius: 3px; overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }

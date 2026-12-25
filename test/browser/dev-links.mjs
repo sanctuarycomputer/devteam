@@ -16,6 +16,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from '../lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const kit = path.resolve(here, '..', '..', 'docs', 'devteam');
@@ -213,8 +214,9 @@ class Browser {
   }
   async shift(page, down) { await this.cdp.send('Input.dispatchKeyEvent', { type: down ? 'rawKeyDown' : 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: down ? 8 : 0 }, page.sessionId); }
   async typeIn(page, text) { await this.cdp.send('Input.insertText', { text }, page.sessionId); }
-  // Shift+Enter: what sends the dashboard's thread box (plain Enter is a new line there)
-  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8, ...(type === 'keyDown' ? { text: '\r' } : {}) }, page.sessionId); }
+  // Cmd+Enter on a Mac, Ctrl+Enter elsewhere (modifiers 4, 2): what sends the dashboard's and the hub's thread box
+  // (kit-711, kit-721; Enter and Shift+Enter are new lines there). Chrome reports this machine's platform.
+  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: process.platform === 'darwin' ? 4 : 2 }, page.sessionId); }
   // Ask Chrome to quit, wait up to 5 s for it, then SIGKILL: a Chrome that ignores SIGTERM can't hang the cleanup.
   async kill() {
     const p = this.proc;
@@ -253,7 +255,7 @@ function makeRepo() {
   fs.cpSync(kit, path.join(repo, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   dt(['init', '--name', 'demo']);
   const sf = path.join(repo, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "agent_command": "true", "resume_command": "true"'));
   git(['add', '-A']);
   git(['commit', '-qm', 'init']);
 }
@@ -286,7 +288,7 @@ async function throughCard({ hubUrl, dashUrl, name, previewUrl, socketPrefix, ap
   await until(() => browser.evalIn(dashUrl, `!!document.querySelector('${card} .badge.good')`), 'the Previews card to read live', 60000);
   stepOk('the framed Library shows the card as live');
   await browser.click(hubUrl, dashUrl, `${card} [data-copy]`);
-  await until(() => browser.evalIn(dashUrl, `document.querySelector('${card} [data-copy]').textContent === 'Copied'`), 'Copy link to say Copied');
+  await until(() => browser.evalIn(dashUrl, `/Copied/.test(document.querySelector('#toasts .toast')?.textContent ?? '') && document.querySelector('${card} [data-copy]').textContent === 'Copy link'`), 'the Copied toast, Copy link keeping its label');
   const clip = await browser.readClipboard(dashUrl);
   assert.equal(clip, previewUrl);
   stepOk(`Copy link put ${clip} on the clipboard, from the hub's frame`);
@@ -412,7 +414,8 @@ async function previewThreads({ DASH, name, previewPort, app }) {
 async function viaGateway({ DASH, HUB, app, G, SP, goal }) {
   const pub = `http://box.localhost:${G}`;
   const hubUrl = `${pub}/`;
-  const dashUrl = `http://${DASH}.box.localhost:${G}/`;
+  // the dashboard at its project's name (project-hosts@1): makeRepo's project is demo
+  const dashUrl = `http://demo.box.localhost:${G}/`;
   const gwEnv = { ...env, DEVTEAM_PUBLIC_URL: pub, PORT: String(G), DEVTEAM_GATEWAY_DIR: path.join(base, 'gateway'), DEVTEAM_TTYD_PORT: String(G + 2) };
   const gwProc = spawn(process.execPath, [path.resolve(here, '..', '..', 'cloud', 'gateway.mjs'), 'serve'], { cwd: base, env: gwEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   procs.push(gwProc);
@@ -442,7 +445,7 @@ async function viaGateway({ DASH, HUB, app, G, SP, goal }) {
   await browser.evalIn(hubUrl, `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.includes('demo')).click()`);
   await until(() => browser.frameWhere(dashUrl), 'the dashboard frame inside the hub');
   stepOk('the hub shows the Terminal tab and the framed dashboard, on the gateway');
-  await browser.cdp.send('Browser.grantPermissions', { origin: `http://${DASH}.box.localhost:${G}`, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+  await browser.cdp.send('Browser.grantPermissions', { origin: new URL(dashUrl).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
   const appTab = await throughCard({ hubUrl, dashUrl, name, previewUrl, socketPrefix: `ws://${name}.box.localhost:${G}/?token=`, app });
   void appTab;
 
@@ -464,6 +467,19 @@ async function viaGateway({ DASH, HUB, app, G, SP, goal }) {
   await until(() => (tab.url ?? '').startsWith(previewUrl), 'sign-in to land back on the preview');
   await until(() => browser.evalIn(previewUrl, `document.getElementById('app')?.textContent === 'hello two'`), 'the preview after sign-in');
   stepOk('signed in with the passkey again: landed back on the preview');
+
+  // C38: signed out at a project's address with a hash, a real sign-in lands on that address, hash
+  // and all (the signed-out page sends location.href, which only a script can read)
+  const inTop = async (expression) => browser.evalFrame({ session: tab, frameId: (await browser.cdp.send('Page.getFrameTree', {}, tab.sessionId)).frameTree.frame.id }, expression);
+  const deep = `${dashUrl}#goals`;
+  await browser.navigate(tab, hubUrl);
+  assert.equal(await until(() => browser.evalIn(hubUrl, `fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status)`), 'sign-out again'), 200, 'sign-out again');
+  await browser.navigate(tab, deep);
+  await until(() => (tab.url ?? '').startsWith(`${pub}/auth/login`), 'the dashboard\'s name to send a signed-out owner to sign-in');
+  await browser.click(`${pub}/auth/login`, `${pub}/auth/login`, '#go');
+  const landed = await until(async () => ((tab.url ?? '').startsWith(dashUrl) ? inTop('location.href') : null), 'sign-in to land on the dashboard\'s name');
+  assert.equal(landed, deep, 'sign-in lands on the address it was asked for, hash included');
+  stepOk(`C38: signed out at ${deep}, a passkey sign-in landed on that address, hash and all`);
 
   // what no-store costs: a second load through the gateway, against one straight to the server
   // in this tab's own frame: another tab can sit at the same address
@@ -496,12 +512,13 @@ function standIn() {
   const keys = path.join(base, 'typed.txt');
   fs.writeFileSync(agent, "import fs from 'node:fs';\nprocess.stdout.write('stand-in supervisor\\n');\nprocess.stdin.on('data', (d) => fs.appendFileSync(process.argv[2], String(d)));\n");
   spawnSync('tmux', ['new-session', '-d', '-x', '220', '-y', '50', '-s', 'dt-sup', '-n', 'main', `${process.execPath} ${agent} ${keys}`], { env });
-  return { target: 'dt-sup:main', typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+  return { target: 'dt-sup:main', typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
 }
 async function threads({ DASH, pane }) {
   const dash = `http://127.0.0.1:${DASH}/`;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
-  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1'], SUP);
+  const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1', '--from', O], SUP);
   const tab = await browser.newPage(`${dash}#goals`);
   const card = `#goals-list [data-subject="goal:${G}"]`;
   await until(() => browser.evalIn(dash, `!!document.querySelector('${card}')`), 'the goal card', 60000);
@@ -521,9 +538,9 @@ async function threads({ DASH, pane }) {
   await browser.enter(tab);
   const T = await until(() => JSON.parse(dt(['thread', 'list', '--json'])).find((x) => x.turns[0]?.text === 'Narrow this to the EU launch')?.id, 'the thread in the log');
   const typed = await until(() => pane.typed().includes(T) && pane.typed(), "the turn in the supervisor's pane");
-  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch — devteam.mjs thread show ${T}`), typed);
+  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch (whole) — devteam.mjs thread show ${T}`), typed);
   stepOk(`the turn reached the supervisor's pane as one line: ${typed.trim().split('\n').pop()}`);
-  dt(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?'], SUP);
+  dt(['thread', 'reply', T, 'That drops the measure to EU orders.'], SUP);
   const t0 = Date.now();
   await until(() => browser.evalIn(dash, `document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('drops the measure')`), 'the reply in the card', 10000);
   const ms = Date.now() - t0;
@@ -531,19 +548,25 @@ async function threads({ DASH, pane }) {
   assert.ok(ms < 2 * 2000 + 1500, `the reply took ${ms} ms`);
   stepOk(`the supervisor's turn showed in the card after ${ms} ms`);
   const Q = dt(['thread', 'ask', T, '--question', 'Narrow the goal to EU orders?', '--choices', '[{"label":"Yes"},{"label":"Not yet"}]', '--recommendation', 'Yes', '--goal', G, '--stake', '2', '--urgency', '1'], SUP);
-  await until(() => browser.evalIn(dash, `!!document.getElementById('t-q-${Q}')`), 'the question in the card', 30000);
-  // the card rebuilds every 10 s, so each attempt finds its elements again; a click that lands on a rebuilt card is tried again
+  // the question asked in the thread takes the card's pinned bottom, one at a time (kit-716), with kit-715's answer layout
+  // asked while the owner is in the reply box: the chat stays, with Back to the question in its bar (kit-716), pressed here
+  const qbar = `#tl-card #tl-c-bar #t-qa-${Q}`;
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') || !!document.querySelector('#tl-c-bar [data-qa-back]')`), 'the question in the card\'s bottom, or Back to it', 30000);
+  if (await browser.evalIn(dash, `!document.querySelector('${qbar}')`)) await browser.click(dash, dash, '#tl-c-bar [data-qa-back]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') && document.querySelector('${qbar} .qv-head > b')?.textContent.trim() === 'Question 1 of 1'`), 'the question in the card\'s bottom, Question 1 of 1', 30000);
+  // the card redraws on its poll, so each attempt finds its elements again; a click that lands on a redrawn card is tried again
   const answered = () => JSON.parse(dt(['questions', '--id', Q, '--json']))[0].status === 'answered';
   await until(async () => {
     if (answered()) return true;
-    await browser.click(dash, dash, `#t-q-${Q} input[value="Yes"]`);
-    if (!(await browser.evalIn(dash, `!!document.querySelector('#t-q-${Q} input[value="Yes"]')?.checked`))) return false;
-    try { await browser.click(dash, dash, `#t-q-${Q} button[data-answer="${Q}"]`); } catch (e) { if (!/^no /.test(e.message)) throw e; }
+    await browser.click(dash, dash, `${qbar} input[value="Yes"]`);
+    if (!(await browser.evalIn(dash, `!!document.querySelector('${qbar} input[value="Yes"]')?.checked`))) return false;
+    try { await browser.click(dash, dash, `${qbar} button[data-answer="${Q}"]`); } catch (e) { if (!/^no /.test(e.message)) throw e; }
     await sleep(300);
     return answered();
   }, 'the answer in the log', 30000);
-  await until(() => browser.evalIn(dash, `!document.getElementById('q-${Q}') || document.getElementById('q-${Q}').classList.contains('done')`), 'the Inbox copy answered', 20000);
-  stepOk('a question asked in the thread, answered in the card, is answered in the Inbox');
+  // folded into the chat as a You picked card, and the reply box back
+  await until(() => browser.evalIn(dash, `[...document.querySelectorAll('#tl-c-turns .qa-picked .qa-pa')].some((e) => e.textContent.trim() === 'You picked: Yes') && !!document.getElementById('tl-c-text')`), 'a You picked card in the chat, the reply box back', 20000);
+  stepOk('a question asked in the thread, answered in its pinned bottom, folds into the chat as You picked: Yes');
   const pinAt = () => browser.evalIn(dash, `(() => { const p = document.querySelector('.tl-pin'), g = document.querySelector('${card}'); if (!p || !g) return null; const a = p.getBoundingClientRect(), b = g.getBoundingClientRect(); return Math.round(a.left + a.width / 2 - b.right) + ',' + Math.round(a.top + a.height / 2 - b.top); })()`);
   await browser.evalIn(dash, 'document.activeElement?.blur()');
   const before = await until(pinAt, 'the pin on the goal');
@@ -552,22 +575,30 @@ async function threads({ DASH, pane }) {
   assert.equal(await pinAt(), before);
   stepOk('the pin is on the goal again after the 10 s rebuild');
   dt(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders'], SUP);
+  // a proposal arriving with the card open is said in its bar (kit-714): Resolve shows it, with Accept
+  await until(() => browser.evalIn(dash, `!!document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`), 'an outcome is proposed', 10000);
+  await browser.click(dash, dash, '[data-tl-resolve]');
   await until(() => browser.evalIn(dash, `!!document.querySelector('[data-tl-accept]')`), 'the ready banner', 10000);
   await browser.click(dash, dash, '[data-tl-accept]');
   await until(() => JSON.parse(dt(['thread', 'show', T, '--json'])).status === 'resolved', 'resolved');
   await until(() => browser.evalIn(dash, `!document.querySelector('.tl-pin')`), 'the pin gone');
   await browser.click(dash, dash, '.pagebar .tt');
-  // the button opens the panel on its Inbox tab (kit-100): the threads are the Threads tab's, clicked once the panel is at rest
+  // the button opens the panel on its Inbox tab (kit-100), clicked once the panel is at rest: two tabs, Inbox and Terminal (kit-712)
   await until(() => browser.evalIn(dash, `document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`), 'the panel open, at rest', 10000);
-  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="threads"]');
-  await until(() => browser.evalIn(dash, `location.hash.endsWith('th=open') && !!document.querySelector('#th-pane [data-thf="resolved"]')`), 'the panel on Threads', 10000);
+  const tabs = await until(() => browser.evalIn(dash, `(() => { const t = [...document.querySelectorAll('#th-tabs [role="tab"]')].map((e) => e.dataset.tab).join(); return t || null; })()`), 'the panel\'s tabs');
+  assert.equal(tabs, 'inbox,terminal', 'two tabs: Inbox and Terminal');
+  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="terminal"]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('#th-pane [data-thf="supervisor"]') && !!document.querySelector('#th-pane [data-thf="shell"]')`), 'Terminal: Supervisor and Shell', 10000);
+  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="inbox"]');
+  // the Inbox's feed (kit-713): the goal's thread is gone from it, and listed under the Resolved filter
+  await until(() => browser.evalIn(dash, `!!document.querySelector('#th-pane [data-thf="resolved"]') && !document.querySelector('#tl-list [data-feed="thread:${T}"]')`), 'the Inbox\'s feed, the thread no longer in it', 10000);
   await browser.click(dash, dash, '#th-pane [data-thf="resolved"]');
-  await until(() => browser.evalIn(dash, `!!document.querySelector('#tl-list [data-tl-open="${T}"]')`), 'listed under Resolved');
-  stepOk('accepting the proposal resolved it: the pin went, and the panel lists it under Resolved');
+  await until(() => browser.evalIn(dash, `/[?&]th=resolved\\b/.test(location.hash) && !!document.querySelector('#tl-list [data-feed="thread:${T}"]')`), 'listed under Resolved');
+  stepOk('accepting the proposal resolved it: the pin went; the panel\'s tabs are Inbox and Terminal, and the Inbox lists it under Resolved');
   return G;
 }
 
-// ===== the gateway's half of viewers: the lens on a preview's name, the owner's view on the public
+// ===== the gateway's half of viewers: the lens on a preview's name, the owner's view on the project's
 // name, against a stand-in instance: its hello says viewer: 1, and its pages carry the kit's kinds of
 // policy in its loopback origin, as the kit's do. kitViewers runs the owner's view against the real one. =====
 // A server of the test's own on 127.0.0.1, closed (its open connections too) with everything else.
@@ -579,7 +610,8 @@ async function serve(port, handler) {
 }
 async function gatewayViewers({ G, HUB, SP, tab, app }) {
   const pub = `http://box.localhost:${G}`;
-  const inst = `http://${SP}.box.localhost:${G}`;
+  // the stand-in instance at its project's name (its hello says standin)
+  const inst = `http://standin.box.localhost:${G}`;
   const self = `http://127.0.0.1:${SP}`;
   const T = 'e'.repeat(40);
   // an app that refuses every frame, as many do: only its lens's own load may hold it. Its console
@@ -708,19 +740,14 @@ new MutationObserver(() => { const m = document.body.dataset.send; if (!m) retur
   await browser.navigate(tab, `${inst}/view/preview/${plainName}`);
   await until(() => browser.evalIn(`${plainLens}?route=%2F`, `(() => { const d = document.getElementById('app').contentDocument; return d && d.getElementById('buy') && d.getElementById('buy').textContent; })()`), 'the header-less app in its owner\'s viewer');
   stepOk('an app that sends no framing headers shows in the lens in the owning instance\'s viewer');
-  // Another instance's viewer may hold the lens (its policy is the same on every preview's name), but
-  // the app's policy names only the instance that lists it: the lens shows an empty frame. Its own
-  // script runs, which is what says the refusal is the app's. A refused frame is Chrome's error
-  // page, an opaque origin, so the lens loses its document: that, not a pause, is the refusal seen.
-  const refused = async (lens, what) => {
-    await until(() => browser.evalIn(lens, `(() => { const f = document.getElementById('app'); return !!f && f.contentDocument === null; })()`), `the app's frame to be refused (${what})`, 15000);
-    assert.equal(await browser.evalIn(lens, `(() => { try { return !!frames[0].document; } catch (e) { return 'cross-origin'; } })()`), 'cross-origin', `${what}: not the app's origin`);
-  };
-  await browser.navigate(tab, `http://${SP + 1}.box.localhost:${G}/view/preview/${name}`);
-  await refused(otherLens, 'X-Frame-Options and frame-ancestors \'none\'');
-  await browser.navigate(tab, `http://${SP + 1}.box.localhost:${G}/view/preview/${plainName}`);
-  await refused(`${plainLens}?route=%2F&from=other`, 'no framing headers');
-  stepOk('another instance\'s viewer holds the lens, but the app inside it is refused, with framing headers or none: its policy names only the instance that lists the preview');
+  // On project hosts the lens's own policy names, beside the hub, only the host of the project that
+  // lists the preview (C24), so another project's viewer can't hold the lens at all, whether the app
+  // sends framing headers or none: Chrome refuses the lens's frame by its frame-ancestors.
+  await browser.navigate(tab, `http://other.box.localhost:${G}/view/preview/${name}`);
+  await until(() => browser.refusedFrame((u) => u === otherLens), 'the lens to be refused in another project\'s viewer (X-Frame-Options and frame-ancestors \'none\')', 15000);
+  await browser.navigate(tab, `http://other.box.localhost:${G}/view/preview/${plainName}`);
+  await until(() => browser.refusedFrame((u) => u === `${plainLens}?route=%2F&from=other`), 'the lens to be refused in another project\'s viewer (no framing headers)', 15000);
+  stepOk('another project\'s viewer is refused the lens, with framing headers or none: its policy names only the project that lists the preview');
 
   // --- the owner's view of a public page: what the box serves for standin/mock, bound to the stand-in ---
   const gwDir = path.join(base, 'gateway');
@@ -729,31 +756,35 @@ new MutationObserver(() => { const m = document.body.dataset.send; if (!m) retur
   fs.mkdirSync(path.join(gwDir, 'public', 'blobs'), { recursive: true });
   fs.writeFileSync(path.join(gwDir, 'public', 'blobs', sha), copy);
   const sf = path.join(gwDir, 'state.json');
-  const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, sf, 'utf8'));
   st.public = { ...(st.public ?? {}), standin: { root: '/srv/standin', port: SP, artifacts: { mock: { tree: T, title: 'Mock', at: new Date().toISOString(), files: { 'index.html': { sha256: sha, size: Buffer.byteLength(copy) } } } } } };
   fs.writeFileSync(sf, JSON.stringify(st, null, 2));
-  const page = `http://public.box.localhost:${G}/standin/mock/`;
+  // published pages are on their project's own name now, at /<slug>/; the owner's visit is sent to
+  // the wrapper on the box's own name (/w/<project>/<slug>/), off the dashboard's origin
+  const page = `${inst}/mock/`;
+  const wrapped = `${pub}/w/standin/mock/`;
   await browser.navigate(tab, page);
+  await until(() => (tab.url ?? '') === wrapped, 'the owner\'s visit sent to the wrapper on the box');
   // the gateway reads the hub's list every 10 s: the stand-in has been listed far longer than that
   const viewerFrame = await until(() => browser.frameWhere(`${inst}/view/artifact/mock?at=tree:${T}&w=`), 'the viewer in the owner\'s view, under the wrapper\'s grant');
   assert.match(viewerFrame.url, /&w=\d+\.[\w-]{22}$/, viewerFrame.url);
   const shown = await until(() => browser.evalIn(`${inst}/c/`, `(() => { const p = document.getElementById('art'); return p && p.textContent + '|' + getComputedStyle(p).color; })()`), 'the artifact in the viewer in the owner\'s view');
   assert.equal(shown, 'the instance at the published tree|rgb(1, 2, 3)');
-  assert.match(await browser.evalIn(page, 'document.querySelector(\'header\').textContent'), /Public · standin\/mock/);
-  stepOk('signed in, the public link is the owner\'s view: the viewer at the published tree, the artifact under its capability, each frame allowed by every ancestor');
-  await browser.click(page, page, 'header a');
-  await until(() => (tab.url ?? '').endsWith('/standin/mock/?plain'), 'the plain link');
+  assert.match(await browser.evalIn(wrapped, 'document.querySelector(\'header\').textContent'), /Public · standin\/mock/);
+  stepOk('signed in, the public link is the owner\'s view on the box: the viewer at the published tree, the artifact under its capability, each frame allowed by every ancestor');
+  await browser.click(wrapped, wrapped, 'header a');
+  await until(() => (tab.url ?? '') === `${page}?plain`, 'the plain link');
   assert.equal(await browser.evalIn(`${page}?plain`, 'document.getElementById(\'art\').textContent + \'|\' + document.querySelectorAll(\'iframe\').length'), 'the box\'s own copy|0');
   stepOk('"Open it as the public sees it" is the box\'s own copy, plain');
 }
 
 // ===== the same chain against the real kit (PR 3): the owner's view of a public page frames the
 // project's own dashboard's viewer, which frames the artifact at the published tree, with its lens.
-// Every frame must be allowed by every ancestor: the wrapper (public name), the viewer (instance,
-// under the wrapper's w= grant), the artifact (instance, under its capability, at the bound tree). =====
+// Every frame must be allowed by every ancestor: the wrapper (the box's own name, /w/), the viewer (the
+// project's name, under the wrapper's w= grant), the artifact (under its capability, at the bound tree). =====
 async function kitViewers({ G, DASH, tab, goal }) {
-  const pub = `http://public.box.localhost:${G}`;
-  const inst = `http://${DASH}.box.localhost:${G}`;
+  // the dashboard's project's name, demo, which serves its published pages too
+  const inst = `http://demo.box.localhost:${G}`;
   const rel = 'docs/devteam/project/artifacts/mock';
   // the page writes its own address (under /c/<capability>/ when framed on a box) into its title and
   // an attribute, so the lens's every answer about it has the capability to leave out
@@ -770,12 +801,15 @@ async function kitViewers({ G, DASH, tab, goal }) {
   fs.mkdirSync(path.join(gwDir, 'public', 'blobs'), { recursive: true });
   fs.writeFileSync(path.join(gwDir, 'public', 'blobs', sha), page);
   const sf = path.join(gwDir, 'state.json');
-  const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, sf, 'utf8'));
   st.public = { ...(st.public ?? {}), demo: { root: fs.realpathSync(repo), port: DASH, artifacts: { mock: { tree: T, title: 'Mock', at: new Date().toISOString(), files: { 'index.html': { sha256: sha, size: Buffer.byteLength(page) } } } } } };
   fs.writeFileSync(sf, JSON.stringify(st, null, 2));
-  const wrapper = `${pub}/demo/mock/`;
+  // the owner's visit to the public link is sent to the wrapper on the box's own name, off the
+  // dashboard's origin: framed by its own origin, the dashboard's page stops itself
+  const wrapper = `http://box.localhost:${G}/w/demo/mock/`;
   const viewer = `${inst}/view/artifact/mock?at=tree:${T}`;
-  await browser.navigate(tab, wrapper);
+  await browser.navigate(tab, `${inst}/mock/`);
+  await until(() => (tab.url ?? '') === wrapper, 'the owner\'s visit sent to the wrapper on the box');
   await browser.cdp.send('Page.bringToFront', {}, tab.sessionId).catch(() => {});
   const vf = await until(() => browser.frameWhere(viewer), 'the kit\'s viewer in the owner\'s view');
   assert.match(vf.url, /^[^#]*\?at=tree:[0-9a-f]{40}&w=\d+\.[\w-]{22}$/, `the viewer under the wrapper's grant: ${vf.url}`);
@@ -836,7 +870,7 @@ async function kitViewers({ G, DASH, tab, goal }) {
   const heard = (await browser.evalMain(viewer, 'dtHeard')).join('\n');
   for (const t of ['ready', 'hit-reply', 'rects']) assert.ok(heard.includes(`"type":"${t}"`), `the lens said ${t}: ${heard.slice(0, 400)}`);
   assert.ok(heard.includes(`/artifact/tree/${T}/mock/`), `the page told its own address, cut: ${heard.slice(0, 400)}`);
-  const logs = [path.join(repo, 'docs/devteam/run'), path.join(repo, 'docs/devteam/project/log')].filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d, { recursive: true }).filter((f) => String(f).endsWith('.jsonl')).map((f) => fs.readFileSync(path.join(d, String(f)), 'utf8'))).join('\n');
+  const logs = [path.join(repo, 'docs/devteam/run'), path.join(repo, 'docs/devteam/project/log')].filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d, { recursive: true }).filter((f) => String(f).endsWith('.jsonl')).map((f) => cliRead(fs.readFileSync, fs, path.join(d, String(f)), 'utf8'))).join('\n');
   assert.ok(logs.includes('Say who it is for'), 'the log files read are the ones the thread is in');
   for (const [what, text] of [['a lens message', heard], ['the saved subject', JSON.stringify(th.subject) + dt(['thread', 'show', th.id, '--json'])], ['the log', logs]]) {
     for (const bit of ['/c/', sid, capMac]) assert.ok(!text.includes(bit), `${what} holds ${bit === '/c/' ? 'a /c/ path' : 'the capability'}: ${text.slice(Math.max(0, text.indexOf(bit) - 80), text.indexOf(bit) + 80)}`);
@@ -876,13 +910,12 @@ async function kitViewers({ G, DASH, tab, goal }) {
   assert.equal(handle, true, 'window.open gave the viewer no handle on the new tab');
   stepOk('a tab opened from the viewer inside the wrapper has window.opener === null: from a link in a turn, and from a window.open that asks for one');
 
-  // and the grants are what let them in: the viewer without w=, or the artifact at a version the
-  // binding didn't publish (main), is refused inside the wrapper
-  await browser.evalIn(viewer, `(document.getElementById('av-frame').src = '/artifact/main/mock/', true)`);
-  await until(() => browser.refusedFrame((u) => u.startsWith(`${inst}/c/`) && u.endsWith('/artifact/main/mock/')), 'main\'s artifact to be refused in the owner\'s view', 15000);
+  // and the grant is what lets the viewer in: without w=, it is refused inside the wrapper. (The
+  // artifact's own ancestors are the project's host and the box, as in the hub: what the viewer frames
+  // is the viewer's to choose once it is in.)
   await browser.evalIn(wrapper, `(document.querySelector('iframe').src = ${JSON.stringify(viewer)}, true)`);
   await until(() => browser.refusedFrame((u) => u === viewer), 'the viewer without the wrapper\'s grant to be refused', 15000);
-  stepOk('inside the wrapper, the viewer without its w= grant is refused, and so is the artifact at a version the binding didn\'t publish');
+  stepOk('inside the wrapper, the viewer without its w= grant is refused');
 }
 
 async function main() {

@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-paste.test.mjs",
+  "ticket": "kit-1766-apps-port-paste-and-scrollback",
+  "sha256": "5c457028bef251738ef3fc26da22027b0f89d1d9b459625e45f8b9a5c613b4a4",
+  "source_sha256": "2ef24f3f162e1576cefbf01f6dbee1797caaa14cbf19257acdce0486a5a95d0f",
+  "note": "kit-1766-apps-port-paste-and-scrollback: the check that no script reads the clipboard reads the built app's files in place of index.html; every other line as main has it"
+}

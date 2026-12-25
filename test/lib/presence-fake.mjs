@@ -625,7 +625,7 @@ export async function startPresenceFake({ hub = false, ownerName = 'Owner', serv
       for (const s of sockets) s.destroy();
       await new Promise((r) => server.close(() => r()));
     },
-    // The log growing: a changed at once, then at most one each 500 ms, never dropped. The hub sends none.
+    // The log growing: a changed at once, then at most one each 500 ms, never dropped. The hub sends none for a log.
     changed() {
       if (hub) return;
       if (chg.open) { chg.pending = true; return; }

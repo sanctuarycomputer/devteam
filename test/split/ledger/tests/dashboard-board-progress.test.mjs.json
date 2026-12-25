@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard-board-progress.test.mjs",
+  "ticket": "kit-1772-apps-port-tab-bars-peek-heads-chores",
+  "sha256": "64fc8702522b16d1a8e8adf2f75aea85426a8a55ac6ecbfad055abc57fbf15ee",
+  "source_sha256": "a70586a2364f630b3a6a2783e8c0fdfc71eba14819e1d921ff001a6bfbce91f8",
+  "note": "kit-1772-apps-port-tab-bars-peek-heads-chores: main's lines for kit-268's ?p= peek heads again, which the app now has, and the Board's Chore work column (#1079). Before: kit-1770-apps-port-changelog: the copy takes main's three Overview-panel selectors, as the app's Progress now has the Changelog tab beside it. Before: kit-294-board-chore-work; operator/changelog-tab (an operator PR, no ticket): the source's Progress layout asserts read the Overview panel (.pg-panel[data-panel=\"overview\"]), as Progress now has a Changelog tab beside it; the area's copy is unchanged (the app has no Progress tabs until the tab is ported), so sha256 stays 502b5a82e31e. The entry's ticket stays kit-294's. Before: kit-294-board-chore-work: the source adds the Chore work column to the Board's column names; the area's copy is unchanged (the app has no chore column until it is ported). The entry was void at main before this (its hashes were kit-993's; kit-1254 changed the source and the copy since), so sha256 is the copy as it is at main (502b5a82e31e)."
+}

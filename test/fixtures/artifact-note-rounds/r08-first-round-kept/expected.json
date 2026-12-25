@@ -1,0 +1,21 @@
+{
+ "about": "a later round on a note (handed again, or a hand-written one) never changes it: the first stands",
+ "notes": [
+  {
+   "thread": "t-20261126-100108000-owner",
+   "round": "m-20261126-101008000-owner",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100208000-owner",
+   "round": "m-20261126-101008000-owner",
+   "pin": 2
+  }
+ ],
+ "counts": {
+  "you": 0,
+  "waiting": 0,
+  "ready": 0,
+  "with": 1
+ }
+}

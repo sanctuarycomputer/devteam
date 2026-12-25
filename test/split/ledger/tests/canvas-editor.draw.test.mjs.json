@@ -1,0 +1,6 @@
+{
+  "file": "test/canvas-editor.draw.test.mjs",
+  "ticket": "kit-1207-browser-gateway-files-split",
+  "sha256": "4bd719d992664f0f5d9c3f3c8ac17fce89c1d38fe3ceb829b491ff89225aa3fb",
+  "source_sha256": "c9395c3d68e722fcd21cc84aef1a710568343fddc1513ca0cbf7ea5a02580e5d"
+}

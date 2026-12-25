@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard.artifacts.test.mjs",
+  "ticket": "kit-1958-switch-tree-ts-tests-skip-old-node",
+  "sha256": "f42bfbed33bbb13ddcd80880078f398485ea2c843b071f5b1a5029ead037e808",
+  "source_sha256": "56d171fd03bdc1f2fec77e71544542c68c9e18bcf9b450be0123ede80354b3d4",
+  "note": "kit-1958: each case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20 (NO_STRIP, as apps-data-later.test.mjs does). Before: kit-1781-tests-take-kit-code-by-name."
+}

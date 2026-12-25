@@ -1,0 +1,20 @@
+{
+ "about": "notes on two artifacts at one place are two open rounds, each numbered from 1",
+ "notes": [
+  {
+   "thread": "t-20261126-100114000-owner",
+   "round": "open",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100214000-owner",
+   "round": "open",
+   "pin": 1
+  }
+ ],
+ "counts": {
+  "you": 2,
+  "waiting": 0,
+  "ready": 0
+ }
+}

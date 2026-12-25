@@ -1,0 +1,10 @@
+/* a card's ⋯: a small menu, placed by the page */
+.menu-pop { position: fixed; z-index: 45; min-width: 200px; max-width: calc(100vw - 16px); background: var(--raised); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.18); padding: 4px; display: flex; flex-direction: column; }
+.menu-pop .mi { padding: 6px 10px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; font-size: 12px; display: grid; gap: 2px; }
+.menu-pop .mi div { display: flex; justify-content: space-between; gap: 12px; }
+.menu-pop .mi span { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.menu-pop .mi b { font-weight: 500; overflow-wrap: anywhere; text-align: right; }
+.menu-pop button { all: unset; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+.menu-pop button:hover, .menu-pop button:focus-visible { background: var(--hover); }
+/* a frame that holds a menu's fixed box where it is drawn, for a menu shown in place (its specimens) */
+.menu-pop-frame { transform: translateZ(0); min-height: 150px; }

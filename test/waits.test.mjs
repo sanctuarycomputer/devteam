@@ -12,11 +12,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, bareProject } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const DT = path.join(kit, 'scripts/devteam.mjs');
-const SRC = fs.readFileSync(DT, 'utf8');
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(kit, 'schema/log.schema.json'), 'utf8'));
+const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'schema/log.schema.json'), 'utf8'));
 const FIX = path.join(here, 'fixtures', 'waits');
 const bases = [];
 process.on('exit', () => { if (!process.env.DEVTEAM_TEST_KEEP) for (const b of bases) fs.rmSync(b, { recursive: true, force: true }); });
@@ -108,7 +109,8 @@ test('waits A1: holds and follow-ups carry their fields in the log, and the fold
   await t.test('hold itself is unchanged: still closed, no cause inside', () => {
     const hold = SCHEMA.$defs.types.goal.properties.hold;
     assert.equal(hold.additionalProperties, false);
-    assert.deepEqual(Object.keys(hold.properties), ['mode', 'reason', 'fleet', 'undoes', 'prior', 'host', 'move']);
+    // pause: a fleet pause marked on a running Upkeep (it is never paused, the owner's 2026-11-30 ruling)
+    assert.deepEqual(Object.keys(hold.properties), ['mode', 'reason', 'fleet', 'undoes', 'pause', 'prior', 'host', 'move']);
     for (const t of ['ticket', 'goal']) for (const k of t === 'ticket' ? ['held_for', 'held_until', 'from'] : ['hold_for', 'hold_until']) assert.ok(SCHEMA.$defs.types[t].properties[k], `${t}.${k} is a top-level field`);
   });
 
@@ -279,7 +281,10 @@ test('waits A2: waitCause() reads each cause form, the contract carries the new 
     logLine(dir, 'kit-01-probe', { type: 'observation', kind: 'follow-up', subject: TICKET, source: 'worker', detail: 'the empty state was left for later' });
     const r = logCheck(dir);
     assert.equal(r.status, 0, r.out + r.err);
-    assert.equal(ok(dir, ['moves', '--json']).trim(), '{"next_move":1,"moves":[]}');
+    // the held ticket has its own row now (kit-289, T2b); the new subjects still have none
+    const moves = JSON.parse(ok(dir, ['moves', '--json']));
+    assert.equal(moves.next_move, 1);
+    assert.deepEqual(moves.moves.filter((m) => /^(follow-up|thread|answer|duty|record):/.test(m.subject)), []);
   });
 
   await t.test("the fixtures hold one move of each new subject, each fitting the comment's shape", () => {
@@ -288,11 +293,11 @@ test('waits A2: waitCause() reads each cause form, the contract carries the new 
     const fields = one('fields'), subjects = one('subject'), holders = one('holder'), refKinds = one('ref.kind');
     const quiet = one('quiet'), via = one('via'), flags = one('flag'), rungs = one('rung'), states = one('wait.state');
     const kindOf = (s) => subjects.find((k) => typeof s === 'string' && s.startsWith(k) && s.length > k.length) ?? null;
-    const { next_move, moves } = JSON.parse(fs.readFileSync(path.join(FIX, 'moves.json'), 'utf8'));
+    const { next_move, moves } = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, 'moves.json'), 'utf8'));
     assert.equal(next_move, 1);
     for (const m of moves) {
       const at = `${m.subject} ${m.move}`;
-      for (const f of fields.filter((x) => !['chore', 'wait'].includes(x))) assert.ok(f in m, `${at}: has ${f}`);
+      for (const f of fields.filter((x) => !['chore', 'wait', 'chain', 'until'].includes(x))) assert.ok(f in m, `${at}: has ${f}`);
       for (const f of Object.keys(m)) assert.ok(fields.includes(f), `${at}: ${f} is a field of the contract`);
       assert.ok(kindOf(m.subject), `${at}: a known subject`);
       assert.ok(holders.includes(m.holder), `${at}: holder`);
@@ -354,12 +359,12 @@ test("waits: the comment documents this goal's subjects, ref kinds and a ticket 
   assert.match(c, /^\/\/ {3}wait +\S.*/m, 'wait has its own definition line');
   assert.ok(c.includes('causes') && c.includes('until') && c.includes('{ "ref", "words", "state" }'), "wait's shape is given");
   assert.match(c, /always present/);
-  assert.match(c, /but chore and wait/);
+  assert.match(c, /but chore, wait, chain and until/);
   assert.ok(c.includes('test/fixtures/waits/'), "the comment names this goal's fixtures");
 });
 
 test('waits: each check name is one real test', () => {
-  const self = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  const self = cliRead(fs.readFileSync, fs, new URL(import.meta.url), 'utf8');
   const tag = ['waits', ' A'].join('');
   const found = [...self.matchAll(new RegExp(`${tag}(\\d+):`, 'g'))];
   assert.deepEqual(found.map((m) => Number(m[1])).sort(), [1, 2], 'the checks this ticket adds, once each');
@@ -375,5 +380,5 @@ test('waits: each check name is one real test', () => {
   const no = ['.sk', 'ip(', '|.to', 'do(', '|sk', 'ip:', '|to', 'do:'].join('').split('|');
   for (const x of no) assert.ok(!self.includes(x), `the file has no ${x}`);
   const fixtures = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? fixtures(path.join(d, e.name)) : [path.join(d, e.name)]));
-  for (const f of [...fixtures(FIX), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(fs.readFileSync(f, 'utf8')), `no check name in ${path.relative(here, f)}`);
+  for (const f of [...fixtures(FIX), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(cliRead(fs.readFileSync, fs, f, 'utf8')), `no check name in ${path.relative(here, f)}`);
 });

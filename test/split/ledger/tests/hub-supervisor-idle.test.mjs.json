@@ -1,0 +1,7 @@
+{
+  "file": "test/hub-supervisor-idle.test.mjs",
+  "ticket": "kit-1782-tests-read-the-app-not-the-old-page",
+  "sha256": "39edd97d04f8c7abac7f338679c4763e246e260b7bda758e8f18ea5b88d3c633",
+  "source_sha256": "f16ea96847fde511fec4850bc920026390686d1dc77a470b9f0fc35e9ec12261",
+  "note": "the fixture hub serves the built hub, as hub-stalled does"
+}

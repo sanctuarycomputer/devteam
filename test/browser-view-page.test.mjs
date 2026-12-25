@@ -1,145 +1,21 @@
 // The live browser view page (docs/devteam/dashboard/browser.html) in real Chrome, against a fake
 // socket server that speaks browser@1's view messages: the server replays fixture frames and
 // records every message the page sends, each checked against its from_page shape.
-import { test, before, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { canDrive, openChrome } from './lib/chrome.mjs';
-import { message } from './fixtures/browser/check.mjs';
+import { PAGE, FROM_SERVER, SMALL, BIG, sleep, until, startServer, open, shut, canvasState, drawn, text, noHandBack, ready, pt, sent, mouse, keyEvent, clip, ctrlV, go, viewPageFile } from './lib/browser-view-page-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const PAGE = new URL('../docs/devteam/dashboard/browser.html', import.meta.url);
-const FROM_SERVER = JSON.parse(fs.readFileSync(new URL('./fixtures/browser/view-from-server.json', import.meta.url), 'utf8'));
-const FRAMES = FROM_SERVER.filter((m) => m.t === 'frame');
-const SMALL = FRAMES.find((f) => f.w === 160); // 160×100
-const BIG = FRAMES.find((f) => f.w === 320); // 320×200
 const QID = FROM_SERVER.find((m) => m.t === 'held' && m.qid).qid;
 
 // CI's Node 22 and 24 jobs have Chrome: there the test must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
 const skip = canDrive ? false : 'needs Chrome and a Node with WebSocket';
-
-// What the page sends to the console, its errors, and whether its key, wheel and context-menu events
-// were default-prevented: recorded in the page's own world before its script runs (chrome.mjs has no
-// CDP event stream). Every argument is kept as full text, so a marker inside an object still shows.
-const RECORDER = `(() => {
-  const seen = []; Object.defineProperty(window, '__seen', { value: seen });
-  const text = (v) => { if (v instanceof Error) return String(v.stack || v); if (typeof v === 'string') return v; try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
-  for (const k of Object.keys(console)) { const f = console[k]; if (typeof f !== 'function') continue; console[k] = (...a) => { seen.push('console.' + k + ': ' + a.map(text).join(' ')); return f.apply(console, a); }; }
-  addEventListener('error', (e) => seen.push('error: ' + text(e.error ?? e.message)));
-  addEventListener('unhandledrejection', (e) => seen.push('rejection: ' + text(e.reason)));
-  const prevented = []; Object.defineProperty(window, '__prevented', { value: prevented });
-  for (const t of ['keydown', 'wheel', 'contextmenu']) addEventListener(t, (e) => prevented.push({ t, key: e.key, prevented: e.defaultPrevented }));
-  // animation frames the test can hold and then run by hand, to see what the page throttles
-  const raf = requestAnimationFrame.bind(window), caf = cancelAnimationFrame.bind(window);
-  let holding = false, next = 1e9; const held = new Map();
-  window.requestAnimationFrame = (f) => { if (!holding) return raf(f); held.set(++next, f); return next; };
-  window.cancelAnimationFrame = (id) => { if (!held.delete(id)) caf(id); };
-  Object.defineProperty(window, '__raf', { value: { hold: () => { holding = true; }, run: () => { holding = false; const fs = [...held.values()]; held.clear(); for (const f of fs) f(performance.now()); return fs.length; } } });
-})();`;
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, what, ms = 5000) {
-  const end = Date.now() + ms;
-  for (;;) {
-    let v; try { v = await fn(); } catch { v = false; }
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await sleep(25);
-  }
-}
-const valid = (m) => assert.deepEqual(message('from_page', m), [], `a from_page message: ${JSON.stringify(m)}`);
-
-// ----- the fake server: the page at /, a minimal RFC 6455 socket at /socket --------------------
-function wsFrame(op, payload) {
-  const n = payload.length;
-  const head = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.from([0x80 | op, 126, n >> 8, n & 255]) : Buffer.concat([Buffer.from([0x80 | op, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
-  return Buffer.concat([head, payload]);
-}
-async function startServer({ page = () => fs.readFileSync(PAGE) } = {}) {
-  const conns = [];
-  let refusing = false;
-  let others = 0;
-  const attempts = []; // when each upgrade to /socket came, refused or not
-  const srv = http.createServer((q, s) => {
-    if (q.url === '/') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return s.end(page()); }
-    if (q.url === '/blank') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return s.end('<!doctype html><title>blank</title>'); }
-    others++;
-    s.writeHead(404); s.end();
-  });
-  srv.on('upgrade', (q, sock) => {
-    sock.on('error', () => {});
-    if (q.url === '/socket') attempts.push(Date.now());
-    if (q.url !== '/socket' || refusing) return sock.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-    const accept = crypto.createHash('sha1').update(`${q.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
-    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    const c = {
-      got: [], raw: [], open: true, closedByPage: false, errors: [],
-      send: (o) => { if (c.open) sock.write(wsFrame(1, Buffer.from(typeof o === 'string' ? o : JSON.stringify(o)))); },
-      close: () => { if (!c.open) return; c.open = false; sock.write(wsFrame(8, Buffer.alloc(0))); sock.end(); },
-    };
-    let buf = Buffer.alloc(0);
-    sock.on('data', (d) => {
-      buf = Buffer.concat([buf, d]);
-      for (;;) {
-        if (buf.length < 2) return;
-        const fin = buf[0] & 0x80, op = buf[0] & 15, masked = buf[1] & 0x80;
-        let len = buf[1] & 127, off = 2;
-        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; } else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-        const maskAt = off;
-        if (masked) off += 4;
-        if (buf.length < off + len) return;
-        const body = Buffer.from(buf.subarray(off, off + len));
-        if (masked) for (let i = 0; i < body.length; i++) body[i] ^= buf[maskAt + (i % 4)];
-        buf = buf.subarray(off + len);
-        if (!fin || op === 0) c.errors.push('a fragmented message');
-        if (op === 1) { const t = body.toString('utf8'); c.raw.push(t); try { c.got.push(JSON.parse(t)); } catch { c.errors.push(`not JSON: ${t.slice(0, 80)}`); } }
-        else if (op === 8) { c.closedByPage = c.open; if (c.open) { c.open = false; sock.write(wsFrame(8, Buffer.alloc(0))); } sock.end(); }
-        else if (op === 9) sock.write(wsFrame(10, body));
-      }
-    });
-    sock.on('close', () => { c.open = false; });
-    conns.push(c);
-  });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  const port = srv.address().port;
-  return {
-    port, conns, attempts,
-    origin: `http://127.0.0.1:${port}`,
-    get others() { return others; },
-    refuse: (v) => { refusing = v; },
-    last: () => conns.at(-1),
-    waitConn: (n, ms = 3000) => until(() => conns.length >= n && conns[n - 1].open, `connection ${n}`, ms),
-    close: () => new Promise((r) => { for (const c of conns) c.close(); srv.closeAllConnections?.(); srv.close(() => r()); }),
-  };
-}
-
-// ----- Chrome ---------------------------------------------------------------------------------
-let chrome;
-before(async () => { if (canDrive) chrome = await openChrome(); });
-after(async () => { await chrome?.close(); });
-
-async function open(srv, { width = 1000, height = 800, url = `${srv.origin}/` } = {}) {
-  const p = await chrome.newPage();
-  await p.send('Page.enable');
-  await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: RECORDER });
-  await p.send('Page.navigate', { url });
-  await until(async () => (await p.ev('document.readyState')) === 'complete', 'the page to load');
-  return p;
-}
-// The tab is left on about:blank, so it stops reconnecting to a server that is gone.
-const shut = async (p) => { try { await p.send('Page.navigate', { url: 'about:blank' }); } catch {} p.close(); };
-const canvasState = (p) => p.ev(`(() => { const c = document.getElementById('screen'); const r = c.getBoundingClientRect();
-  let alpha = 0; if (c.width && c.height) { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i]) { alpha = 1; break; } }
-  return { w: c.width, h: c.height, alpha, left: r.left, top: r.top, width: r.width, height: r.height, bottom: r.bottom, vh: innerHeight }; })()`);
-const drawn = (p, w, h, ms) => until(async () => { const s = await canvasState(p); return s.w === w && s.h === h && s.alpha && s; }, `a ${w}×${h} frame drawn`, ms);
-const text = (p, id) => p.ev(`document.getElementById(${JSON.stringify(id)}).textContent`);
-// A control that would hand the browser back: the page must never have one (design §4).
-const noHandBack = async (p) => assert.deepEqual(await p.ev(`[...document.querySelectorAll('button, a, input, [role=button]')]
-  .map((e) => [e.textContent, e.getAttribute('aria-label'), e.getAttribute('title'), e.value].join(' '))
-  .filter((s) => /\\bdone\\b|hand.?back|give.?back/i.test(s))`), [], 'no Done or hand-back control');
+viewPageFile();
 
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this test must run there, not skip'));
 
@@ -179,10 +55,11 @@ test('the address bar shows the url exactly as sent, masked', { skip, timeout: 6
 });
 
 test('the address bar shows only a masked url: the page holds the contract\'s mask', { skip, timeout: 60000 }, async () => {
-  const schema = JSON.parse(fs.readFileSync(new URL('./contracts/browser.schema.json', import.meta.url), 'utf8'));
-  const html = fs.readFileSync(PAGE, 'utf8');
-  const src = /const MASKED = new RegExp\(String\.raw`(.*)`\);\n/.exec(html);
-  assert.ok(src, 'the page has its MASKED pattern');
+  const schema = JSON.parse(cliRead(fs.readFileSync, fs, new URL('./contracts/browser.schema.json', import.meta.url), 'utf8'));
+  // apps@1 (kit-1019's port; kit-986): the mask is the built view's own, in its source
+  const view = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/browser/view.ts', import.meta.url), 'utf8');
+  const src = /const MASKED = new RegExp\(String\.raw`(.*)`\);\n/.exec(view);
+  assert.ok(src, 'the view has its MASKED pattern');
   assert.equal(src[1], schema['x-masked-url'], 'the page\'s mask is x-masked-url, exactly');
   const srv = await startServer();
   const p = await open(srv);
@@ -234,33 +111,75 @@ test('the canvas fits the window, up and down', { skip, timeout: 60000 }, async 
 });
 
 test('the page\'s CSP hashes its own script and style, and it loads nothing from elsewhere', { skip, timeout: 60000 }, async () => {
-  const html = fs.readFileSync(PAGE, 'utf8');
-  const head = /<head>\s*<meta charset="utf-8">\s*<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html);
-  assert.ok(head, 'the head opens with the charset, then the CSP');
-  const one = (tag) => { const all = [...html.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))]; assert.equal(all.length, 1, `one <${tag}>`); return all[0][1]; };
-  const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64');
-  assert.equal(head[1], `default-src 'none'; script-src 'sha256-${sha(one('script'))}'; style-src 'sha256-${sha(one('style'))}'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'`);
-  const markup = html.replace(/<script>[\s\S]*?<\/script>|<style>[\s\S]*?<\/style>/g, '');
-  assert.doesNotMatch(markup, /\s(?:src|href)\s*=/i, 'no src or href attribute');
-  assert.doesNotMatch(markup, /<script[^>]*\ssrc|<link\b|<iframe|<object|<embed|<img/i);
-  assert.doesNotMatch(markup, /\sstyle\s*=|\son[a-z]+\s*=/i, 'no style attribute and no inline handler (the CSP would refuse them)');
+  // apps@1 (kit-984; kit-986): the page is the build's browser/index.html under the route's header policy,
+  // browser.html's with script-src 'self' plus the hash of each inline script in their order and style-src
+  // 'self' alone. It has no inline style, no style attribute, no inline handler and no frame, and loads only
+  // its own build's files
   const srv = await startServer();
-  let hits = 0;
-  const other = http.createServer((q, s) => { hits++; s.end(''); });
-  await new Promise((r) => other.listen(0, '127.0.0.1', r));
-  const p = await open(srv);
+  // a failed assertion here closes the server too, so the file still ends (CI's watchdog would take every case)
   try {
+    const got = await fetch(`${srv.origin}/`);
+    const html = await got.text();
+    assert.equal(html, cliRead(fs.readFileSync, fs, PAGE, 'utf8'), 'the page is the build');
+    const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64');
+    const inline = [...html.matchAll(/<script(?![^>]*\ssrc\s*=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${sha(m[1])}'`);
+    assert.ok(inline.length >= 1, 'the page has inline scripts to hash');
+    assert.equal(got.headers.get('content-security-policy'), `default-src 'none'; script-src 'self' ${inline.join(' ')}; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'`, "the header hashes exactly the page's inline scripts");
+    const markup = html.replace(/(<script\b[^>]*>)[\s\S]*?<\/script>/g, '$1');
+    assert.doesNotMatch(markup, /<style\b/i, 'no inline style');
+    assert.doesNotMatch(markup, /\sstyle\s*=|\son[a-z]+\s*=/i, 'no style attribute and no inline handler (the CSP would refuse them)');
+    assert.doesNotMatch(markup, /<iframe|<frame\b|<frameset|<object|<embed|<img/i, 'no frame, object or image');
+    const urls = [...markup.matchAll(/\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)].map((m) => m[1] ?? m[2] ?? m[3]);
+    assert.ok(urls.length >= 1 && urls.every((u) => /^\/_next\/[^/]/.test(u)), `only its own build's files: ${urls.filter((u) => !/^\/_next\/[^/]/.test(u))}`);
+  } catch (e) { await srv.close(); throw e; }
+  // the live half: a page that breaks the policy as it loads fails open(), so both servers close then too
+  let hits = 0, p;
+  const other = http.createServer((q, s) => { hits++; s.end(''); });
+  try {
+    await new Promise((r) => other.listen(0, '127.0.0.1', r));
+    p = await open(srv);
     await srv.waitConn(1);
     const at = `http://127.0.0.1:${other.address().port}`;
-    await p.ev(`(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => __csp.push(e.effectiveDirective));
-      const s = document.createElement('script'); s.src = '${at}/x.js'; document.head.append(s);
+    // the harness's listener sees them (kit-986): this case breaks the policy on purpose, so it takes them
+    await p.ev(`(() => { const s = document.createElement('script'); s.src = '${at}/x.js'; document.head.append(s);
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '${at}/x.css'; document.head.append(l); })()`);
-    const v = await until(async () => { const v = await p.ev('window.__csp'); return v.length >= 2 && v; }, 'two CSP violations');
-    assert.ok(v.some((d) => d.startsWith('script-src')) && v.some((d) => d.startsWith('style-src')), JSON.stringify(v));
+    const seen = [];
+    await until(() => { seen.push(...p.violations()); return seen.length >= 2; }, 'two CSP violations');
+    assert.deepEqual(seen.map((v) => [v.directive, v.blocked]).sort(), [['script-src-elem', `${at}/x.js`], ['style-src-elem', `${at}/x.css`]], JSON.stringify(seen));
     await sleep(300);
     assert.equal(hits, 0, 'the other origin got no request');
     assert.equal(srv.others, 0, 'and the page asked its own server for nothing but itself');
-  } finally { await shut(p); other.close(); await srv.close(); }
+  } finally { if (p) await shut(p); other.close(); await srv.close(); }
+});
+
+// kit-986 (APPS-S4): the harness fails a test on any CSP violation, naming the directive and what it blocked.
+// The build's page with one more inline script, which the route's hashes don't name: every call on the page
+// fails from then on, and when no call follows, the browser's close() fails.
+test('a CSP violation fails the test: an inline script missing from the page\'s hashes', { skip, timeout: 60000 }, async () => {
+  const page = () => Buffer.from(cliRead(fs.readFileSync, fs, PAGE, 'utf8').replace('</body>', '<script>window.notHashed = 1;</script></body>'));
+  const srv = await startServer({ page });
+  const own = await openChrome();
+  let closed = false;
+  const said = /CSP violation: script-src-elem blocked inline at http:\/\/127\.0\.0\.1:\d+\/:\d+/;
+  try {
+    const p = await own.newPage();
+    await p.send('Page.navigate', { url: `${srv.origin}/` });
+    // only the violation's failure ends the wait: a call that crosses the navigation's commit fails otherwise
+    const e = await until(async () => { try { await p.ev('document.readyState'); return false; } catch (x) { return said.test(x.message) ? x : false; } }, 'a call on the page that fails', 10000);
+    assert.match(e.message, new RegExp(`^Runtime\\.evaluate: ${said.source}`));
+    assert.match((await p.ev('1').then(() => null, (x) => x))?.message ?? '', said, 'and the next one: a failure swallowed loses nothing');
+    assert.deepEqual(p.violations().map((v) => [v.directive, v.blocked]), [['script-src-elem', 'inline']], 'taken, once');
+    assert.equal(await p.ev('window.notHashed'), undefined, 'the script never ran, and once taken the page answers again');
+    p.close();
+    const q = await own.newPage();
+    await q.send('Page.navigate', { url: `${srv.origin}/` });
+    await srv.waitConn(2);
+    await sleep(300);
+    q.close();
+    const c = await own.close().then(() => null, (x) => x);
+    closed = true;
+    assert.match(c?.message ?? '', new RegExp(`^${said.source}`), "with no call after it, the browser's close() fails");
+  } finally { if (!closed) await own.close().catch(() => {}); await srv.close(); }
 });
 
 test('the page reconnects by itself after the server closes the socket', { skip, timeout: 60000 }, async () => {
@@ -317,438 +236,6 @@ test('a page whose first socket never opens still says Connecting…', { skip, t
     srv.refuse(false);
     await srv.waitConn(1, 6000);
     await until(async () => (await text(p, 'chip')) === 'Live', 'Live');
-  } finally { await shut(p); await srv.close(); }
-});
-
-// ----- Task 2: the owner's input ----------------------------------------------------------------
-// A page with a frame drawn, the socket live and the canvas focused: what input tests start from.
-async function ready(srv, opts) {
-  const n = srv.conns.length;
-  const p = await open(srv, opts);
-  await srv.waitConn(n + 1);
-  const c = srv.last();
-  await until(async () => (await text(p, 'chip')) === 'Live', 'Live');
-  c.send({ ...BIG, seq: 1 });
-  const s = await drawn(p, 320, 200);
-  await p.ev(`document.getElementById('screen').focus()`);
-  assert.equal(await p.ev(`document.activeElement.id`), 'screen');
-  return { p, c, s };
-}
-// A point on the canvas, as a fraction of its on-screen box, and where that is in the frame.
-const pt = (s, fx, fy, w = s.w, h = s.h) => ({ x: s.left + s.width * fx, y: s.top + s.height * fy, fx: fx * w, fy: fy * h });
-const near = (m, want, what) => { assert.ok(Math.abs(m.x - want.fx) <= 1 && Math.abs(m.y - want.fy) <= 1, `${what}: (${m.x}, ${m.y}) is (${want.fx}, ${want.fy})`); };
-// What one action sent: every message after it, less the pointer's travel (button none) before it.
-async function sent(c, act, settle = 400, { all = false } = {}) {
-  const n = c.got.length;
-  await act();
-  await sleep(settle);
-  const got = c.got.slice(n);
-  for (const m of got) valid(m);
-  if (all) return got;
-  const i = got.findIndex((m) => !(m.t === 'mouse' && m.type === 'move' && m.button === 'none'));
-  return i < 0 ? [] : got.slice(i);
-}
-const mouse = (p, type, at, extra = {}) => p.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, ...extra });
-const keyEvent = (p, type, key, code, extra = {}) => p.send('Input.dispatchKeyEvent', { type, key, code, ...extra });
-async function clip(p, srv, value) {
-  await p.send('Browser.grantPermissions', { origin: srv.origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
-  await p.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-  assert.equal(await p.ev(`navigator.clipboard.writeText(${JSON.stringify(value)}).then(() => 'ok', (e) => String(e))`), 'ok');
-  await p.ev(`document.getElementById('screen').focus()`);
-}
-const ctrlV = async (p) => {
-  await p.hold('Control', true);
-  await keyEvent(p, 'rawKeyDown', 'v', 'KeyV', { windowsVirtualKeyCode: 86, modifiers: 2, commands: ['paste'] });
-  await keyEvent(p, 'keyUp', 'v', 'KeyV', { windowsVirtualKeyCode: 86, modifiers: 2 });
-  await p.hold('Control', false);
-};
-
-test('a click, a double click and a Shift+click each send one click, at the frame\'s point', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 700, height: 700 });
-  try {
-    assert.notEqual(Math.round(s.width), 320, 'the canvas is shown at another size than the frame');
-    const a = pt(s, 0.25, 0.5);
-    let got = await sent(c, () => p.clickAt(a.x, a.y));
-    assert.equal(got.length, 1, JSON.stringify(got));
-    assert.equal(got[0].t, 'mouse'); assert.equal(got[0].type, 'click'); assert.equal(got[0].button, 'left'); assert.equal(got[0].clicks, 1);
-    assert.equal(got[0].mods, undefined);
-    near(got[0], a, 'the click');
-    await sleep(600); // past the double-click window
-    const b = pt(s, 0.75, 0.25);
-    got = await sent(c, async () => { await p.clickAt(b.x, b.y); await p.clickAt(b.x, b.y); });
-    got = got.filter((m) => !(m.type === 'move' && m.button === 'none')); // the helper's travel before its second press
-    assert.deepEqual(got.map((m) => [m.type, m.clicks]), [['click', 1], ['click', 2]], 'the page counts the second click of a double click');
-    near(got[1], b, 'the double click');
-    await sleep(600);
-    got = await sent(c, async () => { await p.hold('Shift', true); await p.clickAt(a.x, a.y, 8); await p.hold('Shift', false); });
-    assert.deepEqual(got.map((m) => [m.t, m.type, m.mods]), [['mouse', 'click', 8]], 'Shift itself sends nothing; the click carries it');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('a drag sends down, moves with its button, and up; a Shift+drag carries Shift on each', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 700, height: 700 });
-  try {
-    const a = pt(s, 0.2, 0.2), b = pt(s, 0.6, 0.7);
-    const drag = (mods = 0) => async () => {
-      await mouse(p, 'mouseMoved', a, { modifiers: mods });
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1, modifiers: mods });
-      await mouse(p, 'mouseMoved', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, { button: 'left', buttons: 1, modifiers: mods });
-      await sleep(50);
-      await mouse(p, 'mouseMoved', b, { button: 'left', buttons: 1, modifiers: mods });
-      await mouse(p, 'mouseReleased', b, { button: 'left', buttons: 0, clickCount: 1, modifiers: mods });
-    };
-    let got = await sent(c, drag());
-    assert.equal(got[0].type, 'down'); near(got[0], a, 'the down, at the press');
-    assert.equal(got.at(-1).type, 'up'); near(got.at(-1), b, 'the up, at the release');
-    const moves = got.slice(1, -1);
-    assert.ok(moves.length >= 1 && moves.every((m) => m.type === 'move' && m.button === 'left'), JSON.stringify(got));
-    assert.ok(got.every((m) => m.mods === undefined));
-    got = await sent(c, async () => { await p.hold('Shift', true); await drag(8)(); await p.hold('Shift', false); });
-    assert.deepEqual([got[0].type, got.at(-1).type], ['down', 'up']);
-    assert.ok(got.every((m) => m.t === 'mouse' && m.mods === 8), JSON.stringify(got));
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('a wheel turn sends one wheel, and the page itself doesn\'t scroll', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 700, height: 700 });
-  try {
-    const a = pt(s, 0.5, 0.5);
-    const got = await sent(c, () => mouse(p, 'mouseWheel', a, { deltaX: 0, deltaY: 120 }));
-    assert.deepEqual(got.map((m) => [m.t, m.dx, m.dy]), [['wheel', 0, 120]]);
-    near(got[0], a, 'the wheel');
-    assert.ok((await p.ev('window.__prevented')).some((e) => e.t === 'wheel' && e.prevented));
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('typed text, Enter, AltGr, Backspace and Ctrl+A each send what the spec says', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv);
-  try {
-    let got = await sent(c, () => p.type('ab'));
-    assert.deepEqual(got, [{ t: 'key', type: 'press', key: 'a', code: 'KeyA', text: 'a' }, { t: 'key', type: 'press', key: 'b', code: 'KeyB', text: 'b' }]);
-    got = await sent(c, async () => { await keyEvent(p, 'keyDown', 'Enter', 'Enter', { windowsVirtualKeyCode: 13 }); await keyEvent(p, 'keyUp', 'Enter', 'Enter', { windowsVirtualKeyCode: 13 }); });
-    assert.deepEqual(got, [{ t: 'key', type: 'press', key: 'Enter', code: 'Enter', text: '\r' }]);
-    // AltGr on Windows is Ctrl and Alt together: how @ is typed on many layouts
-    got = await sent(c, async () => { await keyEvent(p, 'keyDown', '@', 'KeyQ', { text: '@', modifiers: 3, windowsVirtualKeyCode: 81 }); await keyEvent(p, 'keyUp', '@', 'KeyQ', { modifiers: 3, windowsVirtualKeyCode: 81 }); });
-    assert.deepEqual(got, [{ t: 'key', type: 'press', key: '@', code: 'KeyQ', text: '@' }]);
-    // Ctrl+Alt on the letter itself is a chord, on any platform
-    got = await sent(c, async () => { await keyEvent(p, 'rawKeyDown', 'q', 'KeyQ', { modifiers: 3, windowsVirtualKeyCode: 81 }); await keyEvent(p, 'keyUp', 'q', 'KeyQ', { modifiers: 3, windowsVirtualKeyCode: 81 }); });
-    assert.deepEqual(got, [{ t: 'key', type: 'down', key: 'q', code: 'KeyQ', mods: 3 }, { t: 'key', type: 'up', key: 'q', code: 'KeyQ' }]);
-    got = await sent(c, async () => { await keyEvent(p, 'rawKeyDown', 'Backspace', 'Backspace', { windowsVirtualKeyCode: 8 }); await keyEvent(p, 'keyUp', 'Backspace', 'Backspace', { windowsVirtualKeyCode: 8 }); });
-    assert.deepEqual(got, [{ t: 'key', type: 'down', key: 'Backspace', code: 'Backspace' }, { t: 'key', type: 'up', key: 'Backspace', code: 'Backspace' }]);
-    got = await sent(c, async () => { await p.hold('Control', true); await keyEvent(p, 'rawKeyDown', 'a', 'KeyA', { modifiers: 2, windowsVirtualKeyCode: 65 }); await keyEvent(p, 'keyUp', 'a', 'KeyA', { modifiers: 2, windowsVirtualKeyCode: 65 }); await p.hold('Control', false); });
-    assert.deepEqual(got, [{ t: 'key', type: 'down', key: 'a', code: 'KeyA', mods: 2 }, { t: 'key', type: 'up', key: 'a', code: 'KeyA' }]);
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('a real paste sends one paste and no key; a long one goes in whole pieces; too long or empty sends nothing', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv);
-  try {
-    await clip(p, srv, 'owner@shop.example');
-    let got = await sent(c, () => ctrlV(p));
-    assert.deepEqual(got, [{ t: 'paste', text: 'owner@shop.example' }]);
-    assert.ok((await p.ev('window.__prevented')).some((e) => e.t === 'keydown' && e.key === 'v' && !e.prevented), 'Ctrl+V is left to the browser, so its paste fires');
-    const long = `${'x'.repeat(9999)}😀yz`; // the emoji sits over the 10 000-character cut
-    await clip(p, srv, long);
-    got = await sent(c, () => ctrlV(p));
-    assert.equal(got.length, 2, 'two pieces');
-    assert.ok(got.every((m) => m.t === 'paste' && m.text.length <= 10000));
-    assert.equal(got.map((m) => m.text).join(''), long, 'in order, nothing lost');
-    assert.ok(!/[\uD800-\uDBFF]$/.test(got[0].text), 'no piece ends in half an emoji');
-    await clip(p, srv, 'z'.repeat(100001));
-    got = await sent(c, () => ctrlV(p));
-    assert.deepEqual(got, [], 'over 100 000 characters sends nothing');
-    assert.equal(await text(p, 'note'), 'That paste is too long to send.');
-    await clip(p, srv, 'short');
-    got = await sent(c, () => ctrlV(p));
-    assert.deepEqual(got, [{ t: 'paste', text: 'short' }]);
-    assert.equal(await text(p, 'note'), '', 'a paste that goes clears the line');
-    await clip(p, srv, 'z'.repeat(100001));
-    await ctrlV(p);
-    await until(async () => (await text(p, 'note')) !== '', 'the line again');
-    const shown = await canvasState(p);
-    assert.ok(shown.bottom <= shown.vh, 'with the note line shown, the whole frame is still on screen');
-    await clip(p, srv, '');
-    got = await sent(c, () => ctrlV(p));
-    assert.deepEqual(got, [], 'an empty paste sends nothing');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('coordinates follow the newest frame\'s size', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv, { width: 700, height: 700 });
-  try {
-    c.send({ ...SMALL, seq: 2 });
-    let s = await drawn(p, 160, 100);
-    let a = pt(s, 0.5, 0.25);
-    let got = await sent(c, () => p.clickAt(a.x, a.y));
-    near(got[0], a, 'on the 160×100 frame');
-    await sleep(600);
-    c.send({ ...BIG, seq: 3 });
-    s = await drawn(p, 320, 200);
-    a = pt(s, 0.5, 0.25);
-    got = await sent(c, () => p.clickAt(a.x, a.y));
-    near(got[0], a, 'on the 320×200 frame');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('keys the page sends move nothing on it, and the canvas has no menu of its own', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv);
-  try {
-    await sent(c, async () => {
-      await keyEvent(p, 'keyDown', ' ', 'Space', { text: ' ', windowsVirtualKeyCode: 32 }); await keyEvent(p, 'keyUp', ' ', 'Space', { windowsVirtualKeyCode: 32 });
-      await keyEvent(p, 'rawKeyDown', 'ArrowDown', 'ArrowDown', { windowsVirtualKeyCode: 40 }); await keyEvent(p, 'keyUp', 'ArrowDown', 'ArrowDown', { windowsVirtualKeyCode: 40 });
-      await keyEvent(p, 'rawKeyDown', 'Tab', 'Tab', { windowsVirtualKeyCode: 9 }); await keyEvent(p, 'keyUp', 'Tab', 'Tab', { windowsVirtualKeyCode: 9 });
-      const a = pt(s, 0.5, 0.5);
-      await mouse(p, 'mousePressed', a, { button: 'right', buttons: 2, clickCount: 1 });
-      await mouse(p, 'mouseReleased', a, { button: 'right', buttons: 0, clickCount: 1 });
-    });
-    const seen = await p.ev('window.__prevented');
-    for (const k of [' ', 'ArrowDown', 'Tab']) assert.ok(seen.some((e) => e.t === 'keydown' && e.key === k && e.prevented), `${k} default-prevented`);
-    assert.ok(seen.some((e) => e.t === 'contextmenu' && e.prevented), 'the context menu prevented');
-    assert.equal(await p.ev(`document.activeElement.id`), 'screen', 'Tab kept the focus on the canvas');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('a lost pointer capture ends a drag with its up; a press not yet a drag sends nothing', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 700, height: 700 });
-  try {
-    const a = pt(s, 0.2, 0.2), b = pt(s, 0.5, 0.5);
-    const lose = () => p.ev(`document.getElementById('screen').dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1 }))`);
-    let got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', a);
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse(p, 'mouseMoved', b, { button: 'left', buttons: 1 });
-      await sleep(100);
-      await lose();
-      await mouse(p, 'mouseReleased', b, { button: 'left', buttons: 0, clickCount: 1 });
-    });
-    assert.deepEqual(got.map((m) => m.type).filter((t) => t !== 'move'), ['down', 'up'], JSON.stringify(got));
-    near(got.at(-1), b, 'the up, at the last point');
-    await sleep(600);
-    got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', a);
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1 });
-      await lose();
-      await mouse(p, 'mouseReleased', a, { button: 'left', buttons: 0, clickCount: 1 });
-    });
-    assert.deepEqual(got, [], 'a press still waiting to be a click sends nothing once the capture is lost');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('the 4 px rule: a press that moves 3 px is a click at the press; one that moves 6 px, or is released 10 px off, is a drag', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 700, height: 700 });
-  try {
-    const a = pt(s, 0.3, 0.3);
-    const off = (dx) => ({ x: a.x + dx, y: a.y });
-    let got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', a);
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse(p, 'mouseMoved', off(3), { button: 'left', buttons: 1 });
-      await mouse(p, 'mouseReleased', off(3), { button: 'left', buttons: 0, clickCount: 1 });
-    });
-    assert.deepEqual(got.map((m) => m.type), ['click'], JSON.stringify(got));
-    near(got[0], a, 'the click is where the press was');
-    await sleep(600);
-    got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', a);
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse(p, 'mouseMoved', off(6), { button: 'left', buttons: 1 });
-      await mouse(p, 'mouseReleased', off(6), { button: 'left', buttons: 0, clickCount: 1 });
-    });
-    assert.deepEqual(got.map((m) => m.type).filter((t) => t !== 'move'), ['down', 'up'], JSON.stringify(got));
-    await sleep(600);
-    got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', a);
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse(p, 'mouseReleased', off(10), { button: 'left', buttons: 0, clickCount: 1 });
-    });
-    assert.deepEqual(got.map((m) => m.type).filter((t) => t !== 'move'), ['down', 'up'], `released 10 px off: ${JSON.stringify(got)}`);
-    near(got[0], a, 'the down at the press');
-    const r = off(10);
-    near(got.at(-1), { fx: ((r.x - s.left) * s.w) / s.width, fy: ((r.y - s.top) * s.h) / s.height }, 'the up, at the release');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('moves wait for an animation frame, one per frame, and a waiting one goes before the up', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 700, height: 700 });
-  try {
-    const at = (fx, fy) => pt(s, fx, fy);
-    await p.ev('__raf.hold()');
-    let got = await sent(c, async () => { for (let i = 1; i <= 5; i++) await mouse(p, 'mouseMoved', at(0.1 * i, 0.5)); }, 200, { all: true });
-    assert.deepEqual(got, [], 'no move before its frame');
-    let ran;
-    got = await sent(c, async () => { ran = await p.ev('__raf.run()'); }, 200, { all: true });
-    assert.equal(got.length, 1, `one move for five in one frame: ${JSON.stringify(got)} (${ran} frames held)`);
-    near(got[0], at(0.5, 0.5), 'the newest');
-    await p.ev('__raf.hold()');
-    got = await sent(c, async () => { await p.hold('Shift', true); await mouse(p, 'mouseMoved', at(0.6, 0.6), { modifiers: 8 }); await p.hold('Shift', false); await p.ev('__raf.run()'); }, 200, { all: true });
-    assert.deepEqual(got.map((m) => [m.type, m.button, m.mods]), [['move', 'none', 8]], 'a hover move carries Shift');
-    await p.ev('__raf.hold()');
-    const a = at(0.2, 0.2), b = at(0.7, 0.7);
-    got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', a);
-      await mouse(p, 'mousePressed', a, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse(p, 'mouseMoved', b, { button: 'left', buttons: 1 });
-      await mouse(p, 'mouseReleased', b, { button: 'left', buttons: 0, clickCount: 1 });
-    }, 200);
-    assert.deepEqual(got.map((m) => m.type), ['down', 'move', 'up'], `the waiting move goes before the up: ${JSON.stringify(got)}`);
-    near(got[1], b, 'the move');
-    got = await sent(c, () => p.ev('__raf.run()'), 200, { all: true });
-    assert.deepEqual(got, [], 'and nothing after it');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('the wheel scales line and page turns to pixels and clamps them; a drag released off the canvas ends at its edge', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c, s } = await ready(srv, { width: 1200, height: 500 });
-  try {
-    const a = pt(s, 0.5, 0.5);
-    const wheel = (dy, mode) => p.ev(`document.getElementById('screen').dispatchEvent(new WheelEvent('wheel', { deltaY: ${dy}, deltaMode: ${mode}, clientX: ${a.x}, clientY: ${a.y}, bubbles: true, cancelable: true }))`);
-    for (const [dy, mode, want] of [[3, 1, 48], [1, 2, 200], [1e6, 0, 100000], [-1e6, 0, -100000]]) {
-      const got = await sent(c, () => wheel(dy, mode), 200);
-      assert.deepEqual(got.map((m) => [m.t, m.dy]), [['wheel', want]], `deltaY ${dy} in mode ${mode}`);
-    }
-    assert.ok(s.left > 60, 'the canvas has room beside it in a wide window');
-    const from = pt(s, 0.8, 0.5);
-    const out = { x: s.left + s.width + 40, y: s.top - 30 };
-    const got = await sent(c, async () => {
-      await mouse(p, 'mouseMoved', from);
-      await mouse(p, 'mousePressed', from, { button: 'left', buttons: 1, clickCount: 1 });
-      await mouse(p, 'mouseMoved', out, { button: 'left', buttons: 1 });
-      await mouse(p, 'mouseReleased', out, { button: 'left', buttons: 0, clickCount: 1 });
-    });
-    const up = got.at(-1);
-    assert.equal(up.type, 'up', JSON.stringify(got));
-    assert.deepEqual([up.x, up.y], [320, 0], 'the up, clamped to the frame');
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('Ctrl+V on a non-Latin layout still pastes; a Cmd chord whose keyup never comes gets its up when Cmd goes', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv);
-  try {
-    await clip(p, srv, 'привет');
-    let got = await sent(c, async () => {
-      await p.hold('Control', true);
-      await keyEvent(p, 'rawKeyDown', 'м', 'KeyV', { windowsVirtualKeyCode: 86, modifiers: 2, commands: ['paste'] });
-      await keyEvent(p, 'keyUp', 'м', 'KeyV', { windowsVirtualKeyCode: 86, modifiers: 2 });
-      await p.hold('Control', false);
-    });
-    assert.deepEqual(got, [{ t: 'paste', text: 'привет' }], 'the paste, and no key for it');
-    // macOS sends no keyup for a key pressed while Cmd is held
-    got = await sent(c, async () => {
-      await keyEvent(p, 'rawKeyDown', 'Meta', 'MetaLeft', { windowsVirtualKeyCode: 91, modifiers: 4 });
-      await keyEvent(p, 'rawKeyDown', 'a', 'KeyA', { windowsVirtualKeyCode: 65, modifiers: 4 });
-      await keyEvent(p, 'keyUp', 'Meta', 'MetaLeft', { windowsVirtualKeyCode: 91 });
-    });
-    assert.deepEqual(got, [{ t: 'key', type: 'down', key: 'a', code: 'KeyA', mods: 4 }, { t: 'key', type: 'up', key: 'a', code: 'KeyA' }]);
-    // a key still down when the canvas loses focus (Cmd+Tab away) gets its up then
-    got = await sent(c, async () => {
-      await keyEvent(p, 'rawKeyDown', 'Backspace', 'Backspace', { windowsVirtualKeyCode: 8 });
-      await p.ev(`document.getElementById('screen').blur()`);
-      await keyEvent(p, 'keyUp', 'Backspace', 'Backspace', { windowsVirtualKeyCode: 8 });
-    });
-    assert.deepEqual(got, [{ t: 'key', type: 'down', key: 'Backspace', code: 'Backspace' }, { t: 'key', type: 'up', key: 'Backspace', code: 'Backspace' }], 'one up, on blur');
-    got = await sent(c, async () => { await p.ev(`document.getElementById('screen').focus()`); await p.ev(`document.getElementById('screen').blur()`); });
-    assert.deepEqual(got, [], 'and none on the next blur');
-  } finally { await shut(p); await srv.close(); }
-});
-
-// ----- Task 3: the address bar, Back, Sign out of everything --------------------------------------
-// An address-bar entry: the field filled, then a real Enter in it.
-async function go(p, value) {
-  await p.ev(`(() => { const a = document.getElementById('addr'); a.focus(); a.value = ${JSON.stringify(value)}; })()`);
-  await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 });
-  await keyEvent(p, 'keyUp', 'Enter', 'Enter', { windowsVirtualKeyCode: 13 });
-}
-
-test('the address bar sends http and https entries as nav, and refuses every other scheme', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv);
-  try {
-    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'about:blank', 'chrome://settings', 'mailto:owner@shop.example']) {
-      const got = await sent(c, () => go(p, bad), 200);
-      assert.deepEqual(got, [], `${bad} sends nothing`);
-      assert.equal(await text(p, 'note'), 'Only http and https addresses open here.', `${bad} is refused in words`);
-    }
-    const at2048 = `https://shop.example/${'a'.repeat(2048 - 21)}`;
-    assert.equal(at2048.length, 2048);
-    let got = await sent(c, () => go(p, `${at2048}a`), 200);
-    assert.deepEqual(got, [], 'an address of 2049 characters sends nothing');
-    assert.equal(await text(p, 'note'), 'That address is too long.');
-    got = await sent(c, () => go(p, at2048.slice(8) + 'a'), 200);
-    assert.deepEqual(got, [], 'nor one that https:// in front makes 2049');
-    assert.equal(await text(p, 'note'), 'That address is too long.');
-    got = await sent(c, () => go(p, at2048), 200);
-    assert.deepEqual(got, [{ t: 'nav', url: at2048 }], '2048 characters go');
-    for (const [typed, url] of [['shop.example/account', 'https://shop.example/account'], ['  localhost:8080/x ', 'https://localhost:8080/x'], ['http://a.example/', 'http://a.example/'], ['https://shop.example/account', 'https://shop.example/account'], ['HTTPS://Shop.Example/a/../b', 'HTTPS://Shop.Example/a/../b'], ['a.example/?next=https://b.example', 'https://a.example/?next=https://b.example']]) {
-      got = await sent(c, () => go(p, typed), 200);
-      assert.deepEqual(got, [{ t: 'nav', url }], `${JSON.stringify(typed)} sends ${url}`);
-      assert.equal(await text(p, 'note'), '', 'and the refusal line goes');
-    }
-    got = await sent(c, () => p.click('#back'), 200);
-    assert.deepEqual(got, [{ t: 'back' }]);
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('Sign out of everything sends forget only after its confirm', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv);
-  const isOpen = () => p.ev(`document.getElementById('confirm').open`);
-  try {
-    let got = await sent(c, () => p.click('#signout'), 200);
-    assert.deepEqual(got, [], 'opening the confirm sends nothing');
-    assert.equal(await isOpen(), true);
-    assert.equal(await p.ev(`document.getElementById('confirm').textContent.replace(/\\s+/g, ' ').trim()`), 'Sign this project\'s browser out of every site? Every site it is signed into forgets it, and the browser starts again empty. Cancel Sign out of every site');
-    await noHandBack(p);
-    got = await sent(c, () => p.click('#cancel'), 200);
-    assert.deepEqual(got, [], 'Cancel sends nothing');
-    assert.equal(await isOpen(), false);
-    await p.click('#signout');
-    got = await sent(c, async () => { await keyEvent(p, 'rawKeyDown', 'Escape', 'Escape', { windowsVirtualKeyCode: 27 }); await keyEvent(p, 'keyUp', 'Escape', 'Escape', { windowsVirtualKeyCode: 27 }); }, 200);
-    assert.deepEqual(got, [], 'Escape sends nothing');
-    assert.equal(await isOpen(), false);
-    await p.click('#signout');
-    got = await sent(c, () => p.click('#forget'), 200);
-    assert.deepEqual(got, [{ t: 'forget' }]);
-    assert.equal(await isOpen(), false);
-  } finally { await shut(p); await srv.close(); }
-});
-
-test('a url never overwrites what the owner is typing, and is shown as text', { skip, timeout: 60000 }, async () => {
-  const srv = await startServer();
-  const { p, c } = await ready(srv);
-  const value = () => p.ev(`document.getElementById('addr').value`);
-  try {
-    c.send({ t: 'url', url: 'https://shop.example/account' });
-    await until(async () => (await value()) === 'https://shop.example/account', 'the url');
-    await p.ev(`document.getElementById('addr').select()`);
-    await p.click('#addr');
-    await p.ev(`document.getElementById('addr').select()`);
-    await p.type('shop');
-    c.send({ t: 'url', url: 'https://shop.example/other' });
-    await sleep(300);
-    assert.equal(await value(), 'shop', 'the owner\'s edit stays while the field has focus');
-    await p.ev(`document.getElementById('addr').blur()`);
-    assert.equal(await value(), 'https://shop.example/other', 'the newest url shows on blur');
-    await p.ev(`document.getElementById('addr').focus()`);
-    c.send({ t: 'url', url: 'https://shop.example/third' });
-    await sleep(300);
-    await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 });
-    await keyEvent(p, 'keyUp', 'Enter', 'Enter', { windowsVirtualKeyCode: 13 });
-    await until(async () => (await value()) === 'https://shop.example/third', 'the waiting url, shown after a nav');
-    c.send({ t: 'url', url: 'https://a.example/<i>hi<i>' });
-    await until(async () => (await value()) === 'https://a.example/<i>hi<i>', 'the url with markup in it, as text');
-    assert.equal(await p.ev(`document.querySelector('i')`), null, 'no element made of it');
   } finally { await shut(p); await srv.close(); }
 });
 
@@ -952,8 +439,11 @@ test('nothing typed is kept in page memory after it is sent', { skip, timeout: 1
 });
 
 test('nothing on the page is reachable from another origin', { skip, timeout: 60000 }, async () => {
-  const html = fs.readFileSync(PAGE, 'utf8');
-  for (const word of ['postMessage', 'localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'window.name', 'document.domain', 'history.', 'location.hash']) assert.ok(!html.includes(word), `the page never uses ${word}`);
+  // apps@1 (kit-1019's port; kit-986): the page's own code is the built page and the view's source
+  const dir = new URL('../apps/dashboard/src/views/browser/', import.meta.url);
+  const code = [cliRead(fs.readFileSync, fs, PAGE, 'utf8'), ...fs.readdirSync(dir).filter((f) => /\.tsx?$/.test(f)).map((f) => cliRead(fs.readFileSync, fs, new URL(f, dir), 'utf8'))];
+  assert.ok(code.length >= 4, 'the page and the view\'s code (index.tsx, start.tsx, view.ts)');
+  for (const word of ['postMessage', 'localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'window.name', 'document.domain', 'history.', 'location.hash']) assert.ok(code.every((c) => !c.includes(word)), `the page never uses ${word}`);
   const srv = await startServer();
   const framer = http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html' }); s.end(`<!doctype html><iframe src="${srv.origin}/"></iframe>`); });
   await new Promise((r) => framer.listen(0, '127.0.0.1', r));
@@ -964,7 +454,9 @@ test('nothing on the page is reachable from another origin', { skip, timeout: 60
     p = await open(srv);
     await srv.waitConn(1);
     const added = (await p.ev('Object.keys(window)')).filter((k) => !blank.includes(k));
-    assert.deepEqual(added, [], 'the page adds no global');
+    // Next's fixed runtime globals (ruling on kit-1019 design-change-1), and nothing else
+    const NEXT = ['TURBOPACK', '__next_f', 'NEXT_DEPLOYMENT_ID', 'next', '__webpack_hash__'];
+    assert.deepEqual(added.filter((k) => !NEXT.includes(k)), [], 'the page adds no global but Next\'s runtime ones');
     const win = (await p.send('Runtime.evaluate', { expression: 'window', objectGroup: 'w' })).result.objectId;
     const types = (await p.send('DOMDebugger.getEventListeners', { objectId: win })).listeners.map((l) => l.type);
     assert.ok(!types.includes('message'), `no message listener (${types})`);
@@ -1029,4 +521,205 @@ test('an address or Back with no socket says it wasn\'t sent', { skip, timeout: 
     assert.equal(await text(p, 'note'), '');
     assert.deepEqual(srv.conns.flatMap((k) => k.got.filter((m) => m.t === 'nav' || m.t === 'back')), [{ t: 'nav', url: 'https://shop.example/account' }], 'nothing from while it was down');
   } finally { await shut(p); await srv.close(); }
+});
+
+// ----- a page's dialog, the owner's to answer (kit-770) -----------------------------------------
+const ASK = { t: 'dialog', id: 'd-0123456789abcdef', kind: 'confirm', url: 'https://shop.example/pay', text: 'Pay <b id="x">now</b>?' };
+const askBox = (p, id) => p.ev(`(() => { const b = document.getElementById('${id}').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+const press = async (p, at) => { for (const type of ['mousePressed', 'mouseReleased']) await mouse(p, type, at, { button: 'left', clickCount: 1 }); };
+const askOpen = (p) => p.ev(`document.getElementById('ask').open`);
+const armed = (p) => until(() => p.ev(`!document.getElementById('ask-yes').disabled`), 'the answers armed');
+
+test('a page\'s dialog: who asks, its words as text, and each answer names it once', { skip, timeout: 60000 }, async () => {
+  const srv = await startServer();
+  let p;
+  try {
+    let c;
+    ({ p, c } = await ready(srv));
+    c.send(ASK);
+    await until(() => askOpen(p), 'the dialog');
+    assert.equal(await text(p, 'ask-said'), ASK.text);
+    assert.equal(await p.ev(`document.getElementById('x')`), null, 'never markup');
+    assert.match(await text(p, 'ask-from'), /shop\.example/);
+    assert.deepEqual([await text(p, 'ask-no'), await text(p, 'ask-yes')], ['Cancel', 'OK']);
+    await noHandBack(p);
+    const at = await askBox(p, 'ask-yes');
+    // just appeared: neither a press nor Enter or Escape answers it
+    assert.deepEqual(await sent(c, async () => { await press(p, at); await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 }); await keyEvent(p, 'rawKeyDown', 'Escape', 'Escape', { windowsVirtualKeyCode: 27 }); }, 100), []);
+    assert.equal(await askOpen(p), true);
+    await armed(p);
+    // a double press sends one answer, and its second press reaches nothing under it
+    assert.deepEqual(await sent(c, async () => { await press(p, at); await press(p, at); }), [{ t: 'dialog', id: ASK.id, accept: true }]);
+    assert.equal(await askOpen(p), true, 'up until the daemon says it ended');
+    await armed(p); // a dropped answer can be pressed again
+    assert.deepEqual(await sent(c, async () => press(p, at)), [{ t: 'dialog', id: ASK.id, accept: true }]);
+    const end = async (id) => { c.send({ t: 'dialog_end', id }); await until(async () => !(await askOpen(p)), `${id} down`); };
+    // once it goes, for a second nothing but an up reaches the page in Chrome: press, wheel, move, key, Back
+    const quietly = await sent(c, async () => {
+      await end(ASK.id);
+      await press(p, at);
+      await mouse(p, 'mouseWheel', at, { deltaX: 0, deltaY: 50 });
+      await p.ev(`document.getElementById('screen').focus()`);
+      await keyEvent(p, 'keyDown', 'a', 'KeyA', { text: 'a', windowsVirtualKeyCode: 65 });
+      await p.ev(`document.getElementById('back').click()`);
+    }, 200, { all: true });
+    assert.deepEqual(quietly.filter((m) => m.type !== 'up'), [], 'the quiet second');
+    assert.match(await text(p, 'note'), /not sent/, 'Back is said not to be sent');
+    c.send({ ...ASK, id: 'd-4444444444444444', frame: true });
+    await until(() => askOpen(p), 'a frame\'s');
+    assert.match(await text(p, 'ask-from'), /^A frame in the page at shop\.example/);
+    // shown again: off for another second
+    await armed(p);
+    assert.deepEqual(await sent(c, async () => { await p.ev(`document.dispatchEvent(new Event('visibilitychange'))`); await press(p, at); }, 200), [], 'shown again');
+    // a browser that closes the modal has it opened again, off for another second
+    await armed(p);
+    assert.deepEqual(await sent(c, async () => { await p.ev(`document.getElementById('ask').close()`); await until(() => askOpen(p), 'opened again'); await press(p, at); }, 200), [], 'opened again');
+    // a key held from before doesn't answer, a fresh one does
+    await armed(p);
+    await p.ev(`document.getElementById('ask-from').focus()`);
+    await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 }); // pressed afresh, on neither answer, then held
+    await p.ev(`document.getElementById('ask-yes').focus()`);
+    assert.deepEqual(await sent(c, () => keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13, autoRepeat: true }), 200), [], 'a repeating key');
+    assert.deepEqual(await sent(c, () => keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 }), 200), [{ t: 'dialog', id: 'd-4444444444444444', accept: true }]);
+    await end('d-4444444444444444');
+    // a prompt: its default, the text typed, Cancel without it
+    for (const [id, kind, accept] of [['d-1111111111111111', 'prompt', true], ['d-2222222222222222', 'prompt', false], ['d-3333333333333333', 'beforeunload', true]]) {
+      c.send({ ...ASK, id, kind, text: 'Name?', ...(kind === 'prompt' ? { default: 'Sam' } : {}) });
+      await until(() => askOpen(p), id);
+      await armed(p);
+      if (kind === 'prompt') {
+        assert.equal(await p.ev(`document.getElementById('ask-text').value`), 'Sam');
+        await p.ev(`(() => { const i = document.getElementById('ask-text'); i.focus(); i.select(); })()`);
+        await p.send('Input.insertText', { text: 'Ann' });
+      }
+      const want = { t: 'dialog', id, accept, ...(kind === 'prompt' && accept ? { text: 'Ann' } : {}) };
+      if (kind === 'beforeunload') assert.deepEqual([await text(p, 'ask-no'), await text(p, 'ask-yes')], ['Stay', 'Leave']);
+      if (kind === 'beforeunload') assert.equal(await text(p, 'ask-from'), 'The page at shop.example asks before leaving. What you entered may be lost.');
+      assert.equal(await p.ev(`document.activeElement.id`), kind === 'prompt' ? 'ask-text' : 'ask-from', 'focus on neither answer');
+      assert.deepEqual(await sent(c, async () => press(p, await askBox(p, accept ? 'ask-yes' : 'ask-no'))), [want]);
+      await end(id);
+    }
+  } finally { if (p) await shut(p); await srv.close(); }
+});
+
+test('a page\'s dialog that swaps under the pointer arms again; one that ends is taken down; a malformed one is not shown', { skip, timeout: 60000 }, async () => {
+  const srv = await startServer();
+  let p;
+  try {
+    let c;
+    ({ p, c } = await ready(srv));
+    for (const bad of [{ ...ASK, id: 'nope' }, { ...ASK, kind: 'alert' }, { ...ASK, url: 'javascript:1' }, { ...ASK, text: 'x'.repeat(2001) }, { ...ASK, extra: 1 }, { ...ASK, default: 'x' }, { ...ASK, kind: 'constructor' }, { ...ASK, id: [ASK.id] }, { ...ASK, url: 'https://a:99999/' }, { ...ASK, frame: false }]) c.send(bad);
+    await sleep(300);
+    assert.equal(await askOpen(p), false);
+    c.send(ASK);
+    await until(() => askOpen(p), 'a good one after them');
+    assert.deepEqual(await sent(c, async () => press(p, await askBox(p, 'ask-yes')), 200), [], 'armed as ever after them');
+    c.send({ ...ASK, id: 'd-1111111111111111', text: 'second' });
+    await until(() => askOpen(p), 'the first');
+    await armed(p);
+    const at = await askBox(p, 'ask-yes');
+    await p.ev(`document.getElementById('ask-yes').focus()`);
+    let focus = null;
+    const got = await sent(c, async () => { c.send({ t: 'dialog_end', id: ASK.id }); await until(async () => (await text(p, 'ask-said')) === 'second', 'the second'); focus = await p.ev(`document.activeElement.id`); await press(p, at); }, 200);
+    assert.equal(focus, 'ask-from', 'the second starts on neither answer');
+    assert.deepEqual(got, [], 'the swap is not answered by a press meant for the first');
+    // a press begun before the answers armed, and let go after, is no answer
+    const early = await sent(c, async () => {
+      await p.ev(`dispatchEvent(new Event('resize'))`);
+      await mouse(p, 'mousePressed', at, { button: 'left', clickCount: 1 });
+      await armed(p);
+      await mouse(p, 'mouseReleased', at, { button: 'left', clickCount: 1 });
+    }, 200);
+    assert.deepEqual(early, [], 'a press begun before they armed');
+    c.send({ t: 'dialog_end', id: 'd-1111111111111111' });
+    await until(async () => !(await askOpen(p)), 'taken down');
+    c.send({ ...ASK, id: 'd-2222222222222222' });
+    await until(() => askOpen(p), 'the third');
+    c.close();
+    await until(async () => !(await askOpen(p)), 'down with its socket');
+  } finally { if (p) await shut(p); await srv.close(); }
+});
+
+test('a press or key held across a page\'s dialog never reaches Chrome; Sign out still can, and its own question goes when one arrives', { skip, timeout: 60000 }, async () => {
+  const srv = await startServer();
+  let p;
+  try {
+    let c;
+    ({ p, c } = await ready(srv));
+    const at = await askBox(p, 'screen');
+    const down = (id) => { c.send({ t: 'dialog_end', id }); return until(async () => !(await askOpen(p)), 'down'); };
+    // a press on the canvas, let go well after the dialog has come and gone
+    await mouse(p, 'mousePressed', at, { button: 'left', clickCount: 1 });
+    const press1 = await sent(c, async () => {
+      c.send(ASK);
+      await until(() => askOpen(p), 'the dialog');
+      await down(ASK.id);
+      await sleep(1200);
+      await mouse(p, 'mouseReleased', at, { button: 'left', clickCount: 1 });
+    }, 300, { all: true });
+    assert.deepEqual(press1.filter((m) => m.t === 'mouse' && m.type !== 'move'), [], 'a held press');
+    // a drag in progress ends with an up, where it was
+    const drag = await sent(c, async () => {
+      await mouse(p, 'mousePressed', at, { button: 'left', clickCount: 1 });
+      await mouse(p, 'mouseMoved', { x: at.x + 30, y: at.y }, { button: 'left', buttons: 1 });
+      c.send({ ...ASK, id: 'd-1111111111111111' });
+      await until(() => askOpen(p), 'the dialog');
+      await mouse(p, 'mouseReleased', at, { button: 'left', clickCount: 1 });
+      await down('d-1111111111111111');
+      await sleep(1200);
+    }, 300, { all: true });
+    assert.deepEqual(drag.filter((m) => m.t === 'mouse' && m.type !== 'move').map((m) => m.type), ['down', 'up'], 'the drag ends');
+    // one finger held across it, another pressed after: lifting the first sends nothing of the second's
+    const touch = (type, pts) => p.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const A = { x: at.x - 40, y: at.y, id: 1 }, B = { x: at.x + 40, y: at.y, id: 2 };
+    const fingers = await sent(c, async () => {
+      await touch('touchStart', [A]);
+      c.send({ ...ASK, id: 'd-6666666666666666' });
+      await until(() => askOpen(p), 'the dialog');
+      await down('d-6666666666666666');
+      await sleep(1200);
+      await touch('touchStart', [A, B]);
+      await touch('touchEnd', [A]);
+    }, 300, { all: true });
+    assert.deepEqual(fingers.filter((m) => m.t === 'mouse' && m.type !== 'move'), [], 'the first finger lifted');
+    await touch('touchEnd', []);
+    // Enter pressed while one was up and still held when it goes: its repeats reach nothing
+    const keys = await sent(c, async () => {
+      c.send({ ...ASK, id: 'd-2222222222222222' });
+      await until(() => askOpen(p), 'the dialog');
+      await down('d-2222222222222222');
+      await sleep(1200);
+      await p.ev(`document.getElementById('screen').focus()`);
+      await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13, autoRepeat: true });
+    }, 300, { all: true });
+    assert.deepEqual(keys.filter((m) => m.t === 'key'), [], 'a held key');
+    // the same pressed first in the quiet second, or held with focus on Back
+    const later = await sent(c, async () => {
+      c.send({ ...ASK, id: 'd-5555555555555555' });
+      await until(() => askOpen(p), 'the dialog');
+      await down('d-5555555555555555');
+      await p.ev(`document.getElementById('screen').focus()`);
+      await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 });
+      await sleep(1200);
+      await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13, autoRepeat: true });
+      await p.ev(`document.getElementById('back').focus()`);
+      await keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13, autoRepeat: true });
+    }, 300, { all: true });
+    assert.deepEqual(later.filter((m) => m.t === 'key' || m.t === 'back'), [], 'held from the quiet second, or on Back');
+    await keyEvent(p, 'keyUp', 'Enter', 'Enter', { windowsVirtualKeyCode: 13 });
+    await p.ev(`document.getElementById('screen').focus()`);
+    const fresh = await sent(c, () => keyEvent(p, 'keyDown', 'Enter', 'Enter', { text: '\r', windowsVirtualKeyCode: 13 }), 300);
+    assert.deepEqual(fresh.map((m) => m.t), ['key'], 'a fresh press');
+    // Sign out's question goes when one arrives, and Sign out is sent even in the quiet second
+    await p.click('#signout');
+    await until(() => p.ev(`document.getElementById('confirm').open`), 'the question');
+    c.send({ ...ASK, id: 'd-3333333333333333' });
+    await until(() => askOpen(p), 'the dialog');
+    assert.equal(await p.ev(`document.getElementById('confirm').open`), false, 'its question is gone');
+    const out = await sent(c, async () => {
+      await down('d-3333333333333333');
+      await p.ev(`document.getElementById('signout').click(); document.getElementById('forget').click()`);
+    }, 300, { all: true });
+    assert.deepEqual(out.filter((m) => m.t === 'forget'), [{ t: 'forget' }], 'Sign out in the quiet second');
+  } finally { if (p) await shut(p); await srv.close(); }
 });

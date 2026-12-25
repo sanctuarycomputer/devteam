@@ -9,12 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const lib = path.join(testDir, 'lib');
 const fresh = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `dtr-test-${name}-`));
+// CI's DEVTEAM_TEST_FIT_TIMEOUTS would change the watchdogs a runner here prints: a test sets it itself
 const nodeEnv = (extra) => {
-  const env = { ...process.env, ...extra };
+  const env = { ...process.env, DEVTEAM_TEST_FIT_TIMEOUTS: undefined, ...extra };
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   return env;
 };
@@ -61,18 +63,55 @@ test('cli-runner keeps its compile cache in DEVTEAM_TEST_SHARED_TMP', { skip: !m
   }
 });
 
+// kit-950: a warm process reports its exit only after the script's own exit listeners have run. The
+// kit writes run/cache as it ends; a test that reads it once runNode returns must find it written.
+// No timing: each listener looks at its slot (cli.mjs's dt-cli-*/<n> under TMPDIR, the one holding
+// the request) and says whether the runner had already reported, its exit file there or the slot
+// gone. Run in the old order, the answer is "late" or not yet written; never "ok".
+test('cli-runner reports the exit after the script\'s own exit listeners', () => {
+  const S = fresh('exit-order');
+  const T = fresh('exit-order-tmp');
+  try {
+    const script = path.join(S, 'late.mjs');
+    const mark = path.join(S, 'mark');
+    fs.writeFileSync(script, `import fs from 'node:fs';
+import path from 'node:path';
+const T = ${JSON.stringify(T)};
+const slot = fs.readdirSync(T).filter((d) => d.startsWith('dt-cli-')).flatMap((d) => fs.readdirSync(path.join(T, d)).map((n) => path.join(T, d, n))).find((d) => fs.existsSync(path.join(d, 'req.json')));
+const said = (who) => () => { const reported = !slot || !fs.existsSync(slot) || fs.existsSync(path.join(slot, 'exit')); fs.appendFileSync(${JSON.stringify(mark)}, who + (reported ? ':late ' : ':ok ')); };
+// one listener added as the script loads, one later (as the kit adds its cache writers)
+process.on('exit', said('a'));
+setTimeout(() => { process.once('exit', said('b')); process.exitCode = 3; }, 10);
+`);
+    const code = `import fs from 'node:fs';
+      import { runNode } from ${JSON.stringify(pathToFileURL(path.join(lib, 'cli.mjs')).href)};
+      const r = runNode(${JSON.stringify(script)}, [], { env: { PATH: process.env.PATH, TMPDIR: ${JSON.stringify(T)} } });
+      let seen = null; try { seen = fs.readFileSync(${JSON.stringify(mark)}, 'utf8'); } catch {}
+      console.log(JSON.stringify({ status: r.status, seen }));`;
+    // DEVTEAM_TEST_COLD would bypass the warm runner this checks; TMPDIR puts its slots where the script looks
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: nodeEnv({ DEVTEAM_TEST_COLD: undefined, TMPDIR: T }), encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    const o = JSON.parse(r.stdout);
+    assert.equal(o.seen, 'a:ok b:ok ', 'R1: both exit listeners ran before the runner reported the exit');
+    assert.equal(o.status, 3, 'R2: the exit code is the script\'s');
+  } finally {
+    fs.rmSync(S, { recursive: true, force: true });
+    fs.rmSync(T, { recursive: true, force: true });
+  }
+});
+
 // ---- the runner's pure parts (T2) ----
 const R = await import('./run.mjs');
 const root = R.ROOT;
 const runMjs = path.join(testDir, 'run.mjs');
-const src = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const src = (rel) => cliRead(fs.readFileSync, fs, path.join(root, rel), 'utf8');
 const allFiles = () => fs.readdirSync(testDir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
 const runSync = (args, opts = {}) => spawnSync(process.execPath, [runMjs, ...args], { cwd: root, encoding: 'utf8', timeout: 60000, env: nodeEnv(opts.env), ...opts });
 
 test('groups by rule', () => {
   assert.equal(R.groupOf('test/kit.test.mjs', src('test/kit.test.mjs')), 'chain');
   assert.equal(R.groupOf('test/bounds.test.mjs', src('test/bounds.test.mjs')), 'alone');
-  assert.equal(R.groupOf('test/dashboard.test.mjs', src('test/dashboard.test.mjs')), 'chrome');
+  assert.equal(R.groupOf('test/dashboard.presses.test.mjs', src('test/dashboard.presses.test.mjs')), 'chrome');
   assert.equal(R.groupOf('test/search.test.mjs', src('test/search.test.mjs')), 'rest');
   assert.equal(R.groupOf('test/x.test.mjs', "const c = await import('./lib/chrome.mjs');\n"), 'chrome');
   assert.equal(R.groupOf('test/x.test.mjs', "// see './lib/chrome.mjs' for how\nimport fs from 'node:fs';\n"), 'rest');
@@ -82,31 +121,122 @@ test('groups by rule', () => {
   assert.equal(R.groupOf('test/x.test.mjs', "if (x === '1') await import('./lib/chrome.mjs');\n"), 'rest');
   assert.equal(R.groupOf('test/x.test.mjs', "if (x) {\n  await import('./lib/chrome.mjs');\n}\n"), 'chrome');
   const plan = R.planRun({ files: [], groups: ['chain', 'alone'], shard: null }, root);
-  assert.deepEqual(plan.map((p) => p.file), ['test/bounds.test.mjs', 'test/kit.test.mjs']);
+  assert.deepEqual(plan.map((p) => p.file), ['test/bounds.test.mjs', 'test/browser-handover.close.end.test.mjs', 'test/browser-handover.close.mid.test.mjs', 'test/browser-handover.close.test.mjs', 'test/kit.test.mjs']);
 });
 
 test('shards cover each file once and balance', () => {
   const w = new Map(Object.entries({ a: 10, b: 9, c: 5, d: 4, e: 1 }));
   assert.deepEqual(R.shard(['a', 'b', 'c', 'd', 'e'], w, 2), [['a', 'd', 'e'], ['b', 'c']]);
   const files = allFiles();
-  const timings = JSON.parse(fs.existsSync(path.join(testDir, 'timings.json')) ? fs.readFileSync(path.join(testDir, 'timings.json'), 'utf8') : '{"files":{}}').files;
-  const weights = R.weightsFor(files, timings);
-  for (let n = 1; n <= 4; n++) {
-    const shards = R.shard(files, weights, n);
-    assert.equal(shards.length, n);
-    const all = shards.flat();
-    assert.equal(new Set(all).size, all.length, `no file twice at n=${n}`);
-    assert.deepEqual([...all].sort(), files);
+  const timings = JSON.parse(fs.existsSync(path.join(testDir, 'timings.json')) ? cliRead(fs.readFileSync, fs, path.join(testDir, 'timings.json'), 'utf8') : '{"files":{}}');
+  // files, and every major's section: each deals every file once, at every n --shard takes
+  for (const [name, map] of [['files', timings.files], ...Object.entries(timings.majors ?? {}).map(([m, v]) => [`majors.${m}`, v])]) {
+    const weights = R.weightsFor(files, map);
+    for (let n = 1; n <= 16; n++) {
+      const shards = R.shard(files, weights, n);
+      assert.equal(shards.length, n);
+      const all = shards.flat();
+      assert.equal(new Set(all).size, all.length, `no file twice at n=${n} (${name})`);
+      assert.deepEqual([...all].sort(), files, `every file at n=${n} (${name})`);
+    }
   }
-  assert.equal(R.weightsFor(['x', 'y', 'z', 'new'], { x: 1, y: 2, z: 9 }).get('new'), 2, 'the median, not the mean');
-  assert.equal(R.weightsFor(['w', 'x', 'y', 'z', 'new'], { w: 1, x: 2, y: 9, z: 10 }).get('new'), 5.5, 'an even count: the middle two averaged');
+  assert.equal(R.weightsFor(['x', 'y', 'z', 'new'], { x: 1, y: 2, z: 9 }).get('new'), 9, 'the 90th percentile (kit-1090), not the median');
+  assert.equal(R.weightsFor(['w', 'x', 'y', 'z', 'new'], { w: 1, x: 2, y: 9, z: 10 }).get('new'), 10, 'an even count: nearest rank, ceil(0.9 * 4)');
   const ones = new Map([['c', 1], ['a', 1], ['b', 1]]);
   assert.deepEqual(R.shard(['c', 'a', 'b'], ones, 1), [['a', 'b', 'c']], 'equal weights: by path');
   assert.equal(R.weightsFor(['new'], {}).get('new'), 1);
 });
 
+// ---- per-major weights (kit-220) ----
+// A scratch root with its own test/timings.json: one chrome file (it imports ./lib/chrome.mjs) and
+// rest files a, b, c, d and new.
+const T = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [`test/${k}.test.mjs`, v]));
+const L = (...names) => names.map((k) => `test/${k}.test.mjs`);
+function weightsRoot(t, timings) {
+  const dir = fresh('weights');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'test'));
+  fs.writeFileSync(path.join(dir, 'test', 'chromey.test.mjs'), "import { openChrome } from './lib/chrome.mjs';\n");
+  for (const f of ['a', 'b', 'c', 'd', 'new']) fs.writeFileSync(path.join(dir, 'test', `${f}.test.mjs`), "import { test } from 'node:test';\n");
+  fs.writeFileSync(path.join(dir, 'test', 'timings.json'), JSON.stringify(timings));
+  return dir;
+}
+// every shard planRun deals, on the given Node major
+const dealt = (dir, files, n, major) => Array.from({ length: n }, (_, k) => R.planRun({ files, groups: null, shard: { i: k + 1, n } }, dir, major).map((p) => p.file));
+
+test('planRun deals by the running major\'s section', (t) => {
+  const dir = weightsRoot(t, { files: T({ chromey: 176, a: 50, b: 40, c: 30, d: 20 }), majors: { 18: T({ chromey: 0.2, a: 50, b: 40, c: 30, d: 20 }) } });
+  const files = L('chromey', 'a', 'b', 'c', 'd');
+  assert.equal(R.planRun({ files, groups: null, shard: null }, dir, 18).find((p) => p.file === 'test/chromey.test.mjs').group, 'chrome');
+  assert.deepEqual(dealt(dir, files, 2, 18), [L('a', 'd', 'chromey'), L('b', 'c')], 'Node 18: chromey weighs 0.2, its section\'s, not 176');
+  assert.deepEqual(dealt(dir, files, 2, 22), [L('chromey'), L('a', 'b', 'c', 'd')], 'Node 22 has no section: files');
+});
+
+test('with no major given, planRun deals by the running Node major\'s section', (t) => {
+  assert.equal(R.nodeMajor('18.20.4'), 18);
+  assert.equal(R.nodeMajor('24.0.0'), 24);
+  const here = String(Number(process.versions.node.split('.')[0]));
+  assert.equal(R.nodeMajor(), Number(here));
+  // as main() calls it: no third argument
+  const dir = weightsRoot(t, { files: T({ chromey: 176, a: 50, b: 40, c: 30, d: 20 }), majors: { [here]: T({ chromey: 0.2, a: 50, b: 40, c: 30, d: 20 }) } });
+  const files = L('chromey', 'a', 'b', 'c', 'd');
+  const got = [1, 2].map((i) => R.planRun({ files, groups: null, shard: { i, n: 2 } }, dir).map((p) => p.file));
+  assert.deepEqual(got, [L('a', 'd', 'chromey'), L('b', 'c')], `Node ${here}'s section, not files`);
+});
+
+test('no majors section deals as main does', (t) => {
+  const timings = { files: T({ a: 10, b: 9, c: 5, d: 4, chromey: 1 }) };
+  const dir = weightsRoot(t, timings);
+  const files = L('a', 'b', 'c', 'd', 'chromey');
+  const main = R.shard(files, R.weightsFor(files, timings.files), 2);
+  assert.deepEqual(main, [L('a', 'd', 'chromey'), L('b', 'c')]);
+  for (const major of [18, 22]) assert.deepEqual(dealt(dir, files, 2, major), main, `Node ${major}`);
+});
+
+test('a file missing from the section weighs its 90th percentile; a major with none falls back', (t) => {
+  const files = L('a', 'b', 'c', 'new');
+  // new weighs 9 (the 90th percentile of 1, 2, 9): c then b, new then a; weighed 100, new is alone
+  const byEstimate = [L('c', 'b'), L('new', 'a')];
+  const by100 = [L('new'), L('c', 'b', 'a')];
+  const dir = weightsRoot(t, { files: T({ a: 1, b: 2, c: 9, new: 100 }), majors: { 18: T({ a: 1, b: 2, c: 9 }), 22: {} } });
+  assert.deepEqual(dealt(dir, files, 2, 18), byEstimate, 'Node 18: new is missing from its section, so it weighs the section\'s 90th percentile, not files\' 100');
+  assert.deepEqual(dealt(dir, files, 2, 20), by100, 'Node 20 has no section: files');
+  assert.deepEqual(dealt(dir, files, 2, 22), by100, 'an empty section is no section: files');
+  const dir2 = weightsRoot(t, { files: T({ a: 1, b: 2, c: 9 }), majors: { 18: T({ a: 1, b: 2, c: 9 }) } });
+  assert.deepEqual(dealt(dir2, files, 2, 20), byEstimate, 'no section and not in files: files\' 90th percentile');
+  for (const majors of [[], 'x', null, { 20: [1] }, { 20: 'x' }, { 20: T({ a: 'x', b: -1 }) }]) {
+    const d = weightsRoot(t, { files: T({ a: 1, b: 2, c: 9, new: 100 }), majors });
+    assert.deepEqual(dealt(d, files, 2, 20), by100, `majors ${JSON.stringify(majors)}: files`);
+  }
+});
+
+test('timings.json has a section for every tested major', () => {
+  const o = JSON.parse(src('test/timings.json'));
+  assert.ok(typeof o.run === 'string' && o.run, 'the run id');
+  for (const m of ['18', '20', '22', '24']) {
+    const s = o.majors?.[m];
+    assert.ok(s && typeof s === 'object' && !Array.isArray(s) && Object.keys(s).length, `a section for Node ${m}`);
+    for (const [f, v] of Object.entries(s)) assert.ok(typeof v === 'number' && v >= 0, `Node ${m}: ${f} weighs ${v}`);
+  }
+});
+
+test('the header documents per-major weights', () => {
+  const head = src('test/run.mjs').split(/^import /m)[0];
+  assert.match(head, /"majors"/);
+  assert.match(head, /no section[^.]*\bfiles\b/i);
+  assert.match(head, /missing from (?:its|that|the) section[^.]*90th percentile/i);
+  assert.match(head, /n from 1 to 16/);
+});
+
+test('--shard takes n up to 16', () => {
+  for (const ok of ['5/5', '1/5', '8/8', '1/8', '12/12', '16/16']) assert.deepEqual(R.parseArgs(['--shard', ok], {}, root).shard, { i: Number(ok.split('/')[0]), n: Number(ok.split('/')[1]) }, ok);
+  for (const bad of ['0/5', '6/5', '0/8', '17/16', '1/17']) assert.throws(() => R.parseArgs(['--shard', bad], {}, root), /n from 1 to 16/, bad);
+  for (const [a, code] of [['5/5', 0], ['12/12', 0], ['16/16', 0], ['17/16', 2]]) assert.equal(runSync(['--list', '--shard', a]).status, code, a);
+  assert.match(src('README.md'), /^- `--shard i\/n`: the i-th of n shards \(n from 1 to 16\)/m, 'README says 16 too');
+});
+
 test('parseArgs', () => {
-  for (const bad of [['--file-timeout', '99999999'], ['--shard', '0/2'], ['--shard', '3/2'], ['--shard', '1/5'], ['--group', 'nope'], ['--concurrency', '0'], ['--bogus'], ['test/no-such.test.mjs']]) {
+  for (const bad of [['--file-timeout', '99999999'], ['--shard', '0/2'], ['--shard', '3/2'], ['--shard', '1/17'], ['--group', 'nope'], ['--concurrency', '0'], ['--bogus'], ['test/no-such.test.mjs']]) {
     assert.throws(() => R.parseArgs(bad, {}, root), R.UsageError, bad.join(' '));
   }
   assert.deepEqual(R.parseArgs(['--group', 'chain,alone'], {}, root).groups, ['chain', 'alone']);
@@ -147,7 +277,11 @@ test('parseArgs', () => {
 
 test('timeouts and rows', () => {
   assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', null), 600);
-  assert.equal(R.timeoutOf('test/dashboard.test.mjs', 'chrome', null), 600);
+  assert.equal(R.timeoutOf('test/dashboard.instances.test.mjs', 'rest', null), 300);
+  // kit-210: none of dashboard.test.mjs's split pieces needs a long watchdog (dashboard-data-at-once,
+  // a separate file on real builds, is LONG as it is load-sensitive)
+  assert.equal(Object.keys(R.LONG).filter((f) => f.startsWith('test/dashboard.')).length, 0);
+  assert.equal(R.timeoutOf('test/dashboard-data-at-once.test.mjs', 'rest', null, 162.8), 600);
   assert.equal(R.timeoutOf('test/search.test.mjs', 'rest', null), 300);
   assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', 7), 7);
   assert.equal(R.nearTimeout(251, 300), true);
@@ -155,6 +289,38 @@ test('timeouts and rows', () => {
   assert.match(R.rowFor({ file: 'test/a.test.mjs', run: 1, seconds: 251, result: 'ok', timeout: 300, repeat: 1 }), /^test\/a\.test\.mjs\s+251\.0\s+ok, near timeout$/);
   assert.doesNotMatch(R.rowFor({ file: 'test/a.test.mjs', run: 1, seconds: 249, result: 'ok', timeout: 300, repeat: 1 }), /near timeout|run/);
   assert.match(R.rowFor({ file: 'test/a.test.mjs', run: 2, seconds: 1, result: 'failed (exit 1)', timeout: 300, repeat: 3 }), /failed \(exit 1\) \(run 2\)$/);
+});
+
+// DEVTEAM_TEST_FIT_TIMEOUTS (test.yml): a watchdog of 3 times the file's time in test/timings.json,
+// 120 s at least, the base at most; --file-timeout still wins, and a file with no time keeps the base
+test('fitted watchdogs', (t) => {
+  assert.equal(R.fitTimeout(300, 1.3), 120, 'a file of seconds: the floor');
+  assert.equal(R.fitTimeout(300, 82.2), 247);
+  assert.equal(R.fitTimeout(300, 162.5), 300, 'never past the base');
+  assert.equal(R.fitTimeout(600, 250), 600);
+  for (const none of [null, undefined, -1, 'x', NaN]) assert.equal(R.fitTimeout(300, none), 300, String(none));
+  assert.equal(R.timeoutOf('test/a.test.mjs', 'rest', null, 10), 120);
+  // finals F1: the chain and the LONG files are never fitted below their 600 s
+  assert.equal(R.timeoutOf('test/kit.test.mjs', 'chain', null, 10), 600);
+  for (const f of Object.keys(R.LONG)) assert.equal(R.timeoutOf(f, 'rest', null, 86.3), R.LONG[f], f);
+  assert.ok(R.LONG['test/ack-budget.test.mjs'] >= 600, 'ack-budget (about 230 s on CI) stays LONG');
+  // a passing file far over its recorded time says so
+  assert.equal(R.isStale(130, 86.3), true);
+  assert.equal(R.isStale(129, 86.3), false, 'within 1.5 times');
+  assert.equal(R.isStale(39, 10), false, 'under 40 s: the 120 s floor covers it');
+  assert.equal(R.isStale(500, null), false, 'no recorded time');
+  assert.match(R.staleLine('test/a.test.mjs', 130, 86.3), /^STALE TIME: test\/a\.test\.mjs took 130\.0 s, 1\.5 times its 86\.3 s in test\/timings\.json: refresh test\/timings\.json/);
+  assert.equal(R.timeoutOf('test/a.test.mjs', 'rest', 7, 10), 7, '--file-timeout wins');
+  assert.equal(R.parseArgs([], { DEVTEAM_TEST_FIT_TIMEOUTS: '1' }, root).fit, true);
+  assert.equal(R.parseArgs([], {}, root).fit, false);
+  const dir = weightsRoot(t, { files: T({ a: 10, b: 200 }) });
+  const plan = (o) => Object.fromEntries(R.planRun({ files: L('a', 'b', 'c'), groups: null, shard: null, ...o }, dir).map((p) => [p.file, p.timeout]));
+  assert.deepEqual(plan({ fit: true }), T({ a: 120, b: 300, c: 300 }));
+  const fitted = R.planRun({ files: L('a', 'c'), groups: null, shard: null, fit: true }, dir);
+  assert.deepEqual(fitted.map((p) => p.recorded), [10, undefined], 'the time a fitted watchdog stands on, for its timeout line and the stale check');
+  assert.deepEqual(plan({ fit: false }), T({ a: 300, b: 300, c: 300 }));
+  assert.deepEqual(plan({ fit: true, fileTimeout: 50 }), T({ a: 50, b: 50, c: 50 }));
+  assert.match(src('.github/workflows/test.yml'), /^      DEVTEAM_TEST_FIT_TIMEOUTS: '1'$/m, 'CI fits them');
 });
 
 test('lastFinished', () => {
@@ -213,10 +379,10 @@ test('childArgs', () => {
 });
 
 test('--list prints the plan and runs nothing', () => {
-  const r = runSync(['--list', 'test/kit.test.mjs', 'test/bounds.test.mjs', 'test/dashboard.test.mjs', 'test/search.test.mjs']);
+  const r = runSync(['--list', 'test/kit.test.mjs', 'test/bounds.test.mjs', 'test/dashboard.instances.test.mjs', 'test/search.test.mjs']);
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n').map((l) => l.split(/\s+/));
-  assert.deepEqual(lines, [['test/bounds.test.mjs', 'alone', '300', 's'], ['test/kit.test.mjs', 'chain', '600', 's'], ['test/dashboard.test.mjs', 'chrome', '600', 's'], ['test/search.test.mjs', 'rest', '300', 's']]);
+  assert.deepEqual(lines, [['test/bounds.test.mjs', 'alone', '300', 's'], ['test/kit.test.mjs', 'chain', '600', 's'], ['test/dashboard.instances.test.mjs', 'rest', '300', 's'], ['test/search.test.mjs', 'rest', '300', 's']]);
   const listed = [1, 2].flatMap((i) => { const s = runSync(['--list', '--shard', `${i}/2`]); assert.equal(s.status, 0, s.stderr); return s.stdout.trim().split('\n').filter(Boolean).map((l) => l.split(/\s+/)[0]); });
   assert.deepEqual([...listed].sort(), allFiles());
   const bad = runSync(['--list', '--shard', '3/2']);
@@ -230,7 +396,7 @@ const { PassThrough } = await import('node:stream');
 const fx = (name) => `test/fixtures/run/${name}`;
 // the real tmux, past any shim: under run.mjs the first tmux on PATH is its shim, which refuses -V
 const hasTmux = !!R.realTmux(process.env.PATH);
-const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const readJson = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // dead: gone, or a zombie nobody has reaped yet
 const isDead = (pid) => {
@@ -245,8 +411,9 @@ const waitFor = async (f, ms) => { for (let i = 0; i < ms / 100; i++) { if (fs.e
 function runRunner(args, { env, cwd = root, deadline = 60000, umask, script = runMjs } = {}) {
   const argv = umask ? ['sh', ['-c', `umask ${umask}; exec "$0" "$@"`, process.execPath, script, ...args]] : [process.execPath, [script, ...args]];
   // the caller's DEVTEAM_TEST_CONCURRENCY would change what the runner prints, and its CI (GitHub's
-  // CI=true) or DEVTEAM_TEST_CHROME_CONCURRENCY the chrome group's cap; a test sets its own
-  const child = spawn(argv[0], argv[1], { cwd, env: nodeEnv({ DEVTEAM_TEST_CONCURRENCY: undefined, DEVTEAM_TEST_CHROME_CONCURRENCY: undefined, CI: undefined, ...env }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // CI=true) or DEVTEAM_TEST_CHROME_CONCURRENCY the chrome group's cap, and its DEVTEAM_TEST_PROC_STAT
+  // the cpu busy line; a test sets its own
+  const child = spawn(argv[0], argv[1], { cwd, env: nodeEnv({ DEVTEAM_TEST_CONCURRENCY: undefined, DEVTEAM_TEST_CHROME_CONCURRENCY: undefined, DEVTEAM_TEST_PROC_STAT: undefined, CI: undefined, ...env }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = [], err = [];
   child.stdout.on('data', (b) => out.push(b));
   child.stderr.on('data', (b) => err.push(b));
@@ -313,7 +480,7 @@ test('per-file temp and the shim', async (t) => {
   assert.ok(first.startsWith(`${e.TMPDIR}/`), `kit's shim first: ${first}`);
   assert.equal(path.dirname(second), S);
   assert.match(path.basename(second), new RegExp(`^devteam-test-tmux-shim-run-${process.getuid()}-[0-9a-f]{12}$`));
-  assert.match(fs.readFileSync(path.join(second, 'tmux'), 'utf8'), /tmux refused: TMUX_TMPDIR/);
+  assert.match(cliRead(fs.readFileSync, fs, path.join(second, 'tmux'), 'utf8'), /tmux refused: TMUX_TMPDIR/);
   assert.equal(fs.statSync(second).mode & 0o777, 0o755);
   assert.equal(fs.statSync(path.join(second, 'tmux')).mode & 0o777, 0o755);
   const again = await runRunner([fx('env.mjs')], { env: { ...env, DEVTEAM_TEST_SHARED_TMP: S } });
@@ -445,6 +612,7 @@ test('--timings writes wall seconds', async (t) => {
   assert.ok('run' in o);
   assert.deepEqual(Object.keys(o.files), ['test/fixtures/run/pass.mjs']);
   assert.equal(typeof o.files['test/fixtures/run/pass.mjs'], 'number');
+  assert.equal(o.node, Number(process.versions.node.split('.')[0]), 'the Node major beside the seconds');
 });
 
 test('--timings keeps the longest of a file\'s runs', async (t) => {
@@ -535,7 +703,7 @@ const hangEnv = (t, extra = {}) => {
 };
 // A killed file's port lock is freed: a SIGKILL skips its own exit hook, and a lock whose owner is
 // gone otherwise holds its block for an hour, on every checkout on the machine.
-const locksOf = (S) => { const d = path.join(S, 'devteam-kit-ports'); try { return fs.readdirSync(d).map((f) => Number(fs.readFileSync(path.join(d, f), 'utf8'))); } catch { return []; } };
+const locksOf = (S) => { const d = path.join(S, 'devteam-kit-ports'); try { return fs.readdirSync(d).map((f) => Number(cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8'))); } catch { return []; } };
 const allDead = async (o, S) => {
   for (const p of [o.file, o.detached, ...(o.server ? [o.server] : [])]) assert.ok(await deadSoon(p.pid), `pid ${p.pid} (${p.args}) is dead`);
   if (S) assert.ok(!locksOf(S).includes(o.file.pid), `the killed file's port lock is freed: ${locksOf(S).join(' ')}`);
@@ -799,5 +967,104 @@ test('openChrome starts Chrome with the lower-memory flags', async () => {
   const a = C.chromeArgs('/p');
   for (const f of ['--renderer-process-limit=2', '--disable-extensions', '--disable-component-update', '--disable-background-networking', '--js-flags=--max-old-space-size=256', '--headless=new', '--user-data-dir=/p', '--remote-debugging-port=0']) assert.ok(a.includes(f), f);
   assert.equal(a.at(-1), 'about:blank');
-  assert.match(fs.readFileSync(path.join(lib, 'chrome.mjs'), 'utf8'), /spawn\(chromePath, chromeArgs\(profile\)/, 'openChrome spawns with the seam');
+  assert.match(cliRead(fs.readFileSync, fs, path.join(lib, 'chrome.mjs'), 'utf8'), /spawn\(chromePath, chromeArgs\(profile\)/, 'openChrome spawns with the seam');
+});
+
+test('pruneCompileCache trims the shared compile cache, oldest first, once it passes its cap', () => {
+  const S = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
+  try {
+    const d = path.join(S, 'devteam-kit-compile-cache', 'v0-x64-test');
+    fs.mkdirSync(d, { recursive: true });
+    for (let i = 0; i < 10; i++) {
+      const f = path.join(d, `e${i}`);
+      fs.writeFileSync(f, Buffer.alloc(100));
+      fs.utimesSync(f, 1000 + i, 1000 + i);
+    }
+    assert.equal(R.pruneCompileCache(S, 1500), 0, 'past half its cap but under it: nothing removed');
+    assert.equal(R.pruneCompileCache(S, 800), 6, 'over its cap: trimmed to half of it');
+    assert.deepEqual(fs.readdirSync(d).sort(), ['e6', 'e7', 'e8', 'e9'], 'the oldest went first');
+    assert.equal(R.pruneCompileCache(path.join(S, 'none'), 800), 0, 'no cache yet: nothing to do');
+    // a cache path that is a link (someone else's, in a shared /tmp): nothing it points at is touched
+    const L = path.join(S, 'linked');
+    const target = path.join(S, 'elsewhere');
+    fs.mkdirSync(L);
+    fs.mkdirSync(target);
+    for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(target, `f${i}`), Buffer.alloc(100));
+    fs.symlinkSync(target, path.join(L, 'devteam-kit-compile-cache'));
+    assert.equal(R.pruneCompileCache(L, 100), 0, 'a linked cache dir is left alone');
+    assert.equal(fs.readdirSync(target).length, 10, "the link's target keeps every file");
+    const body = src('test/run.mjs').split('async function runAll(')[1].split('\n}\n')[0];
+    assert.match(body, /pruneCompileCache\(shared\)/, 'runAll trims the cache before each run');
+  } finally {
+    fs.rmSync(S, { recursive: true, force: true });
+  }
+});
+
+// kit-1200: "cpu busy: <n>%", the machine's busy share of CPU time over the run, from /proc/stat
+const STAT = (user, nice, system, idle, iowait, irq = 0, softirq = 0, steal = 0, guest = 0, guestNice = 0) => `cpu  ${user} ${nice} ${system} ${idle} ${iowait} ${irq} ${softirq} ${steal} ${guest} ${guestNice}\ncpu0 1 2 3 4 5 6 7 8 0 0\nintr 1 2 3\n`;
+test('cpuSample reads /proc/stat\'s first cpu line; null off Linux, or unreadable, or unparsed', (t) => {
+  const d = fresh('stat');
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const f = path.join(d, 'stat');
+  // steal counts; guest and guest_nice are inside user and nice already: 100+10+50+700+40+5+5+7, not 941 or 910
+  fs.writeFileSync(f, STAT(100, 10, 50, 700, 40, 5, 5, 7, 11, 13));
+  assert.deepEqual(R.cpuSample(f, 'linux'), { total: 917, idle: 740 });
+  assert.equal(R.cpuSample(f, 'darwin'), null, 'off Linux: no sample');
+  assert.equal(R.cpuSample(path.join(d, 'none'), 'linux'), null, 'unreadable: no sample');
+  fs.writeFileSync(f, 'cpu0 1 2 3 4 5\n');
+  assert.equal(R.cpuSample(f, 'linux'), null, 'no aggregate cpu line: no sample');
+});
+
+test('cpuBusyLine: the busy share between two samples, idle and iowait not busy', () => {
+  // 800 ticks pass: 200 user and system, 400 idle, 200 iowait: 25% busy
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, { total: 1800, idle: 1400 }), 'cpu busy: 25%');
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, { total: 1000, idle: 800 }), null, 'no time passed: no line');
+  assert.equal(R.cpuBusyLine(null, { total: 1800, idle: 1400 }), null, 'no first sample: no line');
+  assert.equal(R.cpuBusyLine({ total: 1000, idle: 800 }, null), null, 'no last sample: no line');
+});
+
+test('the summary ends with "cpu busy: <n>%" on Linux, on a failing run too', { skip: process.platform !== 'linux' && 'not Linux: run.mjs prints no cpu busy line' }, async (t) => {
+  const { env } = fixtureEnv(t);
+  for (const files of [[fx('pass.mjs')], [fx('pass.mjs'), fx('fail.mjs')]]) {
+    const r = await runRunner(files, { env });
+    const lines = r.stdout.trimEnd().split('\n');
+    assert.match(lines.at(-1), /^cpu busy: (?:\d|[1-9]\d|100)%$/, `${files.join(' ')}: ${r.stdout}`);
+    assert.equal(lines.filter((l) => l.startsWith('cpu busy: ')).length, 1, 'once');
+  }
+});
+
+test('no cpu busy line when /proc/stat is unreadable', async (t) => {
+  const { env } = fixtureEnv(t, { DEVTEAM_TEST_PROC_STAT: '/nonexistent/devteam-proc-stat' });
+  const r = await runRunner([fx('pass.mjs')], { env });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^summary: 1 file, concurrency 2$/m);
+  assert.doesNotMatch(r.stdout, /cpu busy/);
+});
+
+// kit-1200: test-stress.yml's stress step runs at the halves test.yml runs at: REST_HALVES and
+// CHROME_HALVES are test.yml's rest and chrome values, and its run line takes --concurrency from the
+// larger and --chrome-concurrency from chrome's, never a literal count
+test('the stress step runs at test.yml\'s halves: --concurrency the larger, --chrome-concurrency chrome\'s', { skip: process.platform === 'win32' ? 'bash' : false }, () => {
+  const yml = (f) => cliRead(fs.readFileSync, fs, path.join(root, '.github', 'workflows', f), 'utf8');
+  const main = /CONCURRENCY_HALVES: \$\{\{ matrix\.groups == 'chrome' && '(\d)' \|\| '(\d)' \}\}/.exec(yml('test.yml'));
+  assert.ok(main, 'test.yml has CONCURRENCY_HALVES with a chrome and a rest value');
+  const stress = yml('test-stress.yml');
+  const step = stress.slice(stress.indexOf('      - name: stress\n'), stress.indexOf('\n      - ', stress.indexOf('      - name: stress\n') + 1));
+  assert.equal(/REST_HALVES: '(\d)'/.exec(step)?.[1], main[2], 'the stress step\'s REST_HALVES is test.yml\'s rest value');
+  assert.equal(/CHROME_HALVES: '(\d)'/.exec(step)?.[1], main[1], 'the stress step\'s CHROME_HALVES is test.yml\'s chrome value');
+  assert.doesNotMatch(step, /--(?:chrome-)?concurrency \d/, 'no literal count');
+  const lines = step.split('\n').map((l) => l.trim());
+  const pick = (re) => { const l = lines.filter((x) => re.test(x)); assert.equal(l.length, 1, `one line for ${re}`); return l[0]; };
+  const run = pick(/^node test\/run\.mjs /).replace(/ 2>&1 .*$/, '');
+  const script = ['set -euo pipefail', 'nproc() { echo 4; }', "node() { printf '%s\\n' \"$@\"; }", "SEL=(--group 'chrome,rest')", 'REPEAT=1', 'LOAD=0', 'NODE=24',
+    pick(/^REST=/), pick(/^CHROME=/), pick(/^ALL=/), pick(/^export STRESS_TITLE=/), 'echo "title: $STRESS_TITLE"', run].join('\n');
+  for (const [rest, chrome, all, cap] of [[2, 2, 4, 4], [4, 2, 8, 4], [2, 4, 8, 8]]) {
+    const r = spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, REST_HALVES: String(rest), CHROME_HALVES: String(chrome) }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, r.stderr);
+    const args = r.stdout.split('\n');
+    assert.equal(args[args.indexOf('--concurrency') + 1], String(all), `halves ${rest}/${chrome}: --concurrency\n${r.stdout}`);
+    assert.equal(args[args.indexOf('--chrome-concurrency') + 1], String(cap), `halves ${rest}/${chrome}: --chrome-concurrency\n${r.stdout}`);
+    assert.ok(args.indexOf('--concurrency') > 0 && args.indexOf('--chrome-concurrency') > 0, r.stdout);
+    assert.match(r.stdout, new RegExp(`^title: .*concurrency ${all}, chrome ${cap}\\b`, 'm'), 'the title names both');
+  }
 });

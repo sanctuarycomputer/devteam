@@ -1,0 +1,7 @@
+{
+  "file": "test/artifact-notes-viewer.filter.test.mjs",
+  "ticket": "kit-1586-apps-port-kit-273-rest",
+  "sha256": "7c5a6844105bf7c0f4d4fde80bdcefa76b7615210050831a3623eb3cab8c2c3c",
+  "source_sha256": "f084450a4bda28e603d0a43fc9979bd2ae0e43a962e6d7f2ee8140afa6a6af4a",
+  "note": "kit-1586-apps-port-kit-273-rest: the tree's copy takes back main's Show me head over the filter (p=artifact/…), as the app writes it since this ticket. Before: kit-1209-held-files-split: the file split into top-level parts; the copy is the split source with the apps edits re-applied."
+}
