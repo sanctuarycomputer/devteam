@@ -123,8 +123,8 @@ export const SCRUB_RULES = [
   // address, so a recurring job may still name a database user. The mark the rule above left stays
   [/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)(?!\[credentials\]@)[^\s/:@]{1,256}:?@(?=localhost(?!\.?[\w-]))/gi, '$1[email]@'],
   // a webhook URL's path is its secret (Slack, its workflows' and triggers' too, and Discord)
-  [/\b(hooks\.slack\.com(?::\d{1,5})?\/+(?:services|workflows|triggers)\/+)[\w/-]+/gi, '$1[webhook]'],
-  [/\b(discord(?:app)?\.com(?::\d{1,5})?\/+api\/+(?:v\d{1,3}\/+)?webhooks\/+)[\w/-]+/gi, '$1[webhook]'],
+  [/\b(hooks\.slack\.com(?::\d{1,5})?\/+(?:services|workflows|triggers)\/)[\w/-]+/gi, '$1[webhook]'],
+  [/\b(discord(?:app)?\.com(?::\d{1,5})?\/+api\/+(?:v\d{1,3}\/+)?webhooks\/)[\w/-]+/gi, '$1[webhook]'],
   // pwd is a password only as a query parameter (elsewhere it is a folder); SCRUB_KEY has the others.
   // The value ends where a shell or Markdown would end the URL
   [/((?:[?&](?:amp;)?|\\u0026)pwd=)[^\s&#"'\x60<>;()|]+/gi, '$1[redacted]'],

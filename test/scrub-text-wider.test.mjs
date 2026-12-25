@@ -55,6 +55,8 @@ const FORMS = [
   ['Discord, capitals', DISCORD.replace('discord.', 'Discord.'), 'https://Discord.com/api/webhooks/[webhook]'],
   ['Slack, a port', SLACK.replace('.com/', '.com:443/'), 'https://hooks.slack.com:443/services/[webhook]'],
   ['Slack, a doubled slash', SLACK.replace('.com/', '.com//'), 'https://hooks.slack.com//services/[webhook]'],
+  ['Slack, a doubled slash after services', SLACK.replace('services/', 'services//'), 'https://hooks.slack.com/services/[webhook]'],
+  ['Discord, a doubled slash after webhooks', DISCORD.replace('webhooks/', 'webhooks//'), 'https://discord.com/api/webhooks/[webhook]'],
   ['Discord, a port', DISCORD.replace('.com/', '.com:443/'), 'https://discord.com:443/api/webhooks/[webhook]'],
   ['Discord, a doubled slash', DISCORD.replace('.com/', '.com//'), 'https://discord.com//api/webhooks/[webhook]'],
   ['Discord, doubled slashes', DISCORD.replace('/api/', '/api//v10//'), 'https://discord.com/api//v10//webhooks/[webhook]'],
