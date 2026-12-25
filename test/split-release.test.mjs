@@ -1,7 +1,7 @@
 // The overlay's package-release area (kit-969, cutover-tree@1, alpha-build@1): a tree generated at this
 // checkout's HEAD publishes layout 2 (package.json's layout and bin, the apps built at the root) and
 // deploys the box from release.yml, after the publish (box-deploy.yml as a reusable workflow only).
-// Checks are numbered as in the ticket's spec (S1 to S6, S10 to S13; S7 is split-release.overlay.test.mjs, kit-1203).
+// Checks are numbered as in the ticket's spec (S1 to S6, S10 to S14; S7 is split-release.overlay.test.mjs, kit-1203).
 // Each split runs with a split dir holding the manifests and this area only, so another area's
 // staleness never fails S1 to S6; S7, in split-release.overlay.test.mjs (kit-1203), runs the whole overlay for the conflict check.
 // Two kinds of drift skip, naming what drifted (the parity run reports both), so a regular PR is never failed here:
@@ -12,12 +12,12 @@
 // result is judged.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawnSync, execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { judgeTest } from './split/parity.mjs';
 
@@ -426,13 +426,14 @@ if (omit && a[0] === 'pack' && !a.includes('--dry-run') && r.status === 0) {
   }
 }
 if (process.env.FAKE_NPM_TGZ && a[0] === 'pack' && !a.includes('--dry-run') && r.status === 0) { const d = a[a.indexOf('--pack-destination') + 1]; for (const f of fs.readdirSync(d)) if (f.endsWith('.tgz')) fs.copyFileSync(process.env.FAKE_NPM_TGZ, path.join(d, f)); }
-process.stdout.write(r.stdout ?? ''); process.stderr.write(r.stderr ?? ''); process.exit(r.status ?? 1);
+process.stdout.write(r.stdout ?? ''); process.stderr.write(r.stderr ?? ''); process.exitCode = r.status ?? 1;
 `, { mode: 0o755 });
   return bin;
 }
-function check(fx, args, extraEnv = {}) {
-  const r = spawnSync(process.execPath, [path.join(head.out, 'test', 'release', 'package-check.mjs'), '--tag', 'v1.2.3', '--out', path.join(fx.d, 'out'), ...args], { cwd: fx.repo, env: { ...env, HOME: fx.home, ...extraEnv }, encoding: 'utf8', timeout: 180_000 });
-  return { status: r.status, out: r.stdout, err: r.stderr };
+function check(fx, args, extraEnv = {}, nodeArgs = []) {
+  const r = spawnSync(process.execPath, [...nodeArgs, path.join(head.out, 'test', 'release', 'package-check.mjs'), '--tag', 'v1.2.3', '--out', path.join(fx.d, 'out'), ...args], { cwd: fx.repo, env: { ...env, HOME: fx.home, ...extraEnv }, encoding: 'utf8', timeout: 180_000 });
+  // a check that didn't end says so beside what it printed (parity run 50548536047 said only its refusal)
+  return { status: r.status, out: r.stdout, err: `${r.stderr}${r.error ? `[the check: ${r.error.code}, ${r.signal}]` : ''}` };
 }
 
 test('S5 npm pack --dry-run of the tree lists cli.mjs, lib/**, the launcher and the built apps, and its package check packs it with no dependency', { skip: checkSkip() || driftSkip('package-json.patch') }, () => {
@@ -500,6 +501,57 @@ test('S6 the tree\'s package check refuses a layout-2 package whose bin or apps 
     assert.match(r.err, /^package-check: refusing: the tarball is missing docs\/devteam\/apps\/dashboard\/index\.html$/m, 'S6 a staged apps file packed by neither');
     assert.ok(!fs.existsSync(path.join(fx.d, 'out', 'package.tgz')), 'S6 a staged apps file packed by neither: no package.tgz');
   }
+});
+
+// process.exit() can hang for ever after the refusal is printed: it joins V8's workers, and one may be
+// waiting for a garbage collection only the main thread can run (nodejs/node#64274). A rare race, so the
+// test looks for the call, not the hang.
+test('S14 the package check ends without process.exit(), whose join of a V8 worker can hang, and a git or npm step that never ends is refused by name', { skip: checkSkip() }, async () => {
+  checkWritten();
+  const fx = treeRepo('ends');
+  const spy = path.join(fx.d, 'spy.cjs');
+  fs.writeFileSync(spy, "const real = process.reallyExit; process.reallyExit = (c) => { require('node:fs').writeSync(2, 'CALLED process.exit\\n'); real.call(process, c); };\n");
+  const by = (args, o = {}) => check(fx, args, o, ['--require', spy]);
+  // the spy sees a call
+  assert.match(spawnSync(process.execPath, ['--require', spy, '-e', 'process.exit(3)'], { encoding: 'utf8', env }).stderr, /CALLED process\.exit/, 'S14 the spy sees process.exit()');
+  for (const [what, r, status, want] of [
+    ['a refusal', by([]), 1, /^package-check: refusing: the alpha holds no app/m],
+    ['bad usage', by(['--nope', 'x']), 2, /^usage: node test\/release\/package-check\.mjs /m],
+    ['an error that is no refusal', by(['--out', path.join(fx.repo, 'README.md', 'x')]), 1, /^package-check: failed: Error: ENOTDIR/m],
+  ]) {
+    assert.equal(r.status, status, `S14 ${what}: exit ${status} (${r.err})`);
+    assert.match(r.err, want, `S14 ${what}: says so`);
+    assert.doesNotMatch(r.err, /CALLED process\.exit/, `S14 ${what}: ends without process.exit()`);
+  }
+  // a step's limit: 60 s, which the variable can only shorten
+  const { stepMs } = await import(pathToFileURL(path.join(head.out, CHECK)).href);
+  for (const [v, ms] of [[undefined, 60_000], ['', 60_000], ['0', 60_000], ['-5', 60_000], ['1.5', 60_000], ['x', 60_000], ['90000', 60_000], ['3000', 3000]]) assert.equal(stepMs(v), ms, `S14 a step's limit with ${v}`);
+  // one git or npm step never ends, the others are the real ones; the four run at once, each its 3 s
+  const real = (cmd) => execFileSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8', env }).trim();
+  const stuck = [
+    ['npm', '--version', () => ['--min-npm', '1.0.0'], /^package-check: refusing: npm --version did not finish in 3 s$/m],
+    ['git', 'rev-parse --show-toplevel', () => [], /^package-check: refusing: git rev-parse --show-toplevel did not finish in 3 s$/m],
+    ['git', 'rev-parse --verify', () => [], /^package-check: refusing: git rev-parse --verify -q refs\/tags\/v1\.2\.3\^\{commit\} did not finish in 3 s$/m],
+    ['git', 'cat-file', () => ['--alpha', built(fx.d, 'alpha')], /^package-check: refusing: git cat-file blob [0-9a-f]{40} did not finish in 3 s$/m],
+  ].map(async ([cmd, step, args, want]) => {
+    const id = `${cmd}-${step.replace(/\W+/g, '-')}`;
+    const bin = path.join(fx.d, `stuck-${id}`);
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, cmd), `#!/bin/sh\ncase "$*" in "${step}"*) exec sleep 20 ;; esac\nexec '${real(cmd)}' "$@"\n`, { mode: 0o755 });
+    const r = await new Promise((done) => execFile(process.execPath, [path.join(head.out, CHECK), '--tag', 'v1.2.3', '--out', path.join(fx.d, `out-${id}`), ...args()], { cwd: fx.repo, env: { ...env, HOME: fx.home, PATH: `${bin}${path.delimiter}${env.PATH}`, PACKAGE_CHECK_STEP_MS: '3000' }, timeout: 60_000 }, (e, _out, err) => done({ status: e ? e.code : 0, err })));
+    assert.equal(r.status, 1, `S14 a stuck ${cmd} ${step}: refused (${r.err})`);
+    assert.match(r.err, want, `S14 a stuck ${cmd} ${step}: named`);
+  });
+  await Promise.all(stuck);
+  // npm's version, the last thing asked, fails: refused before the tarball gets the name the publish step reads
+  const last = treeRepo('last-step');
+  const bin = path.join(last.d, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh\n[ "$1" = --version ] && exit 7\nexec '${real('npm')}' "$@"\n`, { mode: 0o755 });
+  const v = check(last, ['--alpha', built(last.d, 'alpha'), '--apps', built(last.d, 'apps')], { PATH: `${bin}${path.delimiter}${env.PATH}` });
+  assert.equal(v.status, 1, `S14 a last step that fails: refused (${v.err})`);
+  assert.match(v.err, /^package-check: refusing: npm --version failed \(exit 7\)/m, 'S14 a last step that fails: named');
+  assert.ok(!fs.existsSync(path.join(last.d, 'out', 'package.tgz')), 'S14 a last step that fails: no package.tgz');
 });
 
 // ---- box-deploy.yml's step, run as Actions runs it, in a repo tagged v9.1.0 (the minor a patch builds
