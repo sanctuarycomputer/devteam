@@ -24,7 +24,9 @@ const TRIM_AT = 150e6;
 const CHECK_MS = 10_000;
 const stamp = path.join(cache, 'checked');
 const checked = () => { try { return Math.abs(Date.now() - fs.statSync(stamp).mtimeMs) < CHECK_MS; } catch { return false; } };
-if (fs.existsSync(cache) && !checked()) {
+// a real folder only: a link's target is someone else's, and the stamp would be written there
+const real = () => { try { return fs.lstatSync(cache).isDirectory(); } catch { return false; } };
+if (real() && !checked()) {
   // stamped once the trim is done, so one cut short is done again by the next runner.
   // ?trim: a copy of its own, so a call on run.mjs itself still loads it afresh and runs its main
   try { (await import('../run.mjs?trim')).pruneCompileCache(shared, TRIM_AT); fs.writeFileSync(stamp, ''); } catch {}

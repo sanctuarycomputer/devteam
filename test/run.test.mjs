@@ -128,6 +128,31 @@ test('cli-runner keeps its compile cache under 200 MB over runs at two kit heads
   }
 });
 
+// the cache folder may sit in /tmp, which others write to: a link there is not checked, so nothing the
+// check does (its stamp, a trim) reaches the folder it points at
+test('cli-runner makes no check on a compile cache that is a link', () => {
+  const S = fresh('cache-link');
+  try {
+    const target = path.join(S, 'elsewhere');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, path.join(S, 'devteam-kit-compile-cache'));
+    const theirs = path.join(target, 'checked');
+    fs.writeFileSync(theirs, 'precious');
+    fs.utimesSync(theirs, 1000, 1000);
+    const script = path.join(S, 'hello.mjs');
+    fs.writeFileSync(script, 'console.log("hello");\n');
+    const code = `import { runNode } from ${JSON.stringify(pathToFileURL(path.join(lib, 'cli.mjs')).href)};
+      console.log(JSON.stringify(runNode(${JSON.stringify(script)}, [])));`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: nodeEnv({ DEVTEAM_TEST_SHARED_TMP: S, DEVTEAM_TEST_COLD: undefined }), encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).stdout, 'hello\n');
+    assert.equal(cliRead(fs.readFileSync, fs, theirs, 'utf8'), 'precious', "the link's target keeps its own checked file");
+    assert.equal(fs.statSync(theirs).mtimeMs, 1000_000);
+  } finally {
+    fs.rmSync(S, { recursive: true, force: true });
+  }
+});
+
 // kit-950: a warm process reports its exit only after the script's own exit listeners have run. The
 // kit writes run/cache as it ends; a test that reads it once runNode returns must find it written.
 // No timing: each listener looks at its slot (cli.mjs's dt-cli-*/<n> under TMPDIR, the one holding
