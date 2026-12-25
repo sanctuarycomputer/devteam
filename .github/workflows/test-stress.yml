@@ -575,7 +575,9 @@ jobs:
     # one part of test.yml's Node 24 column, twice: in the tree and at the commit. test.yml bounds each
     # of a part's steps at 11 minutes (alone, then the part), so a part here is at most 44 minutes. With
     # tells_only, every step carries continue-on-error and its limit (2 x 7 + 30 = 44, 6 under 50 for
-    # the runner's own set-up and post steps); a part cut at 30 is a missing part, which the report and the tell name
+    # the runner's own set-up and post steps). A part has its own limit under the test step's (LIMIT, in minutes; it
+    # took 17 at most on 2026-12-24): past it parity.mjs names the files still running, keeps the results so far
+    # and fails, and the report and the tell name the part as missing (kit-1946)
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -608,6 +610,7 @@ jobs:
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
+      LIMIT: ${{ needs.parity-build.outputs.tells_only == 'true' && 25 || 40 }}
       # as test.yml: in every rest part the gitleaks and sops tests run for real, never skip
       DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
       DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
@@ -664,7 +667,7 @@ jobs:
         run: |
           set -euo pipefail
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/parity-work.tar"
-          node test/split/parity.mjs test --work "$RUNNER_TEMP/parity" --part "$PART"
+          node test/split/parity.mjs test --work "$RUNNER_TEMP/parity" --part "$PART" --limit "$LIMIT"
         continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
         timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 30 || 50 }}
       - if: always()

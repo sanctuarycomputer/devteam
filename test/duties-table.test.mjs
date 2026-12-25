@@ -9,18 +9,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { monoFixture, line } from './lib/kit.mjs';
+import { pathToFileURL } from 'node:url';
+import { monoFixture, line, testDir } from './lib/kit.mjs';
 
 const DAY = 86400000;
 const T_OUT = 120000;
+const FREEZE = `--import=${pathToFileURL(path.join(testDir, 'lib', 'freeze-clock.mjs'))}`;
 const iso = (ms) => new Date(ms).toISOString();
 const stamp = (at) => `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`;
 
-function setup(name) {
-  const F = monoFixture(`duties-${name}`);
+// at: the instant every command of the fixture's kit reads as now (the real clock unless given)
+function setup(name, { at = null } = {}) {
+  // pinned, its HOME is its own too: the kit dates its cache files (~/.cache/devteam) by its clock
+  const F = monoFixture(`duties-${name}`, { home: at !== null });
   const { old } = F;
   const DT = path.join(old, 'docs/devteam/scripts/devteam.mjs');
-  const env = (role) => { const e = { ...F.env(role ? { DEVTEAM_ROLE: role } : {}) }; delete e.DEVTEAM_TICKET; if (!role) delete e.DEVTEAM_ROLE; return e; };
+  const env = (role) => { const e = { ...F.env(role ? { DEVTEAM_ROLE: role } : {}) }; delete e.DEVTEAM_TICKET; if (!role) delete e.DEVTEAM_ROLE; return at === null ? e : { ...e, NODE_OPTIONS: FREEZE, DEVTEAM_TEST_FREEZE_AT: iso(at) }; };
   const dt = (args, role = 'supervisor') => { const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: env(role), encoding: 'utf8', timeout: T_OUT }); return { status: r.status, out: (r.stdout ?? '').trim(), text: `${r.stdout ?? ''}\n${r.stderr ?? ''}` }; };
   const ok = (args, role) => { const r = dt(args, role); assert.equal(r.status, 0, `${args.join(' ')}: ${r.text}`); return r.out; };
   const logDir = path.join(old, 'docs/devteam/run/log');
@@ -81,20 +85,19 @@ test('a retro 9 days old, every 7 days: its row reads overdue by 2 days, on duti
 });
 
 test("a feature finished after the day's retro closed waits for the next date's retro: no duty:retro move before 00:00Z", () => {
-  // every time here is from today's 00:00Z, so the steps keep their order at any hour: the first
-  // minute of the day is waited out, and so are the last two (a run that crossed 00:00Z would fail)
+  // the kit's clock is pinned at 16:00Z tomorrow, after every real time the fixture writes, so no run
+  // crosses a 00:00Z however late it starts. Never wait for the date to turn instead: that blocked this
+  // file for up to 3 minutes near 00:00Z, past its 120 s watchdog
   const H = 3600000;
-  const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  if (Date.now() % DAY > DAY - 120000) wait(DAY - (Date.now() % DAY) + 1000);
-  if (Date.now() % DAY < 60000) wait(60000 - (Date.now() % DAY) + 1000);
-  const F = setup('retro-twice');
+  const now = Date.now() - (Date.now() % DAY) + DAY + 16 * H;
+  const F = setup('retro-twice', { at: now });
   try {
-    const midnight = Date.now() - (Date.now() % DAY);
+    const midnight = now - (now % DAY);
     const today = iso(midnight).slice(0, 10);
     const yesterday = iso(midnight - DAY).slice(0, 10);
     const tomorrow = iso(midnight + DAY);
-    // an eighth of the time since 00:00Z, taken now: the steps today sit at 1 to 7 eighths of it
-    const step = Math.floor((Date.now() - midnight) / 8);
+    // the steps today sit 2 hours apart, 02:00Z to 14:00Z
+    const step = 2 * H;
     const closed = (date, ms) => F.hand({ type: 'observation', source: 'supervisor', kind: 'retro', subject: 'project', detail: 'retro', source_ref: `project/retros/${date}.md`, refs: [] }, ms);
     const moves = () => JSON.parse(F.ok(['moves', '--json'])).moves.filter((m) => m.subject === 'duty:retro');
     // yesterday's retro closed at 01:00 and a feature finished at 02:00: it went into today's retro,
