@@ -75,7 +75,7 @@ function world(name) {
     // (a minute ago by default: S fades by under a thousandth in that time)
     note: (by, key, o = {}, t = NOW - MIN) => W.put(by, 'observation', { source: 'worker', subject: 'app', kind: 'note', detail: 'the page looks odd', source_key: key, ...o }, t),
     sensor: (key, t = NOW - MIN, o = {}) => W.put('supervisor', 'observation', { source: 'web', subject: 'sensor:web', kind: 'down', detector: 'sensor', detail: 'web is down', severity: 4, source_key: key, trust: 'production', confirmed: true, ...o }, t),
-    check: (key, t = NOW - MIN) => W.put('supervisor', 'observation', { source: 'gates', subject: 'gates', kind: 'slow-gate', detector: 'metrics', detail: 'the gate is slow', severity: 4, source_key: key, clarity: 1, stake: 3, urgency: 3 }, t),
+    check: (key, t = NOW - MIN, o = {}) => W.put('supervisor', 'observation', { source: 'gates', subject: 'gates', kind: 'slow-gate', detector: 'metrics', detail: 'the gate is slow', severity: 4, source_key: key, clarity: 1, stake: 3, urgency: 3, ...o }, t),
     act: (o, t) => W.put('supervisor', 'act', { class: 'design-detail', what: 'looked into it', refs: [], reversible: true, ...o }, t),
     run: (args) => F.run(F.old, args, W.env),
     ok: (args) => F.ok(F.old, args, W.env),
@@ -660,4 +660,28 @@ test('salience J5: help lists signal judge with its flags; CLASS_WORDS names sig
   assert.match(SRC, /\n {2}'signal-judgment': '[^'\n]+',\n/, 'a CLASS_WORDS row');
   const words = JSON.parse(F.ok(F.old, ['dashboard-data'])).class_words;
   assert.equal(words['signal-judgment'], 'Judging what a strong signal calls for');
+});
+
+// an act that named a key while nothing was owed on it answers what was there then, not what crosses later
+// (kit-1742): for every class the key is owed an answer again from the crossing, and is routed by its class.
+// Each weak line is under both bars, so nothing was ever owed; every time is inside react_hours
+test('salience J6: an act on a key owed nothing covers no later crossing, for an owner, a sensor and a finding key', () => {
+  const W = world('j6');
+  const weak = { severity: 2, clarity: 0.8, stake: 2, urgency: 1 };
+  const loud = { stake: 3, urgency: 3 };
+  const keys = {
+    'uncov-owner': { line: (o, t) => W.ask('uncov-owner', o, t), weak: { kind: 'note', stake: 1, urgency: 1 }, loud: {}, cls: 'owner', judge: { class: 'governance-edit', p: '1' }, route: 'ask' },
+    'uncov-sensor': { line: (o, t) => W.sensor('uncov-sensor', t, o), weak, loud, cls: 'sensor', judge: {}, route: 'act' },
+    'uncov-finding': { line: (o, t) => W.check('uncov-finding', t, o), weak, loud: {}, cls: 'check', judge: {}, route: 'act' },
+  };
+  const each = (fn) => Object.fromEntries(Object.entries(keys).map(([key, x]) => [key, fn(key, x)]));
+  const read = () => { const all = JSON.parse(W.ok(['signals', '--json', '--all'])).signals; return each((key) => all.find((s) => s.key === key)); };
+  each((key, x) => x.line(x.weak, NOW - 3 * HOUR));
+  const acts = each((key) => W.act({ signals: [key] }, NOW - 2 * HOUR));
+  const before = read();
+  assert.deepEqual(each((key) => [before[key].latch.explain.since, before[key].latch.answer.since, before[key].inputs.map((i) => i.cls)]), each((key, x) => [null, null, [x.cls]]), 'nothing was owed when the act named the key');
+  each((key, x) => x.line(x.loud, NOW - MIN));
+  assert.deepEqual(each((key, x) => W.judge(key, x.judge).route), each((key, x) => x.route), 'each crossing is routed by its class, covered by no act from before it');
+  const after = read();
+  assert.deepEqual(each((key) => [after[key].latch.answer.owed, after[key].latch.answer.answered_by]), each((key) => [true, acts[key]]), 'owed an answer, the act its last one');
 });
