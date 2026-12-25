@@ -933,17 +933,19 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
       // touches_components widens only a contract or integration ticket, as in validate
       const tc = t.touches_components ?? [];
       const wide = ['contract', 'integration'].includes(t.kind);
-      if (tc.length && !wide) fails.push(`touches_components is for contract and integration tickets; this ${t.kind ?? ''} ticket's line is ${t.component}'s alone`);
       // components widens only a chore, spike or fix: on any other kind the line is the first one's alone
       // (validate's refusals of a hand-written set, held here too: both fields, or a list that swapped the first)
       const both = !!t.components && logGet(id)?.component !== undefined;
       const born = readLog().lines.find((l) => l.type === 'ticket' && l.id === id && l.op === 'new')?.components?.[0];
       const swapped = !!t.components && (!id.startsWith(`${t.components[0]}-`) || (born !== undefined && born !== t.components[0]));
-      const several = ['chore', 'spike', 'fix'].includes(t.kind) && !both && !swapped;
+      const listsComponents = ['chore', 'spike', 'fix'].includes(t.kind);
+      const several = listsComponents && !both && !swapped;
+      const names = [...(several ? componentsOf(t) : [t.component]), ...(wide ? tc : [])];
+      const lineIs = `this ${t.kind ?? ''} ticket's line is ${names.map((c) => `${c}'s`).join(' and ')} alone`;
+      if (tc.length && !wide) fails.push(`touches_components is for contract and integration tickets; ${lineIs}`);
       if (both) fails.push('has both component and components: a ticket has one of the two');
       if (swapped) fails.push(`its id starts with another component than its first, ${t.components[0]}`);
-      if (t.components && !['chore', 'spike', 'fix'].includes(t.kind)) fails.push(`components is for chore, spike and fix tickets; this ${t.kind ?? ''} ticket's line is ${t.component}'s alone`);
-      const names = [...(several ? componentsOf(t) : [t.component]), ...(wide ? tc : [])];
+      if (t.components && !listsComponents) fails.push(`components is for chore, spike and fix tickets; ${lineIs}`);
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
@@ -952,7 +954,13 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
         // each file with whose line it is in, and the fixes that fit
         const where = (f) => { const o = ownerOf.get(f); return o[0] === 'devteam' ? "the kit's own line" : o.length ? `${o.join(' and ')}'s line` : 'no line'; };
         const others = [...new Set(off.flatMap((f) => ownerOf.get(f)).filter((n) => n !== 'devteam' && !names.includes(n)))];
-        const fixes = ['drop those changes', ...(others.length ? [`plan them as a contract or integration ticket that lists ${others.join(', ')} in touches_components`] : []), ...(off.some((f) => ownerOf.get(f)[0] === 'devteam') ? ['make kit changes in a chore'] : []), ...(off.some((f) => !ownerOf.get(f).length) ? ['draw a line around unowned files in a chore PR'] : []), 'or split the ticket'];
+        // the field that widens this kind's line; a kind with neither is planned as one that has it. A component
+        // the ticket lists already (a refused list, above) is not suggested again
+        const missing = others.filter((n) => !(listsComponents && t.components?.includes(n)));
+        const byList = `every component in components (${missing.join(', ')} too)`;
+        const byTouch = `${missing.join(', ')} in touches_components`;
+        const widen = listsComponents ? `name ${byList}` : wide ? `list ${byTouch}` : `plan them as a contract or integration ticket that lists ${byTouch}, or as a chore, spike or fix that names ${byList}`;
+        const fixes = ['drop those changes', ...(missing.length ? [widen] : []), ...(off.some((f) => ownerOf.get(f)[0] === 'devteam') ? ['make kit changes in a chore'] : []), ...(off.some((f) => !ownerOf.get(f).length) ? ['draw a line around unowned files in a chore PR'] : []), 'or split the ticket'];
         fails.push(`${OFF_LINE} ${names.join(', ')}: ${off.slice(0, 10).map((f) => `${f} (${where(f)})`).join(', ')}${off.length > 10 ? ` (+${off.length - 10} more)` : ''}; ${fixes.join(', ')}`);
       }
     }
