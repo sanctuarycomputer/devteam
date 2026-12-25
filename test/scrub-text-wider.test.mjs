@@ -39,6 +39,20 @@ const HIDDEN = [
   ['user:password@localhost', 'https://ana:hunter2@localhost/x', 'https://[credentials]@localhost/x', 'credentials', 'hunter2'],
   ['secret@localhost, a port', 'http://madeupsecret@localhost:3000/x', 'http://[email]@localhost:3000/x', 'email', 'madeupsecret'],
 ];
+// more forms of the same, for --detail alone: where a pwd value ends, other characters and schemes, capitals
+const FORMS = [
+  ['pwd=, in a JSON string', '{"u":"https://meet.example/x?pwd=hunter2","b":1}', '{"u":"https://meet.example/x?pwd=[redacted]","b":1}'],
+  ['pwd=, in single quotes', "open 'https://meet.example/x?pwd=hunter2' now", "open 'https://meet.example/x?pwd=[redacted]' now"],
+  ['pwd=, in an HTML element', '<b>https://meet.example/x?pwd=hunter2</b>', '<b>https://meet.example/x?pwd=[redacted]</b>'],
+  ['pwd=, in angle brackets', '<https://meet.example/x?pwd=hunter2> there', '<https://meet.example/x?pwd=[redacted]> there'],
+  ['PWD=', 'https://meet.example/x?PWD=hunter2&a=1', 'https://meet.example/x?PWD=[redacted]&a=1'],
+  ['Slack, capitals', SLACK.replace('hooks.slack', 'Hooks.Slack'), 'https://Hooks.Slack.com/services/[webhook]'],
+  ['Discord, capitals', DISCORD.replace('discord.', 'Discord.'), 'https://Discord.com/api/webhooks/[webhook]'],
+  ['user@localhost, other characters', 'mail to ana.b+x9@localhost', 'mail to [email]@localhost'],
+  ['user@Localhost', 'mail to ana@Localhost', 'mail to [email]@Localhost'],
+  ['a database user at localhost', 'postgres://made~up@localhost/app', 'postgres://[email]@localhost/app'],
+  ['a database user at Localhost', 'postgres://made~up@Localhost/app', 'postgres://[email]@Localhost/app'],
+];
 // near each rule, and nothing to hide
 const PLAIN = [
   'https://docs.example.com/a/b?page=2&lang=en#top',
@@ -73,8 +87,9 @@ const observe = (detail, more = [], system = 'google-meet') => {
 const written = (label, ...a) => { const r = observe(...a); assert.equal(r.status, 0, `${label}: ${r.err || r.out}`); return lines().at(-1); };
 
 test('W1 --detail: each secret part is hidden, the rest of the line kept', () => {
-  const got = written('W1', HIDDEN.map(([, given]) => given).join('\n')).detail.split('\n');
-  assert.deepEqual(HIDDEN.map(([name], i) => `${name}: ${got[i]}`), HIDDEN.map(([name, , scrubbed]) => `${name}: ${scrubbed}`), 'W1');
+  const all = [...HIDDEN, ...FORMS];
+  const got = written('W1', all.map(([, given]) => given).join('\n')).detail.split('\n');
+  assert.deepEqual(all.map(([name], i) => `${name}: ${got[i]}`), all.map(([name, , scrubbed]) => `${name}: ${scrubbed}`), 'W1');
 });
 
 for (const [name, given, , mark, secret] of HIDDEN) {
