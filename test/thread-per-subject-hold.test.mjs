@@ -291,8 +291,8 @@ test('kit-1475 N4: a resolved News is still not reopened beside an open Upkeep t
     const beside = F.fails(['thread', 'reopen', news]);
     assert.ok(beside.includes(`is already open on this subject: reply there, or resolve it first (${T})`), `N4 ordinary: ${beside}`);
     F.owner(['thread', 'resolve', T, '--outcome', 'done']);
-    const newer = F.hand('supervisor', { type: 'thread', title: 'What I started on my own', subject: upkeep }, 2000);
-    F.hand('supervisor', { type: 'turn', thread: newer, text: 'Started on my own:', refs: [upkeep.ref], news: true }, 1000);
+    const newer = F.handAfter('supervisor', { type: 'thread', title: 'What I started on my own', subject: upkeep });
+    F.handAfter('supervisor', { type: 'turn', thread: newer, text: 'Started on my own:', refs: [upkeep.ref], news: true });
     const two = F.fails(['thread', 'reopen', news]);
     assert.ok(two.includes(`is already open on this subject: reply there, or resolve it first (${newer})`), `N4 newer News: ${two}`);
   } finally { F.done(); }
