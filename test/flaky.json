@@ -66,14 +66,6 @@
       "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
       "until": "2027-01-04"
     },
-    "test/split-release.test.mjs": {
-      "reason": "failed once in the split tree, in test-stress run 50548536047's parity (2026-12-19, commit c9b5fb79): 205 s, against 17 to 28 s in the tree in runs 50542216609, 50545385980 and 50545574482 the same day, all passing. That commit was not run again",
-      "cause": "package-check.mjs printed its refusal and then did not exit: process.exit(1) is its next line, and the test's 180 s limit killed it. Why Node hung is not known. kit-1952-parity-rare-failures-fixed owns the fix. Known limit: this entry covers a parity run, which fits no watchdog; in test.yml the fitted one (120 s for this file) stops the file first, as timed out with no failing test, and that is not retried as listed",
-      "until": "2027-01-09",
-      "tests": [
-        "S6 the tree's package check refuses a layout-2 package whose bin or apps are wrong, and --apps or a bin on layout 1"
-      ]
-    },
     "test/dashboard-terminal-paste.test.mjs": {
       "reason": "run 50530319785 attempt 1 on main (2026-12-19, commit 1c49abb5), job 'kit (24, chrome 2/7)': failed, then passed on its retry in that job; attempt 2 of the same commit was green",
       "cause": "the test waits for a key post to be logged, then asserts its status 200, which is set only when it is answered: the runner read null. kit-1710-terminal-paste-key-status-flake owns the fix",
