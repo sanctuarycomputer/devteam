@@ -1,4 +1,6 @@
 /* imports start */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { ARTIFACTS_REL } from './state.mjs';
 import { COMMANDS } from './state.mjs';
@@ -6,7 +8,9 @@ import { DAY } from './base.mjs';
 import { FILES_TOO_LONG } from './hub/operator.mjs';
 import { KIT_ID } from './ask.mjs';
 import { KIT_WORDS } from './ask.mjs';
+import { LINE_MAX } from './log.mjs';
 import { LINK_KINDS } from './links.mjs';
+import { OUTSIDE_WRITER } from './log.mjs';
 import { PROBE_FILE } from './state.mjs';
 import { SALIENCE_BOUNDS } from './sensors.mjs';
 import { SETTINGS_DEFAULTS } from './settings-defaults.mjs';
@@ -56,18 +60,30 @@ import { landedArtifacts } from './artifacts.mjs';
 import { lastPhaseOf } from './fleet.mjs';
 import { lineFits } from './log-sync.mjs';
 import { liveDecision } from './probes.mjs';
+import { liveLogDir } from './log.mjs';
 import { loadSettings } from './settings.mjs';
+import { logFileText } from './log-sync.mjs';
 import { logGet } from './log-sync.mjs';
+import { logLineFor } from './log-sync.mjs';
 import { logObjects } from './log-sync.mjs';
+import { logWriter } from './log.mjs';
 import { mainRef } from './log.mjs';
+import { mainRoot } from './state.mjs';
 import { mainSha } from './log.mjs';
 import { mergedAt } from './repos.mjs';
 import { nowIso } from './base.mjs';
 import { out } from './base.mjs';
+import { outsideAllowed } from './self-model.mjs';
+import { outsideFields } from './self-model.mjs';
+import { outsideLog } from './log-sync.mjs';
+import { outsideRowProblems } from './self-model.mjs';
+import { outsideScan } from './self-model.mjs';
 import { ownEntry } from './canvas-command.mjs';
 import { ownerHolds } from './probes.mjs';
 import { ownerRuleFor } from './log-sync.mjs';
 import { ownerWriter } from './log.mjs';
+import { pidLive } from './hub/health-room.mjs';
+import { pidStartTicks } from './hub/health-room.mjs';
 import { plural } from './questions.mjs';
 import { positional } from './state.mjs';
 import { projectInRepo } from './state.mjs';
@@ -96,6 +112,7 @@ import { supervisorOnly } from './log.mjs';
 import { threadViews } from './threads.mjs';
 import { tickets } from './graph.mjs';
 import { tuningBindingFails } from './check-ticket.mjs';
+import { typeLock } from './log.mjs';
 import { upkeepAllows } from './chore-idle.mjs';
 import { within } from './recover.mjs';
 import { writeJson } from './base.mjs';
@@ -1456,6 +1473,162 @@ export function incidentDebt(now = Date.now()) {
     const cite = [p.id, ...(d ? [d] : []), outcome.id].map(shq).join(' ');
     return { id: p.id, title: p.title, resolved_at: at, outcome: outcome.id, decision: d, days: Math.floor((now - Date.parse(at)) / DAY), explain: [`knowledge add --kind lesson --scope ${shq(t?.component && !t.components ? `component:${t.component}` : 'project')} --statement '<what it teaches>' --evidence ${cite}`, `decide --class orient-noise --refs ${shq(p.id)} -- 'nothing to keep'`] };
   });
+}
+
+// kit-1419 (consumes outside@1, outside-row@1, outside-door@1): observe --source outside --system <s>, one
+// line of an outside system's, as a ported job writes it. Checked in this order, and nothing is written
+// before the last step: the supervisor's own process alone; no flag an outside line has no place for;
+// the system, as a writer can be named (OUTSIDE_WRITER, so a run of two or more digits, which reads as a
+// ticket id, is refused though the door would take it); the row (outsideRowProblems, live) and a
+// detail of at most 16 KB; the door (outsideAllowed). Then, holding the outside lock (outsideLock): a
+// source_key any outside line has, any system's, writes nothing and prints `exists <id> (<its system>)`,
+// or with --seen-again sets sightings (one more, 2 the first time) and last_seen_at (the later of the
+// two) on that line; else the line is built with detail whole (outsideFields, fit false), scanned
+// (outsideScan), fitted (refit) and scanned again, which must find nothing, and appended to the
+// system's writer of this month (outsideWriterFor). --dry-run takes no lock and writes nothing: it
+// prints the line, or `exists` and the set it would write. A refusal is a message and exit 1, its text
+// never the row's.
+export function outsideWrite() {
+  const say = (why) => die(`observe --source outside: nothing written: ${why}`);
+  if (flagStr('source') !== 'outside') die("observe --system is for --source outside: an outside system's line");
+  const who = flags.owner ? 'the owner' : logWriter();
+  if (who !== 'supervisor') say(`an outside system's lines are the supervisor's own process's to write (its ported job), not ${who}'s`);
+  // a session's role, or its thread, ticket or feature, names a session whatever logWriter makes of the
+  // checkout it runs in (final-2b F2); only the supervisor's role, or none, is its process. No pane is recorded
+  const role = process.env.DEVTEAM_ROLE;
+  const named = ['DEVTEAM_THREAD', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k] !== undefined);
+  if ((role !== undefined && role !== 'supervisor') || named) say(`an outside system's lines are the supervisor's own process's to write (its ported job), not a session's: ${named ? `${named} is set` : `DEVTEAM_ROLE is ${quoteData(role.slice(0, 20))}`}`);
+  // the flags an outside line has, and --project (every command's); any other is refused, not dropped
+  const other = Object.keys(flags).filter((k) => !['source', 'system', 'source-channel', 'observed-at', 'subject', 'kind', 'salience', 'valence', 'detail', 'key', 'ref', 'refs', 'seen-again', 'dry-run', 'project'].includes(k));
+  if (other.length) say(`${other.map((k) => `--${k}`).join(', ')} ${other.length === 1 ? 'has' : 'have'} no place on an outside line${other.includes('severity') ? ' (its salience is --salience high, medium or low)' : ''}`);
+  const system = flagStr('system') ?? '';
+  const shown = JSON.stringify(system.slice(0, 60));
+  if (!OUTSIDE_WRITER.test(`outside-${system}-m${nowIso().slice(0, 7).replace('-', '')}`)) {
+    const segs = system.split('-');
+    say(`--system ${shown} can't name a writer: ${!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system) ? 'a system is a slug (a-z, 0-9, and single hyphens between)' : system.length > 40 ? `a system is at most 40 characters (${system.length})` : segs.length > 4 ? 'a system is at most 4 segments' : segs.some((s) => /^m\d{6}$/.test(s)) ? 'a segment of m and six digits reads as a writer\'s month' : 'a segment of two or more digits alone reads as a ticket id (<key>-<nn>-<slug>)'}`);
+  }
+  const row = {};
+  for (const [k, f] of [['source_channel', 'source-channel'], ['observed_at', 'observed-at'], ['subject', 'subject'], ['kind', 'kind'], ['salience', 'salience'], ['valence', 'valence'], ['detail', 'detail'], ['source_key', 'key'], ['source_ref', 'ref']]) if (flagStr(f) !== undefined) row[k] = flagStr(f);
+  if (flags.refs !== undefined) row.refs = asList(flags.refs);
+  // a detail keeps its new lines and tabs; any other control or bidi character (an ANSI escape, an
+  // override) is taken out, so a reader that prints it raw shows text only (final-1 M2)
+  if (row.detail !== undefined) row.detail = row.detail.replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' || c === '\t' ? c : ''));
+  const flagOf = { source_channel: '--source-channel', observed_at: '--observed-at', source_key: '--key', source_ref: '--ref' };
+  const listed = (ps) => ps.map((p) => `${flagOf[p.field] ?? `--${p.field}`} ${p.why}`).join('; ');
+  if (row.detail !== undefined && Buffer.byteLength(row.detail) > 16384) say(`--detail is at most 16 KB (${Buffer.byteLength(row.detail)} bytes): put the rest where its source_ref points`);
+  const given = outsideRowProblems(row, { as: 'live' });
+  if (given.length) say(listed(given));
+  // last_seen_at never goes back, so a time ahead would hold it there for good (final-2 F3): a day's skew at most
+  const SKEW_MS = 24 * 3600000;
+  if (Date.parse(row.observed_at) - Date.now() > SKEW_MS) say(`--observed-at is more than ${SKEW_MS / 3600000} hours ahead of now: an observation is of something already seen`);
+  // source_ref is written as given (only subject and detail are scrubbed), so a ref the scrub would change
+  // holds a credential, a token or personal data: refused, naming what the scrub would hide, never the value
+  if (row.source_ref !== undefined && scrubText(row.source_ref) !== row.source_ref) {
+    const hid = [...new Set([...scrubText(row.source_ref).matchAll(/\[([a-z]+)\]/g)].map((m) => m[1]).filter((w) => !row.source_ref.includes(`[${w}]`)))];
+    say(`--ref holds what the scrub would hide (${hid.join(', ') || "an owner's pattern"}): give a link without it`);
+  }
+  const door = outsideAllowed(system);
+  if (!door.ok) say(`outside:${system} is shut: ${door.why}`);
+  const dry = !!flags['dry-run'];
+  const idAt = (by, at = nowIso()) => `o-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-${by}`;
+  // under the lock a refusal is thrown, so the lock is let go before it is said
+  const refuse = (why) => { throw Object.assign(new Error(why), { outsideRefusal: true }); };
+  const step = () => {
+    const log = outsideLog();
+    const had = log.observations.find((o) => o.source_key === row.source_key);
+    if (had) {
+      const lines = [`exists ${had.id} (${OUTSIDE_WRITER.exec(had.created_by)?.[1] ?? had.created_by})`];
+      if (!flags['seen-again']) return { lines };
+      const by = outsideWriterFor(system, log.files);
+      const seen = new Date(row.observed_at).toISOString();
+      const set = { type: 'observation', op: 'set', id: had.id, sightings: (had.sightings ?? 1) + 1, last_seen_at: [had.last_seen_at ?? had.observed_at, seen].sort().at(-1) };
+      if (dry) return { lines: [...lines, JSON.stringify(logLineFor(set, by, had.id))] };
+      appendLog(set, by);
+      return { lines };
+    }
+    const by = outsideWriterFor(system, log.files);
+    const whole = outsideFields(row, { by, live: true, fit: false });
+    if (!whole.fields) refuse(listed(whole.problems));
+    const scan = (fields, pass) => {
+      const r = outsideScan([fields]);
+      if (r.error) refuse(r.error);
+      if (r.problems.length) refuse(`gitleaks, ${pass}: ${r.problems.map((p) => `${p.rule}: ${p.why}`).join('; ')}`);
+      return r;
+    };
+    const first = scan(whole.fields, 'on the line with its detail whole');
+    let fitted = outsideFields(first.lines[0], { by, refit: true });
+    // detail_cut is the detail's length as given and scrubbed, not as redacted (the design): when the fit
+    // cut it, fit again with that length set, so the line measured is the line written
+    if (fitted.fields?.detail_cut !== undefined) fitted = outsideFields({ ...first.lines[0], detail_cut: [...whole.fields.detail].length }, { by, refit: true });
+    if (!fitted.fields) refuse(listed(fitted.problems));
+    if (scan(fitted.fields, 'on the fitted line').redacted) refuse('gitleaks still finds a secret on the line once it is redacted and fitted');
+    if (dry) return { lines: [JSON.stringify(logLineFor(fitted.fields, by, idAt(by)))] };
+    return { lines: [appendLog(fitted.fields, by).id] };
+  };
+  let done;
+  try { done = dry ? step() : outsideLock(step); } catch (e) { if (e?.outsideRefusal) say(e.message); throw e; }
+  for (const l of done.lines) out(l);
+}
+// kit-1419: run fn holding run/log/outside/.lock, the one lock of every outside write, so a check for a
+// key and the write after it can't race, across systems. The lock is a file holding its holder's pid,
+// that process's start time (where /proc has it), when it was taken and a token, written whole beside
+// it and linked into place (as typeLock's), so it is never seen half written. A waiter breaks it only
+// when its holder is gone: its pid dead, or alive with another start time (the pid reused), or no pid in
+// it at all; never for its age, since a write may scan for a minute. It renames the lock to a name of
+// its own and checks, by inode and text, that it renamed the one it judged (another waiter's fresh lock
+// is linked back). After waitMs (15 s) it refuses with exit 75, naming the holder. A holder lets go of the lock only
+// while it is still its own; one that exits without letting go (a die, a kill) leaves it to be broken.
+export function outsideLock(fn, { waitMs = 15000 } = {}) {
+  const dir = path.join(liveLogDir(), 'outside');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, '.lock');
+  const take = () => {
+    const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const text = JSON.stringify({ pid: process.pid, start: pidStartTicks(process.pid), at: nowIso(), token });
+    const tmp = `${file}.new-${token}`;
+    try {
+      fs.writeFileSync(tmp, text, { flag: 'wx' });
+      try { fs.linkSync(tmp, file); } catch (e) { if (e.code === 'EEXIST') return null; throw e; }
+      return { ino: fs.statSync(tmp).ino, text };
+    } finally { try { fs.unlinkSync(tmp); } catch {} }
+  };
+  let hold = null, holder = null;
+  for (const start = Date.now(); !(hold = take());) {
+    const was = typeLock.read(file);
+    if (was) {
+      try { holder = JSON.parse(was.text); } catch { holder = null; }
+      if (!isObj(holder) || !Number.isInteger(holder.pid) || holder.pid <= 0 || !pidLive(holder.pid, holder.start)) {
+        const aside = `${file}.gone-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+        try { fs.renameSync(file, aside); } catch { continue; }
+        const moved = typeLock.read(aside);
+        if (moved?.ino !== was.ino || moved?.text !== was.text) { try { fs.linkSync(aside, file); } catch {} }
+        try { fs.unlinkSync(aside); } catch {}
+        continue;
+      }
+    }
+    // its own exit code (75, EX_TEMPFAIL): busy, not refused, so a job may try again
+    if (Date.now() - start >= waitMs) die(`nothing written: the outside lock (${path.relative(mainRoot, file)}) has been held for ${Math.round(waitMs / 1000)} s by pid ${holder?.pid}, still running, since ${holder?.at}; try again once it is done`, 75);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  try { return fn(); } finally { try { if (typeLock.ours(file, hold)) fs.unlinkSync(file); } catch {} }
+}
+// kit-1419: the writer an outside system's next line goes to: outside-<system>-m<yyyymm>, this month's
+// (UTC), at its last part (-2, -3 …) that any copy has (live, the checkout's or main's: files as
+// outsideLog lists them), rolled to the next part once that one has no room for a whole line (16 MiB
+// less LINE_MAX), so no file nears GitHub's 50 MB warning. Asked under the outside lock, so two writers
+// agree. A system no writer can be named for, or a part past -999, throws.
+export function outsideWriterFor(system, files = outsideLog().files) {
+  const base = `outside-${system}-m${nowIso().slice(0, 7).replace('-', '')}`;
+  const nth = (n) => (n === 1 ? base : `${base}-${n}`);
+  let n = 1;
+  for (const f of files) {
+    const m = /^outside\/(.+)\.jsonl$/.exec(f)?.[1] ?? '';
+    const part = m === base ? 1 : m.startsWith(`${base}-`) && /^(?:[2-9]|[1-9]\d{1,2})$/.test(m.slice(base.length + 1)) ? Number(m.slice(base.length + 1)) : 0;
+    n = Math.max(n, part);
+  }
+  if (Buffer.byteLength(logFileText(`outside/${nth(n)}.jsonl`)) + LINE_MAX > 16 * 1024 * 1024) n += 1;
+  if (!OUTSIDE_WRITER.test(nth(n))) throw new Error(`outsideWriterFor: ${nth(n)} is no outside writer`);
+  return nth(n);
 }
 // ===== the weekly learning record (the OODA spec §6) =====
 
