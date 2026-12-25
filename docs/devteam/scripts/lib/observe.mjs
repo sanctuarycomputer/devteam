@@ -1474,7 +1474,6 @@ export function incidentDebt(now = Date.now()) {
     return { id: p.id, title: p.title, resolved_at: at, outcome: outcome.id, decision: d, days: Math.floor((now - Date.parse(at)) / DAY), explain: [`knowledge add --kind lesson --scope ${shq(t?.component && !t.components ? `component:${t.component}` : 'project')} --statement '<what it teaches>' --evidence ${cite}`, `decide --class orient-noise --refs ${shq(p.id)} -- 'nothing to keep'`] };
   });
 }
-// ===== the weekly learning record (the OODA spec §6) =====
 
 // kit-1419 (consumes outside@1, outside-row@1, outside-door@1): observe --source outside --system <s>, one
 // line of an outside system's, as a ported job writes it. Checked in this order, and nothing is written
@@ -1631,3 +1630,5 @@ export function outsideWriterFor(system, files = outsideLog().files) {
   if (!OUTSIDE_WRITER.test(nth(n))) throw new Error(`outsideWriterFor: ${nth(n)} is no outside writer`);
   return nth(n);
 }
+// ===== the weekly learning record (the OODA spec §6) =====
+
