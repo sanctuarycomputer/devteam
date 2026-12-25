@@ -71,7 +71,7 @@ test('the ticket footprint: touches, and the component\'s line, and its own reco
     // touches that reach another line: refused at the footprint, whatever the globs claimed
     const reach = branch('web-03-reach', { touches: ['web/**', 'api/app.rb'] }, { 'api/app.rb': 'web edits api\n' });
     assert.match(reach, /changes files outside the line of web: api\/app\.rb \(api's line\)/, 'the file and its owner');
-    assert.match(reach, /drop those changes, plan them as a contract or integration ticket that lists api in touches_components, or split the ticket/, 'the fix');
+    assert.match(reach, /drop those changes, name every component in components \(api too\), or split the ticket/, 'the fix');
     // touches_components widens only a contract or integration ticket, here as in validate
     const wide = branch('api-06-build', { kind: 'build', touches: ['api/**', 'web/src/x.js'], touches_components: ['web'] }, { 'web/src/x.js': 'x\n' });
     assert.match(wide, /changes files outside the line of api: web\/src\/x\.js \(web's line\)/);

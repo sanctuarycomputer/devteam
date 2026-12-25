@@ -31,7 +31,9 @@
 //     Only a tarball that passed all of it is renamed <out>/package.tgz, the path the publish step reads.
 // It prints the packed files, one per line, writes them to <out>/files.txt and ends "ok: <name>@<version>,
 // <n> files, packed by npm <npm's version>"; exit 0. A refusal prints "package-check: refusing: <why>" on
-// stderr and exits 1; bad usage, 2.
+// stderr and exits 1; bad usage, 2. It never calls process.exit(), which can hang for ever joining a V8
+// worker (nodejs/node#64274: kit-1952): it sets the exit code and ends. Each git and npm step has STEP_MS to finish,
+// and one that doesn't is refused by name.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -58,14 +60,25 @@ function args(argv) {
   return o.tag && o.out ? o : null;
 }
 
-const git = (root, a) => execFileSync('git', a, { cwd: root, maxBuffer: 1 << 30 });
+// How long one git or npm step may take: 60 s, or fewer by $PACKAGE_CHECK_STEP_MS (the tests' way to see it end).
+export const stepMs = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 && Number(v) < 60_000 ? Number(v) : 60_000);
+const STEP_MS = stepMs(process.env.PACKAGE_CHECK_STEP_MS);
+const STEP = { timeout: STEP_MS, killSignal: 'SIGKILL' };
+const late = (step) => refuse(`${step} did not finish in ${STEP_MS / 1000} s`);
+
+function git(root, a) {
+  try { return execFileSync('git', a, { cwd: root, maxBuffer: 1 << 30, ...STEP }); } catch (e) { if (e.code === 'ETIMEDOUT') late(`git ${a.join(' ')}`); throw e; }
+}
+// a catch that says what a failed git step means keeps a step's own refusal
+const meaning = (e, why) => { if (e instanceof Refusal) throw e; refuse(why); };
 
 // npm with no user or global config and no npm_config_* variable, scripts off
 function npm(a, out) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_config_/i.test(k)));
   env.npm_config_userconfig = path.join(out, '.npmrc-user');
   env.npm_config_globalconfig = path.join(out, '.npmrc-global');
-  const r = spawnSync('npm', [...a, '--ignore-scripts'], { env, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const r = spawnSync('npm', [...a, '--ignore-scripts'], { env, encoding: 'utf8', maxBuffer: 1 << 28, ...STEP });
+  if (r.error?.code === 'ETIMEDOUT') late(`npm ${a.join(' ')}`);
   if (r.error || r.status !== 0) refuse(`npm ${a.join(' ')} failed (${r.error?.message ?? `exit ${r.status}`}): ${(r.stderr ?? '').trim().slice(0, 400)}`);
   return r.stdout;
 }
@@ -173,11 +186,11 @@ export function check(o, root = process.cwd()) {
   if (version !== o.tag.slice(1)) refuse(`${o.tag} has a leading zero`);
   root = fs.realpathSync(root);
   let top;
-  try { top = fs.realpathSync(git(root, ['rev-parse', '--show-toplevel']).toString('utf8').trim()); } catch { refuse(`${root} isn't a git checkout`); }
+  try { top = fs.realpathSync(git(root, ['rev-parse', '--show-toplevel']).toString('utf8').trim()); } catch (e) { meaning(e, `${root} isn't a git checkout`); }
   if (top !== root) refuse(`run it from the checkout's root (${top})`);
   const rev = o.tree ?? `refs/tags/${o.tag}`;
   let commit;
-  try { commit = git(root, ['rev-parse', '--verify', '-q', `${rev}^{commit}`]).toString('utf8').trim(); } catch { refuse(`${rev} isn't a commit here`); }
+  try { commit = git(root, ['rev-parse', '--verify', '-q', `${rev}^{commit}`]).toString('utf8').trim(); } catch (e) { meaning(e, `${rev} isn't a commit here`); }
   const out = path.resolve(root, o.out);
   if (out === path.join(root, 'docs', 'devteam') || out.startsWith(path.join(root, 'docs', 'devteam') + path.sep)) refuse('--out is inside docs/devteam/');
   if (fs.existsSync(out) && !fs.lstatSync(out).isDirectory()) refuse(`--out ${out} isn't a folder`);
@@ -209,7 +222,7 @@ export function check(o, root = process.cwd()) {
   if (!tree.has('package.json')) refuse('the tree has no package.json');
   const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   let treePkg;
-  try { treePkg = JSON.parse(git(root, ['cat-file', 'blob', tree.get('package.json')]).toString('utf8')); } catch { /* refused below */ }
+  try { treePkg = JSON.parse(git(root, ['cat-file', 'blob', tree.get('package.json')]).toString('utf8')); } catch (e) { if (e instanceof Refusal) throw e; /* else refused below */ }
   if (!object(treePkg)) refuse(`${rev}'s package.json isn't a JSON object`);
 
   // 2b. the apps at the root (layout 2)
@@ -270,25 +283,29 @@ export function check(o, root = process.cwd()) {
   if (!isDeepStrictEqual(names, listed)) refuse(`npm pack --dry-run listed ${listed.length} files and the tarball holds ${names.length}: they differ`);
   const want = ['package.json', ...[...alpha.keys()].map((r) => `docs/devteam/alpha/${r}`), ...[...rootApps.keys()].map((r) => `docs/devteam/apps/${r}`), ...[...tree.keys()].filter((p) => p !== 'package.json' && !/^docs\/devteam\/(project|run)\//.test(p) && !path.posix.basename(p).startsWith('.'))];
   for (const w of want) if (!entries.has(`package/${w}`)) refuse(`the tarball is missing ${w}`);
+  const npmVersion = npm(['--version'], out).trim(); // the last step that can be refused
   // only a tarball that passed every check is at the path the publish step reads
   const tgz = path.join(out, 'package.tgz');
   fs.renameSync(packed, tgz);
   fs.writeFileSync(path.join(out, 'files.txt'), `${names.join('\n')}\n`);
-  return { name: treePkg.name, version, files: names, tgz, npm: npm(['--version'], out).trim() };
+  return { name: treePkg.name, version, files: names, tgz, npm: npmVersion };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Sets the exit code and returns: no process.exit(), and nothing thrown past it (an uncaught error exits the same way)
+function main() {
   const o = args(process.argv.slice(2));
   if (!o) {
     process.stderr.write('usage: node test/release/package-check.mjs --tag vX.Y.Z --out <dir> [--tree <rev>] [--alpha <dir>] [--apps <dir>] [--min-npm x.y.z]\n');
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   try {
     const r = check(o);
     process.stdout.write(`${r.files.join('\n')}\nok: ${r.name}@${r.version}, ${r.files.length} files, packed by npm ${r.npm}\n`);
   } catch (e) {
-    if (!(e instanceof Refusal)) throw e;
-    process.stderr.write(`package-check: refusing: ${e.message}\n`);
-    process.exit(1);
+    process.stderr.write(e instanceof Refusal ? `package-check: refusing: ${e.message}\n` : `package-check: failed: ${e?.stack ?? e}\n`);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
