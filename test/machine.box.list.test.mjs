@@ -1,21 +1,22 @@
 // machine.box: the box's list, --force against a sibling, and the boot's list lines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, until } from './lib/kit.mjs';
-import { baseEnv, conversation, home, KIT, link, machine, nowhere, repo, REPO, SID, tmp, tmuxSh } from './lib/machine-fixture.mjs';
+import { conversation, home, link, machine, nowhere, repo, REPO, SID, tmp, tmuxSh } from './lib/machine-fixture.mjs';
 import { lines, skipOld, claudeCalls, upList, listLine, homeSession, windowsIn } from './lib/kit-1211-machine-box.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
-test('the box\'s list: a repo that couldn\'t start stays listed, two at once start one, and a current kit uses its own recover', { skip: !hasTmux || skipOld() }, async () => {
+test('the box\'s list: a repo that couldn\'t start stays listed, a current kit uses its own recover, and a kit before the guards is refused and kept', { skip: !hasTmux || skipOld() }, async () => {
   const dir = path.join(tmp, 'box-code-2');
   const old = repo('two-old', { tag: 'v0.28.0', dir });
   const v32 = repo('two-v32', { tag: 'v0.32.0', dir });
   const now = repo('two-now', { dir });
   for (const r of [old, v32, now]) conversation(r);
   const run = (args = [], env = {}) => machine(['recover', '--machine', '--in', dir, '--session', 'home', '--was-up', upList, ...args], { DEVTEAM_ROLE: 'operator', ...env });
+  const unguarded = /^NOT started \(its kit would start a supervisor without the kit's guards/;
   try {
     // no tmux session to put them in: nothing starts, and the list keeps them all for the next try
     tmuxSh(['kill-session', '-t', '=home']);
@@ -23,31 +24,24 @@ test('the box\'s list: a repo that couldn\'t start stays listed, two at once sta
     const before = cliRead(fs.readFileSync, fs, upList, 'utf8');
     const none = run();
     assert.equal(none.status, 1);
-    for (const n of ['two-old', 'two-v32', 'two-now']) assert.match(lines(none)[n], /^NOT started \(no tmux session home\)/, n);
+    assert.match(lines(none)['two-now'], /^NOT started \(no tmux session home\)/);
+    for (const n of ['two-old', 'two-v32']) assert.match(lines(none)[n], unguarded, n);
     assert.equal(cliRead(fs.readFileSync, fs, upList, 'utf8'), before, 'kept, with when each was first listed');
     // an older box's list (roots alone) and its ages beside it, as the boot folds them in
     homeSession();
     fs.writeFileSync(upList, `${old}\n${v32}\n${listLine(now, 3600)}`);
     const did = run();
-    assert.equal(did.status, 0, did.stderr + did.stdout);
-    for (const n of ['two-old', 'two-v32', 'two-now']) assert.match(lines(did)[n], new RegExp(`^resumed session ${SID}`), n);
-    for (const r of [old, v32, now]) await until(() => claudeCalls(r).length === 1, path.basename(r));
-    assert.match(claudeCalls(v32)[0], /This machine restarted/, 'v0.32.0 by its own recover');
-    assert.match(claudeCalls(old)[0], /The box restarted/, 'v0.28.0 the old way');
-    assert.ok(!fs.existsSync(upList));
-    // two at once on an old kit: one supervisor
-    tmuxSh(['kill-session', '-t', '=home']);
-    homeSession();
-    fs.rmSync(path.join(old, '.claude-calls'));
-    fs.rmSync(path.join(old, 'docs/devteam/run/supervisor-pane'));
-    const once = () => new Promise((ok) => execFile(process.execPath, [KIT, 'recover', '--machine', '--in', dir, '--session', 'home', '--force', '--only', 'two-old'], { cwd: nowhere, env: { ...baseEnv, DEVTEAM_ROLE: 'operator' }, encoding: 'utf8' }, (err, stdout, stderr) => ok({ status: err?.code ?? 0, stdout, stderr })));
-    const both = await Promise.all([once(), once()]);
-    assert.equal(both.filter((r) => /^two-old: resumed session/m.test(r.stdout)).length, 1, both.map((r) => r.stdout + r.stderr).join('|'));
-    assert.equal(both.filter((r) => /^two-old: already running/m.test(r.stdout)).length, 1, both.map((r) => r.stdout).join('|'));
-    await until(() => claudeCalls(old).length === 1, 'one ran');
+    assert.equal(did.status, 1, did.stderr + did.stdout);
+    assert.match(lines(did)['two-now'], new RegExp(`^resumed session ${SID}`));
+    for (const n of ['two-old', 'two-v32']) assert.match(lines(did)[n], unguarded, n);
+    await until(() => claudeCalls(now).length === 1, 'two-now');
+    assert.match(claudeCalls(now)[0], /This machine restarted/, 'the current kit by its own recover');
     await new Promise((ok) => setTimeout(ok, 300));
-    assert.equal(claudeCalls(old).length, 1);
-    assert.deepEqual(windowsIn('home').filter((w) => w.startsWith('sup-')), ['sup-two-old']);
+    for (const r of [old, v32]) assert.equal(claudeCalls(r).length, 0, path.basename(r));
+    const kept = cliRead(fs.readFileSync, fs, upList, 'utf8');
+    for (const r of [old, v32]) assert.ok(kept.includes(` ${fs.realpathSync(r)}\n`), kept);
+    assert.ok(!kept.includes(fs.realpathSync(now)), 'the one started is off the list');
+    assert.deepEqual(windowsIn('home').filter((w) => w.startsWith('sup-')), ['sup-two-now']);
   } finally { tmuxSh(['kill-session', '-t', '=home']); fs.rmSync(upList, { force: true }); }
 });
 

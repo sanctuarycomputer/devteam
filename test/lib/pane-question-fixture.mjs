@@ -63,7 +63,7 @@ function menuPane(F, seq = 'menu,input', cwd = F.old) {
 }
 const heldDirOf = (F, pane) => path.join(F.old, 'docs/devteam/run/held', encodeURIComponent(pane.key));
 const heldFor = (F, pane) => { try { return fs.readdirSync(heldDirOf(F, pane)).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
-const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const logLines = (F) => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 
 // The pane-answer acts in F's log.
 const acts = (F) => logLines(F).filter((l) => l.type === 'act' && l.class === 'pane-answer');
