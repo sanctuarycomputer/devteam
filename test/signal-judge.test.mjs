@@ -663,7 +663,8 @@ test('salience J5: help lists signal judge with its flags; CLASS_WORDS names sig
 });
 
 // an act that named a key while nothing was owed on it answers what was there then, not what crosses later
-// (kit-1742): for every class the key is owed an answer again from the crossing, and is routed by its class.
+// (kit-1742): a line of the owner's, a sensor's or a check's that then crosses the act bar is owed an answer,
+// and its key is routed by the judgment's class.
 // Each weak line is under both bars, so nothing was ever owed; every time is inside react_hours
 test('salience J6: an act on a key owed nothing covers no later crossing, for an owner, a sensor and a finding key', () => {
   const W = world('j6');
