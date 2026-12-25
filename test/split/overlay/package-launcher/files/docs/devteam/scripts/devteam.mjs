@@ -40,7 +40,7 @@ const json = (p) => { const t = head(p, 65536); if (t === null || t.length >= 65
 // launcher there is refused. launched: set DEVTEAM_LAUNCHED to target, which the guard reads as "main's launcher
 // started me". as: the script the command line would name had main's kit been run itself (argv[1]), so what the kit
 // starts again by it comes back through main's launcher, whatever becomes of this checkout.
-function run(target, launched, as) {
+function run(target, launched, as, handOver) {
   if (!isFile(target)) { say(`can't run ${target}: it is not a file`); process.exit(1); }
   if (marked(target)) { say(`refused to run ${target}: it carries the launcher's marker (${MARK}), and a launcher never runs a launcher; main's kit needs its cli.mjs (or its single devteam.mjs) back`); process.exit(1); }
   delete process.env.DEVTEAM_LAUNCHED;
@@ -49,6 +49,7 @@ function run(target, launched, as) {
   // never closed: this process's command line names the launcher, not the install it runs, so this open file is what
   // tells packagePrune the install is in use (kit-install@1: a folder a live process holds open is never removed)
   try { fs.openSync(target, 'r'); } catch (e) { say(`can't read ${target}: ${e.message}`); process.exit(1); }
+  handOver?.(target);
   return import(pathToFileURL(target).href);
 }
 
@@ -201,12 +202,36 @@ else {
 function launch(kitMain, gitEnv) {
   const mainScript = path.join(kitMain, 'scripts', 'devteam.mjs');
   const mainCli = path.join(kitMain, 'scripts', 'cli.mjs');
+  // The *.mjs files under dir, recursively, by relative path (no dot folders, no node_modules).
+  const scriptFiles = (dir, rel = '') => {
+    const out = [];
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') out.push(...scriptFiles(dir, r)); }
+      else if (e.name.endsWith('.mjs')) out.push(r);
+    }
+    return out.sort();
+  };
+  // Whether two scripts folders hold the same entry, shim and modules, byte for byte. Anything unreadable on
+  // either side is a difference: the guard fails closed, toward main's kit.
+  const sameScripts = (a, b) => {
+    try {
+      const fa = scriptFiles(a), fb = scriptFiles(b);
+      if (fa.join('\n') !== fb.join('\n')) return false;
+      return fa.every((f) => fs.readFileSync(path.join(a, f)).equals(fs.readFileSync(path.join(b, f))));
+    } catch { return false; }
+  };
+  // run calls it with the file it is about to load: from a worktree whose own kit differs from that file's, say so
+  const handOver = (target) => {
+    if (real(here) === real(path.join(kitMain, 'scripts')) || !isFile(sibling) || sameScripts(here, path.dirname(target))) return;
+    say(`this checkout's kit (${sibling}) differs from the main checkout's (${target}), so the command goes to the main checkout's; DEVTEAM_OWN_KIT=1 runs this one`);
+  };
   // main's devteam.mjs once it is the launcher; while it is still the single file (a layout-2 pin fetched, not yet
   // pulled) the kit's restarts keep the launcher this command named, which follows main's pin
   const as = isFile(mainScript) && marked(mainScript) ? mainScript : undefined;
   const c = plainPin(kitMain, gitEnv) ?? committedPin(kitMain, gitEnv);
   // layout 1, or no pin: main's single file, or main's cli.mjs where main's devteam.mjs is a launcher
-  const one = () => (isFile(mainScript) && !marked(mainScript) ? run(mainScript, false, mainScript) : run(mainCli, true, as));
+  const one = () => (isFile(mainScript) && !marked(mainScript) ? run(mainScript, false, mainScript, handOver) : run(mainCli, true, as, handOver));
   const unreadable = pinUnreadable(c, kitMain);
   if (unreadable) {
     // main can't be read (no ref, or a setting it can't use) and no pin is there to read (kit-1749): main's kit runs,
@@ -267,7 +292,7 @@ function launch(kitMain, gitEnv) {
     return { target };
   };
   let r = ready();
-  if (r.target) return run(r.target, true, as);
+  if (r.target) return run(r.target, true, as, handOver);
   const before = r.why;
   say(`main pins ${name}@${version} (layout 2), but ${before}: installing it first (node ${mainCli} package install)`);
   let out = '', status = null;
@@ -283,7 +308,7 @@ function launch(kitMain, gitEnv) {
   }
   // checked again after every install step that ran: an exit 2 has switched .kit and failed only the hub
   r = !isFile(mainCli) || marked(mainCli) ? { why: before } : ready();
-  if (r.target) return run(r.target, true, as);
+  if (r.target) return run(r.target, true, as, handOver);
   say(`can't run ${name}@${version}, which main pins (layout 2); nothing ran. ${out ? `The install failed: ${out}` : `After the install, ${r.why}`}. Fix: once its cause is fixed, run the command again (it installs first), or run node ${mainCli} package install yourself; as break-glass, when the CLI can't run at all, revert R's sync on main with git, which bypasses merge, so report it to the owner as an incident at once.`);
   process.exit(1);
 }
