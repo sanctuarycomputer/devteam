@@ -182,6 +182,22 @@ export function threadsFixture(name = 'threads', { home = false } = {}) {
     fs.appendFileSync(path.join(logDir, file ?? `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id, at: d.toISOString(), by }));
     return id;
   };
+  // a line written by hand after a kit write, dated as appendLog dates the kit's own: 1 ms after the newest line in the
+  // writer's monthly file, or now when that is later. An id is its line's ms and its writer, and the fold keeps only the
+  // first line of an id, so a hand-written line in the ms of a kit line by the same writer would be dropped unseen. before
+  // (another line's at): dated straight after that newest line even when now is later, and so before that other line.
+  // Once written, no other line may hold its id, or this fails naming the id and every line that holds it
+  const handAfter = (by, o, { before = null } = {}) => {
+    const file = `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`;
+    const linesIn = (f) => (fs.existsSync(path.join(logDir, f)) ? cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean) : []);
+    const last = Math.max(0, ...linesIn(file).map((l) => Date.parse(JSON.parse(l).at)));
+    const ago = Date.now() - (last + 1);
+    const id = hand(by, o, before === null ? Math.min(0, ago) : ago, file);
+    const holders = fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => linesIn(f).filter((l) => l.includes(`"id":"${id}"`)).map((l) => `${f}: ${l}`));
+    assert.equal(holders.length, 1, `${id}, written by hand, shares its id with another line:\n${holders.join('\n')}`);
+    if (before !== null) assert.ok(JSON.parse(holders[0].slice(file.length + 2)).at < before, `${id}, written by hand, must be dated before ${before}: ${holders[0]}`);
+    return id;
+  };
   // the live log as it is, and put back: a hand-written line must not outlive its case
   const snapLog = () => new Map(fs.readdirSync(logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f))]));
   const restoreLog = (snap) => { for (const f of fs.readdirSync(logDir)) if (snap.has(f)) fs.writeFileSync(path.join(logDir, f), snap.get(f)); else fs.rmSync(path.join(logDir, f), { force: true }); };
@@ -214,7 +230,7 @@ export function threadsFixture(name = 'threads', { home = false } = {}) {
     return { goal: g, question: q };
   };
   // env replaces fleetFixture's, so a dashboard a test starts (startDashboard(F.old, F.env({}))) gets the same
-  return { ...F, env, SUP, owner, sup, fails, goal, hand, snapLog, restoreLog, checkWith, standIn, approval, logDir };
+  return { ...F, env, SUP, owner, sup, fails, goal, hand, handAfter, snapLog, restoreLog, checkWith, standIn, approval, logDir };
 }
 
 // G1: a single-repo project with no new settings prints exactly what it printed before

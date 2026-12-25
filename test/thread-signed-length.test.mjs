@@ -153,7 +153,7 @@ test('signed length S4: a proof kept whole in base64, as every earlier kit kept 
   const W = 'Change CODEOWNERS for the CI, please.';
   // the turn line as an earlier kit wrote it: the press whole, in base64
   const p = proofOf(JSON.stringify({ id: T, text: W }), 'thread-say');
-  const U = F.hand('owner', { type: 'turn', thread: T, text: W, proof: p }, 0);
+  const U = F.handAfter('owner', { type: 'turn', thread: T, text: W, proof: p });
   const q = ask(F, BOX, T, U);
   assert.equal(q.status, 0, `a base64 proof binds: ${q.err}`);
   // and a kept press that doesn't hold only whitespace where the words were cut is refused as unreadable
