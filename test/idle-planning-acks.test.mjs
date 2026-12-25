@@ -105,6 +105,17 @@ test('an ack that has ended hides nothing', async (t) => {
   });
 });
 
+test('an owed move, not yet stalled, set aside: quiet as well', () => {
+  const P = project('ipa-owed', { next_move_owed_minutes: 0 });
+  const A = P.defined('Owed');
+  P.owner(['goal', 'decide', A, 'refine', '--notes', 'smaller', '--force']);
+  const all = [['Owed', A]];
+  assert.equal(goalMove(P, A).flag, 'owed');
+  assert.deepEqual(names(P, all), only('Owed'), 'not acked: named');
+  P.sup(['ack', 'move-owed', own(A, 'rework-design'), '--reason', REASON]);
+  assert.deepEqual(names(P, all), only(), 'acked: not named');
+});
+
 test('memory-full, in idle-planning\'s place, counts no goal set aside', async (t) => {
   const P = project('ipa-memory', STALL);
   const A = P.defined('Aside'), B = P.defined('Open');

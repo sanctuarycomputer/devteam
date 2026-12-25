@@ -983,8 +983,8 @@ export function needsFeatures(g, c = goalCheck(g)) {
 // queued every unplanned goal quietly behind dead branches (planner-gone speaks for those). A
 // suspended planner (suspend_idle_minutes) keeps its slot: it comes back on the next line sent to it.
 export const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false || (!plannerDown(p) && sessionSuspended(`plan-${p.feature}`))).length;
-// waiting leaves out a goal whose own row (nextMoves) is a planner's start with a live ack (moveAckWait:
-// a reason, until its date), so idle-planning is quiet about it until the ack ends; the row still shows
+// waiting leaves out a goal whose own row (nextMoves) is a planner's start with a live ack (moveAckWait
+// says which, and when it ends), so idle-planning is quiet about it until the ack ends; the row still shows
 // the move. The ack is read by the move's age alone: one the kit took stands until its date though it was
 // the budget's last (newMove sets no move aside then), and whether the slots or the memory queue the move.
 // waiting is worked out only when read: the goal rows call this for full alone, and reading waiting
