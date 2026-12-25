@@ -3,8 +3,8 @@ name: test-stress
 # Daily on main it runs the chrome and rest groups three times, dealt over 8 shards; dispatched (gh workflow run
 # test-stress.yml --ref <branch> -f files=... -f repeat=... -f load=... -f node=...) it runs chosen
 # files, with CPU burners beside them if asked, on the Node major chosen (18 to 24; 24 by default, and on a
-# schedule), in one job. Each job's summary names every file that failed on any repeat. The stress jobs are never
-# a pull request check.
+# schedule), in one job, or with no files the daily run's shards. Each job's summary names every file that failed
+# on any repeat. The stress jobs are never a pull request check.
 # The release check (kit-1201): dispatched with -f release_nodes=true (gh workflow run test-stress.yml
 # --ref <ref> -f release_nodes=true), and never on a schedule, it runs the whole suite on Node 18, 20 and
 # 22, the majors test.yml no longer runs on every push, in jobs that copy test.yml's kit job; its

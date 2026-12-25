@@ -165,7 +165,7 @@ test('test.yml states the shard counts\' rule: under 225 s a shard, at most 16 a
 });
 
 // kit-1830: test-stress.yml's scheduled stress run deals the chrome and rest groups over its shards, so its repeats
-// end well inside the job's limit. In one job they came to 5.7 hours of a 4-hour limit, and every daily run was cut.
+// end well inside the job's limit. In one job they came to 5.7 hours of a 4-hour limit, so the daily run was cut.
 const stressYml = () => cliRead(fs.readFileSync, fs, path.join(testDir, '..', '.github', 'workflows', 'test-stress.yml'), 'utf8');
 const stressJob = () => /^  stress:\n((?:    .*\n|\s*\n)*)/m.exec(stressYml())?.[1] ?? '';
 // a workflow expression over the event and its inputs, read as the JavaScript it also is
@@ -182,6 +182,7 @@ test('the stress job deals a full run over shards 1/n to n/n, each once, and run
   assert.deepEqual(stressShards('workflow_dispatch', { files: '' }), daily, 'a dispatch with no files');
   assert.deepEqual(stressShards('workflow_dispatch', { files: 'test/search.test.mjs' }), ['1/1'], 'chosen files');
   assert.match(stressJob(), /^      fail-fast: false$/m, 'a red shard never stops the others');
+  assert.match(stressJob(), /^      matrix:\n        shard: .*\n    \S/m, 'the matrix is its shards alone: an exclude would drop files unseen');
 });
 test('the stress step gives run.mjs its shard, chosen files none, and refuses a blank files', { skip: process.platform === 'win32' ? 'bash' : false }, () => {
   const job = stressJob();
