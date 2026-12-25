@@ -27,6 +27,7 @@ function box() {
   const proc = path.join(dir, 'proc');
   const file = path.join(dir, 'run', 'bg-work', 'w.json');
   let now = 1e12;
+  let late = 0;
   const waits = [];
   const write = (procs, ppid = {}) => {
     fs.rmSync(proc, { recursive: true, force: true });
@@ -44,11 +45,11 @@ function box() {
       fs, path, process: { env: { DEVTEAM_PROC: proc }, pid: 1 }, runDir: path.join(dir, 'run'),
       SHELLS: new Set(['sh', 'bash']), stdioServer: () => false, tmuxTarget: (w) => w, resolvePane: (t) => ({ target: t }), sh: () => String(AGENT),
       Date: { now: () => now }, Int32Array, SharedArrayBuffer,
-      Atomics: { wait: (a, i, v, ms) => { waits.push(ms); now += ms; write(second, ppid); } },
+      Atomics: { wait: (a, i, v, ms) => { waits.push(ms); now += ms + late; write(second, ppid); } },
     }, [/^(?!paneWorkCpu$)/]);
     return paneWorkCpu('w');
   };
-  return { read, waits, file, pass: (ms) => { now += ms; }, saved: () => JSON.parse(fs.readFileSync(file, 'utf8')) };
+  return { read, waits, file, pass: (ms) => { now += ms; }, lateBy: (ms) => { late = ms; }, saved: () => JSON.parse(fs.readFileSync(file, 'utf8')) };
 }
 // one cold read: two /proc reads a second apart
 function cold(first, second, ppid) {
@@ -81,6 +82,14 @@ test('under two ticks in all is no work, as before', () => {
   assert.equal(cold({ 101: [1, 0, 0, 0] }, { 101: [1, 0, 0, 0], 102: [1, 0, 0, 0] }), false, 'one tick of a new process');
   assert.equal(cold({ 101: [900, 90, 0, 0] }, { 101: [900, 90, 0, 0] }), false, 'none');
   assert.equal(cold({ 101: [1, 0, 0, 0] }, { 101: [90] }), false, 'a row cut short: nothing claimed');
+});
+
+test('a second read that comes late, on a loaded machine, still needs a tick a second', () => {
+  for (const [ticks, busy] of [[4, false], [5, true]]) {
+    const b = box();
+    b.lateBy(4000);
+    assert.equal(b.read({ 101: [1, 0, 0, 0] }, { 101: [1 + ticks, 0, 0, 0] }), busy, `${ticks} ticks in five seconds`);
+  }
 });
 
 test('the next read, against the saved one: its bar is a tick a second, never under five', () => {

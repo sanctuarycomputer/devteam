@@ -252,8 +252,8 @@ export function procReadsNow(second = false) {
   }
   return procReads;
 }
-// Whether the processes under a pane's agent used at least 1% of a CPU (100 ticks a second) between
-// two reads: this window's last read (run/bg-work, kept 5 s to 15 min old), or the process's shared
+// Whether the processes under a pane's agent used at least 1% of a CPU (100 ticks a second), and more
+// than the kernel's rounding can show (BG_ROUNDING_TICKS), between two reads: this window's last read (run/bg-work, kept 5 s to 15 min old), or the process's shared
 // first and second reads when there is none. A read under 5 s old gives its own answer. Null when
 // /proc can't be read (the footer decides then); false when nothing runs under the agent or the agent
 // can't be told apart (nothing claimed: stale as before).
