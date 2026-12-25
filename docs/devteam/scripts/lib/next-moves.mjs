@@ -1566,6 +1566,11 @@ export function ticketMoves() {
       const job = t.feature === CHORES ? recurringChores.refJob(id) : null;
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
+      // ended since its last launch (sessionEndedAt, kit-1081) and no window of it here: it stays down
+      // until started again, so nothing is owed or late, and what waits on it isn't stuck
+      const launched = phase in PHASE_WORDS && !notStarted && !tmuxWindowNames()?.has(id) ? lastLaunches().get(id) : null;
+      const endedAt = launched ? sessionEndedAt(id) : -Infinity;
+      if (launched && endedAt >= launched.at) return at({ move: 'ended', words: 'Ended: its worker was stopped; start it again when it is wanted', holder: 'supervisor', quiet: 'hold', since: endedAt }); // T8e
       // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
       if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
@@ -1695,6 +1700,11 @@ export function plannerMove(p) {
   const seen = p.last_seen ?? nowIso();
   const held = p.goals.length && p.goals.every((id) => ['park', 'let-go'].includes(goalMode(logGet(id))));
   if (p.parked || held) return at({ move: 'parked', words: 'Parked', holder: 'planner', quiet: 'hold', since: lastPhaseOf(by)?.created_at ?? seen }); // P3
+  // ended since its last launch (sessionEndedAt, kit-1081) and no window of it here: it stays
+  // down until started again
+  const launched = p.window ? null : lastLaunches().get(by);
+  const endedAt = launched ? sessionEndedAt(by) : -Infinity;
+  if (launched && endedAt >= launched.at) return at({ move: 'ended', words: 'Ended: its planner was stopped; start it again when it is wanted', holder: 'supervisor', quiet: 'hold', since: endedAt }); // P3e
   // A planner that isn't alive holds nothing: its window gone from a live session, its agent exited,
   // or silent past stale_after_minutes. The move is the supervisor's, uncovered, so move-owed and
   // move-stalled reach it; the finding that names it stays the detail. A stale one still has a live
