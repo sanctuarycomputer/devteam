@@ -29,6 +29,9 @@ export const TEXT = {
   notAddress: "This isn't a canvas address.",
   notOpen: "This canvas isn't open for editing.",
   notLoaded: "This canvas couldn't be loaded.",
+  // the doc route's 503 whys (canvas@1 §8, kit-1848): newer edits it can't read, asked for again meanwhile
+  held: "Another dashboard has this canvas open, so its newest edits can't be shown here yet. It will show here once they can.",
+  kept: "This canvas has newer edits that can't be read yet, so an older copy isn't shown. It will show here once they can.",
   empty: 'This page is empty.',
   noSelection: 'Select a layer to see what it is.',
 };
