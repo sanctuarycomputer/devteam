@@ -1169,8 +1169,9 @@ export const supervisorOnly = (what) => {
   let w;
   const writer = () => (w ??= logWriter());
   if (process.env.DEVTEAM_ROLE === 'responder' || writer() === 'responder') die(responderRefusal(what));
-  // IT-1: an owner thread's session never merges, asks, approves or changes settings
-  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(writer()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
+  // IT-1: an owner thread's session never merges, asks, approves or changes settings. The supervisor whose
+  // shell a cd left in that session's worktree is told where to run it instead (kit-1851)
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(writer()) === 'session') die(`${what}: the supervisor does this${supervisorWayOut() || '; a thread\'s session tells it: send supervisor "…" --kind handoff --thread <t-id>'}`);
   if (writer() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this${supervisorWayOut()}`);
   rememberSupervisorPane();
   noteSupervisorSelf();
