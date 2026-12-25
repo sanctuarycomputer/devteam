@@ -520,7 +520,17 @@ export function bootViewer() {
     // followed, the Reload button; AV_LOADS) drops it, that page being newer than the change; a place its
     // lens named anew without a load (a #hash, pushState or replaceState, the page's own or the owner's, or
     // its first ready) starts it again from there, so the change is still loaded, at that place.
-    async function reload() {
+    // A step on its way (avStep.sent: ‹, › or Show me) is waited for, as this starts and once it has its
+    // answer: until its page loads nothing above sees it, and the page left would be put back over it for
+    // good. 3 s in all (until, set by the first wait), however many steps come; then it goes, step or no
+    // step. The page loaded after a wait is scrolled to the note the step landed on, by the same word a
+    // step that ended early leaves (avStep.land's sent.scroll): the step's own scroll went with its page (kit-1998).
+    async function reload(until?: number) {
+      const going = () => !!(avStep as Loose).sent && Date.now() < (avStep as Loose).sent.until;
+      if (going() && Date.now() < (until ??= Date.now() + 3000)) {
+        const stage = (viewerState.TS as Loose).fpSerial;
+        return void setTimeout(() => { if ((viewerState.TS as Loose).fpSerial === stage) reload(until); }, 50);
+      }
       const f = $('av-frame'), src = f!.getAttribute('src'), mine = ++reloads, { fpSerial, path, hash } = (viewerState.TS as Loose), loads = viewerState.AV_LOADS.get((f as Loose)) ?? 0;
       if (!src) return;
       const opened = f!.dataset.opened ?? src;
@@ -538,8 +548,12 @@ export function bootViewer() {
         } catch {} finally { clearTimeout(late); }
       }
       if (mine !== reloads || $('av-frame') !== f || (viewerState.TS as Loose).fpSerial !== fpSerial) return;
+      if (going() && Date.now() < (until ?? Infinity)) return void reload(until);
       if (loads && (viewerState.AV_LOADS.get((f as Loose)) ?? 0) !== loads) return;
-      if (viewerState.TS.path !== path || viewerState.TS.hash !== hash) return void reload();
+      if (viewerState.TS.path !== path || viewerState.TS.hash !== hash) return void reload(until);
+      const off = until ? (avStep as Loose).off : null, note = off && off.av === viewerState.AV && threadsPanelState.TL.open === off.id && threadsPanelState.TL.threads.find((x: Loose) => x.id === off.id);
+      const spot = note && (avStep as Loose).where(note);
+      if (spot && spot.file === viewerState.TS.path && (spot.vh === null || spot.vh === viewerState.TS.hash)) (avStep as Loose).sent = { av: viewerState.AV, file: spot.file, vh: viewerState.TS.hash, load: true, until: Date.now() + 3000, scroll: note.id };
       (avFreshFrame('av-frame') as Loose).src = to;
     }
     function seen(fp: Loose) {
