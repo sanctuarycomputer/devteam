@@ -168,7 +168,7 @@
   @media (max-width: 900px) { :where(.shell).threads-open .main:not(:where(.no-shell, .no-shell *)) { margin-right: 0; } :where(.shell).threads-open .drawer:not(:where(.no-shell, .no-shell *)), :where(.shell).threads-open .scrim:not(:where(.no-shell, .no-shell *)) { right: 0; } }
   /* the Threads sidebar: full height, --threads-w wide, sliding with --ease; its tab bar --bar-h tall, in line with the page bar's */
   :where(.shell) .threads:not(:where(.no-shell, .no-shell *)) { position: fixed; top: 0; right: 0; bottom: 0; width: var(--threads-w); box-sizing: border-box; background: var(--surface); border-left: 1px solid var(--line); z-index: 22; display: flex; flex-direction: column; transform: translateX(100%); visibility: hidden; transition: transform var(--dur) var(--ease), visibility 0s linear var(--dur); }
-  :where(.shell).threads-open .threads:not(:where(.no-shell, .no-shell *)) { transform: none; visibility: visible; transition: transform var(--dur) var(--ease), visibility 0s; }
+  :where(.shell).threads-open .threads:not(:where(.no-shell, .no-shell *)) { transform: none; visibility: visible; transition: transform 2000ms linear, visibility 0s; }
   :where(.shell) .threads-head:not(:where(.no-shell, .no-shell *)) { display: flex; align-items: stretch; gap: 8px; height: var(--bar-h); box-sizing: border-box; padding: 0 var(--panel-pad); border-bottom: 1px solid var(--line); flex: none; }
   :where(.shell) .threads-head .tabbar:not(:where(.no-shell, .no-shell *)) { border-bottom: 0; flex: 1; align-items: flex-end; }
   :where(.shell) .threads-head .end:not(:where(.no-shell, .no-shell *)) { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
