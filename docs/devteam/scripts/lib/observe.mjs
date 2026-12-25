@@ -1502,7 +1502,7 @@ export function outsideWrite() {
   const other = Object.keys(flags).filter((k) => !['source', 'system', 'source-channel', 'observed-at', 'subject', 'kind', 'salience', 'valence', 'detail', 'key', 'ref', 'refs', 'seen-again', 'dry-run', 'project'].includes(k));
   if (other.length) say(`${other.map((k) => `--${k}`).join(', ')} ${other.length === 1 ? 'has' : 'have'} no place on an outside line${other.includes('severity') ? ' (its salience is --salience high, medium or low)' : ''}`);
   const system = flagStr('system') ?? '';
-  const shown = JSON.stringify(system.slice(0, 60));
+  const shown = quoteData(system.slice(0, 60));
   if (!OUTSIDE_WRITER.test(`outside-${system}-m${nowIso().slice(0, 7).replace('-', '')}`)) {
     const segs = system.split('-');
     say(`--system ${shown} can't name a writer: ${!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system) ? 'a system is a slug (a-z, 0-9, and single hyphens between)' : system.length > 40 ? `a system is at most 40 characters (${system.length})` : segs.length > 4 ? 'a system is at most 4 segments' : segs.some((s) => /^m\d{6}$/.test(s)) ? 'a segment of m and six digits reads as a writer\'s month' : 'a segment of two or more digits alone reads as a ticket id (<key>-<nn>-<slug>)'}`);
