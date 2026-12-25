@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // the suite's shared env scrub (through the module's ./kit.mjs), the box's neighbours, a box and the hub in Chrome
-import { u, sleep, STALE, ECHO, seen, TTYD, peopleFile, row, mint, seedInvite, ownerOf, rowOf, STALE_AT, box, hubAs, toast, sent, clickText, textOf, personSel } from './lib/kit-1207-people-page.mjs';
+import { within, listening, freePort, connectionsOf, closing, u, sleep, STALE, ECHO, seen, TTYD, peopleFile, row, mint, seedInvite, ownerOf, rowOf, STALE_AT, box, hubAs, toast, sent, clickText, textOf, personSel } from './lib/kit-1207-people-page.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
@@ -39,7 +39,6 @@ const has = (list, yes, no = []) => yes.every((a) => list.includes(a)) && !no.so
 await peopleFile(gateway);
 
 // --- a gateway on a free port, and a browser's requests to it -------------------------------------
-const freePort = () => new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port } = v.address(); v.close(() => resolve(port)); }); });
 let made = 0;
 async function gateway(name) {
   const tag = `${name}-${++made}`;
@@ -53,25 +52,27 @@ async function gateway(name) {
   const logs = [];
   const dir = path.join(tmp, tag);
   const g = G.createGateway({ publicUrl, dir, ttydPort: TTYD, ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m) });
-  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  const conns = connectionsOf(g.server);
+  await listening(`${tag}'s gateway`, g.server, port);
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
   const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   // on: 'term', an instance's or a preview's name, else the box's own
   const origin = (on) => (on ? `http://${on}.${host}` : publicUrl);
-  const req = (method, route, { body, cookie = '', headers = {}, on, hold } = {}) => new Promise((resolve, reject) => {
+  const req = (method, route, { body, cookie = '', headers = {}, on, hold } = {}) => { let r; return within(`${tag}: ${method} ${on ? `${on}.` : ''}${route}`, new Promise((resolve, reject) => {
     const self = origin(on);
     const h = { host: new URL(self).host, ...(method !== 'GET' ? { origin: self, 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...headers };
-    const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h }, (res) => {
+    r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h }, (res) => {
       let b = '';
+      res.on('error', reject); // an answer cut off before its end
       res.on('data', (c) => { b += c; });
       res.on('end', () => { let j = null; try { j = JSON.parse(b); } catch {} resolve({ status: res.statusCode, headers: res.headers, cookies: res.headers['set-cookie'] ?? [], body: b, json: j }); });
     });
     r.on('error', reject);
     const end = () => r.end(body === undefined ? undefined : JSON.stringify(body));
     if (hold) { r.flushHeaders(); hold.then(end); } else end();
-  });
+  }), () => r.destroy()); };
   // A WebSocket handshake on a name; resolves with the socket once it answers 101 (or the status)
   const ws = (on, route, cookie) => new Promise((resolve) => {
     const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${route} HTTP/1.1\r\nhost: ${on}.${host}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\norigin: ${origin(on)}\r\ncookie: ${cookie}\r\n\r\n`));
@@ -84,7 +85,7 @@ async function gateway(name) {
   });
   // every socket a test opened goes with the gateway, whatever the test asserted before it got there
   const opened = new Set();
-  return { g, port, publicUrl, host, logs, token, dir, file, state, write, req, ws, close: () => new Promise((r) => { for (const s of opened) s.destroy(); g.server.closeAllConnections?.(); g.server.close(r); }) };
+  return { g, port, publicUrl, host, logs, token, dir, file, state, write, req, ws, close: () => { for (const s of opened) s.destroy(); return closing(`${tag}'s gateway`, g.server, conns); } };
 }
 // Is a socket still relayed? A ping comes back within a second, or it doesn't.
 const alive = (s) => new Promise((resolve) => {

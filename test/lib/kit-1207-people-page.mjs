@@ -7,6 +7,7 @@
 import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { ecKeys } from './jwk.mjs';
@@ -23,6 +24,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const rid = (prefix) => prefix + Array.from(crypto.randomBytes(12), (x) => B32[x & 31]).join('');
 const STALE = 'This changed since you opened it; reload';
+
+// --- limits: no request, listen or close waits for the runner's kill; one that passes its limit says which (kit-911)
+// Past the gateway's own longest wait for the hub on a read (hubDeadlineMs, 15 s), so a slow answer is the gateway's to
+// give, and far past a slow correct step. A blocked main thread stops these timers too: no limit here can name one.
+const LIMIT_MS = 20000;
+const TAB_LIMIT_MS = 45000; // a new tab in Chrome: past the 30 s chrome.mjs gives each call in it, whose failure says what Chrome was doing
+let late = null; // the first wait of this file that passed its limit
+const within = (what, p, stop, ms = LIMIT_MS) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => {
+    const e = new Error(`${what}: still waiting after ${ms / 1000} s`);
+    late ??= e.message;
+    fs.writeSync(2, `${e.message}\n`); // now: an error after this one (a close's, in a finally) can replace it
+    reject(e);
+    stop();
+  }, ms);
+  p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); if (e instanceof Error) e.message = `${what}: ${e.message}`; reject(e); });
+});
+// a listen: its error is the test's, and it has a limit; resolves with the port
+const listening = (what, srv, port) => within(`listen of ${what}`, new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(port, '127.0.0.1', () => { srv.off('error', reject); resolve(srv.address().port); }); }), () => srv.unref());
+// a server's open connections, upgraded ones too (closeAllConnections leaves those)
+const connectionsOf = (srv) => { const all = new Set(); srv.on('connection', (c) => { all.add(c); c.once('close', () => all.delete(c)); }); return all; };
+// a server's close; past its limit its connections are cut and it is unref'd, so the process can end
+const closing = (what, srv, conns) => within(`close of ${what}`, new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }), () => { for (const c of conns) c.destroy(); srv.unref(); });
+const freePort = async () => { const v = net.createServer((c) => c.destroy()); const conns = connectionsOf(v); const port = await listening('a free port\'s probe', v, 0); await closing('a free port\'s probe', v, conns); return port; };
 
 // --- a software authenticator, as test/org-access.methods.test.mjs's ---------------------------
 function cbor(v) {
@@ -65,7 +90,6 @@ function authenticator() {
 // One of each for the whole file, recording what reaches them. The hub lists echo, with one preview.
 const seen = { hub: [], echo: [], ttyd: [] };
 export let previewPort = null;
-const listening = (srv, port) => new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(port, '127.0.0.1', () => resolve(srv.address().port)); });
 const hubSrv = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
@@ -104,12 +128,13 @@ let gateway = null;
 // at the top of each file: the stand-ins listen, as they did at the original's top, before any test
 async function peopleFile(fileGateway) {
   gateway = fileGateway;
-  await listening(hubSrv, HUB);
-  await listening(echoSrv, ECHO);
-  TTYD = await listening(ttydSrv, 0);
-  previewPort = await listening(devSrv, 0);
+  const standIns = [['the hub stand-in', hubSrv], ['the echo stand-in', echoSrv], ['the ttyd stand-in', ttydSrv], ['the preview stand-in', devSrv]].map(([what, srv]) => [what, srv, connectionsOf(srv)]);
+  await listening('the hub stand-in', hubSrv, HUB);
+  await listening('the echo stand-in', echoSrv, ECHO);
+  TTYD = await listening('the ttyd stand-in', ttydSrv, 0);
+  previewPort = await listening('the preview stand-in', devSrv, 0);
   // the stand-ins hold the process open until the file's last test is done
-  after(() => { for (const s of [hubSrv, echoSrv, ttydSrv, devSrv]) { s.closeAllConnections?.(); s.close(); } });
+  after(async () => { const bad = (await Promise.allSettled(standIns.map((x) => closing(...x)))).find((r) => r.status === 'rejected'); if (bad) throw bad.reason; });
 }
 
 // The owner claims the box through today's claim routes; their session cookie pair.
@@ -145,6 +170,8 @@ const STALE_AT = () => Date.now() - 10 * 60e3;
 // A claimed box: the owner (a fresh and a stale session), Sam the admin, Ana a Full member with a
 // passkey and a phone, Lee invited and not yet joined; each with a fresh session but Lee.
 async function box(name) {
+  // after one wait has passed its limit the file has failed: the rest end at once, not a limit each, up to the runner's kill
+  if (late) throw new Error(`${name}: not started, since an earlier wait passed its limit (${late})`);
   const gw = await gateway(name);
   try {
     const { owner, ownerKey } = await claim(gw);
@@ -165,17 +192,20 @@ async function box(name) {
 
 // --- the hub's Settings, in Chrome, on a real gateway ---------------------------------------------
 async function hubAs(t, B, cookie, { width = 1280, height = 900 } = {}) {
-  const chrome = await openChrome();
+  // Chrome's own limits (60 s to start, 30 s a call) end a wait too: the first to pass is the file's one hang
+  const watched = (f) => (...a) => { const r = f(...a); r?.catch?.((e) => { if (/^chrome said nothing|no answer from Chrome/.test(e.message)) late ??= e.message.split(';')[0]; }); return r; };
+  const chrome = await watched(openChrome)();
   t.after(() => chrome.close());
-  const p = await chrome.newPage();
+  const p = Object.fromEntries(Object.entries(await within('a new tab in Chrome', watched(chrome.newPage)(), () => {}, TAB_LIMIT_MS)).map(([k, f]) => [k, watched(f)]));
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
   const [name, value] = cookie.split('=');
   await p.send('Network.enable');
   await p.send('Network.setCookie', { name, value, domain: 'box.localhost', path: '/', httpOnly: true });
   await p.send('Page.navigate', { url: `${B.gw.publicUrl}/#settings` });
-  let loaded = false;
-  for (let i = 0; i < 100 && !loaded; i++) { loaded = (await p.ev('document.title').catch(() => '')) === 'devteam'; if (!loaded) await sleep(100); }
+  let loaded = false; let failed = null;
+  for (const end = Date.now() + LIMIT_MS; !loaded && Date.now() < end;) { failed = null; loaded = (await p.ev('document.title').catch((e) => { failed = e; })) === 'devteam'; if (!loaded) await sleep(100); }
+  if (failed) throw new Error(`the hub's page in Chrome, not loaded: ${failed.message}`);
   if (!loaded) return null;
   const until = async (what, expr, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await p.ev(expr).catch(() => false)) return; await sleep(100); } assert.fail(`waited for ${what}: ${expr}`); };
   return { ...p, until };
@@ -193,4 +223,4 @@ const pick = (p, words) => p.ev(`[...document.querySelectorAll('.oa-menu button'
 const clickText = (sel, words) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((b) => b.textContent === ${JSON.stringify(words)}).click()`;
 const textOf = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent ?? null)`;
 
-export { sha, u, sleep, STALE, ECHO, seen, peopleFile, row, mint, seedInvite, ownerOf, rowOf, STALE_AT, box, hubAs, toast, sent, personSel, menuOf, pick, clickText, textOf };
+export { within, listening, freePort, connectionsOf, closing, sha, u, sleep, STALE, ECHO, seen, peopleFile, row, mint, seedInvite, ownerOf, rowOf, STALE_AT, box, hubAs, toast, sent, personSel, menuOf, pick, clickText, textOf };
