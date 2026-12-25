@@ -31,15 +31,18 @@ const STALE = 'This changed since you opened it; reload';
 const LIMIT_MS = 20000;
 const TAB_LIMIT_MS = 45000; // a new tab in Chrome: past the 30 s chrome.mjs gives each call in it, whose failure says what Chrome was doing
 let late = null; // the first wait of this file that passed its limit
-const within = (what, p, stop, ms = LIMIT_MS) => new Promise((resolve, reject) => {
-  const t = setTimeout(() => {
+// `from`: a wait the test itself holds back; its limit starts once that resolves, or it could pass first and be named for another's hang
+const within = (what, p, stop, { ms = LIMIT_MS, from = null } = {}) => new Promise((resolve, reject) => {
+  let t = null; let settled = false;
+  const start = () => { if (!settled) t = setTimeout(() => {
     const e = new Error(`${what}: still waiting after ${ms / 1000} s`);
     late ??= e.message;
     fs.writeSync(2, `${e.message}\n`); // now: an error after this one (a close's, in a finally) can replace it
     reject(e);
     stop();
-  }, ms);
-  p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); if (e instanceof Error) e.message = `${what}: ${e.message}`; reject(e); });
+  }, ms); };
+  if (from) from.then(start); else start();
+  p.then((v) => { settled = true; clearTimeout(t); resolve(v); }, (e) => { settled = true; clearTimeout(t); if (e instanceof Error) e.message = `${what}: ${e.message}`; reject(e); });
 });
 // a listen: its error is the test's, and it has a limit; resolves with the port
 const listening = (what, srv, port) => within(`listen of ${what}`, new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(port, '127.0.0.1', () => { srv.off('error', reject); resolve(srv.address().port); }); }), () => srv.unref());
@@ -196,7 +199,7 @@ async function hubAs(t, B, cookie, { width = 1280, height = 900 } = {}) {
   const watched = (f) => (...a) => { const r = f(...a); r?.catch?.((e) => { if (/^chrome said nothing|no answer from Chrome/.test(e.message)) late ??= e.message.split(';')[0]; }); return r; };
   const chrome = await watched(openChrome)();
   t.after(() => chrome.close());
-  const p = Object.fromEntries(Object.entries(await within('a new tab in Chrome', watched(chrome.newPage)(), () => {}, TAB_LIMIT_MS)).map(([k, f]) => [k, watched(f)]));
+  const p = Object.fromEntries(Object.entries(await within('a new tab in Chrome', watched(chrome.newPage)(), () => {}, { ms: TAB_LIMIT_MS })).map(([k, f]) => [k, watched(f)]));
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
   const [name, value] = cookie.split('=');

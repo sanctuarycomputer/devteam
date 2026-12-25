@@ -61,7 +61,7 @@ async function gateway(name) {
     r.on('error', reject);
     const end = () => r.end(body === undefined ? undefined : JSON.stringify(body));
     if (hold) { r.flushHeaders(); hold.then(end); } else end();
-  }), () => r.destroy()); };
+  }), () => r.destroy(), { from: hold }); };
   // A WebSocket handshake on a name; resolves with the socket once it answers 101 (or the status)
   const ws = (on, route, cookie) => new Promise((resolve) => {
     const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${route} HTTP/1.1\r\nhost: ${on}.${host}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\norigin: ${origin(on)}\r\ncookie: ${cookie}\r\n\r\n`));
