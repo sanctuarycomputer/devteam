@@ -281,7 +281,7 @@ export function integrity(o, file) {
     // responder-2: a turn routed to a session names it, and only such a turn does; it names a ticket
     // or a planner, never the supervisor, the responder or the owner (the session owes the reply)
     if (o.type === 'turn' && (o.routed_to === 'session') !== (o.routed_session !== undefined)) return 'routed_session goes with routed_to session';
-    if (o.type === 'turn' && o.routed_session !== undefined && (!['ticket', 'planner', 'session'].includes(writerClass(o.routed_session)) || writerOfFile(`${o.routed_session}.jsonl`) !== o.routed_session || !/^[a-z]/.test(o.routed_session))) return 'routed_session is a ticket, a planner or the thread\'s own session';
+    if (o.type === 'turn' && o.routed_session !== undefined && (typeof o.routed_session !== 'string' || !['ticket', 'planner', 'session'].includes(writerClass(o.routed_session)) || writerOfFile(`${o.routed_session}.jsonl`) !== o.routed_session || !/^[a-z]/.test(o.routed_session))) return 'routed_session is a ticket, a planner or the thread\'s own session';
     // IT-1: a thread's session is that thread's alone
     if (o.type === 'turn' && writerClass(o.routed_session) === 'session' && sessionThreadOf(o.routed_session) !== o.thread) return "routed_session names this thread's own session (session-<thread id>)";
     // responder-2: a session's turn (a ticket's or a planner's, in a thread bound to it) answers and
@@ -443,9 +443,17 @@ export function parseLines(text, file, { firstLine = 1, validate = true, skip = 
       if (o.op === 'set' && !Object.keys(o).some((k) => !ENVELOPE.includes(k))) return void aside(`${o.type}.${extra.join(', ')}`);
       unknown.push(`${file}:${n}: ${o.type}.${extra.join(', ')}`);
     }
+    // kit-1712: an owner's turn whose routed_session isn't text names no session, so a reader takes it as
+    // the supervisor's and still names the line in errors: the owner's words are never dropped for it.
+    // log-check refuses the line, and integrity any other writer's, whose turns carry no routed_to.
+    const noSession = !validate && o.type === 'turn' && o.routed_session !== undefined && typeof o.routed_session !== 'string';
+    if (noSession) { o.routed_to = 'supervisor'; delete o.routed_session; delete o.delivered; }
     const errs = validate ? checkLine(o, file, { numbers }) : [integrity(o, file)].filter(Boolean);
     if (errs.length) errors.push(`${file}:${n}: ${errs.join('; ')}`);
-    else lines.push({ ...o, __file: file, __line: n });
+    else {
+      if (noSession) errors.push(`${file}:${n}: turn.routed_session must be string; read as the supervisor's turn`);
+      lines.push({ ...o, __file: file, __line: n });
+    }
   });
   // The cost: a field mistyped in a hand-written line is dropped here rather than refused (log-check
   // still names it), and a hand-written set like {status, foo} lands with foo set aside; a later kit
