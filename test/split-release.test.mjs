@@ -436,14 +436,22 @@ function check(fx, args, extraEnv = {}, nodeArgs = []) {
   return { status: r.status, out: r.stdout, err: `${r.stderr}${r.error ? `[the check: ${r.error.code}, ${r.signal}]` : ''}` };
 }
 
+// a file to --require that says so on stderr when process.exit() is called (it goes through process.reallyExit)
+function spyIn(d) {
+  const spy = path.join(d, 'spy.cjs');
+  fs.writeFileSync(spy, "const real = process.reallyExit; process.reallyExit = (c) => { require('node:fs').writeSync(2, 'CALLED process.exit\\n'); real.call(process, c); };\n");
+  return spy;
+}
+
 test('S5 npm pack --dry-run of the tree lists cli.mjs, lib/**, the launcher and the built apps, and its package check packs it with no dependency', { skip: checkSkip() || driftSkip('package-json.patch') }, () => {
   checkWritten();
   applied('package-json.patch');
   const fx = treeRepo('pack');
   const alpha = built(fx.d, 'alpha');
   const apps = built(fx.d, 'apps');
-  const r = check(fx, ['--alpha', alpha, '--apps', apps]);
+  const r = check(fx, ['--alpha', alpha, '--apps', apps], {}, ['--require', spyIn(fx.d)]);
   assert.equal(r.status, 0, `S5 the tree's package check packs layout 2 (${r.err})`);
+  assert.doesNotMatch(r.err, /CALLED process\.exit/, 'S5 a check that passes ends without process.exit() too (S14)');
   const files = fs.readFileSync(path.join(fx.d, 'out', 'files.txt'), 'utf8').trim().split('\n');
   const dry = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--no-update-notifier'], { cwd: fx.repo, env: { ...env, HOME: fx.home }, encoding: 'utf8', timeout: 180_000 });
   assert.equal(dry.status, 0, `S5 npm pack --dry-run runs (${dry.stderr})`);
@@ -509,8 +517,7 @@ test('S6 the tree\'s package check refuses a layout-2 package whose bin or apps 
 test('S14 the package check ends without process.exit(), whose join of a V8 worker can hang, and a git or npm step that never ends is refused by name', { skip: checkSkip() }, async () => {
   checkWritten();
   const fx = treeRepo('ends');
-  const spy = path.join(fx.d, 'spy.cjs');
-  fs.writeFileSync(spy, "const real = process.reallyExit; process.reallyExit = (c) => { require('node:fs').writeSync(2, 'CALLED process.exit\\n'); real.call(process, c); };\n");
+  const spy = spyIn(fx.d);
   const by = (args, o = {}) => check(fx, args, o, ['--require', spy]);
   // the spy sees a call
   assert.match(spawnSync(process.execPath, ['--require', spy, '-e', 'process.exit(3)'], { encoding: 'utf8', env }).stderr, /CALLED process\.exit/, 'S14 the spy sees process.exit()');
