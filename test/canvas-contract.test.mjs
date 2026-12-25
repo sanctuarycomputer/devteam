@@ -19,7 +19,7 @@ import {
   docErrors, opErrors, applyEdit, resolve, makeSeqBook, shapeErrors, freeTexts, skipProblems, measureProblems, SKIP_CASES, MEASURE_CASES,
   startCanvasFake, openCanvas, request, playHttp, playExchange, exchangeOptions, exchangeProblems,
 } from './lib/canvas-fake.mjs';
-import { openChrome, canDrive } from './lib/chrome.mjs';
+import { openChrome, canDrive, endIfGone } from './lib/chrome.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -411,14 +411,29 @@ const IMAGE_BYTES = {
 };
 const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 
+// Polls fn until its answer, awaited, is truthy, and gives that answer. An error is "not yet" (a page has no
+// context mid-navigation), but for a closed page's, which ends the wait at once. The limit cuts off a poll still
+// out. The timeout names the last answered poll's error, if it had one, and how long a poll cut off had been out.
 async function until(fn, what, ms = 5000) {
   const end = Date.now() + ms;
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() > end) assert.fail(`timed out after ${ms} ms: ${what}`);
-    await new Promise((r) => setTimeout(r, 2));
-  }
+  const LATE = {};
+  let timer, last = '';
+  const late = new Promise((r) => { timer = setTimeout(r, ms, LATE); });
+  const timedOut = (out = '') => assert.fail(`timed out after ${ms} ms: ${what}${last}${out}`);
+  try {
+    for (;;) {
+      const sent = Date.now();
+      let v = null;
+      try {
+        v = await Promise.race([fn(), late]);
+        if (v !== LATE) last = '';
+      } catch (e) { endIfGone(e, what); last = `; last: ${e.message}`; }
+      if (v === LATE) timedOut(`; a poll sent ${Date.now() - sent} ms before had no answer`);
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 2));
+      if (Date.now() >= end) timedOut();
+    }
+  } finally { clearTimeout(timer); }
 }
 // `c`'s close code, failing when no close comes within `ms`.
 async function closedWithin(c, ms = 5000) {
@@ -2819,6 +2834,48 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     assert.equal(({}).text, undefined);
     assert.equal(({}).x, undefined);
   });
+});
+
+test('canvas contract: until() waits for the answer of what it polls, and no longer than its limit', async () => {
+  // each poll answers with a Promise, as page.ev does: what counts is what it resolves to. An answer comes at
+  // once or `delay` ms later; HANG never comes; the last one repeats, but for the 1,000th poll: a 30 ms limit
+  // is long past by then
+  const HANG = Symbol('no answer');
+  const polled = async (answers, ms, delay = 0) => {
+    let n = 0;
+    const got = await until(async () => {
+      const a = answers[Math.min(n++, answers.length - 1)];
+      if (n === 1000) return 'still polling, long past its limit';
+      if (delay) await new Promise((r) => setTimeout(r, delay));
+      if (a === HANG) await new Promise(() => {});
+      if (a instanceof Error) throw a;
+      return a;
+    }, 'the thing', ms).catch((e) => e);
+    return { n, got };
+  };
+  const refused = new Error('no context');
+  assert.deepEqual(await polled([false, 0, 'yes'], 60000), { n: 3, got: 'yes' }, 'a Promise of false is not yet');
+  assert.deepEqual(await polled([refused, 'yes'], 60000), { n: 2, got: 'yes' }, 'a refused poll is not yet');
+  let n = 0;
+  assert.equal(await until(() => ++n === 3 && 'plain', 'the thing', 60000), 'plain', 'a poll that answers with no Promise');
+
+  // past the limit: what it waited for, the last answered poll's error and no older one, and a poll cut off.
+  // Where a poll may or may not be out at the limit, either is right
+  const OUT = '(; a poll sent \\d+ ms before had no answer)';
+  const says = async (answers, delay, tail, why) => {
+    const { got } = await polled(answers, 30, delay);
+    assert.match(got.message ?? got, new RegExp(`^timed out after 30 ms: the thing${tail}$`), why);
+  };
+  await says([refused], 0, '; last: no context', 'refused at once, every time');
+  await says([refused], 5, `(; last: no context${OUT}?|${OUT})`, 'refused after a moment, every time');
+  await says([false], 5, `${OUT}?`, 'a plain no after a moment, every time');
+  await says([HANG], 0, OUT, 'never answered');
+  await says([refused, HANG], 0, `; last: no context${OUT}?`, 'refused, then never answered');
+  const cleared = await polled([refused, false], 30);
+  assert.equal(cleared.got.message, `timed out after 30 ms: the thing${cleared.n === 1 ? '; last: no context' : ''}`, 'refused, then a plain no');
+
+  const gone = await polled([Object.assign(new Error('the page closed'), { code: 'DEVTEAM_PAGE_GONE' }), 'yes'], 60000);
+  assert.deepEqual([gone.n, gone.got.message], [1, 'the thing: the page closed'], 'a closed page ends the wait at once');
 });
 
 // The fixtures folder on a port the system chose, every request logged; `extra` adds markup to the page.
