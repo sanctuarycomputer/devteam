@@ -9,6 +9,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { canDrive } from './lib/chrome.mjs';
 import { BANNER, EVERY, EVERY_IMAGES, SAY, ackOf, ana, body, closePageSocket, count, docRequests, edits, enter, fieldSet, focusField, leavePanel, live, nextEdit, noExceptions, open, propControls, refusedFrames, selectRow, shownText, text, titleRowName, waitSaved, within } from './lib/canvas-fixture.mjs';
 
+// The welcomes the recorder has seen, once there are `n`. The page is live as soon as it has its welcome, but
+// the recorder hears of the frame on its own DevTools connection, which can be later (kit-1713).
+async function welcomed(rec, n, ms = 10000) {
+  const seen = () => rec.got.filter((m) => m.t === 'welcome');
+  await within(async () => seen().length >= n, `welcome frame ${n} at the recorder`, async () => `${seen().length} seen; last frames ${JSON.stringify(rec.got.slice(-3))}`, ms);
+  return seen();
+}
+
 // ---- C3: sent live, both ways ----
 
 test('sent live, both ways', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
@@ -16,8 +24,7 @@ test('sent live, both ways', { skip: canDrive ? false : 'needs Chrome and WebSoc
   await live(p);
   assert.equal(await body(p, 'rev'), String(EVERY.rev), 'data-rev is the loaded rev');
   assert.equal(await body(p, 'pending'), '0');
-  const welcome = rec.got.find((m) => m.t === 'welcome');
-  assert.ok(welcome, 'the page got welcome');
+  await welcomed(rec, 1);
   const a = await ana(fake, later);
 
   // C3.1: the page's edit (title's name, by the Name field) reaches Ana as ops within 1 s of its frame
@@ -112,10 +119,10 @@ test('a same-session reconnect fetches what it missed', { skip: canDrive ? false
   await a.edit([{ op: 'set', id: 'title', prop: 'name', value: "Ana's name" }]);
   await within(async () => (await titleRowName(p)) === "Ana's name", "Ana's name drawn after the reconnect", async () => titleRowName(p), 10000);
   await live(p);
-  const welcomes = rec.got.filter((m) => m.t === 'welcome');
-  assert.equal(welcomes.length, 2, 'two welcomes');
-  assert.equal(welcomes[1].session, session, 'the same session');
-  assert.ok(welcomes[1].rev > welcomes[0].rev, 'a higher rev');
+  const got = await welcomed(rec, 2);
+  assert.equal(got.length, 2, 'two welcomes');
+  assert.equal(got[1].session, session, 'the same session');
+  assert.ok(got[1].rev > got[0].rev, 'a higher rev');
   assert.equal(docRequests(rec, 'every').length, 2, 'the document fetched again');
   assert.equal(fake.session('every'), session);
   assert.equal(await body(p, 'rev'), String(fake.rev('every')));
@@ -125,6 +132,7 @@ test('a same-session reconnect fetches what it missed', { skip: canDrive ? false
 test('paused, resumed and landed', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
   const { p, fake, rec } = await open(t, { canvases: { every: EVERY }, images: EVERY_IMAGES('every') });
   await live(p);
+  await welcomed(rec, 1); // so the count at the end can't miss it
   assert.equal(await shownText(p, '#banner'), null, 'no banner at first');
   await selectRow(p, 'title');
   fake.pause('every');
@@ -226,7 +234,7 @@ test('the own edit wins until acked', { skip: canDrive ? false : 'needs Chrome a
   await ackOf(rec, e);
   await leavePanel(p);
   await waitSaved(p);
-  assert.ok(rec.got.some((m) => m.t === 'ops' && m.by && m.by.id === 'ana'), "the page got Ana's ops");
+  await within(async () => rec.got.some((m) => m.t === 'ops' && m.by && m.by.id === 'ana'), "Ana's ops frame at the recorder", async () => JSON.stringify(rec.got.slice(-5)), 10000);
   const final = fake.doc('every').nodes.title.name;
   // the drawing ends on the server's order: the fake's final value
   await within(async () => (await titleRowName(p)) === final, `the Layers row on the fake's final name (${final})`, async () => titleRowName(p), 5000);
