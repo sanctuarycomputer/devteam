@@ -19,6 +19,7 @@ function recordGate(F) {
   const hook = path.join(dir, 'hook.mjs');
   fs.writeFileSync(hook, `import fs from 'node:fs';
 if (process.argv[2] === 'pane' && process.argv[3] === 'answered') {
+  fs.writeFileSync(${JSON.stringify(path.join(dir, 'held'))}, '');
   const end = Date.now() + 25000;
   while (!fs.existsSync(${JSON.stringify(path.join(dir, 'go'))})) {
     if (Date.now() > end) { fs.writeFileSync(${JSON.stringify(path.join(dir, 'gave-up'))}, ''); break; }
@@ -26,7 +27,7 @@ if (process.argv[2] === 'pane' && process.argv[3] === 'answered') {
   }
 }
 `);
-  return { env: { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(hook).href}`].filter(Boolean).join(' ') }, gaveUp: () => fs.existsSync(path.join(dir, 'gave-up')), go: () => fs.writeFileSync(path.join(dir, 'go'), '') };
+  return { env: { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(hook).href}`].filter(Boolean).join(' ') }, held: () => fs.existsSync(path.join(dir, 'held')), gaveUp: () => fs.existsSync(path.join(dir, 'gave-up')), go: () => fs.writeFileSync(path.join(dir, 'go'), '') };
 }
 
 test('the next question, found by a look while the answer was still being recorded, stays on the card and in the count', { skip: hasTmux ? false : 'no tmux' }, async (t) => {
@@ -46,6 +47,7 @@ test('the next question, found by a look while the answer was still being record
   assert.equal(before.prompts, 1, 'the next question is counted');
   gate.go();
   const r = await answering;
+  assert.equal(gate.held(), true, 'the record was never held: this test shows nothing');
   assert.equal(gate.gaveUp(), false, 'the hold gave up before the test let the record go');
   assert.equal(r.status, 200, await r.clone().text());
   assert.equal((await D.asked())?.digest, next.digest, 'the next question is still on the card');
