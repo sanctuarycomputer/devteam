@@ -119,6 +119,15 @@ export const SCRUB_RULES = [
   // headers and URLs first, while their shape is intact
   [/\b(set-cookie|cookie)(\s*[:=]\s*)[^\n]*/gi, (_, k, sep) => `${k}${sep}[redacted]`],
   [/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/:@]{1,256}:[^\s/@]{1,256}@/gi, '$1[credentials]@'],
+  // a user part with no password, at localhost (at a real domain the email rule hides it): marked as an
+  // address, so a recurring job may still name a database user. The mark the rule above left stays
+  [/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)(?!\[credentials\]@)[^\s/:@]{1,256}:?@(?=localhost(?!\.?[\w-]))/gi, '$1[email]@'],
+  // a webhook URL's path is its secret (Slack, its workflows' and triggers' too, and Discord)
+  [/\b(hooks\.slack\.com(?::\d{1,5})?\/+(?:services|workflows|triggers)\/)[\w/-]+/gi, '$1[webhook]'],
+  [/\b(discord(?:app)?\.com(?::\d{1,5})?\/+api\/+(?:v\d{1,3}\/+)?webhooks\/)[\w/-]+/gi, '$1[webhook]'],
+  // pwd is a password only as a query parameter (elsewhere it is a folder); SCRUB_KEY has the others.
+  // The value ends where a shell or Markdown would end the URL
+  [/((?:[?&](?:amp;)?|\\u0026)pwd=)[^\s&#"'\x60<>;()|]+/gi, '$1[redacted]'],
   // Bearer takes any value; Basic, Digest and Token only a token-shaped one (a digit, a symbol or
   // mixed case in it, as base64 has), so "Token validation failed" and "Basic authentication" stay
   [/\b([Bb]earer|BEARER)\s+[A-Za-z0-9._~+/=-]{8,}/g, '$1 [token]'],
@@ -131,6 +140,7 @@ export const SCRUB_RULES = [
   // keys with a known prefix (Stripe, GitHub, Slack, AWS, Google, Sentry, GitLab, npm, SendGrid, Heroku)
   [/\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sntry[su]_[A-Za-z0-9=_+/-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|HRKU-[A-Za-z0-9_-]{20,})/g, '[key]'],
   [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,254}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g, '[email]'],
+  [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,254}@(?=localhost(?!\.?[\w-]))/gi, '[email]@'],
   [/\b\d{3}-\d{2}-\d{4}\b/g, '[ssn]'],
   // a Luhn-valid run inside a whole 40- or 64-hex git sha is the sha's, not a card (inFullSha)
   [/(?<![\d.-])[2-6](?:[ -]?\d){12,18}(?![\d.-])/g, (x, off, s) => (luhn(x.replace(/\D/g, '')) && !inFullSha(s, off, x.length) ? '[card]' : x)],
