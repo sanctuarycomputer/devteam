@@ -429,7 +429,9 @@ export function cmdSupervisorPolicy() {
   const text = readText(policy) ?? '';
   // the Bash guard as this kit writes it (' bash-ok 42;, since v0.122.0) or as v0.102.0 to v0.121.x
   // did (node '<kit>' bash-ok): a policy is read as its session's start wrote it, and a sync rewrites none
-  const hooked = /' bash-ok(?: 42;|")/.test(text) && text.includes("' stop-ok --supervisor");
+  // the Stop hook's command, split so this file never holds it whole: kitStartsGuarded reads this file
+  // too, and must find it only where a kit writes its policy (final-5 F1)
+  const hooked = /' bash-ok(?: 42;|")/.test(text) && text.includes("' stop-ok " + '--supervisor');
   const id = supervisorSessionId();
   const start = onBox() ? `run: box-recover --force --fresh --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here --fresh`;
   // --fresh, since the session that fails is a setup or a hand start, whose own conversation recover
@@ -551,13 +553,17 @@ export const kitHasRecover = (root) => /^\s+recover \[/m.test(projectKit(root, [
 // Whether a repo's own kit starts its supervisor with the kit's guards, its Bash guard and its Stop hook
 // (kit-1668): one whose help lists supervisor-policy (this change on, however its code is laid out), or
 // whose code writes a supervisor policy holding both (v0.102.0 on): in its one script, or, from v0.127.0,
-// in its modules under scripts/lib. Its help is run; its code is read.
+// in its modules under scripts/lib. Its help is run; its code is read: plain files only, never a link
+// (a link read could only make a kit look guarded; final-5 F4). The two strings are split here, so this
+// file, which a module kit's walk reads too, never holds them whole (final-5 F1).
 export function kitStartsGuarded(root) {
+  const GUARD_BASH = 'hooks: { PreToolUse: bashOkHook(), ' + 'Stop:';
+  const GUARD_STOP = 'stop-ok ' + '--supervisor';
   if (/^\s+supervisor-policy\s/m.test(projectKit(root, ['help']) ?? '')) return true;
   const texts = [readText(kitAt(root)) ?? ''];
-  const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.mjs')) texts.push(readText(p) ?? ''); } };
+  const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile() && e.name.endsWith('.mjs')) texts.push(readText(p) ?? ''); } };
   walk(path.join(path.dirname(kitAt(root)), 'lib'));
-  return texts.some((t) => t.includes('hooks: { PreToolUse: bashOkHook(), Stop:')) && texts.some((t) => t.includes('stop-ok --supervisor'));
+  return texts.some((t) => t.includes(GUARD_BASH)) && texts.some((t) => t.includes(GUARD_STOP));
 }
 // The supervisor's pane a repo noted, for the machine's commands: marked, on a kit with recover;
 // bare, as it is written, on a kit older than recover, which never marks it (nor does legacyRecover,

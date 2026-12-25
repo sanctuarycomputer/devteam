@@ -144,6 +144,18 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
     const noBash = bareProject(code, 'no-bash');
     older(noBash);
     cut(noBash, 'hooks: { PreToolUse: bashOkHook(), Stop:', 'hooks: { Stop:');
+    // a module kit (v0.127.0 on), its policy in lib/responder.mjs without the Bash hook: nothing else in
+    // it holds the hook, kitStartsGuarded's own module included (final-5 F1)
+    const BASH_HOOK = 'hooks: { PreToolUse: bashOkHook(), Stop:';
+    assert.ok(fs.readFileSync(path.join(noBash, 'docs/devteam/scripts/lib/responder.mjs'), 'utf8').includes('hooks: { Stop:'), 'no-bash is a module kit whose policy has no Bash hook');
+    assert.deepEqual(scripts(noBash).filter((s) => fs.readFileSync(s, 'utf8').includes(BASH_HOOK)), [], 'no script of no-bash holds the Bash hook');
+    // the same kit with a link in lib/ to a file that holds both strings: a link is never read (final-5 F4)
+    const linked = bareProject(code, 'linked');
+    older(linked);
+    cut(linked, BASH_HOOK, 'hooks: { Stop:');
+    const decoy = path.join(base, 'decoy.mjs');
+    fs.writeFileSync(decoy, `// ${BASH_HOOK} stop-ok --supervisor\n`);
+    fs.symlinkSync(decoy, path.join(linked, 'docs/devteam/scripts/lib/zz-decoy.mjs'));
     // a kit from before recover (and so before either guard)
     const old = bareProject(code, 'old');
     older(old);
@@ -158,7 +170,7 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
     assert.match(env.TMUX_TMPDIR ?? '', /dt-tmux-/, 'the test\'s own tmux, never the machine\'s');
     for (const k of Object.keys(env)) if (/^(DEVTEAM_(HOME|RUN|PROJECT|TICKET|FEATURE)|TMUX_PANE|CLAUDE_CONFIG_DIR)$/.test(k)) delete env[k];
     const machine = (args) => spawnSync(process.execPath, [path.join(kit, 'scripts/devteam.mjs'), 'recover', '--machine', '--in', code, ...args], { cwd: base, encoding: 'utf8', env });
-    for (const name of ['no-bash', 'old']) {
+    for (const name of ['no-bash', 'old', 'linked']) {
       for (const args of [['--dry-run', '--force'], ['--force']]) {
         const r = machine([...args, '--only', name]);
         assert.equal(r.status, 1, `${name} ${args.join(' ')}: ${r.stdout}${r.stderr}`);
