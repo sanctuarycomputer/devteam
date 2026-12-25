@@ -292,6 +292,18 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   await p.send('Page.bringToFront');
   await p.ev(`[...document.querySelectorAll('[role=tab]')].find((x) => x.textContent.startsWith('beta')).click()`);
   await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, `location.pathname === '/' && document.readyState === 'complete' && typeof loadFleet === 'function'`).catch(() => false), "beta's dashboard under the hub");
-  await p.ev(`[...document.querySelectorAll('iframe')].find((f) => f.title === 'beta').contentWindow.postMessage(${ask('aaaaaaaa05')}, 'http://127.0.0.1:${P + 1}')`);
-  await until(() => mode(B) === 'park', 'beta parked by its parent, the hub');
+  // kit-1826: loadFleet is there once the page's script loads, but the page listens only once it has booted, and an ask
+  // sent before that is lost. So it is asked as the hub asks (fleetAsk): the same nonce again until it answers. The
+  // 60 s is a bound, not a wait: past it the step says what is missing, inside the case's own limit
+  const beta = `[...document.querySelectorAll('iframe')].find((f) => f.title === 'beta').contentWindow`;
+  await p.ev(`window.addEventListener('message', (e) => { if (e.source === ${beta} && e.data?.devteam === 'hub-fleet-done' && e.data.nonce === 'aaaaaaaa05') window.__answer = e.data; })`);
+  const by = Date.now() + 60000;
+  const answer = await until(async () => {
+    await p.ev(`${beta}.postMessage(${ask('aaaaaaaa05')}, 'http://127.0.0.1:${P + 1}')`);
+    const got = await p.ev('window.__answer ?? null');
+    assert.ok(got || Date.now() < by, "beta's dashboard answered no ask of its parent, the hub, for 60 s");
+    return got;
+  }, "beta's dashboard answering its parent, the hub");
+  assert.equal(answer.ok, true, `beta's dashboard took the ask: ${JSON.stringify(answer)}`);
+  assert.equal(mode(B), 'park', 'beta parked by its parent, the hub');
 });
