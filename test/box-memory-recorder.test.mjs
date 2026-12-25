@@ -21,11 +21,21 @@ const FIX = path.join(testDir, 'fixtures', 'box-memory');
 const PROC = path.join(FIX, 'proc');
 const CGROUP = path.join(PROC, 'cgroup');
 const EXPECTED = json(cliRead(fs.readFileSync, fs, path.join(FIX, 'proc-expected.json'), 'utf8'));
-// the memory recorder's declarations, by their names
-// the region between the kit's box-memory markers: the memory* and MEMORY_* names, the two checks, and three it
-// names otherwise: recordMemory (one reading, written: the recorder's tick), serveMemory (the hub's /memory route)
-// and cmdMachineMemory (the machine memory command)
-const MEMORY = [/^(?:memory|MEMORY_)/, 'isBytes', 'isCount', 'recordMemory', 'serveMemory', 'cmdMachineMemory'];
+// the box-memory region: exactly the names below, each a declaration between the kit's box-memory markers (a
+// statement that declares several goes by its first). No pattern: a memory* name declared elsewhere (memoryFull,
+// memoryCeilingProblem) is not taken, so a region function that reaches for one throws. A new name in the region is added here.
+const MEMORY = [
+  'MEMORY_KINDS', 'MEMORY_SOURCES', 'MEMORY_READING_KEYS', 'MEMORY_PROJECT_KEYS', 'MEMORY_CEILING_MIN', 'MEMORY_AT',
+  'MEMORY_SUBCOMMAND', 'isBytes', 'isCount', 'memoryIsMap', 'memoryPath', 'memoryShown', 'memoryAtOk', 'memoryIs',
+  'memoryCountsProblem', 'memoryReadingProblem', 'MEMORY_AGENTS', 'MEMORY_BROWSERS', 'MEMORY_INSTALLERS',
+  'MEMORY_INSTALLER_SCRIPTS', 'MEMORY_INSTALLS', 'MEMORY_CMDLINE_MAX', 'MEMORY_HOUR', 'memoryBase', 'memoryKitScript',
+  'memoryWords', 'memoryClassify', 'memoryNameRoots', 'memoryPageSize', 'memoryRootOf', 'memoryOwn', 'memoryObject',
+  'memoryFold', 'memoryQuery', 'memoryThin', 'MEMORY_BATCH', 'memoryFile', 'memorySettings', 'memoryRoots', 'memoryProc',
+  'memoryWalk', 'memoryAppend', 'recordMemory', 'memoryTrim', 'memoryWindow', 'MEMORY_FRESH_MS', 'MEMORY_GIB', 'memoryGB',
+  'memoryWhen', 'memoryWhenMs', 'MEMORY_KIND_WORDS', 'memoryPlural', 'memoryPerSession', 'memorySince', 'memoryPerTicket',
+  'memorySummary', 'memoryLines', 'memoryMost', 'memoryOfProject', 'memoryTail', 'MEMORY_HUB_MAX', 'memoryFromHub',
+  'cmdMachineMemory', 'serveMemory', 'memoryRecorder',
+];
 const region = () => kitDecls(kit, MEMORY);
 // the region's names, evaluated with nothing in scope: a part that reaches outside throws when called.
 // What they return is cloned into this realm: assert's deepEqual compares prototypes, and the vm's
@@ -105,6 +115,13 @@ const firstLine = async (h, n = 1) => { await until(() => linesOf(h.file).length
 const FIXTURE_ROOTS = Object.values(EXPECTED.roots);
 
 // ===== D1: the reading =====
+
+test('the region is its own names: a memory* name from elsewhere in the kit is not defined in it', () => {
+  for (const name of ['memoryCountsCache', 'MEMORY_CEILING_DEFAULT', 'memoryCeilingProblem', 'memoryFull']) {
+    assert.ok(kitDecl(kit, name), `${name} is the kit's`);
+    assert.throws(() => vm.runInContext(`${region()}\n;${name}`, vm.createContext({})), { name: 'ReferenceError', message: `${name} is not defined` });
+  }
+});
 
 test('C1a: over kit-590\'s fake /proc the hub writes one reading equal to proc-expected.json\'s, which the check accepts', async (t) => {
   const h = await startHub(t, { roots: FIXTURE_ROOTS, env: { DEVTEAM_MEMORY_COUNTS_CACHE: '1' } });

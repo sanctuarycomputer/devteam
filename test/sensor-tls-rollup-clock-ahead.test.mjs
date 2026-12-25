@@ -62,6 +62,13 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     assert.equal(await after('not a time'), null, 'T2d: a tls_at that cannot be read: checked again');
   });
 
+  test('T3 a tls_at 5 minutes ahead is checked again', async () => {
+    const F = fixture('t3', { sensors: { w: { kind: 'http', url: `https://127.0.0.1:${await closedPort()}/` } } });
+    edit(F, 'w', { tls_days: 5, tls_at: iso(Date.now() + 5 * 60000) });
+    await polled(F, 'w');
+    assert.equal(F.state('w').tls_days, null, 'T3a: checked by a clock 5 minutes ahead: checked again');
+  });
+
   test('R1 a rollup_day dated ahead: the next poll rolls up the real days not rolled up, in order, and no later one', async () => {
     const H = await server('r1');
     const F = fixture('r1', { sensors: { h: { kind: 'http', url: H.url } } });
@@ -193,6 +200,16 @@ describe('sensor-tls-rollup-clock-ahead', { concurrency: 4 }, () => {
     assert.ok(Date.parse(was) > Date.now(), `S5 control: a return dated under a minute ahead: ${was}`);
     await polled(F, 'p');
     assert.equal(fingerprint(F, 'p').returned, was, 'S5a: returned stays');
+  });
+
+  test("S6 a last_seen 5 minutes ahead is replaced by the next event's time", async () => {
+    const F = fixture('s6', { sensors: { p: { kind: 'probe', probe: 'sensors/p.mjs' } } }, { 'docs/devteam/project/sensors/p.mjs': printer('s6') });
+    say('s6', boom());
+    await polled(F, 'p', 5 * 60000);
+    const was = fingerprint(F, 'p').last_seen;
+    assert.ok(Date.parse(was) > Date.now() + 60000, `S6 control: last_seen is dated more than a minute ahead: ${was}`);
+    await polled(F, 'p');
+    assert.ok(Date.parse(fingerprint(F, 'p').last_seen) <= Date.now(), `S6a: the next event, on the right clock, moves last_seen: ${fingerprint(F, 'p').last_seen}`);
   });
 
   test('D1 an event the poll ahead read is read once more when the clock is put right within an interval, and never a third time', async () => {
