@@ -122,8 +122,8 @@ test("planner-asks-1 round 26 (final AA N1): rebindWhy orders a naming by the th
     const C2 = cardThread(q2);
     const U = F.say(C2, 'Yearly.', {}, { answering: q2 });
     assert.equal(F.lineOf(U).planner_named, q2);
-    // written by hand after their turn, dated a second before it
-    F.hand(P, { type: 'turn', thread: C2, text: `Also ${q1}: monthly or yearly?`, refs: [`question:${q1}`] }, Date.now() - Date.parse(F.lineOf(U).at) + 1000);
+    // written by hand after their turn, dated before it: 1 ms after the planner's newest line
+    F.handAfter(P, { type: 'turn', thread: C2, text: `Also ${q1}: monthly or yearly?`, refs: [`question:${q1}`] }, { before: F.lineOf(U).at });
     fails(rebind(q1, U), new RegExp(`${q1} isn't a question of ${C2} before ${U}`));
   });
 
