@@ -57,7 +57,7 @@ function workOf(files, { runner = null, order = Object.keys(files) } = {}) {
 }
 // the command as the workflow runs it; err() is what it has printed to stderr so far
 function start(work, args = [], concurrency = 2) {
-  const c = spawn(process.execPath, [tool, 'test', '--work', work, '--part', 'files', ...args], { env: { ...env, DEVTEAM_TEST_CONCURRENCY: String(concurrency) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const c = spawn(process.execPath, [tool, 'test', '--work', work, '--part', 'files', ...args], { env: { ...env, DEVTEAM_TEST_CONCURRENCY: String(concurrency), COLUMNS: '80' }, stdio: ['ignore', 'pipe', 'pipe'] });
   kids.add(c);
   let err = '', out = '';
   c.stderr.on('data', (b) => { err += b; });
@@ -135,14 +135,15 @@ test('G3: a file unfinished in the tree counts as not passing, and one never beg
 });
 
 test('G4: a runner that doesn\'t stop when told is killed with what it started, and its files are named all the same', () => {
-  // it prints one finished file, starts one that never ends as run.mjs does, and takes no SIGTERM
+  // it prints one finished file, starts one that never ends as run.mjs does and a process that is no test, and takes no SIGTERM
   const runner = `import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 process.on('SIGTERM', () => {});
 delete process.env.NODE_TEST_CONTEXT; // as run.mjs does: with it, node --test runs nothing
 console.log(['# ${FIRST}', 'TAP version 13', '# Subtest: first passes', 'ok 1 - first passes', '1..1', '# tests 1', '# duration_ms 5.1'].join('\\n'));
 const c = spawn(process.execPath, ['--test', '--test-reporter=tap', '${HANG}'], { detached: true, stdio: ['ignore', 'ignore', 'ignore'] });
-fs.writeFileSync(process.cwd() + '.runner', process.pid + ' ' + c.pid);
+const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+fs.writeFileSync(process.cwd() + '.runner', process.pid + ' ' + c.pid + ' ' + other.pid);
 setInterval(() => {}, 1000);
 `;
   const work = workOf({ [FIRST]: passes('first'), [HANG]: hangs }, { runner });

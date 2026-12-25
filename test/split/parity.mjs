@@ -819,7 +819,8 @@ async function watchRun({ args, deadline, grace, where }) {
   const began = (file) => say(`${file} started${count(starts, file) > 1 ? ' again (a retry)' : ''}`);
   // every test file's process on the machine, or null when ps fails
   const tests = () => {
-    const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8', timeout: 5000, maxBuffer: 1 << 28 });
+    // -ww: or COLUMNS, when it is set, cuts the arguments
+    const r = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,args='], { encoding: 'utf8', timeout: 5000, maxBuffer: 1 << 28 });
     if (r.status !== 0) return null;
     return r.stdout.split('\n').map((l) => /^\s*(\d+)\s+(\d+)\s.* --test --test-reporter=tap (\S+)\s*$/.exec(l)).filter(Boolean).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), file: m[3] }));
   };
@@ -850,7 +851,7 @@ async function watchRun({ args, deadline, grace, where }) {
     look();
     cutShort(why);
     child.kill('SIGTERM');
-    killer = setTimeout(() => { say(`test/run.mjs didn't stop in ${grace} s: killed with all it started`); look(); child.kill('SIGKILL'); }, grace * 1000);
+    killer = setTimeout(() => { say(`test/run.mjs didn't stop in ${grace} s: killed with all it started`); look(); try { stopTree(child.pid); } catch { child.kill('SIGKILL'); } }, grace * 1000);
   };
   const timer = deadline === null ? null : setTimeout(() => stop(OUT_OF_TIME), Math.max(0, deadline - Date.now()));
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => stop('stopped'));
