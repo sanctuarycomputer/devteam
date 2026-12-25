@@ -134,9 +134,10 @@ test('ended with its window still open: judged by its window as before, worker a
   } finally { F.done(); }
 });
 
-// the rows before the ended one: a word owed, an unanswered message, and a launch stopped before its
-// agent ran (stoppedLaunch: starting, its worktree gone), which is started, never left as ended
-test('ended, but something is still owed: the word, the answer and the start keep their moves', () => {
+// the rows the ended one leaves alone: a word owed, an unanswered message, a wait on a dependency
+// (blocked is no working phase), and a launch stopped before its agent ran (stoppedLaunch: starting,
+// its worktree gone), which is started, never left as ended
+test('ended, but something is still owed: the word, the answer, the wait and the start keep their moves', () => {
   const F = fixture('enm-owed');
   try {
     building(F, 'demo-01-a');
@@ -144,16 +145,21 @@ test('ended, but something is still owed: the word, the answer and the start kee
     F.worker('demo-02-b', { started: false, at: ago(60) });
     F.logLine('demo-02-b', { type: 'phase', from: null, to: 'starting' }, ago(56));
     fs.rmSync(path.join(F.root, '.worktrees', 'demo-02-b'), { recursive: true });
+    building(F, 'demo-03-c');
+    F.logLine('demo-03-c', { type: 'phase', from: 'build', to: 'blocked' }, ago(54));
+    F.logLine('supervisor', { op: 'set', id: 'demo-03-c', type: 'ticket', depends_on: ['demo-01-a'] }, ago(54));
     F.planner('pl1', { at: ago(60) });
     // a planner's own lines are in its monthly file: plan-pl1.jsonl is its plan
     F.logLine('plan-pl1-2026-11', { by: 'plan-pl1', id: 'm-20261101-000000001-plan-pl1', type: 'message', kind: 'blocked', to: 'supervisor', text: 'which way?' }, ago(54));
     end(F, 'worker', 'demo-01-a', ago(50));
     end(F, 'worker', 'demo-02-b', ago(50));
+    end(F, 'worker', 'demo-03-c', ago(50));
     end(F, 'planner', 'plan-pl1', ago(50));
     const moves = json(F.run(['moves', '--json']).stdout).moves;
     const move = (subject) => moves.find((m) => m.subject === subject)?.move;
     assert.equal(move('ticket:demo-01-a'), 'give-word', 'worker, a word owed: give-word');
     assert.equal(move('ticket:demo-02-b'), 'start-worker', 'worker, stopped before its agent ran: start-worker');
+    assert.equal(move('ticket:demo-03-c'), 'waits-for-ticket', 'worker, blocked on a dependency: waits-for-ticket');
     assert.equal(move('planner:pl1'), 'answer-planner', 'planner, a message unanswered: answer-planner');
   } finally { F.done(); }
 });
