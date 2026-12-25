@@ -1,6 +1,6 @@
 name: test-stress
 # A stress run of the kit's tests, for the failures that come only sometimes or only under load.
-# Daily on main it runs the chrome and rest groups three times, dealt over 8 shards; dispatched (gh workflow run
+# Daily on main it runs the chrome and rest groups three times, dealt over 10 shards; dispatched (gh workflow run
 # test-stress.yml --ref <branch> -f files=... -f repeat=... -f load=... -f node=...) it runs chosen
 # files, with CPU burners beside them if asked, on the Node major chosen (18 to 24; 24 by default, and on a
 # schedule), in one job, or with no files the daily run's shards. Each job's summary names every file that failed
@@ -110,15 +110,15 @@ jobs:
     if: github.event_name != 'pull_request' && github.event_name != 'push' && !inputs.release_nodes && !inputs.rehearsal
     # waits for the apps' one build
     needs: build-apps
-    # the chrome and rest groups dealt over 8 shards, each running its files every repeat (kit-1830: in one job,
+    # the chrome and rest groups dealt over 10 shards, each running its files every repeat (kit-1830: in one job,
     # three repeats came to 5.7 hours); chosen files run in one job
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.files && '["1/1"]' || '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]') }}
+        shard: ${{ fromJSON(inputs.files && '["1/1"]' || '["1/10","2/10","3/10","4/10","5/10","6/10","7/10","8/10","9/10","10/10"]') }}
     runs-on: ubuntu-latest
-    # a scheduled shard is about 45 minutes, and run-deal.test.mjs fails when test/timings.json puts one past two
-    # thirds of its limit; run.mjs's own watchdog stops and names a stuck file. A dispatch may ask for 5 repeats, or load
+    # a scheduled shard is about 35 minutes, 52 on a slow runner, and run-deal.test.mjs fails when test/timings.json
+    # puts a slow one past two thirds of its limit; run.mjs's own watchdog stops and names a stuck file. A dispatch may ask for 5 repeats, or load
     timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 240 }}
     # the kit won't start a worker while the machine's memory is over its ceiling: the tests read a
     # machine of their own (or none), never the runner's (as in test.yml)

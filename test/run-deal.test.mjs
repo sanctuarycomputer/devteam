@@ -201,10 +201,11 @@ test('the stress step gives run.mjs its shard, chosen files none, and refuses a 
   assert.equal(blank.status, 2, blank.stdout + blank.stderr);
   assert.match(blank.stdout, /files is blank/);
 });
-// Weighed seconds over the files a shard runs at once (4 CPUs x the larger halves / 2), times the repeats. The
-// third left holds a runner half as slow again, or the job's setup and a stuck file's watchdog on some repeats.
-// Files with no weight are left out, as above.
-test('the scheduled stress shards deal timings.json with no shard over two thirds of the job\'s limit, and a dispatch keeps 240 minutes', () => {
+// Weighed seconds over the files a shard runs at once (4 CPUs x the larger halves / 2), times the repeats, on a runner
+// as slow as the slowest measured: run 51831522524's took 1.52 times the recorded times, and the quickest 0.88. The
+// third left holds the job's setup and a stuck file's watchdog on some repeats. Files with no weight are left out, as above.
+const SLOW_RUNNER = 1.52;
+test('the scheduled stress shards deal timings.json with no shard over two thirds of the job\'s limit on a slow runner, and a dispatch keeps 240 minutes', () => {
   const job = stressJob();
   const num = (re, what) => { const v = Number(re.exec(job)?.[1]); assert.ok(v >= 1, what); return v; };
   const limit = /^    timeout-minutes: (?:\$\{\{ (.*) \}\}|(\d+))$/m.exec(job);
@@ -221,9 +222,9 @@ test('the scheduled stress shards deal timings.json with no shard over two third
   const took = matrix.map((s) => {
     const [i, n] = s.split('/').map(Number);
     const files = R.planRun({ files: weighed, groups: ['chrome', 'rest'], shard: { i, n } }, kitRoot, 24).map((p) => p.file);
-    return (files.reduce((a, f) => a + times[f], 0) * repeat) / atOnce / 60;
+    return (files.reduce((a, f) => a + times[f], 0) * repeat * SLOW_RUNNER) / atOnce / 60;
   });
   const worst = Math.max(...took);
   const bar = (2 * minutes) / 3;
-  assert.ok(worst <= bar, `stress in ${matrix.length} shard(s): worst ${worst.toFixed(1)} min over ${bar.toFixed(1)} min, two thirds of the ${minutes}-minute limit`);
+  assert.ok(worst <= bar, `stress in ${matrix.length} shard(s): worst ${worst.toFixed(1)} min on a slow runner, over ${bar.toFixed(1)} min, two thirds of the ${minutes}-minute limit`);
 });
