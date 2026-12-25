@@ -20,10 +20,9 @@ const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocke
 const FT = (key) => `flashState().list().find((x) => x.key === ${JSON.stringify(key)})?.text`;
 const focusedK = `(document.activeElement?.dataset.k ?? null)`;
 // The space bar on the button that has the keyboard, until the page hears its click. A press reaches Chrome as keyDown then
-// keyUp, and a button acts only when both land on it: a redraw between them (the Overview is rebuilt whole, the keyboard put
-// on the new button) loses the press, and a wait for what it does would run its full 120 s (kit-1453). A lost press did
-// nothing, so the next one is still the first; a press the page heard is never sent again. between(n) runs inside press n,
-// after its keyDown (the test of this helper forces a redraw there).
+// keyUp, and a redraw between them (the Overview is rebuilt whole, the keyboard put on the new button) keeps the press since
+// kit-1459 (test/hub-space-redraw.test.mjs). A press lost any other way did nothing, so it is sent again rather than waited on
+// for 120 s (kit-1453); a press the page heard is never sent again. between(n) runs inside press n, after its keyDown.
 const CLICKS = `(window.__clicks ?? (document.addEventListener('click', () => { window.__clicks++; }, true), window.__clicks = 0))`;
 const SPACE = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
 async function pressK(p, k, { between = null, tries = 3 } = {}) {
@@ -167,7 +166,7 @@ test('a partly held card: Run asks "Run every goal?" in place, posts on the seco
   }
 });
 
-test('a space bar press a redraw splits is pressed again, once: the confirm shows', CHROME, async (t) => {
+test('a space bar press a redraw splits is heard the first time, once: the confirm shows', CHROME, async (t) => {
   const [A, B] = await freePorts(2);
   const F = await fixtureHub(t, { ports: [A, B] });
   F.setList([hello('alpha', A, { fleet: { mode: 'run', workers: 1, goals: { run: 2, drain: 0, park: 9 } } }), hello('beta', B)]);
@@ -175,8 +174,8 @@ test('a space bar press a redraw splits is pressed again, once: the confirm show
   const k = '/srv/alpha:run';
   await p.until('the switch', `!!${kBtn(k)}`);
   await focusK(p, k);
-  // the first press split by a redraw, as a post's last draws or the 10 s one can: it did nothing, so it is pressed again
-  assert.equal(await pressK(p, k, { between: (n) => (n === 1 ? p.ev('paintOverview()') : null) }), 2, 'pressed twice');
+  // the first press split by a redraw, as a post's last draws or the 10 s one can: one press is enough
+  assert.equal(await pressK(p, k, { between: (n) => (n === 1 ? p.ev('paintOverview()') : null) }), 1, 'pressed once');
   await p.until('the confirm', `${textK(k)} === 'Run every goal?'`);
   assert.deepEqual(F.asks.get(A), [], 'one press of Run asks first: the confirm was not pressed');
 });
