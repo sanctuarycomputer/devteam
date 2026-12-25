@@ -1118,7 +1118,7 @@ export const isSupervisorProcess = (p) => !!p && p.env.includes('DEVTEAM_ROLE=su
 // With the kit's guards, as every start has them (kit-1668): a Claude Code line names the policy, and
 // its first half writes it (supervisor-policy), so a read still writes nothing and && starts nothing
 // when the policy can't be written. A resume_command with a --settings of its own gets no line, only
-// what to fix, worded for after "bring the supervisor back:" and "/exit, then" (kit-1929).
+// what to fix, worded to follow what fleet status and the at-limit finding put before it (kit-1929).
 export function supervisorRecovery(id, { pick = false } = {}) {
   const rc = loadSettings().resume_command;
   if (!id && !(pick && /^claude(\s|$)/.test(rc))) return null;

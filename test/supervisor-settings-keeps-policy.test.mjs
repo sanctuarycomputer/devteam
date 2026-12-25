@@ -107,6 +107,9 @@ test('a command without --settings starts with the kit\'s policy, and one that i
   try {
     working(F);
     const env = quickClaude(F);
+    const dry = F.run(['recover', '--force', '--here', '--dry-run'], env);
+    assert.match(dry.stdout, /would resume session /, dry.stdout + dry.stderr);
+    assertNothingStarted(F);
     const go = (...args) => { fs.rmSync(inRun(F, 'supervisor-up.json'), { force: true }); const r = F.run(['recover', '--force', '--here', ...args], env); assert.equal(r.status, 0, r.stdout + r.stderr); return F.claudeCalls().at(-1); };
     assert.ok(go().startsWith(`supervisor|--settings ${policyOf(F)} --resume ${SID} --dangerously-skip-permissions --setting-sources user,project `), F.claudeCalls().join('\n'));
     assert.match(fs.readFileSync(policyOf(F), 'utf8'), /stop-ok --supervisor/, 'the policy is written');
