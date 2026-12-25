@@ -4,8 +4,9 @@
 // *.localhost, with its preview lens and the owner's view of a public page, first against a stand-in
 // instance and then against this dashboard's own viewer. Run by hand (needs Chrome
 // and npm's network once; not in CI). Node 22+. The dashboard and the hub serve the built apps, so build them first, as
-// CI does: in each of apps/hub and apps/dashboard, npm ci && npm run build, then move its out/ to docs/devteam/apps/<app>.
-// One full run at a time.
+// CI does: for each <app> of hub and dashboard, npm ci && npm run build in apps/<app>, then from the kit's root
+//   mkdir -p docs/devteam/apps; rm -rf docs/devteam/apps/<app>; mv apps/<app>/out docs/devteam/apps/<app>
+// (an old build left there would be what is tested). One full run at a time.
 //   node test/browser/dev-links.mjs [--only threads]
 // A synthetic test can't show what a popup, the hub's sandboxed frame, a clipboard or an HMR socket
 // does: this drives them with real input events.
@@ -485,7 +486,8 @@ async function viaGateway({ DASH, HUB, app, G, SP, goal }) {
   stepOk('the Previews link in the hub\'s Settings opens /dev/, which lists the preview as answering');
 
   // signing out, then signing in, lands back on the preview. Signed out from the sign-in page, which asks for nothing by
-  // itself: the hub's next poll is refused and sends the hub to sign in, which the wait below took for the preview's.
+  // itself. Signed out from the hub, its next poll is refused and it goes to sign in, which the wait below took for the
+  // preview's.
   const quiet = `${pub}/auth/login`;
   await browser.navigate(tab, quiet);
   const status = await until(() => browser.evalIn(quiet, `fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status)`), 'sign-out');
