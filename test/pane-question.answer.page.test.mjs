@@ -51,10 +51,15 @@ test("the dashboard page: the card at the top of the Inbox and in the dock, the 
   await p.click('#ask-inbox [data-ask-option="1"]');
   await until(() => pane.typed() === '1', 'the digit in the terminal');
   await soon(`/Sent to the supervisor's terminal: 1\\. Yes/.test(document.getElementById('ask-inbox').innerText) || !!document.querySelector('#ask-inbox [data-ask-kind]')`, 'what was sent');
-  assert.equal(acts(F)[0].channel, 'dashboard');
+  // the card can show the next question before the answer's act is written (pane answered runs after the key); while
+  // a writer holds it, the log folder has its <file>.lock folder in it, which acts() would read as a file
+  let unread = null;
+  const act = await until(() => { try { const a = acts(F)[0]; unread = null; return a; } catch (e) { if (e.code === 'EISDIR' || e.code === 'ENOENT' || e instanceof SyntaxError) { unread = e.message; return null; } throw e; } }, 'the answer recorded').catch((e) => { throw unread ? new Error(`${e.message} (the log's last read failed: ${unread})`) : e; });
+  assert.equal(act.channel, 'dashboard');
   // what comes next has no numbers: shown as the terminal has it, with nothing to click
-  await soon(`!!document.querySelector('#ask-inbox [data-ask-kind="dialog"]')`, 'the dialog with no numbers');
-  const d = await p.ev(`(() => { const c = document.querySelector('#ask-inbox .ask'); return { text: c.innerText, buttons: c.querySelectorAll('button').length }; })()`);
+  // read in the same look that finds it: the server's answer blanks its question until its next look, so a card
+  // already drawn can go for that long (kit-1674)
+  const d = await soon(`(() => { const c = document.querySelector('#ask-inbox .ask[data-ask-kind="dialog"]'); return c && { text: c.innerText, buttons: c.querySelectorAll('button').length }; })()`, 'the dialog with no numbers');
   assert.equal(d.buttons, 0);
   assert.match(d.text, /The supervisor's terminal needs you/);
   assert.match(d.text, /❯ Yes/);
