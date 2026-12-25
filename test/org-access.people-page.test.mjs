@@ -102,8 +102,8 @@ const post = (gw, action, cookie, body) => gw.req('POST', `/auth/people/${action
 const bodyFor = (action, p) => (action === 'invite' ? { name: `New ${crypto.randomBytes(3).toString('hex')}`, level: 'full' } : action === 'rename' ? { id: p.id, rev: p.rev, name: `${p.name} B` } : { id: p.id, rev: p.rev });
 // No key material nor devices in a People body (kit-1104). One assert per word, read against every
 // field name at any depth, never against the body's text, where a random person id can hold "jwk";
-// then one per kind of secret the state holds for its people, read against every string value. Each
-// failure names its word or kind of secret and the path where it sat.
+// then one per kind of secret the state holds, its people's and the box's own (kit-1107), read against
+// every string value. Each failure names its word or kind of secret and the path where it sat.
 const KEY_WORDS = ['key', 'jwk', 'endpoint', 'device', 'pushsubs', 'p256dh', 'auth'];
 const fieldsOf = (v, at, out = []) => {
   if (v && typeof v === 'object') {
@@ -124,6 +124,12 @@ const secretsOf = (s) => {
     'passkey public key': [...methods, ...tops.map((k) => ({ data: k }))].flatMap((m) => [m.data?.jwk?.x, m.data?.jwk?.y]),
     'push endpoint': subs.map((x) => x.endpoint),
     'push key': subs.flatMap((x) => [x.p256dh, x.auth]),
+    // the PEM's base64 alone, so the key is found with or without its BEGIN and END lines
+    'thread-signing private key': (s.threadKey?.privateKey ?? '').split('\n').filter((l) => !l.startsWith('-----')),
+    'push-signing private key': [s.vapid?.jwk?.d],
+    'push-signing public key': [s.vapid?.jwk?.x, s.vapid?.jwk?.y, s.vapid?.publicKey],
+    'session hash': [...(s.sessions ?? []), ...(s.peopleSessions ?? [])].map((x) => x.hash),
+    'invite hash': (s.invites ?? []).map((x) => x.hash),
   };
 };
 function noKeyMaterial(json, state) {
@@ -147,6 +153,9 @@ const refused = (r, status, code, what) => { assert.equal(r.status, status, `${w
 test('org-access A3: the owner reads People with a session only, each row with the actions they may take', async () => {
   const B = await box('a3-list');
   try {
+    // the gateway makes each of its signing keys when first asked for it: both sit in the state before People is read
+    B.gw.g.threadPublicKey();
+    assert.equal((await B.gw.req('GET', '/box.json', { cookie: B.ownerStale })).status, 200, 'the push-signing pair, made for /box.json');
     const r = await B.gw.req('GET', '/auth/people/list', { cookie: B.ownerStale });
     assert.equal(r.status, 200, `a session signed in ten minutes ago reads it: ${r.body}`);
     assert.deepEqual(r.json.viewer, { id: B.ownerRow.id, role: 'owner', invite: true });
