@@ -179,8 +179,10 @@ export function previewPort(v) {
   return port;
 }
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
-// registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
-export async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
+// registration refuses it, and the relay won't serve it. One timed probe. A closed port or an app that
+// answers is judged at once; one that takes the connection and says nothing is given 5 s (15 s at most
+// if it drips), since a busy dashboard is a dashboard still (kit-1980), then taken for an app.
+export async function previewPortIsDashboard(port) { return !!(await probeHello(port, 5000)); }
 // A port another instance lists, on a box whose gateway serves previews, is refused, not warned
 // about: the gateway serves no port two instances list, so going ahead would only break the other
 // project's link along with this one. On a laptop each dashboard's relay serves its own records
