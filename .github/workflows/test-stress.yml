@@ -395,8 +395,18 @@ jobs:
           set -euo pipefail
           V=8.30.1
           SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          curl -fsSL --retry 3 -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
-          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          # fetch <name> <sha256> <url> <file>: any error, a stall or a wrong sum is tried again for up to 2 minutes
+          fetch() {
+            local end=$((SECONDS + 120))
+            until curl -fsSL --connect-timeout 10 --speed-limit 1000 --speed-time 15 --max-time "$((end - SECONDS))" -o "$4" "$3" && echo "$2  $4" | sha256sum -c -; do
+              if [ "$((SECONDS + 10))" -gt "$end" ]; then
+                echo "::error title=$1 did not download::$1 could not be downloaded and checked in 2 minutes (the last try's error is above), so no test runs"
+                return 1
+              fi
+              sleep 5
+            done
+          }
+          fetch "gitleaks ${V}" "${SHA}" "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz" /tmp/gitleaks.tgz
           sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
           gitleaks version
       # test/secret-sops-key.test.mjs posts through real sops and age: pinned releases, each checked
@@ -408,16 +418,26 @@ jobs:
           SOPS_SHA=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
           AGE=1.3.2
           AGE_SHA=cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
-          curl -fsSL --retry 3 -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64"
-          echo "${SOPS_SHA}  /tmp/sops" | sha256sum -c -
+          # fetch <name> <sha256> <url> <file>: any error, a stall or a wrong sum is tried again for up to 2 minutes
+          fetch() {
+            local end=$((SECONDS + 120))
+            until curl -fsSL --connect-timeout 10 --speed-limit 1000 --speed-time 15 --max-time "$((end - SECONDS))" -o "$4" "$3" && echo "$2  $4" | sha256sum -c -; do
+              if [ "$((SECONDS + 10))" -gt "$end" ]; then
+                echo "::error title=$1 did not download::$1 could not be downloaded and checked in 2 minutes (the last try's error is above), so no test runs"
+                return 1
+              fi
+              sleep 5
+            done
+          }
+          fetch "sops ${SOPS}" "${SOPS_SHA}" "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64" /tmp/sops
           sudo install -m 0755 /tmp/sops /usr/local/bin/sops
-          curl -fsSL --retry 3 -o /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz"
-          echo "${AGE_SHA}  /tmp/age.tgz" | sha256sum -c -
+          fetch "age ${AGE}" "${AGE_SHA}" "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz" /tmp/age.tgz
           sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
           sops --version --check-for-updates=false 2>/dev/null || sops --version
           age-keygen --version
       # what this job runs, for release-check's check that each major runs every file once
       - name: list
+        id: list
         run: |
           set -euo pipefail
           : > list.txt
@@ -425,8 +445,7 @@ jobs:
           # shellcheck disable=SC2086 # RUN_ARGS is several words
           node test/run.mjs --list $RUN_ARGS >> list.txt
           cat list.txt
-      - if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: list-${{ matrix.node }}-${{ matrix.key }}
           path: list.txt
@@ -442,9 +461,10 @@ jobs:
           DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
           DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
         run: node test/run.mjs --concurrency "$(nproc)" --group alone
-      # runs after a red alone step too, so one job shows every failure
+      # runs after a red alone step too, so one job shows every failure, but never after a step before the
+      # list failed: without its tools (gitleaks, sops, age) a test fails for a cause that isn't its own
       - name: test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.list.outcome == 'success' }}
         timeout-minutes: 25
         env:
           DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
@@ -574,8 +594,9 @@ jobs:
     runs-on: ubuntu-latest
     # one part of test.yml's Node 24 column, twice: in the tree and at the commit. test.yml bounds each
     # of a part's steps at 11 minutes (alone, then the part), so a part here is at most 44 minutes. With
-    # tells_only, every step carries continue-on-error and its limit (2 x 7 + 30 = 44, 6 under 50 for
-    # the runner's own set-up and post steps). A part has its own limit under the test step's (LIMIT, in minutes; it
+    # tells_only, every step carries continue-on-error and its limit (2 x 5 + 3 + 5 + 30 = 48, 2 under 50 for
+    # the runner's own set-up and post steps; 3 and 5 are over the 2 minutes each download has).
+    # A part has its own limit under the test step's (LIMIT, in minutes; it
     # took 17 at most on 2026-12-24): past it parity.mjs names the files still running, keeps the results so far
     # and fails, and the report and the tell name the part as missing (kit-1946)
     timeout-minutes: 50
@@ -634,12 +655,23 @@ jobs:
           set -euo pipefail
           V=8.30.1
           SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          curl -fsSL --retry 3 -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
-          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          # fetch <name> <sha256> <url> <file>: any error, a stall or a wrong sum is tried again for up to 2 minutes
+          fetch() {
+            local end=$((SECONDS + 120))
+            until curl -fsSL --connect-timeout 10 --speed-limit 1000 --speed-time 15 --max-time "$((end - SECONDS))" -o "$4" "$3" && echo "$2  $4" | sha256sum -c -; do
+              if [ "$((SECONDS + 10))" -gt "$end" ]; then
+                echo "::error title=$1 did not download::$1 could not be downloaded and checked in 2 minutes (the last try's error is above), so no test runs"
+                return 1
+              fi
+              sleep 5
+            done
+          }
+          fetch "gitleaks ${V}" "${SHA}" "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz" /tmp/gitleaks.tgz
           sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
           gitleaks version
+        id: gitleaks
         continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
-        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 3 || 50 }}
       - if: matrix.gitleaks
         run: |
           set -euo pipefail
@@ -647,23 +679,36 @@ jobs:
           SOPS_SHA=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
           AGE=1.3.2
           AGE_SHA=cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
-          curl -fsSL --retry 3 -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64"
-          echo "${SOPS_SHA}  /tmp/sops" | sha256sum -c -
+          # fetch <name> <sha256> <url> <file>: any error, a stall or a wrong sum is tried again for up to 2 minutes
+          fetch() {
+            local end=$((SECONDS + 120))
+            until curl -fsSL --connect-timeout 10 --speed-limit 1000 --speed-time 15 --max-time "$((end - SECONDS))" -o "$4" "$3" && echo "$2  $4" | sha256sum -c -; do
+              if [ "$((SECONDS + 10))" -gt "$end" ]; then
+                echo "::error title=$1 did not download::$1 could not be downloaded and checked in 2 minutes (the last try's error is above), so no test runs"
+                return 1
+              fi
+              sleep 5
+            done
+          }
+          fetch "sops ${SOPS}" "${SOPS_SHA}" "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64" /tmp/sops
           sudo install -m 0755 /tmp/sops /usr/local/bin/sops
-          curl -fsSL --retry 3 -o /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz"
-          echo "${AGE_SHA}  /tmp/age.tgz" | sha256sum -c -
+          fetch "age ${AGE}" "${AGE_SHA}" "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz" /tmp/age.tgz
           sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
           sops --version --check-for-updates=false 2>/dev/null || sops --version
           age-keygen --version
+        id: sops
         continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
-        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
+        timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 5 || 50 }}
       - uses: actions/download-artifact@v4
         continue-on-error: ${{ needs.parity-build.outputs.tells_only == 'true' }}
         timeout-minutes: ${{ needs.parity-build.outputs.tells_only == 'true' && 2 || 50 }}
         with:
           name: parity-work
           path: ${{ runner.temp }}
+      # with tells_only a failed download is forgiven, so this asks for its outcome: no test runs without its
+      # tool, and the report names the part as missing
       - name: test
+        if: ${{ !matrix.gitleaks || (steps.gitleaks.outcome == 'success' && steps.sops.outcome == 'success') }}
         run: |
           set -euo pipefail
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/parity-work.tar"
