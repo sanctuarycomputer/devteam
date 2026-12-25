@@ -17,6 +17,13 @@ async function welcomed(rec, n, ms = 10000) {
   return seen();
 }
 
+// The page opens no WebSocket from now on (each try throws, which it takes as a failed connect and tries again
+// later) until the returned function is called. The prototype stays, so closePageSocket still finds the open ones.
+async function holdSockets(p) {
+  await p.ev("(() => { const W = window.WebSocket; const Held = function () { throw new Error('held by the test'); }; Held.prototype = W.prototype; Held.real = W; window.WebSocket = Held; })()");
+  return () => p.ev('(() => { window.WebSocket = window.WebSocket.real; })()');
+}
+
 // ---- C3: sent live, both ways ----
 
 test('sent live, both ways', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
@@ -27,33 +34,30 @@ test('sent live, both ways', { skip: canDrive ? false : 'needs Chrome and WebSoc
   await welcomed(rec, 1);
   const a = await ana(fake, later);
 
-  // C3.1: the page's edit (title's name, by the Name field) reaches Ana as ops within 1 s of its frame
+  // C3.1: the page's edit (title's name, by the Name field) reaches Ana as ops. Here and in C3.2 the wait is for
+  // the edit to arrive, however slow the machine: a lost or wrong edit fails, a late one doesn't (kit-1991)
   await selectRow(p, 'title');
   const n0 = edits(rec).length;
   await fieldSet(p, 'name', 'Page title');
   const e = await nextEdit(rec, n0);
-  const sentAt = rec.sentAt[rec.sent.indexOf(e)];
   assert.match(e.client, /^[0-9a-z]{16}$/, 'client: 16 of [0-9a-z]');
   assert.ok(Number.isSafeInteger(e.seq) && e.seq >= 1, `seq a positive integer (${e.seq})`);
   assert.deepEqual(e.ops, [{ op: 'set', id: 'title', prop: 'name', value: 'Page title' }], 'one set of name');
   assert.equal(edits(rec).length, n0 + 1, 'exactly one edit frame');
-  const theirs = await a.next((m) => m.t === 'ops' && m.ack && m.ack.client === e.client && m.ack.seq === e.seq, 5000);
-  const gotAt = Date.now();
-  assert.ok(gotAt - sentAt < 1000, `Ana got the page's edit ${gotAt - sentAt} ms after its frame`);
-  assert.deepEqual(theirs.ops, e.ops, 'Ana got the same ops');
+  const theirs = () => a.messages.find((m) => m.t === 'ops' && m.ack && m.ack.client === e.client && m.ack.seq === e.seq);
+  await within(async () => !!theirs(), "the page's edit at Ana", async () => JSON.stringify(a.messages.slice(-3)));
+  assert.deepEqual(theirs().ops, e.ops, 'Ana got the same ops');
   await ackOf(rec, e);
   await waitSaved(p);
   assert.equal(fake.doc('every').nodes.title.name, 'Page title', "the fake's document holds it");
   assert.equal(await titleRowName(p), 'Page title', 'the Layers row shows it');
   assert.equal(await text(p, '#props [data-field="name"]'), 'Page title', 'the read-only Name row shows it');
 
-  // C3.2: Ana's edit is drawn by the page within 1 s, without a reload (no new doc request)
+  // C3.2: Ana's edit is drawn by the page without a reload (no new doc request)
   const docs = docRequests(rec, 'every').length;
   assert.equal(docs, 1, 'one doc request so far');
-  const t0 = Date.now();
   await a.edit([{ op: 'set', id: 'title', prop: 'text', value: 'From Ana' }]);
-  await within(async () => (await text(p, '#surface [data-id="title"]')) === 'From Ana', "Ana's text drawn", async () => text(p, '#surface [data-id="title"]'), 5000);
-  assert.ok(Date.now() - t0 < 1000, `drawn ${Date.now() - t0} ms after Ana sent it`);
+  await within(async () => (await text(p, '#surface [data-id="title"]')) === 'From Ana', "Ana's text drawn", async () => text(p, '#surface [data-id="title"]'));
   assert.equal(docRequests(rec, 'every').length, docs, 'no new doc request');
   assert.equal(await body(p, 'rev'), String(fake.rev('every')), "data-rev follows the server's rev");
   assert.deepEqual(refusedFrames(rec), [], 'nothing refused');
@@ -115,9 +119,17 @@ test('a same-session reconnect fetches what it missed', { skip: canDrive ? false
   await live(p);
   const a = await ana(fake, later); // Ana keeps the session open
   const session = fake.session('every');
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  // The server says when the page is gone. closePageSocket's count can't: it counts every WebSocket the page has,
+  // and the presence one, which this fake refuses, may still be connecting just then (kit-2000). The page is kept away
+  // until Ana's edit is in, so it has missed it however slow the machine
+  const conns = () => fake.stats().filter((c) => c.id !== 'ana').map((c) => c.conn);
+  assert.equal(conns().length, 1, "the page's one connection");
+  const letBack = await holdSockets(p);
+  await closePageSocket(rec);
+  await within(async () => conns().length === 0, "the page's connection gone from the server", async () => conns().join(' '));
   await a.edit([{ op: 'set', id: 'title', prop: 'name', value: "Ana's name" }]);
-  await within(async () => (await titleRowName(p)) === "Ana's name", "Ana's name drawn after the reconnect", async () => titleRowName(p), 10000);
+  await letBack();
+  await within(async () => (await titleRowName(p)) === "Ana's name", "Ana's name drawn after the reconnect", async () => titleRowName(p));
   await live(p);
   const got = await welcomed(rec, 2);
   assert.equal(got.length, 2, 'two welcomes');

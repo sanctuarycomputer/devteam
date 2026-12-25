@@ -230,6 +230,20 @@ export async function cmdCanvas(ask = null) {
     try { doc = JSON.stringify(JSON.parse(kept).doc, null, 2) ?? ''; } catch {}
     return doc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim();
   };
+  // the worktree's canvas.json, for show and export, as the dashboard's routes read it (kit-1848): never through a
+  // link, at the file or on the way to its folder, nor anything but a plain file. Its text; null with nothing there
+  const fileText = (nothing) => {
+    const file = path.join(folderIn(wt, s), 'canvas.json');
+    let fd = null, text = null, code = 'ELOOP';
+    try {
+      fs.lstatSync(path.dirname(file)); // nothing there: ENOENT, below
+      const root = draftWorktree(branchOf(s)); // its real path: .worktrees itself may be a link
+      if (root && draftDirOk(root, s)) fd = fs.openSync(path.join(folderIn(root, s), 'canvas.json'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      if (fd !== null && fs.fstatSync(fd).isFile()) text = fs.readFileSync(fd, 'utf8');
+    } catch (e) { code = e.code; } finally { if (fd !== null) fs.closeSync(fd); }
+    if (text !== null || code === 'ENOENT' || code === 'ENOTDIR') return text;
+    die(`canvas ${s}: .worktrees/${branchOf(s)}/${ARTIFACTS_REL}/${s}/canvas.json ${code === 'ELOOP' ? "is a link, or reached by one, or not a plain file, so it isn't read" : `can't be read (${code})`}: put the canvas's own file there; ${nothing}`);
+  };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
   // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
@@ -272,10 +286,8 @@ export async function cmdCanvas(ask = null) {
     // the open session first: it can hold the canvas while the worktree is gone or on another branch
     const open = await askSession('show');
     if (open?.unknown) die(`canvas ${s}: ${open.error}, so nothing is shown`);
-    let text = null;
-    if (open?.doc) text = JSON.stringify(open.doc);
-    else if (there) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
-    else if (mainHasCanvas()) text = git(['show', `${mainRef()}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot);
+    let text = open?.doc ? JSON.stringify(open.doc) : fileText('nothing is shown');
+    if (text === null && mainHasCanvas()) text = git(['show', `${mainRef()}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot);
     if (text === null && open?.error) die(`canvas ${s}: ${open.error}`);
     if (text === null) die(`no canvas ${s}: not in .worktrees/${branchOf(s)} and not on main`, 3);
     let doc = null;
@@ -330,8 +342,7 @@ export async function cmdCanvas(ask = null) {
       // held, and no answer that can be told: what it holds may be ahead of the file, so never the file then
       if (open?.error) die(`canvas ${s}: ${open.error}; nothing exported`);
       if (!open?.doc && keptAhead()) die(`canvas ${s}: edits kept in run/canvas/${s}.held are not in .worktrees/${branchOf(s)} yet: start the dashboard, which writes them, then export again; nothing exported`);
-      if (open?.doc) text = JSON.stringify(open.doc);
-      else if (fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'))) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
+      text = open?.doc ? JSON.stringify(open.doc) : fileText('nothing exported');
       if (text !== null) { dir = folderIn(wt, s); source = open?.doc ? "the open session's" : `the worktree's file, .worktrees/${branchOf(s)}`; }
     }
     if (text === null) {

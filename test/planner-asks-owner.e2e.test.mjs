@@ -181,7 +181,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const qa = ask('Should the legacy price table stay?');
     const qb = ask('Delete the legacy price table?');
     const V = F.say(planT, 'Yes', OWN, { chip: false });
-    F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, 1500);
+    F.handAfter(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, { before: F.lineOf(V).at });
     const b = F.run(F.old, ['answer', qb, 'Yes', '--from-turn', V], F.SUP);
     assert.notEqual(b.status, 0, 'a naming written after the owner spoke binds nothing');
     for (const q of [qa, qb]) F.sup(['withdraw', q, '--reason', 'test']);
