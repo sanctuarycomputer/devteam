@@ -17,6 +17,8 @@ const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
 const SECRET = 'zq7fixturesecretk9wv'; // only the fake gitleaks knows it
 // joined, so no scanner reads a webhook URL in this file
 const SLACK = ['https://hooks.slack.com', 'services', 'T00FIXTURE', 'B00FIXTURE', 'madeUpHookValue00000000'].join('/');
+const SLACK_TRIGGER = ['https://hooks.slack.com', 'triggers', 'T00FIXTURE', '1000000000001', 'madeUpHookValue00000000'].join('/');
+const SLACK_WORKFLOW = ['https://hooks.slack.com', 'workflows', 'T00FIXTURE', 'A00FIXTURE', '100000000000000001', 'madeUpHookValue00000000'].join('/');
 const DISCORD = ['https://discord.com', 'api', 'webhooks', '100000000000000001', 'madeUp-Hook_value0000'].join('/');
 // [check, as given, as scrubbed, what a --ref refusal names, the secret part]
 const HIDDEN = [
@@ -28,6 +30,8 @@ const HIDDEN = [
   ['password=', 'https://meet.example/x?password=hunter2&lang=en', 'https://meet.example/x?password=[redacted]&lang=en', 'redacted', 'hunter2'],
   ['passwd=', 'https://meet.example/x?passwd=hunter2&lang=en', 'https://meet.example/x?passwd=[redacted]&lang=en', 'redacted', 'hunter2'],
   ['Slack', SLACK, 'https://hooks.slack.com/services/[webhook]', 'webhook', 'madeUpHook'],
+  ['Slack, a trigger', SLACK_TRIGGER, 'https://hooks.slack.com/triggers/[webhook]', 'webhook', 'madeUpHook'],
+  ['Slack, a workflow', SLACK_WORKFLOW, 'https://hooks.slack.com/workflows/[webhook]', 'webhook', 'madeUpHook'],
   ['Discord', DISCORD, 'https://discord.com/api/webhooks/[webhook]', 'webhook', 'madeUp-Hook'],
   ['Discord, versioned', DISCORD.replace('/api/', '/api/v10/'), 'https://discord.com/api/v10/webhooks/[webhook]', 'webhook', 'madeUp-Hook'],
   ['Discord, old host', DISCORD.replace('discord.com', 'discordapp.com'), 'https://discordapp.com/api/webhooks/[webhook]', 'webhook', 'madeUp-Hook'],
@@ -39,7 +43,8 @@ const HIDDEN = [
   ['user:password@localhost', 'https://ana:hunter2@localhost/x', 'https://[credentials]@localhost/x', 'credentials', 'hunter2'],
   ['secret@localhost, a port', 'http://madeupsecret@localhost:3000/x', 'http://[email]@localhost:3000/x', 'email', 'madeupsecret'],
 ];
-// more forms of the same, for --detail alone: where a pwd value ends, other characters and schemes, capitals
+// more forms of the same, for --detail alone: where a pwd value ends, other characters and schemes, capitals,
+// a port, a doubled slash
 const FORMS = [
   ['pwd=, in a JSON string', '{"u":"https://meet.example/x?pwd=hunter2","b":1}', '{"u":"https://meet.example/x?pwd=[redacted]","b":1}'],
   ['pwd=, in single quotes', "open 'https://meet.example/x?pwd=hunter2' now", "open 'https://meet.example/x?pwd=[redacted]' now"],
@@ -48,6 +53,11 @@ const FORMS = [
   ['PWD=', 'https://meet.example/x?PWD=hunter2&a=1', 'https://meet.example/x?PWD=[redacted]&a=1'],
   ['Slack, capitals', SLACK.replace('hooks.slack', 'Hooks.Slack'), 'https://Hooks.Slack.com/services/[webhook]'],
   ['Discord, capitals', DISCORD.replace('discord.', 'Discord.'), 'https://Discord.com/api/webhooks/[webhook]'],
+  ['Slack, a port', SLACK.replace('.com/', '.com:443/'), 'https://hooks.slack.com:443/services/[webhook]'],
+  ['Slack, a doubled slash', SLACK.replace('.com/', '.com//'), 'https://hooks.slack.com//services/[webhook]'],
+  ['Discord, a port', DISCORD.replace('.com/', '.com:443/'), 'https://discord.com:443/api/webhooks/[webhook]'],
+  ['Discord, a doubled slash', DISCORD.replace('.com/', '.com//'), 'https://discord.com//api/webhooks/[webhook]'],
+  ['Discord, doubled slashes', DISCORD.replace('/api/', '/api//v10//'), 'https://discord.com/api//v10//webhooks/[webhook]'],
   ['user@localhost, other characters', 'mail to ana.b+x9@localhost', 'mail to [email]@localhost'],
   ['user@Localhost', 'mail to ana@Localhost', 'mail to [email]@Localhost'],
   ['a database user at localhost', 'postgres://made~up@localhost/app', 'postgres://[email]@localhost/app'],
@@ -145,7 +155,7 @@ test('W7 a recurring job that names its secret by reference, or a user at localh
     'database-user': 'psql postgres://postgres@localhost/app -c "select 1"',
     'git-user': 'git ls-remote ssh://git@localhost/app.git',
   };
-  const secret = { 'pwd-literal': 'curl -s "https://meet.example/x?pwd=hunter2"', 'slack-literal': `curl -s ${SLACK}`, 'discord-literal': `curl -s ${DISCORD}` };
+  const secret = { 'pwd-literal': 'curl -s "https://meet.example/x?pwd=hunter2"', 'slack-literal': `curl -s ${SLACK}`, 'slack-trigger-literal': `curl -s ${SLACK_TRIGGER}`, 'slack-workflow-literal': `curl -s ${SLACK_WORKFLOW}`, 'discord-literal': `curl -s ${DISCORD}` };
   const file = path.join(old, 'docs/devteam/project/recurring.json');
   const had = fs.existsSync(file) ? fs.readFileSync(file) : null;
   fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries({ ...fine, ...secret }).map(([k, run]) => [k, { kind: 'check', title: 'A job', what: 'Checks a thing.', every: '1d', at: '06:00', run }]))));
