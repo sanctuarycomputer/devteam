@@ -41,6 +41,7 @@ import { machineStatus } from './hub/health-room.mjs';
 import { mainRoot } from './state.mjs';
 import { markedPane } from './log.mjs';
 import { nowIso } from './base.mjs';
+import { onBox } from './hub/operator.mjs';
 import { out } from './base.mjs';
 import { paneAgentProcess } from './accounts.mjs';
 import { paneStartedIn } from './accounts.mjs';
@@ -70,6 +71,8 @@ import { startedSkippingPermissions } from './accounts.mjs';
 import { supervisorOpeningPrompt } from './sessions.mjs';
 import { supervisorPaneFile } from './log.mjs';
 import { supervisorPaneMark } from './log.mjs';
+import { supervisorPolicy } from './responder.mjs';
+import { supervisorPolicyFile } from './responder.mjs';
 import { supervisorResumeCommand } from './accounts.mjs';
 import { supervisorSessionId } from './accounts.mjs';
 import { supervisorWayOut } from './log.mjs';
@@ -334,7 +337,9 @@ export function recoverOne() {
   // after every early return, as cmdRecover's line before the lock: a supervisor left stopped needs
   // no owner's command, so origin is read only for a start (kit-764)
   const s = loadSettings();
-  const id = supervisorSessionId();
+  // --fresh: a new conversation with its prompt, never one found (a setup session's, or an old one
+  // on a machine the fleet moved back to) (kit-1668)
+  const id = flags.fresh ? null : supervisorSessionId();
   const exact = /^claude(\s|$)/.test(s.resume_command);
   const missing = (s.worktree_files ?? []).filter((f) => !fs.existsSync(path.join(mainRoot, f)));
   const how = id ? `resume session ${id}` : 'start fresh';
@@ -410,6 +415,49 @@ export function cmdRecover() {
   out(say);
   if (say.startsWith('NOT started')) process.exitCode = 1;
   if (run) { const r = spawnSync(process.env.SHELL || '/bin/sh', ['-c', run], { cwd: mainRoot, stdio: 'inherit' }); process.exitCode = r.status ?? 1; }
+}
+// supervisor-policy: write the supervisor's policy and print its path, for a by-hand start.
+// supervisor-policy --check: whether the agent this runs under was started with the kit's guards
+// (kit-1668). Read from that agent's own arguments when the kit can see it: Claude Code with
+// --settings naming this repo's supervisor policy, which holds both hooks. When it can't (Claude Code's
+// sandbox runs a command where its parents aren't visible), from the environment the policy itself
+// sets, DEVTEAM_SUPERVISOR_POLICY. Exit 0 when guarded, or when the agent isn't Claude Code (the kit's
+// guards are Claude Code's only); otherwise exit 1, with the start that fits.
+export function cmdSupervisorPolicy() {
+  if (!flags.check) return out(supervisorPolicy());
+  const policy = supervisorPolicyFile();
+  const text = readText(policy) ?? '';
+  // the Bash guard as this kit writes it (' bash-ok 42;, since v0.122.0) or as v0.102.0 to v0.121.x
+  // did (node '<kit>' bash-ok): a policy is read as its session's start wrote it, and a sync rewrites none
+  // the Stop hook's command, split so this file never holds it whole: kitStartsGuarded reads this file
+  // too, and must find it only where a kit writes its policy (final-5 F1)
+  const hooked = /' bash-ok(?: 42;|")/.test(text) && text.includes("' stop-ok " + '--supervisor');
+  const id = supervisorSessionId();
+  const start = onBox() ? `run: box-recover --force --fresh --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here --fresh`;
+  // --fresh, since the session that fails is a setup or a hand start, whose own conversation recover
+  // would take for the supervisor's; a resume, guarded, is the owner's choice
+  const fix = `exit this session and ${start} (it starts the supervisor fresh, with its prompt${id ? `; without --fresh it resumes conversation ${id}, guarded` : ''})`;
+  const not = (why, how = fix) => { process.exitCode = 1; out(`NOT guarded: ${why}, so it doesn't supervise: ${how}`); };
+  // an agent the kit can't see and no marker: a hand start, or a guarded one an older kit started, whose
+  // policy set no marker (final-2 I1); nothing here tells them apart, so it fails closed and names the
+  // start that keeps the conversation, guarded
+  const resume = onBox() ? `run: box-recover --force --only ${path.basename(mainRoot)}` : `run, in a terminal at ${shq(mainRoot)}: node docs/devteam/scripts/devteam.mjs recover --force --here`;
+  const resumeFix = `exit this session and ${resume} (it resumes the supervisor's conversation with the guards${id ? `, ${id}` : ''}; with --fresh it starts it fresh instead)`;
+  const agent = agentAncestor();
+  if (!agent) {
+    const marked = process.env.DEVTEAM_SUPERVISOR_POLICY;
+    if (marked && realPath(marked) === realPath(policy) && hooked) return out(`guarded: its environment names ${policy}, which its policy sets (its agent can't be seen from here)`);
+    return not(`no agent session can be seen running this command, and its environment names no supervisor policy of this repo's${marked ? ` (DEVTEAM_SUPERVISOR_POLICY=${marked})` : ' (a supervisor an older kit started has none to show)'}`, resumeFix);
+  }
+  const claude = agent.args.slice(0, 2).some((a) => /(^|\/)claude(\.[cm]?js)?$/.test(a) || a.includes('/claude-code/') || a.includes('/claude/versions/'));
+  if (!claude) return out(`guarded as far as the kit can: the agent (${path.basename(agent.args[1] ?? agent.args[0])}) isn't Claude Code, and the kit's guards are Claude Code's only`);
+  const at = agent.args.indexOf('--settings');
+  const named = at >= 0 ? agent.args[at + 1] ?? null : null;
+  // the whole line too, on every platform: off Linux ps splits a path at its spaces
+  const line = agent.args.join(' ');
+  const passed = (named && realPath(named) === realPath(policy)) || line.includes(`--settings ${policy} `) || line.endsWith(`--settings ${policy}`);
+  if (passed && hooked) return out(`guarded: started with ${policy}`);
+  not(`this session was started without the kit's guards (its Bash guard and its Stop hook; ${named ? `--settings ${named}` : 'no --settings'}${passed ? ', a policy without both hooks' : ''})`);
 }
 // Every repo on this machine, for `recover --machine`: a file each in ~/.devteam, written by each
 // dashboard's tick and the supervisor's own commands. The hub won't do: it lists what answers on the
@@ -502,6 +550,21 @@ export const projectJson = (root, args) => { try { return JSON.parse(projectKit(
 // Whether a repo's kit has recover, from its own help: what it says it does, however a later kit
 // is written inside. help reads nothing of the repo's and writes nothing.
 export const kitHasRecover = (root) => /^\s+recover \[/m.test(projectKit(root, ['help']) ?? '');
+// Whether a repo's own kit starts its supervisor with the kit's guards, its Bash guard and its Stop hook
+// (kit-1668): one whose help lists supervisor-policy (this change on, however its code is laid out), or
+// whose code writes a supervisor policy holding both (v0.102.0 on): in its one script, or, from v0.127.0,
+// in its modules under scripts/lib. Its help is run; its code is read: plain files only, never a link
+// (a link read could only make a kit look guarded; final-5 F4). The two strings are split here, so this
+// file, which a module kit's walk reads too, never holds them whole (final-5 F1).
+export function kitStartsGuarded(root) {
+  const GUARD_BASH = 'hooks: { PreToolUse: bashOkHook(), ' + 'Stop:';
+  const GUARD_STOP = 'stop-ok ' + '--supervisor';
+  if (/^\s+supervisor-policy\s/m.test(projectKit(root, ['help']) ?? '')) return true;
+  const texts = [readText(kitAt(root)) ?? ''];
+  const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile() && e.name.endsWith('.mjs')) texts.push(readText(p) ?? ''); } };
+  walk(path.join(path.dirname(kitAt(root)), 'lib'));
+  return texts.some((t) => t.includes(GUARD_BASH)) && texts.some((t) => t.includes(GUARD_STOP));
+}
 // The supervisor's pane a repo noted, for the machine's commands: marked, on a kit with recover;
 // bare, as it is written, on a kit older than recover, which never marks it (nor does legacyRecover,
 // which writes only what that kit writes). Its supervisor has no role-less pane to take but by its
@@ -555,16 +618,16 @@ export function recoverMachine() {
     const wasUp = listed.has(root);
     const where = session ? { session, window: tmuxName(`sup-${name}`) } : null;
     let said;
-    if (!kitHasRecover(root)) {
-      // A kit older than recover has no record of being up: only the box's list, or --force, says so.
-      if (listFile && !wasUp && !force) said = 'left stopped (not running before the restart; --force starts it)';
-      else if (!where || !(wasUp || force)) said = 'NOT started (its kit is older than recover: upgrade it, or use its fleet status recovery line)';
-      else said = legacyRecover(root, name, { dry, force, ...where });
+    if (!kitStartsGuarded(root)) {
+      // Its own kit would start a supervisor without the kit's guards (every kit before v0.102.0, those
+      // from before recover included): nothing is asked of it, and it stays listed for the next try.
+      if (listFile && !wasUp && !force) said = 'left stopped (not running before the restart; its kit has no guards: update it before --force)';
+      else said = `NOT started (its kit would start a supervisor without the kit's guards, its Bash guard and its Stop hook, as every kit before v0.102.0 does: update that repo's kit to the latest release (README, Upgrading a project), then recover --machine --force --only ${name}, box-recover --force --only ${name} on a box)`;
     } else {
       // Each repo's own kit: a repo's kit can be another version, and its log and rules are its own.
       const env = { ...process.env };
       for (const k of ['DEVTEAM_HOME', 'DEVTEAM_RUN', 'DEVTEAM_PROJECT', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
-      const args = ['recover', ...(dry ? ['--dry-run'] : []), ...(force ? ['--force'] : []), ...(wasUp ? ['--was-up'] : []), ...(where ? ['--session', where.session, '--window', where.window] : [])];
+      const args = ['recover', ...(dry ? ['--dry-run'] : []), ...(force ? ['--force'] : []), ...(flags.fresh ? ['--fresh'] : []), ...(wasUp ? ['--was-up'] : []), ...(where ? ['--session', where.session, '--window', where.window] : [])];
       const r = spawnSync(process.execPath, [kitAt(root), ...args], { cwd: root, env, encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'] });
       said = (r.stdout ?? '').trim() || `NOT started (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().replace(/^devteam: /, '').slice(0, 200)})`;
       if (r.status !== 0) failed = true;
@@ -579,66 +642,6 @@ export function recoverMachine() {
   }
   if (failed) process.exitCode = 1;
 }
-// A repo whose kit is older than recover, on a box: brought back as the box always did, from what
-// that repo's own kit says (its hold, its conversation, its commands, its prompt), so nothing of it
-// is read by this kit's rules. It writes only what that kit writes too: the pane it noted and the
-// prompt file. Delete this when no box has a repo on a kit before recover (machine status: behind=).
-export const LEGACY_RECOVER_MESSAGE = 'The box restarted, and this is you, resumed on your own conversation; what was in flight did not finish. Follow supervisor.md §11, after your own restart: §1 again. Every worker and planner window went with the restart; accounts-tick relaunches each one the kit launched, one per tick (§11), so give it those first. §1.4 sends to recovery only the tickets still without a window after it has caught up, or all of them on a kit too old to relaunch. Nothing about this restart came from the owner: record nothing as theirs from it. Then keep the loop, as before the restart: run the tick (§3) now, then wait with devteam.mjs wait and tick again when it returns, until the owner stops you. A summary to the owner doesn\'t end it.';
-export function legacyRecover(root, name, { dry, force, session, window }) {
-  const run = path.join(root, 'docs', 'devteam', 'run');
-  const paneFile = supervisorPaneFile(run);
-  const go = () => {
-    // bare, as that kit writes it: only to see whether its supervisor is up, never to type into it
-    const noted = readText(paneFile)?.trim() || null;
-    if (supervisorPaneIn(root, noted, null)) return 'already running';
-    // A window this opened moments ago is still a shell until the agent execs. Only if that pane
-    // started at the repo's root: pane ids restart at %0 with the tmux server, so after a deploy
-    // a noted id can be anyone's.
-    const startedAt = new Map((sh('tmux', ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_start_path}']) ?? '').split('\n').map((l) => l.split('\t')));
-    if (noted && fileAge(paneFile) < RECOVER_STARTING_MS && startedAt.has(noted) && realPath(startedAt.get(noted)) === realPath(root)) return 'already running (brought back moments ago)';
-    const status = projectJson(root, ['fleet', 'status', '--json', '--no-fetch']);
-    if (!status || typeof status !== 'object') return 'NOT started (could not read whether its fleet is held)';
-    const mode = status.fleet?.mode ?? 'run';
-    if (!['run', 'park', 'drain'].includes(mode)) return 'NOT started (could not read whether its fleet is held)';
-    if (mode !== 'run' && !force) return `left stopped (its fleet is held: ${mode})`;
-    const said = (projectKit(root, ['supervisor-session']) ?? '').trim();
-    const id = /^[\w-]+$/.test(said) ? said : null;
-    const files = projectJson(root, ['settings', '--get', 'worktree_files']);
-    const missing = (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && !fs.existsSync(path.join(root, f)));
-    if (dry) return `would ${id ? `resume session ${id}` : 'start fresh'}${missing.length ? ` (missing here: ${missing.join(' ')})` : ''}`;
-    let cmd;
-    let msg;
-    if (id) {
-      cmd = (projectKit(root, ['settings', '--get', 'resume_command']) ?? '').trim();
-      if (!` ${cmd} `.includes(' --continue ')) return 'NOT started (its resume_command has no --continue to replace)';
-      cmd = ` ${cmd} `.replace(' --continue ', ` --resume ${id} `).trim();
-      msg = LEGACY_RECOVER_MESSAGE;
-    } else {
-      cmd = (projectKit(root, ['settings', '--get', 'agent_command']) ?? '').trim();
-      msg = (projectKit(root, ['prompt', 'supervisor']) ?? '').trim();
-      if (!cmd || !msg) return 'NOT started (its kit gave no agent_command or supervisor prompt)';
-    }
-    if (missing.length) msg = `${msg}\n\nThis machine is missing: ${missing.join(' ')} (worktree_files). Before unparking or starting any worker, ask the owner for each in the Inbox: an owner-action question with --secrets and the sink file:<path>. Never in chat.`;
-    if (!tmux(['has-session', '-t', `=${session}`])) return `NOT started (no tmux session ${session})`;
-    const promptFile = path.join(run, 'supervisor-prompt.txt');
-    fs.writeFileSync(promptFile, `${msg}\n`);
-    const pane = sh('tmux', ['new-window', '-dP', '-F', '#{pane_id}', '-t', `=${session}:`, '-n', window, '-c', root]);
-    if (!pane) return 'NOT started (tmux would not open its window)';
-    // bare, as that kit writes it: a supervisor-pane-role there is a file its kit doesn't know, which
-    // its fleet status says holds a move
-    fs.writeFileSync(paneFile, pane);
-    // by pane id: a dot in a window name reads as a pane to tmux; under that pane's typing lock in the
-    // repo's own run folder (kit-618). A pane just opened has no floor of the owner's; a busy lock is
-    // a window that could not be typed into
-    const typed = typeLock.run(pane, (outer) => !(outer && ownerLineOpen(pane)) && tmux(['send-keys', '-t', pane, '-l', `export DEVTEAM_ROLE=supervisor; ${sessionMarkerPrefix(session)}${cmd} ${id ? `"$(cat '${promptFile}')"` : shq(promptPointer(promptFile))}`]) && tmux(['send-keys', '-t', pane, 'Enter']), { run });
-    if (typed.busy || !typed.value) return `NOT started (its window opened but could not be typed into: pane ${pane})`;
-    return `${id ? `resumed session ${id}` : 'started fresh'}${missing.length ? ` (asked to get: ${missing.join(' ')})` : ''}`;
-  };
-  if (dry) return go();
-  fs.mkdirSync(run, { recursive: true });
-  return withLock(path.join(run, 'recover'), go, { staleMs: 90000, waitMs: 100000 });
-}
-
 // ===== machine: every project on this machine, for whoever looks after it =====
 //
 // What a box's operator works from (process/operator.md), and the owner can run on a laptop: a digest

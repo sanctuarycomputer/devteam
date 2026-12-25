@@ -17,7 +17,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, dashboardOnFreePort, PORTS } from '../../lib/kit.mjs';
-import { cleanup, openChrome } from '../../lib/chrome.mjs';
+import { cleanup, endIfGone, openChrome } from '../../lib/chrome.mjs';
 import { cliRead } from '../../lib/cli-source.mjs';
 
 const FIX = path.dirname(fileURLToPath(import.meta.url));
@@ -89,6 +89,62 @@ const soonIn = (p, ms = 20000, server = null) => async (expr, what) => {
     await new Promise((r) => setTimeout(r, 50));
   }
 };
+// kit-1879: the wait for a page's first reads (its load, /api/data, /api/threads), which on a busy box at a low
+// priority (test-proof runs at nice 10) can take longer than soonIn's 20 s with nothing wrong. It is setup, never a
+// claim about the product, so it waits up to SETUP.max: under the shortest limit any test on this harness has (a
+// case's 120 s; test/run.mjs's shortest watchdog is 120 s too), so a setup that never finishes fails here, in its own
+// words, and not as an unnamed timeout. Past SETUP.say it prints at once what is still missing (so a test whose limit
+// comes first, after other waits, has said it), and when it ends, how long setup took. A tab that answers nothing
+// can't hold it past max: each evaluation has the time left, and the last two, for the words, SETUP.words. A page
+// connection that closed ends it at once. log is a check's own; the first line comes with the tab, so a check can act
+// on it.
+export const SETUP = { say: 20000, max: 90000, words: 5000 };
+// What a page not yet ready is missing, read in the page: a read with no answer, or the last answer it did not take in.
+// A viewer tab, which reads no /api/data, is known by its address: its class comes only once its scripts run.
+export const UNREAD = `(() => {
+  const read = (path) => {
+    const last = performance.getEntriesByType('resource').filter((r) => new URL(r.name).pathname === path).pop();
+    if (!last) return path + ' (no answer yet)';
+    return path + (last.responseStatus ? ' (last answer ' + last.responseStatus : ' (last try ended unanswered') + ', ' + (last.responseEnd / 1000).toFixed(1) + ' s after the page began)';
+  };
+  const out = [];
+  if (document.readyState !== 'complete') out.push("the page's load (" + document.readyState + ')');
+  if (!location.pathname.startsWith('/view/') && (typeof DATA !== 'object' || DATA === null)) out.push(read('/api/data'));
+  if (typeof TL !== 'object' || !(TL.have > 0)) out.push(read('/api/threads'));
+  return out.join(', ') || 'nothing it can name';
+})()`;
+export async function setupWait(p, expr, what, { say = SETUP.say, max = SETUP.max, words = SETUP.words, server = null, log = (s) => process.stderr.write(`devteam harness: ${s}\n`) } = {}) {
+  const from = Date.now(), took = () => `${((Date.now() - from) / 1000).toFixed(1)} s`;
+  let said = false, err = null;
+  // An evaluation given ms to answer: a tab that answers nothing (a dialog on it) holds one for 30 s and more, so the
+  // wait goes on without it. What it says later is still the last error.
+  const ask = (e, ms) => {
+    let timer;
+    const real = p.ev(e);
+    real.catch((x) => { err = x; });
+    return Promise.race([real, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the tab gave no answer in ${(ms / 1000).toFixed(1)} s`)), ms); })]).finally(() => clearTimeout(timer));
+  };
+  const missing = () => ask(UNREAD, words).catch((e) => `unknown: ${e.message}`);
+  for (;;) {
+    let v;
+    try { v = await ask(expr, Math.max(50, from + (said ? max : Math.min(say, max)) - Date.now())); err = null; } catch (e) { endIfGone(e, what); err ??= e; }
+    if (v) { if (said) log(`${what}: took ${took()}`); return v; }
+    if (Date.now() - from >= max) {
+      const [gone, at] = await Promise.all([missing(), ask('[location.href, document.title, document.readyState]', words).catch((e) => e.message)]);
+      assert.fail(`timed out after ${took()}: ${what}; missing: ${gone}; the tab is at ${J(at)}${err ? `; last: ${err.message}` : ''}${server ? `; the server said, last: ${J(String(server()).slice(-600))}` : ''}`);
+    }
+    if (!said && Date.now() - from >= say) { said = true; log(`${what}: still waiting after ${took()}; missing: ${await missing()}`, p); }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+// A check's own slow box: the page's reads of a path held, from before its scripts run until its window.__letGo().
+const HOLD = (path) => `(() => {
+  const real = window.fetch, go = new Promise((r) => { window.__letGo = r; });
+  window.fetch = async (u, o) => {
+    if (new URL(typeof u === 'string' ? u : u.url ?? u, location.href).pathname === ${J(path)}) await go;
+    return real(u, o);
+  };
+})()`;
 // The same wait, for a close: true once the condition holds, false when ms run out (the assertions
 // that follow say what was wrong, from the state read then).
 const settleIn = (p) => async (expr, ms) => {
@@ -120,6 +176,7 @@ const POLL_FAST = `(() => { const si = window.setInterval; window.setInterval = 
 const WATCH = `(() => {
   if (window !== top) return;
   try { if (!sessionStorage.getItem('avc.cleared')) { localStorage.clear(); sessionStorage.setItem('avc.cleared', '1'); } } catch {}
+  performance.setResourceTimingBufferSize(5000); // setupWait's words read it (kit-1879)
   const H = History.prototype, back = H.back, go = H.go, rep = H.replaceState;
   window.__backs = 0; window.__gos = []; window.__replaces = [];
   H.back = function () { window.__backs++; return back.call(this); };
@@ -298,8 +355,9 @@ export async function harness(t, fixture) {
   }
   // (opts.hub: the hub's address to load, and opts.inHub the dashboard's origin in its project frame: the case drives
   // that dashboard, every evaluation in its page and every mouse event at the frame's place; kit-937)
+  // (opts.hold and opts.setup: a check's own slow read, and setupWait's options; kit-1879)
   // (opts.lens: this is the first look at the preview, whose lens at its relay the page refuses until reloaded)
-  async function visitOn(raw, hash, { path = '', width = 1280, height = 800, hub = null, inHub = null, lens = false } = {}) {
+  async function visitOn(raw, hash, { path = '', width = 1280, height = 800, hub = null, inHub = null, lens = false, hold = null, setup = {} } = {}) {
     // the two refusals the page is built to make here (above), each by its exact origin: the live preview's
     // thumbnail at the app's port, and on the first look its lens at its relay. The relay's origin is the dashboard's
     // answer for the preview (/api/view, which opens a relay only if none is), asked once, when a frame-src refusal
@@ -327,6 +385,7 @@ export async function harness(t, fixture) {
     if (RECTS_DELAY_MS) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: RECTS_DELAY });
     await p.send('Page.addScriptToEvaluateOnNewDocument', { source: POLL_FAST });
     await p.send('Page.addScriptToEvaluateOnNewDocument', { source: hub ? WATCH.replace('if (window !== top) return;', 'if (window === top || window.parent !== top) return;') : WATCH });
+    if (hold) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: HOLD(hold) });
     await p.send('Page.navigate', { url: hub ?? `${B}/${path}${hash}` });
     if (hub) {
       // the dashboard in the hub's project frame: every evaluation in its page, every mouse event at its frame's place in the hub
@@ -343,7 +402,8 @@ export async function harness(t, fixture) {
     }
     const soon = soonIn(p, 20000, () => dash.out());
     const settle = settleIn(p);
-    await soon(path.startsWith('view/') ? VIEWER_TAB : LOADED, path ? 'setup: the viewer tab and its threads read' : 'setup: the dashboard and its threads read');
+    const ready = (expr, what) => setupWait(p, expr, what, { server: () => dash.out(), ...setup });
+    await ready(path.startsWith('view/') ? VIEWER_TAB : LOADED, path ? 'setup: the viewer tab and its threads read' : 'setup: the dashboard and its threads read');
     const V = { p, soon, settle, state: () => p.ev(STATE) };
     // the window resized, and the page told of it
     V.size = async (w, h) => { await p.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await soon(`innerWidth === ${w} && innerHeight === ${h}`, `setup: the window ${w}x${h}`); await p.ev(FRAMES); };
@@ -486,7 +546,7 @@ export async function harness(t, fixture) {
     V.reload = async () => {
       await p.ev('window.__old = true; void 0');
       await p.send('Page.reload');
-      await soon(`!window.__old && ${LOADED}`, 'setup: the page reloaded and read');
+      await ready(`!window.__old && ${LOADED}`, 'setup: the page reloaded and read');
     };
     // the peek's own X, pressed once the peek is at rest
     V.peekClose = async () => {

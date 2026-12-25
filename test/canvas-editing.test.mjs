@@ -17,6 +17,13 @@ async function welcomed(rec, n, ms = 10000) {
   return seen();
 }
 
+// The page opens no WebSocket from now on (each try throws, which it takes as a failed connect and tries again
+// later) until the returned function is called. The prototype stays, so closePageSocket still finds the open ones.
+async function holdSockets(p) {
+  await p.ev("(() => { const W = window.WebSocket; const Held = function () { throw new Error('held by the test'); }; Held.prototype = W.prototype; Held.real = W; window.WebSocket = Held; })()");
+  return () => p.ev('(() => { window.WebSocket = window.WebSocket.real; })()');
+}
+
 // ---- C3: sent live, both ways ----
 
 test('sent live, both ways', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
@@ -112,9 +119,17 @@ test('a same-session reconnect fetches what it missed', { skip: canDrive ? false
   await live(p);
   const a = await ana(fake, later); // Ana keeps the session open
   const session = fake.session('every');
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  // The server says when the page is gone. closePageSocket's count can't: it counts every WebSocket the page has,
+  // and the presence one, which this fake refuses, may still be connecting just then (kit-2000). The page is kept away
+  // until Ana's edit is in, so it has missed it however slow the machine
+  const conns = () => fake.stats().filter((c) => c.id !== 'ana').map((c) => c.conn);
+  assert.equal(conns().length, 1, "the page's one connection");
+  const letBack = await holdSockets(p);
+  await closePageSocket(rec);
+  await within(async () => conns().length === 0, "the page's connection gone from the server", async () => conns().join(' '));
   await a.edit([{ op: 'set', id: 'title', prop: 'name', value: "Ana's name" }]);
-  await within(async () => (await titleRowName(p)) === "Ana's name", "Ana's name drawn after the reconnect", async () => titleRowName(p), 10000);
+  await letBack();
+  await within(async () => (await titleRowName(p)) === "Ana's name", "Ana's name drawn after the reconnect", async () => titleRowName(p));
   await live(p);
   const got = await welcomed(rec, 2);
   assert.equal(got.length, 2, 'two welcomes');

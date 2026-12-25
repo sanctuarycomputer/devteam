@@ -182,7 +182,6 @@ Held lines go in once the floor is released.
 **Every writer.** Each takes the lock, and each has a test. The kit's own writers wait for the floor; the keys and paste routes are the owner's typing, so they set the floor and never wait for it; `paneAnswer` is exempt:
 - the keys and paste routes;
 - `typeNow`, which takes the lock itself, so every caller is covered: `typeInto`, and `recover` typing into the pane it has just marked;
-- `legacyRecover`'s keys into the pane it records;
 - `flushHeld` and `flushAllHeld`;
 - `resendLostEnter`;
 - `machine tell` and `enterLanded`;

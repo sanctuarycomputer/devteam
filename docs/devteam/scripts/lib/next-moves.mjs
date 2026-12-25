@@ -983,16 +983,28 @@ export function needsFeatures(g, c = goalCheck(g)) {
 // queued every unplanned goal quietly behind dead branches (planner-gone speaks for those). A
 // suspended planner (suspend_idle_minutes) keeps its slot: it comes back on the next line sent to it.
 export const plannerSlots = (ps) => ps.filter((p) => p.window || plannerDown(p)?.sessionUp === false || (!plannerDown(p) && sessionSuspended(`plan-${p.feature}`))).length;
+// waiting leaves out a goal whose own row (nextMoves) is a planner's start with a live ack (moveAckWait
+// says which, and when it ends), so idle-planning is quiet about it until the ack ends; the row still shows
+// the move. The ack is read by the move's age alone: one the kit took stands until its date though it was
+// the budget's last (newMove sets no move aside then), and whether the slots or the memory queue the move.
+// waiting is worked out only when read: the goal rows call this for full alone, and reading waiting
+// there would ask for themselves.
 export function idlePlanningGoals(ps = planners()) {
   const busy = new Set(ps.flatMap((p) => p.goals));
-  const waiting = logObjects('goal').filter((g) => {
+  const unplanned = logObjects('goal').filter((g) => {
     if (busy.has(g.id) || ['met', 'abandoned'].includes(g.status) || planAfterBlockers(g).length || goalMode(g) !== 'run') return false;
     const c = goalCheck(g);
     if ((g.status ?? 'draft') === 'draft') return !c.definition.length && !questions().some((q) => q.goal === g.id && q.status === 'open');
     return needsFeatures(g, c);
   }).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   const cap = loadSettings().max_active_planners;
-  return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
+  const startSetAside = (g) => {
+    const m = nextMoves().find((x) => x.subject === `goal:${g.id}`);
+    if (!m?.command?.startsWith('planner ')) return false;
+    const plain = { ...m, quiet: null, flag: null };
+    return !!moveAckWait({ ...plain, flag: moveFlag(plain).flag });
+  };
+  return { get waiting() { return unplanned.filter((g) => !startSetAside(g)); }, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // G4b: the owner's goal-change answers on goal g that goal set --approved would take (answered with
 // its recommendation, carrying a change; goalChangeProblem) and nobody has carried out: no goal
