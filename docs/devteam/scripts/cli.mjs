@@ -192,8 +192,10 @@ function guard() {
   // this process is main's kit: main's cli.mjs by its path, or main's install as above. Never back to the
   // launcher (F11-1).
   if (me === real(mainCli) || installed) return;
-  if (!fs.existsSync(path.join(kitMain, 'package.json')) && sameScripts(path.dirname(self), path.join(kitMain, 'scripts'))) return;
+  const same = sameScripts(path.dirname(self), path.join(kitMain, 'scripts'));
+  if (!fs.existsSync(path.join(kitMain, 'package.json')) && same) return;
   const mainScript = path.join(kitMain, 'scripts', 'devteam.mjs');
+  if (!same) process.stderr.write(`devteam: this checkout's kit (${self}) differs from the main checkout's (${mainScript}), so the command goes to the main checkout's; DEVTEAM_OWN_KIT=1 runs this one\n`);
   const once = (flag) => {
     const env = { ...process.env };
     if (flag) env.DEVTEAM_LOAD_RETRY = flag;
