@@ -65,8 +65,8 @@ test('a goal\'s move borrowed from its ticket keeps that move\'s since, flag, ru
 
   // Two clocks, both right. The ticket's move, and so the goal's copy, counts from the start of the
   // awaiting-word run (phaseRunStart): 40 h. The waiting-on-supervisor finding on the same ticket counts
-  // from its latest awaiting-word line, the last time it asked: 3 h. A goal that says 40 h beside a
-  // finding that says 3 h has not lost its ticket's since.
+  // from its latest phase line, here the awaiting-word logged again: 3 h. Any line that repeats the phase
+  // moves that clock. A goal that says 40 h beside a finding that says 3 h has not lost its ticket's since.
   await same('asked again', again, { since: began.again, flag: 'stalled', rung: 2, words: WORDS }, `next: supervisor  ${WORDS}  40 h  stalled`);
   await t.test('asked again: waiting-on-supervisor counts from the later line', () => {
     const f = json(P.sup(['metrics', '--json'])).findings.filter((x) => x.kind === 'waiting-on-supervisor' && x.subject === again.id);
