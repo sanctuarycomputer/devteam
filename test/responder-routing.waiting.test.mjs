@@ -19,7 +19,7 @@ test('responder routing (kit-104): W, U, M', { skip: NO_TMUX, timeout: 280000 },
   // ---- done-when 3, 12, 13: thread list --waiting, threadView.waiting, thread-waiting ----
   await it('W1a thread list --waiting lists owed turns routed to the supervisor and open handoffs', () => {
     const { T: TS } = F.thread('The supervisor has this');
-    F.ownerTurn(TS, 1000, 'supervisor');
+    F.handAfter('owner', { type: 'turn', thread: TS, text: 'and a second turn', routed_to: 'supervisor' });
     const { T: TH } = F.thread('Handed over');
     after(() => F.writerTurn('responder', TH, 0));
     F.run(['send', 'supervisor', 'needs a ticket', '--kind', 'handoff', '--thread', TH], RESPONDER);

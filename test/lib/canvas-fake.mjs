@@ -223,7 +223,8 @@ export const CLOSE_WHYS = Object.freeze(['landed', 'removed']);
 const VIAS = ['page', 'apply', 'take'];
 // The routes' own whys, beside the refusal codes: the local route's (paused and commit its 409 to the
 // CLI's own body, kit-657), and target, the export route's 400; its 413's limit is a refusal code (kit-1487).
-export const ROUTE_WHYS = Object.freeze(['no-session', 'closed', 'paused', 'commit', 'target']);
+// held and kept are the doc and export routes' 503, newer edits held elsewhere (kit-1848), which the fake never answers.
+export const ROUTE_WHYS = Object.freeze(['no-session', 'closed', 'paused', 'commit', 'target', 'held', 'kept']);
 
 // §11's exports: the characters all of one export's files may hold together, each target's files in
 // order, and a ticket's citation of a node in one version of a canvas.

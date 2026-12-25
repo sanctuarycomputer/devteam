@@ -20,10 +20,9 @@ const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocke
 const FT = (key) => `flashState().list().find((x) => x.key === ${JSON.stringify(key)})?.text`;
 const focusedK = `(document.activeElement?.dataset.k ?? null)`;
 // The space bar on the button that has the keyboard, until the page hears its click. A press reaches Chrome as keyDown then
-// keyUp, and a button acts only when both land on it: a redraw between them (the Overview is rebuilt whole, the keyboard put
-// on the new button) loses the press, and a wait for what it does would run its full 120 s (kit-1453). A lost press did
-// nothing, so the next one is still the first; a press the page heard is never sent again. between(n) runs inside press n,
-// after its keyDown (the test of this helper forces a redraw there).
+// keyUp, and a redraw between them (the Overview is rebuilt whole, the keyboard put on the new button) keeps the press since
+// kit-1459 (test/hub-space-redraw.test.mjs). A press lost any other way did nothing, so it is sent again rather than waited on
+// for 120 s (kit-1453); a press the page heard is never sent again. between(n) runs inside press n, after its keyDown.
 const CLICKS = `(window.__clicks ?? (document.addEventListener('click', () => { window.__clicks++; }, true), window.__clicks = 0))`;
 const SPACE = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
 async function pressK(p, k, { between = null, tries = 3 } = {}) {
@@ -167,7 +166,7 @@ test('a partly held card: Run asks "Run every goal?" in place, posts on the seco
   }
 });
 
-test('a space bar press a redraw splits is pressed again, once: the confirm shows', CHROME, async (t) => {
+test('a space bar press a redraw splits is heard the first time, once: the confirm shows', CHROME, async (t) => {
   const [A, B] = await freePorts(2);
   const F = await fixtureHub(t, { ports: [A, B] });
   F.setList([hello('alpha', A, { fleet: { mode: 'run', workers: 1, goals: { run: 2, drain: 0, park: 9 } } }), hello('beta', B)]);
@@ -175,8 +174,8 @@ test('a space bar press a redraw splits is pressed again, once: the confirm show
   const k = '/srv/alpha:run';
   await p.until('the switch', `!!${kBtn(k)}`);
   await focusK(p, k);
-  // the first press split by a redraw, as a post's last draws or the 10 s one can: it did nothing, so it is pressed again
-  assert.equal(await pressK(p, k, { between: (n) => (n === 1 ? p.ev('paintOverview()') : null) }), 2, 'pressed twice');
+  // the first press split by a redraw, as a post's last draws or the 10 s one can: one press is enough
+  assert.equal(await pressK(p, k, { between: (n) => (n === 1 ? p.ev('paintOverview()') : null) }), 1, 'pressed once');
   await p.until('the confirm', `${textK(k)} === 'Run every goal?'`);
   assert.deepEqual(F.asks.get(A), [], 'one press of Run asks first: the confirm was not pressed');
 });
@@ -292,6 +291,18 @@ test('the Overview in Chrome: Park by keyboard on a card, the machine switch\'s 
   await p.send('Page.bringToFront');
   await p.ev(`[...document.querySelectorAll('[role=tab]')].find((x) => x.textContent.startsWith('beta')).click()`);
   await until(() => p.evIn(`http://127.0.0.1:${P + 1}`, `location.pathname === '/' && document.readyState === 'complete' && typeof loadFleet === 'function'`).catch(() => false), "beta's dashboard under the hub");
-  await p.ev(`[...document.querySelectorAll('iframe')].find((f) => f.title === 'beta').contentWindow.postMessage(${ask('aaaaaaaa05')}, 'http://127.0.0.1:${P + 1}')`);
-  await until(() => mode(B) === 'park', 'beta parked by its parent, the hub');
+  // kit-1826: loadFleet is there once the page's script loads, but the page listens only once it has booted, and an ask
+  // sent before that is lost. So it is asked as the hub asks (fleetAsk): the same nonce again until it answers. The
+  // 60 s is a bound, not a wait: past it the step says what is missing, inside the case's own limit
+  const beta = `[...document.querySelectorAll('iframe')].find((f) => f.title === 'beta').contentWindow`;
+  await p.ev(`window.addEventListener('message', (e) => { if (e.source === ${beta} && e.data?.devteam === 'hub-fleet-done' && e.data.nonce === 'aaaaaaaa05') window.__answer = e.data; })`);
+  const by = Date.now() + 60000;
+  const answer = await until(async () => {
+    await p.ev(`${beta}.postMessage(${ask('aaaaaaaa05')}, 'http://127.0.0.1:${P + 1}')`);
+    const got = await p.ev('window.__answer ?? null');
+    assert.ok(got || Date.now() < by, "beta's dashboard answered no ask of its parent, the hub, for 60 s");
+    return got;
+  }, "beta's dashboard answering its parent, the hub");
+  assert.equal(answer.ok, true, `beta's dashboard took the ask: ${JSON.stringify(answer)}`);
+  assert.equal(mode(B), 'park', 'beta parked by its parent, the hub');
 });
