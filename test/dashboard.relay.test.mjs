@@ -2,13 +2,14 @@
 // Ports: +0/+1..25 lib/kit.mjs's; +62..79 the laptop's relays (DEVTEAM_RELAY_PORTS)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { PORTS, kit, freePort, write, startDashboard, until, statusWithHost, threadsFixture } from './lib/kit.mjs';
 import { fakeApp, cleanup } from './lib/dashboard-page.mjs';
-import { cliRead } from './lib/cli-source.mjs';
+import { cliRead, cliSource } from './lib/cli-source.mjs';
 
 // An HTTP/1.1 request by hand (fetch can't set Host or keep a socket open): the status line and headers.
 function rawRequest(port, lines) {
@@ -30,6 +31,9 @@ function rawSocket(port, lines, { halfOpen = false } = {}) {
   c.on('error', () => {});
   return S;
 }
+// The supervisor's preview command, run without blocking this process: a fakeApp listens here, and one
+// that can't answer while the command asks who it is costs it the whole 5 s wait (kit-1980).
+const register = async (F, args) => (await promisify(execFile)(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: F.old, env: F.env(F.SUP) })).stdout.trim();
 // The laptop's relays, in a range of this file's own block of ports (lib/ports.mjs), off every other
 // test file's and checkout's: the ports test holds all of it.
 const RELAY_LO = PORTS + 62;
@@ -44,7 +48,7 @@ test("the laptop's relay: the lens on GET alone, the app with localhost as its H
   later(() => app.close());
   // an app that refuses every frame, and names its own socket's origin in its policy
   app.headers = { 'x-frame-options': 'DENY', 'content-security-policy': `default-src 'self'; frame-ancestors 'none'; connect-src ws://localhost:${app.port}` };
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'relay']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'relay']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', ...RELAY_ENV }), ['--port', String(port)]);
@@ -143,7 +147,7 @@ test("the laptop's relay: a port anything holds is passed over, none free keeps 
   later(() => F.done());
   const app = await fakeApp();
   later(() => app.close());
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'ports']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'ports']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', ...RELAY_ENV }), ['--port', String(port)]);
@@ -184,18 +188,25 @@ test("the laptop's relay never serves a dashboard: not this one's own port, not 
   const F = threadsFixture('relay-dash');
   const later = cleanup(t);
   later(() => F.done());
-  // a page that answers a dashboard's hello, as another checkout's would
+  // a page that answers a dashboard's hello, as another checkout's would, and 1.2 s late, as a busy
+  // one does: a check that hung up after 0.5 s took it for an app (kit-1980)
   // (a process of its own: the CLI calls below block this one's event loop)
-  const child = spawn(process.execPath, ['-e', `const s = require('http').createServer((q, r) => { if (q.url !== '/api/hello') process.stderr.write('x'); r.end('{"devteam":1,"viewer":1}'); }).listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['-e', `const s = require('http').createServer((q, r) => { if (q.url !== '/api/hello') process.stderr.write('x'); setTimeout(() => r.end('{"devteam":1,"viewer":1}'), 1200); }).listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'pipe'] });
   later(() => child.kill());
   let stray = 0;
   child.stderr.on('data', (c) => { stray += c.length; });
   const other = { port: Number(await new Promise((resolve) => child.stdout.once('data', resolve))) };
+  // and an app that answers the same ask as itself, in a process of its own too
+  const plain = spawn(process.execPath, ['-e', `const s = require('http').createServer((q, r) => r.end('{"app":1}')).listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  later(() => plain.kill());
+  const plainPort = Number(await new Promise((resolve) => plain.stdout.once('data', resolve)));
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', ...RELAY_ENV }), ['--port', String(port)]);
   later(() => d.stop());
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+  // an app that answers, and is no dashboard, still registers
+  assert.match(F.sup(['preview', String(plainPort), '--label', 'plain']), new RegExp(`^preview \\S+ is at http://127\\.0\\.0\\.1:${plainPort}\\b`));
   // a new registration is refused for either
   assert.match(F.fails(['preview', String(port)], F.SUP), /devteam dashboard|own dashboard/);
   assert.match(F.fails(['preview', String(other.port)], F.SUP), /is a devteam dashboard/);
@@ -208,6 +219,10 @@ test("the laptop's relay never serves a dashboard: not this one's own port, not 
   }
   assert.equal(stray, 0, 'nothing but the hello reached it');
 });
+test("the single-file text takes the export off the dashboard check: its STRIP entry (lib/cli-source.mjs) is the line as written", () => {
+  const line = cliSource().split('\n').find((l) => l.includes('async function previewPortIsDashboard('));
+  assert.match(line ?? '', /^async function /, 'STRIP has the old line: copy the new one into it');
+});
 test("what the relay forwards carries a mark every owner route refuses, and a target that turns into a dashboard closes its relay", async (t) => {
   const F = threadsFixture('relay-mark');
   const later = cleanup(t);
@@ -215,7 +230,7 @@ test("what the relay forwards carries a mark every owner route refuses, and a ta
   const pages = { '/': '<title>App</title>' };
   const app = await fakeApp({}, pages);
   later(() => app.close());
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'mark']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'mark']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', ...RELAY_ENV }), ['--port', String(port)]);
@@ -255,7 +270,7 @@ test("the laptop's relay carries a preview's WebSockets: from its own Origin onl
   later(() => F.done());
   const app = await fakeApp();
   later(() => app.close());
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'ws']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'ws']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', ...RELAY_ENV }), ['--port', String(port)]);
@@ -331,7 +346,7 @@ test("the laptop's relay ends a socket the app won't upgrade once it has answere
   later(() => F.done());
   const app = await fakeApp();
   later(() => app.close());
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'ws']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'ws']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', ...RELAY_ENV }), ['--port', String(port)]);
@@ -368,7 +383,7 @@ test("the laptop's relay gives up on an app that takes a WebSocket and sends no 
   later(() => F.done());
   const app = await fakeApp();
   later(() => app.close());
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'ws']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'ws']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   const d = startDashboard(F.old, F.env({ DEVTEAM_PREVIEW_TICK_MS: '500', DEVTEAM_RELAY_HEAD_MS: '600', ...RELAY_ENV }), ['--port', String(port)]);
@@ -393,7 +408,7 @@ test("a preview's viewer: its route, frame-src naming exactly where its lens is,
   later(() => F.done());
   const app = await fakeApp();
   later(() => app.close());
-  const name = /preview (\S+) /.exec(F.sup(['preview', String(app.port), '--label', 'Checkout']))[1];
+  const name = /preview (\S+) /.exec(await register(F, ['preview', String(app.port), '--label', 'Checkout']))[1];
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
   let d = null;

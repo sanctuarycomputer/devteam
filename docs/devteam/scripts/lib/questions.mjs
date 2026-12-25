@@ -1342,7 +1342,7 @@ export const DOMAIN_OF_KIND = {
     'probe-noisy probe-split prober-degraded production-candidate production-mark-stale production-key-in-worktrees question-link-changed question-unrated rating-inflated records-without-code',
     'recurring-failing recurring-invalid recurring-landing-stalled recurring-stale recurring-stuck release-due reply-slow repo-unreachable',
     'responder-down responder-overdue responder-stuck restart-gave-up review-churn review-file-missing review-unlanded salient-unanswered salient-unexplained self-drift self-unlinked',
-    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-untriaged session-overdue settled-not-withdrawn',
+    'sensor-credential-ready sensor-discovery-due sensor-down sensor-failing sensor-stale sensor-state-unreadable sensor-untriaged session-overdue settled-not-withdrawn',
     'setup-slot-wait slo-breach-week slow-gate slow-test stale-planner stale-worker strategy-unwritten supervisor-at-limit supervisor-quiet',
     'suspended-not-woken thread-answer-unbound thread-turn-unbound thread-undelivered thread-waiting tracked-runtime-file unanswered-message',
     'unowned-files unpriced-model upkeep-move-future upkeep-move-stale upkeep-moves-cycled waiting-heavy waiting-on-supervisor worktree-orphaned',
