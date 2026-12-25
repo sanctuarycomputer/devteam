@@ -13,7 +13,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, kit, write } from './lib/kit.mjs';
-import { DEFAULT_DENY, NO_TMUX, SUP, fixture, sleep } from './lib/responder-session-fixture.mjs';
+import { DEFAULT_POLICY_DENY, NO_TMUX, SUP, fixture, sleep } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('R4: prompt responder names its section of supervisor.md, and that section says what the responder does', () => {
   const F = fixture('responder-prompt');
@@ -27,7 +28,7 @@ test('R4: prompt responder names its section of supervisor.md, and that section 
     assert.match(F.ok(F.old, ['prompt', 'worker'], SUP), /Releases go out on Tuesdays/, 'the knowledge is one a prompt would carry');
     assert.equal(F.ok(F.old, ['prompt', 'responder']), p, 'prompt responder adds nothing to its prompt');
     assert.equal(F.ok(F.old, ['prompt', 'responder', 'some-feature']), p, 'nor for an extra argument');
-    const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+    const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
     const at = doc.indexOf('\n## 13. The responder');
     assert.ok(at >= 0, 'supervisor.md has a section "## 13. The responder"');
     const next = doc.indexOf('\n## ', at + 1);
@@ -74,34 +75,34 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     assert.equal(F.tmux(['new-session', '-d', '-s', F.session, '-n', 'hold', `${process.execPath} ${rec} ${keys}`]).status, 0);
     assert.equal(F.tmux(['set-option', '-t', F.session, 'default-command', `${process.execPath} ${rec} ${keys}`]).status, 0);
     const policy = path.join(F.old, 'docs/devteam/run/agent/responder-claude.json');
-    const start = () => { const r = F.run(F.old, ['responder'], SUP); assert.equal(r.status, 0, r.err || r.out); return JSON.parse(fs.readFileSync(policy, 'utf8')); };
+    const start = () => { const r = F.run(F.old, ['responder'], SUP); assert.equal(r.status, 0, r.err || r.out); return JSON.parse(cliRead(fs.readFileSync, fs, policy, 'utf8')); };
     const stop = () => { F.ok(F.old, ['responder', '--stop'], SUP); fs.rmSync(policy, { force: true }); };
 
     F.onMain({ responder_command: 'claude --model probe', agent_command: 'claude --model worker' });
     let p;
     await t.test('R8a: the default list as Bash rules, no Stop hook, the rm guard, started with that file', () => {
     p = start();
-    assert.deepEqual(p.permissions.deny, DEFAULT_DENY.map((c) => `Bash(${c})`), "the workers' default list");
+    assert.deepEqual(p.permissions.deny, DEFAULT_POLICY_DENY.map((c) => `Bash(${c})`), "the workers' default list");
     assert.equal(p.hooks.Stop, undefined, 'no Stop hook');
     const guard = p.hooks.PreToolUse[0].hooks[0];
     assert.match(guard.command, /devteam\.mjs' bash-ok 42; [\s\S]*; exit 2$/, 'the inline-rm guard, as every session the kit starts');
     assert.deepEqual([guard.timeout, guard.onFailure], [30, 'block'], 'and it blocks when it fails or times out');
-    for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''); i++) sleep(100);
-    assert.match(fs.readFileSync(keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
+    for (let i = 0; i < 50 && !/claude --settings/.test(fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : ''); i++) sleep(100);
+    assert.match(cliRead(fs.readFileSync, fs, keys, 'utf8'), new RegExp(`claude --settings '${policy.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}' --model probe`), 'started with that policy');
     assert.equal(p.fastMode, undefined, "the owner's own responder_command is never put in fast mode");
 
     });
     await t.test('R8b: the same list a worker gets', () => {
     F.ok(F.old, ['ticket', 'add', 'ch-01-a', '--json', JSON.stringify({ title: 'a', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch/a/**'], done_when: ['the tidy check passes in CI'] })], SUP);
     F.ok(F.old, ['worker', 'ch-01-a'], SUP);
-    const w = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'));
+    const w = JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'));
     // the worker's file is byte for byte what makeSession wrote before the shared helper (spec 1.13), with the rm
     // guard (its command's own words are test/bash-ok.test.mjs's)
     const kitMjs = path.join(F.old, 'docs', 'devteam', 'scripts', 'devteam.mjs');
     const { command } = w.hooks.PreToolUse[0].hooks[0];
     assert.ok(command.includes(` '${kitMjs}' bash-ok 42; `) && command.endsWith('; exit 2'), command);
-    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
-    assert.equal(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
+    const want = `${JSON.stringify({ permissions: { deny: DEFAULT_POLICY_DENY.map((c) => `Bash(${c})`) }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 30, onFailure: 'block' }] }], Stop: [{ hooks: [{ type: 'command', command: `node '${kitMjs}' stop-ok` }] }] } }, null, 2)}\n`;
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/agent/ch-01-a-claude.json'), 'utf8'), want, "the worker's policy file");
     assert.deepEqual(p.permissions.deny, w.permissions.deny, "a worker's list");
     assert.ok(w.hooks?.Stop, 'the worker has its Stop hook; the responder has none');
 
@@ -117,7 +118,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     stop();
     F.onMain({ worker_denied_commands: undefined, main_branch: 'trunk' }, ['main', 'trunk']);
     p = start();
-    assert.ok(p.permissions.deny.includes('Bash(git push*trunk*)') && p.permissions.deny.includes('Bash(git push*main*)'), JSON.stringify(p.permissions.deny));
+    assert.ok(['Bash(git push* trunk*)', 'Bash(git push*:trunk*)', 'Bash(git push*/trunk)', 'Bash(git push*\ttrunk*)', 'Bash(git push* main*)'].every((r) => p.permissions.deny.includes(r)), JSON.stringify(p.permissions.deny));
 
     });
     await t.test("R8e: settings set refuses responder_command; settings.responder defaults to true", () => {
@@ -125,7 +126,7 @@ test('R8: the responder gets the workers\' deny rules and no Stop hook; responde
     assert.equal(F.ok(F.old, ['settings', '--get', 'responder'], SUP), 'true', 'settings.responder defaults to true');
     });
     // the launch line typed into the window: the keys typed after a start, once the command is there
-    const typed = (want) => { for (let i = 0; i < 50 && !(fs.existsSync(keys) && fs.readFileSync(keys, 'utf8').includes(want)); i++) sleep(100); return fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''; };
+    const typed = (want) => { for (let i = 0; i < 50 && !(fs.existsSync(keys) && cliRead(fs.readFileSync, fs, keys, 'utf8').includes(want)); i++) sleep(100); return fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : ''; };
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
     // main_branch is trunk since R8d: each change lands on both
     await t.test('R8g: responder_command unset and agent_command claude: the agent command in fast mode', () => {
@@ -164,7 +165,7 @@ test('R8f: a chore that changes responder_command needs the owner\'s answer; the
     const wt = path.join(F.base, 'chore');
     F.g(['worktree', 'add', '-q', '-b', 'chore-resp', wt, 'origin/main'], F.old);
     const sf = path.join(wt, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), responder_command: 'claude --model other' }, null, 2)));
     F.g(['commit', '-qam', 'responder command'], wt);
@@ -174,8 +175,8 @@ test('R8f: a chore that changes responder_command needs the owner\'s answer; the
     const r = F.run(F.old, ['merge', '--chore', 'resp', '--dry-run', '--title', 'chore-resp: responder command', '--body-file', body], SUP);
     assert.notEqual(r.status, 0, r.out);
     assert.match(r.out + r.err, /changes owner settings: responder_command \(governance-edit\)/);
-    const sup = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
-    const q = fs.readFileSync(path.join(kit, 'governance', 'quality.md'), 'utf8');
+    const sup = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
+    const q = cliRead(fs.readFileSync, fs, path.join(kit, 'governance', 'quality.md'), 'utf8');
     assert.match(sup, /\*\*Owner settings, in any PR\.\*\*[^\n]*`agent_command`, `responder_command`/, 'supervisor.md lists it');
     assert.match(q, /`resume_command`, `responder_command`/, 'quality.md §4 lists it');
   } finally { F.done(); }

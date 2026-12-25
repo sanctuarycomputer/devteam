@@ -20,6 +20,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort } from './lib/kit.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // lib/kit.mjs has dropped every DEVTEAM_* of the shell; this file sets only the hub's port, the
 // instance block and the gateway's state folder, before the import.
@@ -41,11 +43,41 @@ const G = await import('../cloud/gateway.mjs');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
-const SRC = fs.readFileSync(path.join(root, 'cloud', 'gateway.mjs'), 'utf8');
-const KIT_HUB = path.join(root, 'docs', 'devteam', 'dashboard', 'hub.html');
+const SRC = gatewaySource();
 // The hub page each gateway here is given: bytes no other file has, non-ASCII and a CRLF among them.
 const HUB_BYTES = Buffer.from('<!doctype html><title>the seam\'s hub fixture</title><p>café ✓</p>\r\n<script>/* hub */</script>', 'utf8');
-const hubFile = (name) => { const f = path.join(scratch, `${name}.html`); fs.writeFileSync(f, HUB_BYTES); return f; };
+// kit-1783 (apps@1 Serving, kit-1021): in the tree the hub is a built app's folder: a fixture build of
+// HUB_BYTES as its index.html and a csp-hashes.json with one hash for /, and (S5's alone) a chunk.
+const FAKE_H1 = `sha256-${'A'.repeat(43)}=`;
+const NOTICE = "<!doctype html><meta charset=\"utf-8\"><title>devteam</title><p>This kit's pages aren't installed. They return at its next sync.</p>";
+const hubFile = (name, { chunk = false } = {}) => {
+  const d = path.join(scratch, name);
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'index.html'), HUB_BYTES);
+  fs.writeFileSync(path.join(d, 'csp-hashes.json'), JSON.stringify({ v: 1, pages: { '/': [FAKE_H1] } }));
+  if (chunk) { fs.mkdirSync(path.join(d, '_next', 'static', 'chunks'), { recursive: true }); fs.writeFileSync(path.join(d, '_next', 'static', 'chunks', 'app.js'), 'app();'); }
+  return d;
+};
+// alphaCsp's rule written out: hubCsp with script-src 'self' and the build's hash, style-src with 'self'
+// first, font-src 'self' after img-src
+const withHashes = (csp) => csp.split('; ').flatMap((d) => (d.startsWith('script-src ') ? [`script-src 'self' '${FAKE_H1}'`] : d.startsWith('style-src ') ? ["style-src 'self' 'unsafe-inline'"] : d.startsWith('img-src ') ? [d, "font-src 'self'"] : [d])).join('; ');
+// BASE as the tree answers with that build: the hub route's six GETs under the hashed policy, with
+// content-length after main's headers (no Transfer-Encoding); /%69ndex.html, which serveGatewayAsset
+// decodes, the build's page in the static rules' header order; every other answer BASE's
+function treeBase(b) {
+  const out = structuredClone(b);
+  const LEN = String(HUB_BYTES.length);
+  for (const k of ['GET / (page)', 'GET /index.html (page)', 'GET /?x=1 (page)', 'GET /index.html?x=1 (fetch)', 'GET / (fetch)', 'GET /./index.html (fetch)']) {
+    const h = out[k].headers.filter(([n]) => n !== 'Transfer-Encoding').map(([n, v]) => [n, n === 'content-security-policy' ? withHashes(v) : v]);
+    h.splice(h.findIndex(([n]) => n === 'referrer-policy') + 1, 0, ['content-length', LEN]);
+    out[k].headers = h;
+  }
+  const page = out['GET / (page)'];
+  const hsts = page.headers.filter(([n]) => n === 'strict-transport-security');
+  const csp = page.headers.find(([n]) => n === 'content-security-policy');
+  out['GET /%69ndex.html (fetch)'] = { status: 200, headers: [['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ['x-frame-options', 'DENY'], ['referrer-policy', 'no-referrer'], ...hsts, ['content-type', 'text/html; charset=utf-8'], ['content-length', LEN], csp, ['Connection', 'close']], body: page.body };
+  return out;
+}
 
 // --- a software authenticator (as test/gateway-alpha.test.mjs has it: a claim needs one) ----------
 function cbor(v) {
@@ -83,7 +115,7 @@ after(() => Promise.all([hub, dash].map((s) => new Promise((r) => { s.closeAllCo
 
 // --- a claimed gateway on a localhost URL (http, or https as the box's name is: HSTS, __Host- cookies) --
 let n = 0;
-async function gateway(t, { scheme = 'http', hubPage } = {}) {
+async function gateway(t, { scheme = 'http', hubApp } = {}) {
   const port = await freePort();
   const publicUrl = `${scheme}://box.localhost:${port}`;
   const name = `gw-${++n}`;
@@ -92,7 +124,7 @@ async function gateway(t, { scheme = 'http', hubPage } = {}) {
   const uploadsDir = path.join(scratch, `${name}-uploads`);
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
-  const g = G.createGateway({ publicUrl, dir: path.join(process.env.DEVTEAM_GATEWAY_DIR, name), ttydPort: await freePort(), ttydPage, uploadsDir, log: (m) => logs.push(m), ...(hubPage ? { hubPage } : {}) });
+  const g = G.createGateway({ publicUrl, dir: path.join(process.env.DEVTEAM_GATEWAY_DIR, name), ttydPort: await freePort(), ttydPage, uploadsDir, log: (m) => logs.push(m), ...(hubApp ? { hubApp } : {}) });
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   t.after(() => new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); }));
   const token = /claim#([A-Za-z0-9_-]+)/.exec(logs.join('\n'))?.[1];
@@ -158,10 +190,12 @@ async function answers(gw) {
 }
 // BASE is at the end of this file (baseAnswers, hoisted), as main answered before the change.
 const BASE = RECORD ? null : baseAnswers();
+// kit-1783 (apps@1 Serving): what the tree answers with S1's fixture build
+const TREE = RECORD ? null : { http: treeBase(BASE.http), https: treeBase(BASE.https) };
 
 for (const scheme of ['http', 'https']) {
   test(`S1 (${scheme}): every answer of the box's name the seam could change is main's, byte for byte (BASE)`, async (t) => {
-    const gw = await gateway(t, { scheme, hubPage: hubFile(`hub-${scheme}`) });
+    const gw = await gateway(t, { scheme, hubApp: hubFile(`hub-${scheme}`) });
     await gw.req('GET', '/'); // the list read once, as the hub page does
     const got = await answers(gw);
     if (RECORD) {
@@ -170,22 +204,24 @@ for (const scheme of ['http', 'https']) {
       t.diagnostic(`recorded ${Object.keys(got).length} answers to ${f}`);
       return;
     }
-    assert.deepEqual(Object.keys(got), Object.keys(BASE[scheme]), 'the same cases as BASE');
-    for (const [k, want] of Object.entries(BASE[scheme])) assert.deepEqual(got[k], want, `${scheme} ${k}: as main sent it`);
+    assert.deepEqual(Object.keys(got), Object.keys(TREE[scheme]), 'the same cases as BASE');
+    for (const [k, want] of Object.entries(TREE[scheme])) assert.deepEqual(got[k], want, `${scheme} ${k}: as main sent it`);
   });
 }
 
 test('S2: the hub route sends the given page\'s bytes, read once when the gateway is made', async (t) => {
   const f = hubFile('hub-once');
-  const gw = await gateway(t, { hubPage: f });
+  const gw = await gateway(t, { hubApp: f });
   for (const route of ['/', '/index.html', '/?x=1']) {
     const r = await gw.req('GET', route, { headers: NAV });
     assert.equal(r.status, 200, `${route}: ${r.body.slice(0, 80)}`);
     assert.ok(r.raw.equals(HUB_BYTES), `${route}: the hub page's bytes`);
   }
-  fs.writeFileSync(f, 'changed after the gateway was made');
+  // kit-1783 (apps@1 Serving, kit-1021): in the tree the hub route reads the build's index.html on each
+  // request, so a page the build replaces is the one sent
+  fs.writeFileSync(path.join(f, 'index.html'), 'changed after the gateway was made');
   const again = await gw.req('GET', '/', { headers: NAV });
-  assert.ok(again.raw.equals(HUB_BYTES), 'S2 the page is the one read when the gateway was made, not the file as it is now');
+  assert.equal(again.body, 'changed after the gateway was made', 'S2 the page is the file as it is now, read on each request');
   const head = await gw.req('HEAD', '/', { headers: NAV });
   assert.notEqual(head.status, 200, 'HEAD / is not the hub route (GET only, as at main)');
 });
@@ -196,22 +232,18 @@ test('S2: the hub route sends the given page\'s bytes, read once when the gatewa
 test('S3: gatewayHubPage(opts) resolves today\'s sources in today\'s order, as a checkout has them: opts.hubPage, DEVTEAM_HUB_PAGE, the kit\'s dashboard/hub.html', () => {
   assert.equal(typeof G.gatewayHubPage, 'function', 'cloud/gateway.mjs exports gatewayHubPage');
   assert.ok(!fs.existsSync(path.join(root, 'cloud', 'hub.html')), 'a checkout has no hub.html beside the gateway (the image copies one there)');
-  const mine = hubFile('hub-opts');
-  const other = path.join(scratch, 'hub-env.html');
-  fs.writeFileSync(other, 'the environment\'s hub page');
-  const missing = path.join(scratch, 'not-there.html');
+  // kit-1783 (apps@1 Serving, kit-1021): in the tree gatewayHubPage resolves the built hub's folder,
+  // DEVTEAM_HUB_APP, then opts.hubApp, then the kit's docs/devteam/apps/hub, and reads nothing
+  const mine = path.join(scratch, 'hub-opts');
+  const other = path.join(scratch, 'hub-env');
   try {
-    delete process.env.DEVTEAM_HUB_PAGE;
-    const kit = G.gatewayHubPage({});
-    assert.ok(Buffer.isBuffer(kit), 'S3 the page is a Buffer, as fs.readFileSync gives');
-    assert.ok(kit.equals(fs.readFileSync(KIT_HUB)), 'S3 with nothing named, the kit\'s docs/devteam/dashboard/hub.html');
-    assert.ok(G.gatewayHubPage({ hubPage: mine }).equals(HUB_BYTES), 'S3 opts.hubPage');
-    assert.ok(G.gatewayHubPage({ hubPage: missing }).equals(fs.readFileSync(KIT_HUB)), 'S3 an opts.hubPage that is not there is passed over');
-    process.env.DEVTEAM_HUB_PAGE = other;
-    assert.equal(G.gatewayHubPage({}).toString('utf8'), 'the environment\'s hub page', 'S3 DEVTEAM_HUB_PAGE before the kit\'s');
-    assert.ok(G.gatewayHubPage({ hubPage: mine }).equals(HUB_BYTES), 'S3 opts.hubPage before DEVTEAM_HUB_PAGE');
-    assert.equal(G.gatewayHubPage({ hubPage: missing }).toString('utf8'), 'the environment\'s hub page', 'S3 a missing opts.hubPage falls to DEVTEAM_HUB_PAGE');
-  } finally { delete process.env.DEVTEAM_HUB_PAGE; }
+    delete process.env.DEVTEAM_HUB_APP;
+    assert.deepEqual(G.gatewayHubPage({}), { dir: path.join(root, 'docs', 'devteam', 'apps', 'hub') }, "S3 with nothing named, the kit's docs/devteam/apps/hub");
+    assert.deepEqual(G.gatewayHubPage({ hubApp: mine }), { dir: mine }, 'S3 opts.hubApp, a folder that is not there read nothing from');
+    process.env.DEVTEAM_HUB_APP = other;
+    assert.deepEqual(G.gatewayHubPage({}), { dir: other }, "S3 DEVTEAM_HUB_APP before the kit's");
+    assert.deepEqual(G.gatewayHubPage({ hubApp: mine }), { dir: other }, 'S3 DEVTEAM_HUB_APP before opts.hubApp');
+  } finally { delete process.env.DEVTEAM_HUB_APP; }
 });
 
 // A response object that records what is done to it.
@@ -227,25 +259,54 @@ test('S4: serveGatewayHub(req, res, hub, policy) writes 200, the gateway\'s own 
   const req = { method: 'GET', url: '/', headers: {} };
   for (const hsts of [{}, { 'strict-transport-security': 'max-age=31536000' }]) {
     const { res, calls } = fakeRes();
-    G.serveGatewayHub(req, res, HUB_BYTES, { csp: "default-src 'none'; the policy as given", hsts });
+    // kit-1783 (apps@1 Serving): the hub is a build, sent under alphaCsp(policy.csp, its hashes), with content-length
+    G.serveGatewayHub(req, res, { dir: hubFile(`s4-${Object.keys(hsts).length}`) }, { csp: "default-src 'none'; script-src x; the policy as given", hsts });
     assert.deepEqual(calls.map((c) => c[0]), ['writeHead', 'end'], 'S4 one writeHead, one end');
     assert.equal(calls[0][1], 200, 'S4 status 200');
-    assert.deepEqual(Object.entries(calls[0][2]), [['content-type', 'text/html; charset=utf-8'], ['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ...Object.entries(hsts), ['content-security-policy', "default-src 'none'; the policy as given"], ['x-frame-options', 'DENY'], ['referrer-policy', 'no-referrer']], `S4 the headers, in order (hsts ${JSON.stringify(hsts)})`);
-    assert.equal(calls[1][1], HUB_BYTES, 'S4 the hub it was given, as given');
+    assert.deepEqual(Object.entries(calls[0][2]), [['content-type', 'text/html; charset=utf-8'], ['cache-control', 'no-store'], ['x-content-type-options', 'nosniff'], ...Object.entries(hsts), ['content-security-policy', `default-src 'none'; script-src 'self' '${FAKE_H1}'; the policy as given`], ['x-frame-options', 'DENY'], ['referrer-policy', 'no-referrer'], ['content-length', HUB_BYTES.length]], `S4 the headers, in order (hsts ${JSON.stringify(hsts)})`);
+    assert.ok(Buffer.isBuffer(calls[1][1]) && calls[1][1].equals(HUB_BYTES), "S4 the build's page, byte for byte");
+  }
+  // no build: the 503 notice under the policy with no hashes; a csp-hashes.json it can't trust: a 500
+  {
+    const { res, calls } = fakeRes();
+    G.serveGatewayHub(req, res, { dir: path.join(scratch, 's4-none') }, { csp: "default-src 'none'; script-src x", hsts: {} });
+    assert.equal(calls[0][1], 503, 'S4 no build: 503');
+    assert.equal(calls[0][2]['content-security-policy'], "default-src 'none'; script-src 'self'", 'S4 the notice is under the policy with no hashes');
+    assert.equal(Buffer.from(calls[1][1]).toString('utf8'), NOTICE, 'S4 the notice, byte for byte');
+  }
+  {
+    const d = hubFile('s4-bad');
+    fs.writeFileSync(path.join(d, 'csp-hashes.json'), '{"v":1,"pages":{"/":["not a hash"]}}');
+    const { res, calls } = fakeRes();
+    G.serveGatewayHub(req, res, { dir: d }, { csp: "default-src 'none'; script-src x", hsts: {} });
+    assert.equal(calls[0][1], 500, 'S4 a build whose hashes cannot be trusted: 500');
+    assert.equal(calls[0][2]['content-security-policy'], undefined, 'S4 and no policy of a page');
   }
 });
 
 test('S5: serveGatewayAsset(req, res, hub, policy) answers nothing at main: false for every method and path, and nothing written', () => {
   assert.equal(typeof G.serveGatewayAsset, 'function', 'cloud/gateway.mjs exports serveGatewayAsset');
+  // kit-1783 (apps@1 Serving, kit-1021): in the tree it serves the rest of the build: false and nothing
+  // written for a reserved first segment or a path the build has no file for; a build file with its headers.
+  // The build holds a file under each reserved name asked for, so only the reserved rule can refuse them
+  // (task-3 F1; each with a type the static rules serve, task-3-2 F1). POST stays (the static rules take GET and HEAD alone); a missing hub doesn't: in the tree
+  // the hub is always gatewayHubPage's { dir }.
+  const hub = { dir: hubFile('s5', { chunk: true }) };
+  for (const f of ['api/x.html', 'public/index.html', 'next/index.html', 'auth/x.html']) { fs.mkdirSync(path.dirname(path.join(hub.dir, f)), { recursive: true }); fs.writeFileSync(path.join(hub.dir, f), 'a build file under a reserved name'); }
+  const policy = { csp: "default-src 'none'", hsts: {} };
   for (const method of ['GET', 'HEAD', 'POST']) {
-    for (const url of ['/', '/index.html', '/nope', '/_next/static/chunks/app.js', '/hub.html', '/threads/one/', '/favicon.ico', '/../etc/passwd', `/${'a'.repeat(3000)}`]) {
-      for (const h of [HUB_BYTES, undefined]) {
-        const { res, calls } = fakeRes();
-        assert.equal(G.serveGatewayAsset({ method, url, headers: {} }, res, h, { csp: "default-src 'none'", hsts: {} }), false, `S5 ${method} ${url.slice(0, 40)}: false`);
-        assert.deepEqual(calls, [], `S5 ${method} ${url.slice(0, 40)}: nothing written`);
-      }
+    for (const url of ['/api/x.html', '/public/index.html', '/next/', '/%61uth/x.html', '/nope', '/hub.html', '/threads/one/', '/favicon.ico', '/../etc/passwd', `/${'a'.repeat(3000)}`]) {
+      const { res, calls } = fakeRes();
+      assert.equal(G.serveGatewayAsset({ method, url, headers: {} }, res, hub, policy), false, `S5 ${method} ${url.slice(0, 40)}: false`);
+      assert.deepEqual(calls, [], `S5 ${method} ${url.slice(0, 40)}: nothing written`);
     }
   }
+  const { res, calls } = fakeRes();
+  assert.equal(G.serveGatewayAsset({ method: 'GET', url: '/_next/static/chunks/app.js', headers: {} }, res, hub, policy), true, 'S5 a build file is served');
+  assert.equal(calls[0][1], 200, 'S5 a build file: 200');
+  assert.equal(calls[0][2]['content-type'], 'text/javascript; charset=utf-8', 'S5 a build file: its type');
+  assert.equal(calls[0][2]['x-frame-options'], 'DENY', "S5 a build file: the gateway's headers");
+  assert.equal(String(calls[1][1]), 'app();', "S5 a build file: its bytes");
 });
 
 // createGateway's own text, from its line to the closing brace at column 0.

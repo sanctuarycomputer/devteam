@@ -1,0 +1,7 @@
+{
+  "commit": "61731baff516f230ceabfdc9d2031c39d494c056",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1769-apps-port-streamed-replies"
+  },
+  "note": "IT-2 (#1216), by part: the .tl-badge styles, TL's sessions and spot, tlStart's re-pointing, tlCardFrame's badge, Terminal button and spot slot, tlCard's call, tlRefresh's sessions, tlSend's spot, the Terminal tab's registration, thDraw's key and termBarHtml's This thread, carried by kit-1758-thread-seam; T_BADGE, tlSessionDraw, sjLine and their listener (views/thread-parts/session-line.ts), TH_LISTS' and TH_TITLES' session (views/thread/state.ts), TERM_IDS' session (lib/terminal-defs.ts) and the session tab's lines in views/terminal/term.ts, by kit-1769-apps-port-streamed-replies, which closes the entry. Its cloud/gateway.mjs change is the package's own file."
+}

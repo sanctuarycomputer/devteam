@@ -1,0 +1,22 @@
+diff --git a/test/alpha-dashboard-route.test.mjs b/test/alpha-dashboard-route.test.mjs
+--- a/test/alpha-dashboard-route.test.mjs
++++ b/test/alpha-dashboard-route.test.mjs
+@@ -140,11 +140,16 @@
+   // a file that is not a page carries no policy
+   assert.equal((await ask(port, '/next/_next/static/chunks/app.js')).headers['content-security-policy'], undefined, 'a script file carries no policy');
+   // the stable pages: byte-identical to before
+-  const page = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'dashboard', 'index.html'));
++  // kit-1782 (apps@1 Serving): in the tree the stable page is the dashboard build's index.html, its policy
++  // the dashboard's own plus the build's hashes for / and the shell's hosts (as page-seam's tree copy has it)
++  const app = path.join(root, 'docs', 'devteam', 'apps', 'dashboard');
++  const page = cliRead(fs.readFileSync, fs, path.join(app, 'index.html'));
++  const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(app, 'csp-hashes.json'), 'utf8')).pages['/'];
++  const stable = `${DASH}; script-src 'self'${hashes.map((h) => ` '${h}'`).join('')} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`;
+   for (const p of ['/', '/index.html', `/view/artifact/${ARTIFACT}`, `/view/preview/${PREVIEW}`]) {
+     const r = await ask(port, p);
+     assert.equal(r.status, 200, `${p}: 200`);
+-    assert.equal(r.headers['content-security-policy'], DASH, `${p}: its policy as before`);
++    assert.equal(r.headers['content-security-policy'], stable, `${p}: its policy as before`);
+     assert.ok(r.body.equals(page), `${p}: the stable page`);
+   }
+ });

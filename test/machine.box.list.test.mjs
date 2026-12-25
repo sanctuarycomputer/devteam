@@ -7,6 +7,7 @@ import path from 'node:path';
 import { hasTmux, until } from './lib/kit.mjs';
 import { conversation, home, link, machine, nowhere, repo, REPO, SID, tmp, tmuxSh } from './lib/machine-fixture.mjs';
 import { lines, skipOld, claudeCalls, upList, listLine, homeSession, windowsIn } from './lib/kit-1211-machine-box.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the box\'s list: a repo that couldn\'t start stays listed, a current kit uses its own recover, and a kit before the guards is refused and kept', { skip: !hasTmux || skipOld() }, async () => {
   const dir = path.join(tmp, 'box-code-2');
@@ -20,12 +21,12 @@ test('the box\'s list: a repo that couldn\'t start stays listed, a current kit u
     // no tmux session to put them in: nothing starts, and the list keeps them all for the next try
     tmuxSh(['kill-session', '-t', '=home']);
     fs.writeFileSync(upList, [old, v32, now].map((r) => listLine(r, 3600)).join(''));
-    const before = fs.readFileSync(upList, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, upList, 'utf8');
     const none = run();
     assert.equal(none.status, 1);
     assert.match(lines(none)['two-now'], /^NOT started \(no tmux session home\)/);
     for (const n of ['two-old', 'two-v32']) assert.match(lines(none)[n], unguarded, n);
-    assert.equal(fs.readFileSync(upList, 'utf8'), before, 'kept, with when each was first listed');
+    assert.equal(cliRead(fs.readFileSync, fs, upList, 'utf8'), before, 'kept, with when each was first listed');
     // an older box's list (roots alone) and its ages beside it, as the boot folds them in
     homeSession();
     fs.writeFileSync(upList, `${old}\n${v32}\n${listLine(now, 3600)}`);
@@ -37,7 +38,7 @@ test('the box\'s list: a repo that couldn\'t start stays listed, a current kit u
     assert.match(claudeCalls(now)[0], /This machine restarted/, 'the current kit by its own recover');
     await new Promise((ok) => setTimeout(ok, 300));
     for (const r of [old, v32]) assert.equal(claudeCalls(r).length, 0, path.basename(r));
-    const kept = fs.readFileSync(upList, 'utf8');
+    const kept = cliRead(fs.readFileSync, fs, upList, 'utf8');
     for (const r of [old, v32]) assert.ok(kept.includes(` ${fs.realpathSync(r)}\n`), kept);
     assert.ok(!kept.includes(fs.realpathSync(now)), 'the one started is off the list');
     assert.deepEqual(windowsIn('home').filter((w) => w.startsWith('sup-')), ['sup-two-now']);
@@ -66,7 +67,7 @@ test('--force skips a sibling whichever sorts first, and never on the list\'s wo
 // The two lines of cloud/Dockerfile's devteam-dev that keep the list: at boot, what was up is added
 // with the time; each minute, a supervisor seen up again comes off it.
 test('the box\'s boot keeps the list in the form recover reads', () => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const add = df.split('\n').find((l) => l.startsWith('if [ -s "$up" ]; then now=$(date +%s)'));
   const fold = df.split('\n').find((l) => l.startsWith('if [ -f "$up.boot.at" ]; then'));
   assert.ok(fold, 'the fold of an older image\'s ages');
@@ -77,7 +78,7 @@ test('the box\'s boot keeps the list in the form recover reads', () => {
     fs.writeFileSync(`${up0}.boot`, '/r/a\n100 /r/b\n');
     fs.writeFileSync(`${up0}.boot.at`, '50 /r/a\n60 /r/stopped\n70 /r/b\n');
     execFileSync('sh', ['-c', `up=${up0}\n${fold}`]);
-    assert.equal(fs.readFileSync(`${up0}.boot`, 'utf8'), '/r/a\n100 /r/b\n50 /r/a\n70 /r/b\n', 'only the roots still listed, bare or timed');
+    assert.equal(cliRead(fs.readFileSync, fs, `${up0}.boot`, 'utf8'), '/r/a\n100 /r/b\n50 /r/a\n70 /r/b\n', 'only the roots still listed, bare or timed');
     assert.ok(!fs.existsSync(`${up0}.boot.at`) && !fs.existsSync(`${up0}.boot.was`));
     fs.writeFileSync(`${up0}.boot.at`, '60 /r/stopped\n');
     fs.rmSync(`${up0}.boot`);
@@ -92,14 +93,14 @@ test('the box\'s boot keeps the list in the form recover reads', () => {
   fs.writeFileSync(`${up}.boot`, `100 /r/a\n/r/old\n`);
   fs.writeFileSync(up, '/r/a\n/r/b\n');
   execFileSync('sh', ['-c', `up=${up}\n${add}`]);
-  assert.match(fs.readFileSync(`${up}.boot`, 'utf8'), /^100 \/r\/a\n\/r\/old\n\d{10} \/r\/a\n\d{10} \/r\/b\n$/);
+  assert.match(cliRead(fs.readFileSync, fs, `${up}.boot`, 'utf8'), /^100 \/r\/a\n\/r\/old\n\d{10} \/r\/a\n\d{10} \/r\/b\n$/);
   fs.writeFileSync(up, '/r/b\n');
   execFileSync('sh', ['-c', `up=${up}\n[ -s "$up" ] && [ -f "$up.boot" ] && {\n${settle}\n  mv "$up.left" "$up.boot"; }`]);
-  assert.match(fs.readFileSync(`${up}.boot`, 'utf8'), /^100 \/r\/a\n\/r\/old\n\d{10} \/r\/a\n$/, 'b is back up: off the list');
+  assert.match(cliRead(fs.readFileSync, fs, `${up}.boot`, 'utf8'), /^100 \/r\/a\n\/r\/old\n\d{10} \/r\/a\n$/, 'b is back up: off the list');
 });
 
 test('the box\'s boot forgets every repo\'s noted pane and its mark', () => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const line = df.split('\n').find((l) => l.startsWith('rm -f "$HOME"/code/*/docs/devteam/run/supervisor-pane'));
   assert.ok(line, 'the boot line');
   const home = fs.mkdtempSync(path.join(tmp, 'boot-'));

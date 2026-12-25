@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { NO_TMUX, SUP, plantedStart, sleep } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -95,7 +96,7 @@ test('R12: what the responder plants does not run at its next start: final-2b', 
     }
     assert.notEqual(r.status, 0, 'refused');
     assert.match(r.err, /could not read main from origin/);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = Number(cliRead(fs.readFileSync, fs, pidFile, 'utf8'));
     const alive = () => { const st = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim(); return !!st && !st.startsWith('Z'); };
     for (let i = 0; i < 50 && alive(); i++) sleep(100);
     const left = alive();

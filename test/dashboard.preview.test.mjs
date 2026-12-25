@@ -67,6 +67,12 @@ test('Shift over a preview, through the relay: what the app has under the pointe
   later(() => chrome.close());
   const p = await chrome.newPage();
   later(() => p.close());
+  // kit-1007 (row B): in the tree a CSP violation fails the case (lib/chrome.mjs, kit-986). The Library's thumbnail
+  // of the live preview is framed at the app's own port, which the page's frame-src never names, so
+  // views/library/thumbs.ts takes it out and keeps the icon: that one refusal, by its exact origin, is spared from
+  // before the first load (kit-1092's spare); any other still fails
+  const thumbOrigin = `http://127.0.0.1:${app.port}`;
+  p.spare((v) => v.directive === 'frame-src' && v.blocked === thumbOrigin);
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -90,6 +96,20 @@ test('Shift over a preview, through the relay: what the app has under the pointe
     // the legacy head (kit-273): the old head loaded cold lands on its p over #library, in place
     const PV_OLD = `#preview/${name}`, n0 = await p.ev('history.length');
     await p.send('Page.navigate', { url: `${B}/${PV_OLD}` });
+    // kit-1007 (row B): and on this first look the page refuses its lens at the relay, opened after it loaded, as it
+    // is built to (the flash below). The relay's origin is known only once the page has asked for it: once a
+    // frame-src refusal of another origin than the thumbnail's waits, the dashboard's answer for the preview
+    // (/api/view, which opens a relay only if none is) names the relay the page opened, and that refusal, by that
+    // exact origin, is taken; any other still fails the next call
+    let waiting = false;
+    for (const end = Date.now() + 20000; !waiting && Date.now() < end;) {
+      p.violations((v) => { if (v.directive === 'frame-src' && v.blocked !== thumbOrigin) waiting = true; return false; });
+      if (!waiting) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(waiting, 'the lens at the relay refused on the first look');
+    const relayOrigin = (await (await fetch(`${B}/api/view?${new URLSearchParams({ kind: 'preview', name })}`)).json()).origin;
+    assert.match(String(relayOrigin), /^http:\/\/127\.0\.0\.1:\d+$/, 'the relay the page opened');
+    assert.equal(p.violations((v) => v.directive === 'frame-src' && v.blocked === relayOrigin).length, 1, 'its lens refused once, at that origin');
     await soon(`flashState().list().some((e) => e.text === 'Reload to view this preview') && document.getElementById('av-note').hidden`, 'the flash, and no note');
     assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head, loaded cold, lands on #library?p=: the load's own entry, none from the rewrite");
     assert.equal(await p.ev('TS.ready'), false, 'the lens is outside this page\'s policy');
@@ -373,6 +393,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
   later(() => chrome.close());
   const p = await chrome.newPage();
   later(() => p.close());
+  // kit-1007 (row B): in the tree a CSP violation fails the case (lib/chrome.mjs, kit-986). The Library's thumbnail
+  // of the live preview is framed at the app's own port, which the page's frame-src never names, so
+  // views/library/thumbs.ts takes it out and keeps the icon: that one refusal, by its exact origin, is spared from
+  // before the first load (kit-1092's spare); any other still fails
+  const thumbOrigin = `http://127.0.0.1:${app.port}`;
+  p.spare((v) => v.directive === 'frame-src' && v.blocked === thumbOrigin);
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#library` });

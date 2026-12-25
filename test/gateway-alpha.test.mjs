@@ -17,7 +17,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ecKeys } from './lib/jwk.mjs';
-import { PORTS, freePort } from './lib/kit.mjs';
+import { PORTS, freePort, kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // lib/kit.mjs has dropped every DEVTEAM_* of the shell (its HARNESS_ENV switches aside); this file
 // sets only the hub's port, the instance block and the gateway's state folder, before the import.
@@ -35,8 +36,8 @@ const G = await import('../cloud/gateway.mjs');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FX = path.join(here, 'fixtures');
-const TABLE = JSON.parse(fs.readFileSync(path.join(FX, 'alpha-serving.json'), 'utf8'));
-const HASHES = JSON.parse(fs.readFileSync(path.join(FX, 'alpha-build', 'hub', 'out', 'csp-hashes.json'), 'utf8')).pages;
+const TABLE = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'alpha-serving.json'), 'utf8'));
+const HASHES = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'alpha-build', 'hub', 'out', 'csp-hashes.json'), 'utf8')).pages;
 const NAME = '@sanctuarycomputer/devteam';
 const TREES = path.join(FX, 'kit-install', 'kit-link');
 
@@ -62,7 +63,7 @@ const NO_PAGES = alphaFolder('no-pages', '0.101.0-63959e27d616', { pages: false 
 const PAIR_DIFFERS = alphaFolder('pair-differs', '0.101.0-63959e27d616', {
   edit: (dir) => {
     const f = path.join(dir, 'package-lock.json');
-    const lock = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const lock = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
     lock.packages[`node_modules/${NAME}`].integrity = `sha512-${Buffer.alloc(64, 7).toString('base64')}`;
     fs.writeFileSync(f, `${JSON.stringify(lock, null, 2)}\n`);
   },
@@ -70,7 +71,7 @@ const PAIR_DIFFERS = alphaFolder('pair-differs', '0.101.0-63959e27d616', {
 const NONE = path.join(scratch, 'alpha', 'not-there');
 const EMPTY = path.join(scratch, 'alpha', 'empty');
 fs.mkdirSync(EMPTY, { recursive: true });
-const json = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const json = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
 const put = (f, o) => fs.writeFileSync(f, `${JSON.stringify(o, null, 2)}\n`);
 const PKG = (dir) => path.join(dir, 'node_modules', NAME);
 // The record's other rules (kit-install@1's reader), one broken in each copy of the good tree.
@@ -82,7 +83,7 @@ const RECORD_LINK = alphaFolder('record-link', '0.101.0-63959e27d616', {
   },
 });
 const RECORD_BIG = alphaFolder('record-big', '0.101.0-63959e27d616', {
-  edit: (dir) => fs.writeFileSync(path.join(dir, 'verified.json'), `${fs.readFileSync(path.join(dir, 'verified.json'), 'utf8')}${' '.repeat(4096)}`),
+  edit: (dir) => fs.writeFileSync(path.join(dir, 'verified.json'), `${cliRead(fs.readFileSync, fs, path.join(dir, 'verified.json'), 'utf8')}${' '.repeat(4096)}`),
 });
 const RECORD_TYPE = alphaFolder('record-type', '0.101.0-63959e27d616', {
   edit: (dir) => { const f = path.join(dir, 'verified.json'); put(f, { ...json(f), integrity_ok: 'true' }); },
@@ -239,7 +240,7 @@ test('A1: signed in, <box>/next/ serves every case of alpha-serving.json from th
     const what = `${c.name} (${c.path.slice(0, 60)})`;
     assert.equal(r.status, c.status, `${what}: status; ${r.body.slice(0, 120)}`);
     assert.equal(r.headers['content-type'] ?? null, c.type, `${what}: type`);
-    if (c.file) assert.ok(r.raw.equals(fs.readFileSync(path.join(GOOD.hub, c.file))), `${what}: the file's bytes`);
+    if (c.file) assert.ok(r.raw.equals(cliRead(fs.readFileSync, fs, path.join(GOOD.hub, c.file))), `${what}: the file's bytes`);
     if (c.location) assert.equal(r.headers.location, c.location, `${what}: location`);
     assert.deepEqual([r.headers['x-frame-options'], r.headers['referrer-policy']], ['DENY', 'no-referrer'], `${what}: the hub page's framing and referrer headers`);
     if (c.status === 200) assert.deepEqual([r.headers['x-content-type-options'], r.headers['cache-control']], ['nosniff', 'no-store'], `${what}: nosniff and no-store`);
@@ -301,8 +302,13 @@ test('A3: /next/ pages carry hubCsp with only script-src (\'self\' and the page\
 test('A4: the hub page\'s and every other route\'s policy is byte-identical to before', async (t) => {
   const gw = await gateway(t, alphaEnv(GOOD.dir));
   const r = (p, o = {}) => gw.req('GET', p, { headers: NAV, ...o });
-  assert.equal((await r('/')).headers['content-security-policy'], hubPolicy(gw), 'the hub page');
-  assert.equal((await r('/index.html')).headers['content-security-policy'], hubPolicy(gw), 'the hub page by name');
+  // kit-1783 (apps@1 Serving, kit-1021): in the tree the hub page is the kit's built hub, under
+  // alphaCsp(hubCsp, the build's / hashes): script-src 'self' and those hashes, style-src 'self'
+  // 'unsafe-inline', font-src 'self' after img-src
+  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'csp-hashes.json'), 'utf8')).pages['/'];
+  const treeHub = `default-src 'none'; script-src 'self'${built.map((h) => ` '${h}'`).join('')}; style-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; font-src 'self'; frame-src http://${gw.term} http://proj.${gw.box}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+  assert.equal((await r('/')).headers['content-security-policy'], treeHub, 'the hub page');
+  assert.equal((await r('/index.html')).headers['content-security-policy'], treeHub, 'the hub page by name');
   assert.equal((await r('/auth/login', { signedIn: false })).headers['content-security-policy'], PAGE_POLICY, 'sign-in');
   assert.equal((await r('/', { host: gw.term })).headers['content-security-policy'], termPolicy(gw), 'the terminal');
   assert.equal((await r('/next/', { host: `proj.${gw.box}`, signedIn: false })).headers['content-security-policy'], PAGE_POLICY, 'a project\'s signed-out page');

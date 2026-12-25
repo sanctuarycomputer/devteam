@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, write } from './kit.mjs';
 import { runNode } from './cli.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const linux = process.platform === 'linux' && fs.existsSync('/proc/self/stat') && typeof process.getuid === 'function';
@@ -25,7 +26,7 @@ export const IDLE = ['-e', 'setInterval(() => {}, 1000)'];
 // an idle node under any argv0, for a shell's exec -a
 export const IDLE_SH = `-e 'setInterval(() => {}, 1000)'`;
 export const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const stat = (pid) => { try { const t = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); const r = t.slice(t.lastIndexOf(')') + 2).split(' '); return { state: r[0], ppid: Number(r[1]) }; } catch { return null; } };
+const stat = (pid) => { try { const t = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); const r = t.slice(t.lastIndexOf(')') + 2).split(' '); return { state: r[0], ppid: Number(r[1]) }; } catch { return null; } };
 export const alive = (pid) => { const st = stat(pid); if (st) return st.state !== 'Z'; if (process.platform === 'linux') return false; try { process.kill(pid, 0); return true; } catch { return false; } };
 export const waitGone = (pid) => { for (let i = 0; i < 200 && alive(pid); i++) pause(50); return !alive(pid); };
 const pids = () => { try { return fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number); } catch { return []; } };
@@ -37,7 +38,7 @@ export function detached(cwd, cmd, args = [], { out = '/dev/null', env } = {}) {
   fs.mkdirSync(cwd, { recursive: true });
   const pid = Number(execFileSync('sh', ['-c', 'o=$1; shift; "$@" >"$o" 2>/dev/null </dev/null & echo $!', 'sh', out, cmd, ...args], { cwd, encoding: 'utf8', ...(env ? { env } : {}) }).trim());
   // exec'd, not still the shell's copy of itself
-  for (let i = 0; i < 400; i++) { let a = ''; try { a = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { break; } if (!a.includes('shift; "$@"')) break; pause(10); }
+  for (let i = 0; i < 400; i++) { let a = ''; try { a = cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8'); } catch { break; } if (!a.includes('shift; "$@"')) break; pause(10); }
   return pid;
 }
 // cmd as the child of a shell that stays: [the shell's pid, cmd's]
@@ -105,7 +106,7 @@ export function pruneFixture(name) {
   // one of a root's settings, committed and on main
   const setting = (root, k, v) => {
     const f = path.join(root, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(f, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, f, 'utf8');
     const now = was.replace('"gates": {}', `"gates": {}, ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
     assert.notEqual(now, was, 'the settings have a gates key');
     fs.writeFileSync(f, now); g(['commit', '-qam', `set ${k}`], root); g(['push', '-q', 'origin', 'HEAD:main'], root);
@@ -113,7 +114,7 @@ export function pruneFixture(name) {
   // a process the kit's test run `run` (a dtr-XXXXXX folder in temp) started and left: in its folder, or in cwd
   const leak = (run, { cwd = path.join(run, 'work'), args = IDLE, prog = process.execPath, gone = true, ...opts } = {}) => { const pid = start(cwd, prog, args, { env: { ...process.env, TMPDIR: run, DEVTEAM_TEST_SHARED_TMP: tmp }, ...opts }); if (gone) fs.rmSync(run, { recursive: true, force: true }); return pid; };
   const quarantine = path.join(fs.realpathSync(home), '.devteam', 'prune-quarantine');
-  const manifest = () => { try { return fs.readFileSync(path.join(quarantine, 'manifest.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+  const manifest = () => { try { return cliRead(fs.readFileSync, fs, path.join(quarantine, 'manifest.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
   const script = (file, body) => { write(file, `#!/bin/sh\n${body}\n`); fs.chmodSync(file, 0o755); return file; };
   const done = () => { endAll(base, spawned); F.done(); };
   const stateFile = path.join(home, '.devteam', `prune-${port}.json`), logFile = path.join(home, '.devteam', `prune-${port}.log`);

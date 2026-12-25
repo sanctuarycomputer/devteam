@@ -10,10 +10,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as canvas from '../docs/devteam/scripts/canvas.mjs';
 import { openChrome, canDrive } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(here, 'fixtures', 'canvas');
-const readFix = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
+const readFix = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8'));
 const exported = (doc) => {
   const r = canvas.exportWeb(doc);
   assert.equal(r.ok, true, JSON.stringify(r.errors));
@@ -184,8 +185,8 @@ test('canvas export web: the same document gives the same bytes, equal to the go
   const b = exported(readFix('doc-export.json'));
   assert.deepEqual(a, b);
   assert.equal(JSON.stringify(doc), before, 'the document is unchanged');
-  assert.equal(fileOf(a, 'checkout.html'), fs.readFileSync(path.join(FIX, 'golden-web-export.html'), 'utf8'));
-  assert.equal(fileOf(a, 'canvas.css'), fs.readFileSync(path.join(FIX, 'golden-web-export.css'), 'utf8'));
+  assert.equal(fileOf(a, 'checkout.html'), cliRead(fs.readFileSync, fs, path.join(FIX, 'golden-web-export.html'), 'utf8'));
+  assert.equal(fileOf(a, 'canvas.css'), cliRead(fs.readFileSync, fs, path.join(FIX, 'golden-web-export.css'), 'utf8'));
 });
 
 test('canvas export web: the report lists loose nodes and images in document order', () => {
@@ -412,7 +413,7 @@ test('canvas A9: doc-export.json\'s web export draws as ref-export.html, node by
     for (const f of r.files) fs.writeFileSync(path.join(dir, f.name), f.text);
     fs.mkdirSync(path.join(dir, 'images'));
     for (const img of r.report.images) fs.copyFileSync(path.join(FIX, 'images', img), path.join(dir, 'images', img));
-    const ref = fs.readFileSync(path.join(FIX, 'ref-export.html'), 'utf8');
+    const ref = cliRead(fs.readFileSync, fs, path.join(FIX, 'ref-export.html'), 'utf8');
     // two copies of the reference, each with one thing changed, which A9 must tell apart
     const swap = (from, to) => { assert.ok(ref.includes(from), `the reference holds ${from}`); return ref.replace(from, to); };
     fs.writeFileSync(path.join(dir, 'ref.html'), ref);

@@ -16,6 +16,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from '../lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const kit = path.resolve(here, '..', '..', 'docs', 'devteam');
@@ -254,7 +255,7 @@ function makeRepo() {
   fs.cpSync(kit, path.join(repo, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   dt(['init', '--name', 'demo']);
   const sf = path.join(repo, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "agent_command": "true", "resume_command": "true"'));
   git(['add', '-A']);
   git(['commit', '-qm', 'init']);
 }
@@ -511,7 +512,7 @@ function standIn() {
   const keys = path.join(base, 'typed.txt');
   fs.writeFileSync(agent, "import fs from 'node:fs';\nprocess.stdout.write('stand-in supervisor\\n');\nprocess.stdin.on('data', (d) => fs.appendFileSync(process.argv[2], String(d)));\n");
   spawnSync('tmux', ['new-session', '-d', '-x', '220', '-y', '50', '-s', 'dt-sup', '-n', 'main', `${process.execPath} ${agent} ${keys}`], { env });
-  return { target: 'dt-sup:main', typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+  return { target: 'dt-sup:main', typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
 }
 async function threads({ DASH, pane }) {
   const dash = `http://127.0.0.1:${DASH}/`;
@@ -755,7 +756,7 @@ new MutationObserver(() => { const m = document.body.dataset.send; if (!m) retur
   fs.mkdirSync(path.join(gwDir, 'public', 'blobs'), { recursive: true });
   fs.writeFileSync(path.join(gwDir, 'public', 'blobs', sha), copy);
   const sf = path.join(gwDir, 'state.json');
-  const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, sf, 'utf8'));
   st.public = { ...(st.public ?? {}), standin: { root: '/srv/standin', port: SP, artifacts: { mock: { tree: T, title: 'Mock', at: new Date().toISOString(), files: { 'index.html': { sha256: sha, size: Buffer.byteLength(copy) } } } } } };
   fs.writeFileSync(sf, JSON.stringify(st, null, 2));
   // published pages are on their project's own name now, at /<slug>/; the owner's visit is sent to
@@ -800,7 +801,7 @@ async function kitViewers({ G, DASH, tab, goal }) {
   fs.mkdirSync(path.join(gwDir, 'public', 'blobs'), { recursive: true });
   fs.writeFileSync(path.join(gwDir, 'public', 'blobs', sha), page);
   const sf = path.join(gwDir, 'state.json');
-  const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, sf, 'utf8'));
   st.public = { ...(st.public ?? {}), demo: { root: fs.realpathSync(repo), port: DASH, artifacts: { mock: { tree: T, title: 'Mock', at: new Date().toISOString(), files: { 'index.html': { sha256: sha, size: Buffer.byteLength(page) } } } } } };
   fs.writeFileSync(sf, JSON.stringify(st, null, 2));
   // the owner's visit to the public link is sent to the wrapper on the box's own name, off the
@@ -869,7 +870,7 @@ async function kitViewers({ G, DASH, tab, goal }) {
   const heard = (await browser.evalMain(viewer, 'dtHeard')).join('\n');
   for (const t of ['ready', 'hit-reply', 'rects']) assert.ok(heard.includes(`"type":"${t}"`), `the lens said ${t}: ${heard.slice(0, 400)}`);
   assert.ok(heard.includes(`/artifact/tree/${T}/mock/`), `the page told its own address, cut: ${heard.slice(0, 400)}`);
-  const logs = [path.join(repo, 'docs/devteam/run'), path.join(repo, 'docs/devteam/project/log')].filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d, { recursive: true }).filter((f) => String(f).endsWith('.jsonl')).map((f) => fs.readFileSync(path.join(d, String(f)), 'utf8'))).join('\n');
+  const logs = [path.join(repo, 'docs/devteam/run'), path.join(repo, 'docs/devteam/project/log')].filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d, { recursive: true }).filter((f) => String(f).endsWith('.jsonl')).map((f) => cliRead(fs.readFileSync, fs, path.join(d, String(f)), 'utf8'))).join('\n');
   assert.ok(logs.includes('Say who it is for'), 'the log files read are the ones the thread is in');
   for (const [what, text] of [['a lens message', heard], ['the saved subject', JSON.stringify(th.subject) + dt(['thread', 'show', th.id, '--json'])], ['the log', logs]]) {
     for (const bit of ['/c/', sid, capMac]) assert.ok(!text.includes(bit), `${what} holds ${bit === '/c/' ? 'a /c/ path' : 'the capability'}: ${text.slice(Math.max(0, text.indexOf(bit) - 80), text.indexOf(bit) + 80)}`);

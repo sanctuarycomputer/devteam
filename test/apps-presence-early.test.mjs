@@ -11,7 +11,7 @@
 //       (3) a javascript: hub-base at load is refused, so the hub-visible true after it changes nothing.
 // The frame's setup is test/apps-terminal-early-boot.test.mjs's C1 (kit-1079, kit-1806). The build is the tree's
 // (docs/devteam/apps/dashboard), else apps/dashboard/out/; with neither, C1 skips, saying why, and in a tree with CI
-// set it fails rather than skip when it can't drive Chrome.
+// set it fails rather than skip when there is no Chrome (before Node 22, no WebSocket: it skips).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,12 +20,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { startPresenceFake } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
 const KIT = path.join(ROOT, 'docs', 'devteam');
 // code without its comments, for the source checks (no string in these lines holds // or /*)
-const code = (...p) => fs.readFileSync(path.join(DASH, 'src', ...p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+const code = (...p) => cliRead(fs.readFileSync, fs, path.join(DASH, 'src', ...p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 
 test("S1 the source: bootTerminal() runs each kept message through the presence client's own listener, in order", () => {
   const boot = code('views', 'terminal', 'boot.ts');
@@ -43,8 +44,12 @@ const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsS
 const OUT = [path.join(KIT, 'apps', 'dashboard'), path.join(DASH, 'out')].find((d) => fs.existsSync(path.join(d, 'index.html')));
 const RUNS = Number(process.env.PRESENCE_EARLY_RUNS) || 5;
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !OUT ? 'no dashboard build: run npm run build in apps/dashboard, or node test/split/apps-try.mjs test/apps-presence-early.test.mjs'
+  : noSocket ? noSocket
   : cantDrive && !(process.env.CI && inTree) ? cantDrive
   : false;
 
@@ -67,7 +72,7 @@ test('C1 framed by a hub that posts only on the frame\'s load, the built dashboa
     const file = path.join(OUT, decodeURIComponent(p === '/' ? 'index.html' : p.endsWith('/') ? `${p.slice(1)}index.html` : p.slice(1)));
     if (!file.startsWith(OUT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return void res.end(); }
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
-    res.end(fs.readFileSync(file));
+    res.end(cliRead(fs.readFileSync, fs, file));
   } });
   later(() => relay.close());
   const T = relay.url;

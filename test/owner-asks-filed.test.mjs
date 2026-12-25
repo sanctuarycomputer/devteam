@@ -6,6 +6,7 @@
 // Stop hook (stop-ok): once per stop, an ask with no q-… id sends it back to ask it in the Inbox.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { constants } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,8 +87,8 @@ test("stop-ok: the supervisor's window sends an unfiled ask back once", async (t
   t.after(() => F.done());
   const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
   const transcript = path.join(F.old, 'transcript.jsonl');
-  const stop = (input, role = 'supervisor', { cwd = F.old, args = [] } = {}) => {
-    const env = { ...F.env({ DEVTEAM_ROLE: role }) };
+  const stop = (input, role = 'supervisor', { cwd = F.old, args = [], env: more = {} } = {}) => {
+    const env = { ...F.env({ DEVTEAM_ROLE: role }), ...more };
     delete env.DEVTEAM_SUPERVISOR;
     const r = runNode(DT, ['stop-ok', ...args], { cwd, env, input: JSON.stringify(input) });
     return { status: r.status, err: r.stderr };
@@ -143,5 +144,59 @@ test("stop-ok: the supervisor's window sends an unfiled ask back once", async (t
     assert.equal(r.status, 2);
     assert.match(r.err, /- Rotate the proposal passwords\./);
     assert.doesNotMatch(r.err, /Ship the banner/, 'only the newest message');
+  });
+
+  // one entry of the session's transcript, as Claude Code writes it
+  const said = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  const silent = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '' }] } });
+  const MB = 1024 * 1024;
+  // head, then a hole (no bytes on disk) up to `size`, then tail
+  const sparse = (head, size, tail) => {
+    fs.writeFileSync(transcript, head);
+    fs.truncateSync(transcript, size);
+    fs.appendFileSync(transcript, tail);
+  };
+
+  await t.test("a transcript over node's longest string: its newest words are read from its end", () => {
+    sparse(`${said('Ship the banner?')}\n`, constants.MAX_STRING_LENGTH + MB, `\n${said('Rotate the passwords now?')}\n${silent}\n`);
+    const st = fs.statSync(transcript);
+    assert.ok(st.size > constants.MAX_STRING_LENGTH);
+    assert.ok(st.blocks * 512 < 16 * MB, 'a sparse file: the test writes next to nothing');
+    const r = stop({ transcript_path: transcript });
+    assert.equal(r.status, 2, r.err.slice(0, 400));
+    assert.match(r.err, /- Rotate the passwords now\?/);
+  });
+
+  await t.test('no words within 64 MB of the end: nothing is asked, and it looks no further back', () => {
+    sparse(`${said('Ship the banner?')}\n`, 65 * MB, `\n${silent}\n`);
+    const r = stop({ transcript_path: transcript });
+    assert.deepEqual([r.status, r.err], [0, '']);
+  });
+
+  await t.test('lines longer than a chunk, characters cut by its edge, and a last line still being written', () => {
+    const ask = 'Où est la clé 漢字 🗝, et qui la garde?';
+    const text = `${said('Ship the banner?')}\n${said(`${'é漢🗝 '.repeat(20)}.\n${ask}`)}\n\n${silent}\n${said('Half an entry?').slice(0, -9)}`;
+    fs.writeFileSync(transcript, text);
+    for (const chunk of ['1', '2', '3', '7', '64', '']) {
+      const r = stop({ transcript_path: transcript }, 'supervisor', { env: { DEVTEAM_TEST_READ_CHUNK: chunk } });
+      assert.equal(r.status, 2, `chunk ${chunk}: ${r.err}`);
+      assert.ok(r.err.includes(`- ${ask}\n`), `chunk ${chunk}: the words whole: ${r.err}`);
+      assert.doesNotMatch(r.err, /Ship the banner|Half an entry/);
+    }
+    // the file's first line has no newline before it
+    fs.writeFileSync(transcript, said(ask));
+    assert.equal(stop({ transcript_path: transcript }, 'supervisor', { env: { DEVTEAM_TEST_READ_CHUNK: '7' } }).status, 2, 'the first line is read too');
+  });
+
+  await t.test('no transcript to read: no words, no error', () => {
+    const locked = path.join(F.old, 'locked.jsonl');
+    fs.writeFileSync(locked, said('Ship the banner?'), { mode: 0o000 });
+    const none = [{}, { transcript_path: path.join(F.old, 'none.jsonl') }, { transcript_path: F.old }];
+    // root reads any file, whatever its mode
+    if (process.getuid?.() !== 0) none.push({ transcript_path: locked });
+    for (const input of none) {
+      const r = stop(input);
+      assert.deepEqual([r.status, r.err], [0, '']);
+    }
   });
 });

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ART = 'docs/devteam/project/artifacts';
@@ -22,7 +23,7 @@ function project(name, { forge = 'github' } = {}) {
   const F = fleetFixture(name);
   const { old, g } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
   g(['add', '-A'], old);
   g(['commit', '-qm', `forge ${forge}`], old);
   g(['push', '-q', 'origin', 'main'], old);
@@ -38,11 +39,11 @@ function project(name, { forge = 'github' } = {}) {
   const run = (args, cwd = old, role = ENV) => { const r = F.run(cwd, args, role); return { ...r, text: `${r.out}\n${r.err}` }; };
   const wt = path.join(old, '.worktrees', BR);
   const dir = path.join(wt, ART, 'demo');
-  const doc = () => JSON.parse(fs.readFileSync(path.join(dir, 'canvas.json'), 'utf8'));
+  const doc = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'canvas.json'), 'utf8'));
   const remoteTip = () => g(['ls-remote', 'origin', `refs/heads/${BR}`], old).split('\t')[0] || null;
   const mainTip = () => { g(['fetch', '-q', 'origin', 'main'], old); return g(['rev-parse', 'origin/main'], old); };
   const head = () => g(['rev-parse', 'HEAD'], wt);
-  const ghCalls = () => { try { return fs.readFileSync(ghLog, 'utf8'); } catch { return ''; } };
+  const ghCalls = () => { try { return cliRead(fs.readFileSync, fs, ghLog, 'utf8'); } catch { return ''; } };
   const landedMark = path.join(old, 'docs/devteam/run/canvas/demo.landed');
   const make = () => { const r = run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']); assert.equal(r.status, 0, `canvas new\n${r.text}`); return r; };
   // a session's edit: the page renamed, written, committed and pushed on the branch
@@ -86,12 +87,12 @@ const refusedLand = (P, label, args, re) => {
   const tip = orgTip(P);
   const prs = creates(P);
   const head = P.head();
-  const markWas = fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null;
+  const markWas = fs.existsSync(P.landedMark) ? cliRead(fs.readFileSync, fs, P.landedMark, 'utf8') : null;
   const r = P.run(['canvas', 'land', 'demo', ...args]);
   assert.notEqual(r.status, 0, `${label}: refused\n${r.text}`);
   assert.match(r.text, re, `${label}: it says why\n${r.text}`);
   assert.equal(orgTip(P), tip, `${label}: nothing pushed`);
-  assert.equal(fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null, markWas, `${label}: the landed mark as it was`);
+  assert.equal(fs.existsSync(P.landedMark) ? cliRead(fs.readFileSync, fs, P.landedMark, 'utf8') : null, markWas, `${label}: the landed mark as it was`);
   assert.equal(creates(P), prs, `${label}: no PR`);
   assert.equal(P.head(), head, `${label}: the worktree's head unchanged`);
   return r;
@@ -136,7 +137,7 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     assert.match(P.ghCalls(), new RegExp(`^pr create --head ${BR} --base main --title ${BR}: the demo canvas`, 'm'), `C4b land opens the PR\n${P.ghCalls()}`);
     assert.match(r.out, /landed at [0-9a-f]{40}/, `C4b it says so\n${r.text}`);
     assert.match(r.out, new RegExp(`pushed ${BR}: https://github\\.com/acme/demo/pull/7`), `C4b gh opened it (the stub's URL, printed only once origin reads as origin)\n${r.text}`);
-    assert.equal(JSON.parse(fs.readFileSync(P.landedMark, 'utf8')).head, tip, 'C4c marked landed at the commit pushed');
+    assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, P.landedMark, 'utf8')).head, tip, 'C4c marked landed at the commit pushed');
     assert.equal(JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out).state, 'landed', 'C4c show says landed');
     // read-only until merged: edit refused, and land again refused
     const e1 = P.run(['canvas', 'edit', 'demo']);
@@ -144,7 +145,7 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     assert.match(e1.text, /landed and waiting to merge/, `C4d it says so\n${e1.text}`);
     renamePage(P, 'After');
     refusedLand(P, 'C4d land again while landed', [], /landed already/);
-    const markedAt = fs.readFileSync(P.landedMark, 'utf8');
+    const markedAt = cliRead(fs.readFileSync, fs, P.landedMark, 'utf8');
     fs.writeFileSync(P.landedMark, `${JSON.stringify({ at: new Date().toISOString(), head: null })}\n`);
     refusedLand(P, 'C4d land while another runs, or stopped before its push', [], /is being landed, or a land stopped before its push: if no canvas land runs, remove docs\/devteam\/run\/canvas\/demo\.landed/);
     fs.writeFileSync(P.landedMark, markedAt);
@@ -182,7 +183,7 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     fs.writeFileSync(outside, 'not the canvas\n');
     fs.symlinkSync(outside, path.join(P.dir, 'leak.txt'));
     refusedLand(P, 'C4i a file in the folder that is a link out of it', [], /leak\.txt is not a plain file/);
-    assert.equal(fs.readFileSync(outside, 'utf8'), 'not the canvas\n', 'C4i nothing written where it points');
+    assert.equal(cliRead(fs.readFileSync, fs, outside, 'utf8'), 'not the canvas\n', 'C4i nothing written where it points');
     fs.rmSync(path.join(P.dir, 'leak.txt'));
     // the folder itself a link (draftDirOk; kit-655 final-2b F1): refused, nothing read or written there
     const away = path.join(P.base, 'demo-away');
@@ -321,12 +322,12 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     assert.ok(tracked.length >= 2, 'C9b two tracked files outside the folder to mark');
     for (const [flag, file] of [['--skip-worktree', tracked[0]], ['--assume-unchanged', tracked[1]]]) {
       const f = path.join(P.wt, file);
-      const was = fs.readFileSync(f, 'utf8');
+      const was = cliRead(fs.readFileSync, fs, f, 'utf8');
       fs.writeFileSync(f, `${was}a local edit\n`);
       P.g(['update-index', flag, file], P.wt);
       assert.equal(P.g(['status', '--porcelain'], P.wt).includes(file), false, `C9b ${flag} hides ${file}'s edit from status`);
       refusedLand(P, `C9b a ${flag} edit outside the folder`, [], new RegExp(`marks ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} skip-worktree or assume-unchanged, outside`));
-      assert.equal(fs.readFileSync(f, 'utf8'), `${was}a local edit\n`, `C9b the ${flag} edit kept`);
+      assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8'), `${was}a local edit\n`, `C9b the ${flag} edit kept`);
       P.g(['update-index', flag.replace('--', '--no-'), file], P.wt);
       back();
     }
@@ -412,7 +413,7 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     // after landing would overwrite it, so land refuses and the file is kept (final-3b F1)
     back();
     const exclude = path.join(P.old, '.git', 'info', 'exclude');
-    const excludeWas = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : null;
+    const excludeWas = fs.existsSync(exclude) ? cliRead(fs.readFileSync, fs, exclude, 'utf8') : null;
     fs.mkdirSync(path.dirname(exclude), { recursive: true });
     fs.writeFileSync(exclude, `${excludeWas ?? ''}local-notes.txt\n`);
     const notes = path.join(P.wt, 'local-notes.txt');
@@ -428,7 +429,7 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     })(), '-p', mainWas, '-m', 'main adds local-notes.txt'], P.old);
     P.g(['push', '-q', 'origin', `${addsNotes}:refs/heads/main`], P.old);
     refusedLand(P, 'C9f an ignored file where origin\'s main has added one', [], /holds local-notes\.txt where origin's main has added a file since the branch left it, and the move after landing would overwrite it \(an untracked or ignored file, or a folder, tracked or not\)/);
-    assert.equal(fs.readFileSync(notes, 'utf8'), 'my own notes\n', 'C9f the ignored notes kept');
+    assert.equal(cliRead(fs.readFileSync, fs, notes, 'utf8'), 'my own notes\n', 'C9f the ignored notes kept');
     P.g(['push', '-q', '--force', 'origin', `${mainWas}:refs/heads/main`], P.old);
     P.g(['fetch', '-q', 'origin'], P.old);
     fs.rmSync(notes);
@@ -589,7 +590,7 @@ test('C10r: landing over an origin main that changed, deleted and added files ou
     // run as a hook in the main checkout would be, with git's GIT_INDEX_FILE naming the main checkout's index: the
     // worktree's git takes none of it, and that index is left as it was (final-12 F1)
     const mainIndex = path.join(P.old, '.git', 'index');
-    const mainIndexWas = crypto.createHash('sha256').update(fs.readFileSync(mainIndex)).digest('hex');
+    const mainIndexWas = crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, mainIndex)).digest('hex');
     // and with a caller's git -c (GIT_CONFIG_PARAMETERS) naming a hooks folder, which would beat land's pins: no hook
     // runs in the worktree's git (final-13 M2, final-13b M1)
     const hooks = path.join(P.base, 'caller-hooks');
@@ -599,18 +600,18 @@ test('C10r: landing over an origin main that changed, deleted and added files ou
     try { landed = landsOn(P, 'C10r', [], { ...P.ENV, GIT_INDEX_FILE: mainIndex, GIT_CONFIG_PARAMETERS: `'core.hookspath'='${hooks}'` }); } finally { fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o755); }
     const { tip, r } = landed;
     assert.doesNotMatch(r.out, /tools\/fa\b/, `C10r a file main made a folder is not named (final-10 F2)\n${r.text}`);
-    assert.equal(fs.readFileSync(path.join(P.wt, 'tools', 'fa', 'x'), 'utf8'), 'main put a folder here\n', 'C10r the folder main put in place of a file written');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(P.wt, 'tools', 'fa', 'x'), 'utf8'), 'main put a folder here\n', 'C10r the folder main put in place of a file written');
     if (!asRoot) assert.match(r.out, /landed at [0-9a-f]{40}; read-only until merged .*\. Main deleted tools\/ro\/stuck\.txt, which land couldn't remove from \.worktrees\/chore-canvas-demo: remove it there/, `C10r the file land couldn't remove, named (final-9b M1)\n${r.text}`);
-    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(mainIndex)).digest('hex'), mainIndexWas, 'C10r the main checkout\'s index, named by GIT_INDEX_FILE, untouched');
+    assert.equal(crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, mainIndex)).digest('hex'), mainIndexWas, 'C10r the main checkout\'s index, named by GIT_INDEX_FILE, untouched');
     assert.equal(P.g(['status', '--porcelain', '--untracked-files=no'], P.old), '', 'C10r the main checkout clean');
-    assert.equal((fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8') : '').split('\n').filter((l) => l && fs.realpathSync(l) === fs.realpathSync(P.wt)).length, 0, 'C10r no hook of the caller\'s ran in the worktree');
+    assert.equal((fs.existsSync(ran) ? cliRead(fs.readFileSync, fs, ran, 'utf8') : '').split('\n').filter((l) => l && fs.realpathSync(l) === fs.realpathSync(P.wt)).length, 0, 'C10r no hook of the caller\'s ran in the worktree');
     assert.equal(P.head(), tip, 'C10r the worktree is at the landed commit');
     assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt), asRoot ? '' : '?? tools/ro/stuck.txt', 'C10r nothing differs from the landed commit (but the file named)');
     assert.equal(P.g(['diff', '--cached', '--name-only'], P.wt), '', 'C10r the index is the commit\'s');
-    assert.equal(fs.readFileSync(path.join(P.wt, 'tools', 'kept.txt'), 'utf8'), 'main changed this\n', 'C10r main\'s change written');
-    assert.equal(fs.readFileSync(path.join(P.wt, 'newdir', 'sub', 'added.txt'), 'utf8'), 'main added this\n', 'C10r main\'s new file written');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(P.wt, 'tools', 'kept.txt'), 'utf8'), 'main changed this\n', 'C10r main\'s change written');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(P.wt, 'newdir', 'sub', 'added.txt'), 'utf8'), 'main added this\n', 'C10r main\'s new file written');
     assert.equal(fs.existsSync(path.join(P.wt, 'tools', 'deep')), false, 'C10r main\'s deleted file gone, and its emptied folder');
-    assert.equal(fs.readFileSync(path.join(P.wt, 'scratch-notes.txt'), 'utf8'), 'my notes\n', 'C10r an ignored file elsewhere kept');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(P.wt, 'scratch-notes.txt'), 'utf8'), 'my notes\n', 'C10r an ignored file elsewhere kept');
   } finally { P.done(); }
 });
 
@@ -620,14 +621,14 @@ test('C11: with forge "git", canvas land writes the PR text to run/pr/ instead o
     P.make();
     // the fixture's project is github's; main switched back to forge "git"
     const sf = path.join(P.old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "github"', '"forge": "git"'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "github"', '"forge": "git"'));
     P.g(['commit', '-qam', 'forge git'], P.old);
     P.g(['push', '-q', 'origin', 'main'], P.old);
     renamePage(P, 'No forge');
     const calls = P.ghCalls();
     landsOn(P, 'C11a', ['--title', 'the demo canvas']);
     const f = path.join(P.old, 'docs/devteam/run/pr', `${BR}.md`);
-    assert.match(fs.readFileSync(f, 'utf8'), new RegExp(`^# ${BR}: the demo canvas$`, 'm'), 'C11a the PR text, titled');
+    assert.match(cliRead(fs.readFileSync, fs, f, 'utf8'), new RegExp(`^# ${BR}: the demo canvas$`, 'm'), 'C11a the PR text, titled');
     assert.equal(P.ghCalls(), calls, 'C11a no gh call');
   } finally { P.done(); }
 });
@@ -644,7 +645,7 @@ test('C12: land reads and moves the canvas\'s own worktree alone, and runs nothi
     write(path.join(decoy, 'decoy.txt'), 'decoy\n');
     P.g(['add', 'decoy.txt'], decoy);
     P.g(['-c', 'user.name=d', '-c', 'user.email=d@d', 'commit', '-qm', 'decoy'], decoy);
-    const gitFile = fs.readFileSync(path.join(P.wt, '.git'), 'utf8');
+    const gitFile = cliRead(fs.readFileSync, fs, path.join(P.wt, '.git'), 'utf8');
     fs.writeFileSync(path.join(P.wt, '.git'), `gitdir: ${path.join(decoy, '.git')}\n`);
     refusedLand(P, 'C12a a .git naming another repository', [], /\.git doesn't name the git folder git made/);
     assert.deepEqual(fs.readdirSync(decoy).sort(), ['.git', 'decoy.txt'], 'C12a the other checkout untouched');
@@ -660,7 +661,7 @@ test('C12: land reads and moves the canvas\'s own worktree alone, and runs nothi
     P.g(['config', '--worktree', '--unset', 'core.worktree'], P.wt);
     // C12d: the admin folder's commondir names another git folder (a copy of this one, refs and all): refused (spec-3 F1)
     const adm = P.g(['rev-parse', '--absolute-git-dir'], P.wt);
-    const cdWas = fs.readFileSync(path.join(adm, 'commondir'), 'utf8');
+    const cdWas = cliRead(fs.readFileSync, fs, path.join(adm, 'commondir'), 'utf8');
     const other = path.join(P.base, 'other.git');
     P.g(['clone', '-q', '--bare', P.old, other], P.base);
     fs.writeFileSync(path.join(adm, 'commondir'), `${other}\n`);

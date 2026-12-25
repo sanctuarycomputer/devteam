@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { kit } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // t.after runs hooks in the order they were added and skips the rest once one throws, so a folder's
 // removal added before the dashboards writing into it ran first, could fail, and left them running:
@@ -52,7 +53,7 @@ export function defer(t, fn) {
 // ----- the box line: what the box's image is, and who serves its hub ------------------------------
 // The Overview's one line on a box, built by a pure block of hub.html from /box.json's image and the
 // latest /instances.json, run here as dashboard.test.mjs runs index.html's: no Chrome needed.
-export const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+export const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
 
 // ----- the Overview in Chrome, on hellos the test writes (kit-94) ---------------------------------
 // A hub of the test's own: one server serves hub.html, an instances.json the test changes as it goes

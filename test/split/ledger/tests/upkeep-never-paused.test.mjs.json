@@ -1,0 +1,6 @@
+{
+  "file": "test/upkeep-never-paused.test.mjs",
+  "ticket": "kit-1771-apps-port-canvas-library-and-small",
+  "sha256": "88c43247ee1693419acbd8d273a6b333ad5f5a5d3bcfcd779efa500ac3384879",
+  "source_sha256": "8311dc95d2f7a4e41e359fd48000284481b7358015683598e1e2a6af0c6dfc7c"
+}

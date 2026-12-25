@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { write, json, multiFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const H = 3600000;
 const iso = (agoH) => new Date(Date.now() - agoH * H).toISOString();
@@ -87,7 +88,7 @@ test('link PR duties: unreviewed and unanswered PRs, and a release that is due',
     g(['push', '-q', 'origin', 'main', 'v1'], F.companion);
 
     assert.match(okIn(old, ['observe-metrics'], SUP, withGh), /recorded/);
-    const calls = fs.readFileSync(logf, 'utf8').trim().split('\n');
+    const calls = cliRead(fs.readFileSync, fs, logf, 'utf8').trim().split('\n');
     assert.ok(!/\bcommits\b/.test(calls.find((c) => c.startsWith('pr list'))), `no commits field: GitHub refuses its node count (${calls[0]})`);
     assert.deepEqual(calls.filter((c) => c.startsWith('pr list')).map((c) => / -R (\S+)/.exec(c)?.[1]), ['usbclub/console'], `only the GitHub link is asked: ${calls.join(' | ')}`);
     const findings = json(okIn(old, ['metrics', '--json'])).findings;
@@ -105,11 +106,11 @@ test('link PR duties: unreviewed and unanswered PRs, and a release that is due',
     assert.ok(json(okIn(old, ['log', '--type', 'observation', '--json'])).some((o) => o.kind === 'pr-unreviewed' && o.subject === 'console#11'), 'observed');
 
     // a fresh read is reused: the next tick doesn't ask gh again
-    const asked = () => fs.readFileSync(logf, 'utf8').trim().split('\n').filter((c) => c.startsWith('pr list')).length;
+    const asked = () => cliRead(fs.readFileSync, fs, logf, 'utf8').trim().split('\n').filter((c) => c.startsWith('pr list')).length;
     okIn(old, ['observe-metrics'], SUP, withGh);
     assert.equal(asked(), 1, 'a read under 10 min old is reused');
     const prsFile0 = path.join(old, 'docs/devteam/run/link-prs.json');
-    const setAt = (h) => { const j = JSON.parse(fs.readFileSync(prsFile0, 'utf8')); j.console.at = iso(h); fs.writeFileSync(prsFile0, JSON.stringify(j)); };
+    const setAt = (h) => { const j = JSON.parse(cliRead(fs.readFileSync, fs, prsFile0, 'utf8')); j.console.at = iso(h); fs.writeFileSync(prsFile0, JSON.stringify(j)); };
     setAt(8 / 60);
     okIn(old, ['observe-metrics'], SUP, withGh);
     assert.equal(asked(), 1, 'an 8 min old read is still reused');
@@ -117,14 +118,14 @@ test('link PR duties: unreviewed and unanswered PRs, and a release that is due',
     okIn(old, ['observe-metrics'], SUP, withGh);
     assert.equal(asked(), 2, 'a 12 min old read is read again (the reuse is 10 min)');
     const prsFile = path.join(old, 'docs/devteam/run/link-prs.json');
-    const backdate = (k, h) => { const j = JSON.parse(fs.readFileSync(prsFile, 'utf8')); if (h === null) delete j.console[k]; else j.console[k] = iso(h); fs.writeFileSync(prsFile, JSON.stringify(j)); };
+    const backdate = (k, h) => { const j = JSON.parse(cliRead(fs.readFileSync, fs, prsFile, 'utf8')); if (h === null) delete j.console[k]; else j.console[k] = iso(h); fs.writeFileSync(prsFile, JSON.stringify(j)); };
 
     // gh fails right after a good read (35 min old, so it is asked again): the PR findings go
     // quietly though the last read is fresh; the tick carries on
     backdate('at', 35 / 60);
     write(path.join(bin, 'gh'), '#!/bin/sh\necho "HTTP 401: Bad credentials" >&2\nexit 1\n');
     assert.match(okIn(old, ['observe-metrics'], SUP, withGh), /recorded/);
-    assert.ok(JSON.parse(fs.readFileSync(prsFile, 'utf8')).console.failing_since, 'the failed read is recorded');
+    assert.ok(JSON.parse(cliRead(fs.readFileSync, fs, prsFile, 'utf8')).console.failing_since, 'the failed read is recorded');
     const after = json(okIn(old, ['metrics', '--json'])).findings;
     assert.ok(!after.some((x) => x.kind.startsWith('pr-')), 'no PR findings without a good read');
     assert.ok(!after.some((x) => x.kind === 'link-prs-unread'), 'one failed read is not yet a finding');
@@ -154,7 +155,7 @@ test('maintain is set through link set and link add, as an object, by a governan
   const { old, okIn, runIn } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   const QID = /q-[0-9]+-[0-9]+-supervisor/;
-  const block = () => JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync(F.settingsFile, 'utf8'))[1]);
+  const block = () => JSON.parse(/```json devteam\s*\n([\s\S]*?)\n```/.exec(cliRead(fs.readFileSync, fs, F.settingsFile, 'utf8'))[1]);
   try {
     const out = okIn(old, ['link', 'set', 'console', 'maintain', '{"prs":true}'], SUP);
     const qid = QID.exec(out)?.[0];

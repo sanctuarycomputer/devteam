@@ -1,7 +1,7 @@
 // kit-1011 (ruling m-20261129-230908207): hub-threads, the pin layer: what a point is on, the pin cursor and pin mode, where a card opens, the drafts (H 2584-2797, but the lib's lines and the boot's listeners): ported
 // statement for statement from hub.html at 91c788ae by checks/gen.mjs (the ticket's records), in H's order and words.
 // Nothing runs at the module's top level but its declarations.
-import { OP_PARTS, T_TITLE_MAX, T_TURN_MAX, tBytes, tCut, tlDraftKey, tLine, tPlace } from '../../lib/hub-threads-rules';
+import { OP_PARTS, T_TITLE_MAX, T_TURN_MAX, tBytes, tCut, tlDraftKey, tLine, tPlace, tRoom } from '../../lib/hub-threads-rules';
 import { $ } from '../hub-shell/panes';
 import { tlDraw } from './card';
 import { hubShellState as hs } from '../hub-shell/state';
@@ -109,4 +109,4 @@ export const tlDraftSet = (key: Loose, text: Loose) => (text ? lsSet(tlDraftKey(
 export function tlDraftPrune() {
   try { for (const k of Object.keys(localStorage)) if ([tlDraftKey('new:'), tlDraftKey('pending-')].some((x: Loose) => k.startsWith(x)) && !(Date.now() - (lsGet(k)?.at ?? 0) < 7 * 86400000)) lsDel(k); } catch {}
 }
-export function tlBytes() { const n = tBytes($('tl-c-text').value.trim()); const b = $('tl-c-bytes'); b.textContent = n > T_TURN_MAX * 0.8 ? `${n} / ${T_TURN_MAX} bytes` : ''; b.classList.toggle('err', n > T_TURN_MAX); }
+export function tlBytes() { const n = tRoom($('tl-c-text').value.trim()); const b = $('tl-c-bytes'); b.textContent = n > T_TURN_MAX * 0.8 ? `${n} / ${T_TURN_MAX} bytes` : ''; b.classList.toggle('err', n > T_TURN_MAX); }

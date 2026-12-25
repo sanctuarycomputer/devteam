@@ -1,7 +1,7 @@
 diff --git a/test/planner-asks-owner.fix-19.test.mjs b/test/planner-asks-owner.fix-19.test.mjs
 --- a/test/planner-asks-owner.fix-19.test.mjs
 +++ b/test/planner-asks-owner.fix-19.test.mjs
-@@ -4,11 +4,36 @@
+@@ -4,11 +4,39 @@
  import { test } from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
@@ -19,6 +19,9 @@ diff --git a/test/planner-asks-owner.fix-19.test.mjs b/test/planner-asks-owner.f
 +const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
 +const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
 +const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
++// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
++// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
++const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 +const appState = (ctx) => Object.assign(ctx, {
 +  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
 +  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
@@ -39,9 +42,21 @@ diff --git a/test/planner-asks-owner.fix-19.test.mjs b/test/planner-asks-owner.f
  
  test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', async (t) => {
    const F = fixture('planner-asks-r19');
-@@ -285,17 +310,17 @@
+@@ -254,7 +282,7 @@ test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', asy
+     assert.match(F.run(F.old, ['thread', 'reply', T, 'x', `--client=${id}`, '--off-subject', 'x'], F.SUP).err, /--client goes with the owner's own turn/);
+   });
  
-   await t.test("page (final N's minor): tlSend sends a Send id; a resend of the same words after a failure carries the same one, a new Send a new one", async () => {
+-  await t.test("page (final M's minors, N F2): a dismissal is of the question shown, the choice stays answering none until one is picked; each choice shows the words first seen; the Send id is kept for a resend", async () => {
++  await t.test("page (final M's minors, N F2): a dismissal is of the question shown, the choice stays answering none until one is picked; each choice shows the words first seen; the Send id is kept for a resend", { skip: NO_STRIP }, async () => {
+     const vm = await import('node:vm');
+     const load = await pageChip(vm);
+     const Q = (id, h = 'a'.repeat(32)) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
+@@ -283,19 +311,19 @@ test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', asy
+     assert.equal(c1.api.tlChip(t1), null);
+   });
+ 
+-  await t.test("page (final N's minor): tlSend sends a Send id; a resend of the same words after a failure carries the same one, a new Send a new one", async () => {
++  await t.test("page (final N's minor): tlSend sends a Send id; a resend of the same words after a failure carries the same one, a new Send a new one", { skip: NO_STRIP }, async () => {
      const vm = await import('node:vm');
 -    const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
 +    const src = appText(...CHIP_FILES);

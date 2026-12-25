@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { addTicket, moveErrors, phase, project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const DAY = 86400000;
 const dayFromNow = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
@@ -204,7 +205,7 @@ test('waits A8: a superseded ticket, a dropped chore or a withdrawn question fai
     const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - DAY).toISOString().slice(0, 10);
     const dir = path.join(P.F.old, 'docs/devteam/run/log');
     for (const f of fs.readdirSync(dir).map((x) => path.join(dir, x))) {
-      const s = fs.readFileSync(f, 'utf8');
+      const s = cliRead(fs.readFileSync, fs, f, 'utf8');
       if (s.includes('"id":"fc-06-dated"')) fs.writeFileSync(f, s.replace(/("id":"fc-06-dated"[^\n]*"held_until":")[^"]+"/, `$1${yesterday}"`));
     }
     const m = P.raw('ticket:fc-06-dated');
@@ -222,7 +223,7 @@ test('waits A8: a superseded ticket, a dropped chore or a withdrawn question fai
     const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - DAY).toISOString().slice(0, 10);
     const dir = path.join(P.F.old, 'docs/devteam/run/log');
     for (const f of fs.readdirSync(dir).map((x) => path.join(dir, x))) {
-      const s = fs.readFileSync(f, 'utf8');
+      const s = cliRead(fs.readFileSync, fs, f, 'utf8');
       if (s.includes('"id":"fc-11-asked"')) fs.writeFileSync(f, s.replace(/("id":"fc-11-asked"[^\n]*"held_until":")[^"]+"/, `$1${yesterday}"`));
     }
     const m = P.raw('ticket:fc-11-asked');
@@ -300,7 +301,7 @@ test('waits A10: a supervisor\'s drain whose cause merged is Release the drain (
     const dir = path.join(P.F.old, 'docs/devteam/run/log');
     let n = 0;
     for (const f of fs.readdirSync(dir).map((x) => path.join(dir, x))) {
-      const s = fs.readFileSync(f, 'utf8');
+      const s = cliRead(fs.readFileSync, fs, f, 'utf8');
       const t2 = s.replace(new RegExp(`("id":"${G}"[^\\n]*"hold_until":")[^"]+"`), (_, a) => { n += 1; return `${a}${yesterday}"`; });
       if (t2 !== s) fs.writeFileSync(f, t2);
     }
@@ -453,7 +454,7 @@ test('waits A12: two wait loops that share tickets give T2l to the same ticket a
 });
 
 test('waits: each check name this ticket adds is one real test', () => {
-  const self = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  const self = cliRead(fs.readFileSync, fs, new URL(import.meta.url), 'utf8');
   const tag = ['waits', ' A'].join('');
   const found = [...self.matchAll(new RegExp(`${tag}(\\d+):`, 'g'))];
   assert.deepEqual(found.map((m) => Number(m[1])).sort((a, b) => a - b), [6, 7, 8, 9, 10, 11, 12], 'the checks this ticket adds, once each');
@@ -468,5 +469,5 @@ test('waits: each check name this ticket adds is one real test', () => {
   const here = path.dirname(new URL(import.meta.url).pathname);
   const DT = path.join(here, '..', 'docs/devteam/scripts/devteam.mjs');
   const fixtures = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? fixtures(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
-  for (const f of [...fixtures(path.join(here, 'fixtures', 'waits-rows')), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(fs.readFileSync(f, 'utf8')), `no check name in ${path.relative(here, f)}`);
+  for (const f of [...fixtures(path.join(here, 'fixtures', 'waits-rows')), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(cliRead(fs.readFileSync, fs, f, 'utf8')), `no check name in ${path.relative(here, f)}`);
 });

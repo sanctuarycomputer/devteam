@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { pruneFixture, linux, key, age, pause, of, sid as fixedSid, IDLE, IDLE_SH } from './lib/prune-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const procs = { skip: !linux && 'the process classes read /proc' };
 const short = (id) => String(BigInt(`0x${crypto.createHash('sha256').update(id).digest('hex').slice(0, 16)}`) % 1000000000000n).padStart(12, '0');
@@ -119,7 +120,7 @@ test('only the folder of a session that is over for good is set aside, and --res
     assert.ok(F.manifest().some((l) => l.op === 'take' && l.from === fs.realpathSync(S) + `/${short(sid(1))}`));
     const back = F.run(['machine', 'prune', '--restore', /\((.*)\)/.exec(took.done)[1]], {}, base);
     assert.equal(back.status, 0, back.err);
-    assert.equal(fs.readFileSync(path.join(over, 'scratchpad', DEEP, 'f.txt'), 'utf8').length, 2048);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(over, 'scratchpad', DEEP, 'f.txt'), 'utf8').length, 2048);
     assert.deepEqual(F.lines(F.prune(), over).filter(([, s]) => s), [], 'put back by hand: left alone');
     // a full run holds the rest until the 48 hours are over, and only then removes them
     const held = () => fs.readdirSync(F.quarantine).filter((n) => /^\d{14}-/.test(n) && fs.existsSync(path.join(F.quarantine, n, 'item')));

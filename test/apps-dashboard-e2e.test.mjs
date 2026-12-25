@@ -2,7 +2,7 @@
 // tab walk every page, redirect and peek kind, the threads panel and a viewer path, check the page globals the
 // tests read (spec §1), and find no error, no unhandled rejection, no console.error and no CSP violation.
 // Runs in the tree only (node test/split/apps-try.mjs test/apps-dashboard-e2e.test.mjs); elsewhere it skips,
-// saying why. In a tree with CI set, a Chrome it can't drive fails it instead.
+// saying why. In a tree with CI set, no Chrome fails it instead (before Node 22, no WebSocket: it skips).
 // Ports: +2 hub, +3 instance base (the dashboard is pinned with --port, so it scans nothing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,14 +14,19 @@ import vm from 'node:vm';
 import { PORTS, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { landArtifact, VIEWER_MOCK } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KIT = path.join(ROOT, 'docs', 'devteam');
 // the tree: its CLI serves the built apps (as test/apps-design-system.test.mjs reads it)
 const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'));
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !inTree ? 'not in the tree: its CLI (docs/devteam/scripts/cli.mjs) serves the built dashboard app (node test/split/apps-try.mjs test/apps-dashboard-e2e.test.mjs)'
+  : noSocket ? noSocket
   : cantDrive && !process.env.CI ? cantDrive
   : false;
 
@@ -33,7 +38,7 @@ const REDIRECTS = {
   'loop/observe': 'loop',
   inbox: 'overview?th=inbox', questions: 'overview?th=inbox',
 };
-const PEEKS = ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'artifact', 'preview'];
+const PEEKS = ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'chore', 'artifact', 'preview'];
 // E4's kinds: the two viewers open as documents of their own (E6)
 const PEEK_KINDS = PEEKS.filter((k) => k !== 'artifact' && k !== 'preview');
 // index.html opens every one of them on an id that isn't there, as a not-found peek (the old page's own run,
@@ -163,7 +168,7 @@ async function e2eFixture(t) {
   const devtools = async () => {
     if (browser) return browser;
     const profile = path.dirname(chrome.tmp);
-    const [dport, wsPath] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+    const [dport, wsPath] = cliRead(fs.readFileSync, fs, path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
     const ws = new WebSocket(`ws://127.0.0.1:${dport}${wsPath}`);
     await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no browser DevTools socket')); });
     later(() => ws.close());
@@ -213,14 +218,11 @@ const PANEL_SAYS = "({ hash: location.hash, open: document.body.classList.contai
 const ON_INBOX = `${PANEL_OPEN} && document.querySelector('#th-tabs [role="tab"][data-tab="inbox"]')?.getAttribute('aria-selected') === 'true' && ${SEEN('#th-inbox')}`;
 const DRAWER_OPEN = (kind) => `typeof DRAWER === 'object' && DRAWER !== null && DRAWER.kind === ${JSON.stringify(kind)} && document.querySelector('#drawer')?.hidden === false`;
 
-// kit-1565: the app's table against index.html's, entry by entry and in order. The one exception is 'chore' (a peek kind
-// and its home), which kit-1772 ports: the page's table without it must be the app's exactly, so this fails when the
-// app gains 'chore', and kit-1772 takes KIT_1772 out. The tree has no index.html: there, this file's own copies stand
-// for it, and where index.html is, they are held to it too.
-const KIT_1772 = 'chore';
-test("the app's SHELL_ROUTES is index.html's, but for kit-1772's 'chore'", () => {
+// kit-1565: the app's table against index.html's, whole, entry by entry and in order. The tree has no index.html: there,
+// this file's own copies stand for it, and where index.html is, they are held to it too.
+test("the app's SHELL_ROUTES is index.html's", () => {
   const table = (file) => {
-    const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(ROOT, file), 'utf8');
     const a = src.indexOf('/* shell-routes start */'), b = src.indexOf('/* shell-routes end */');
     assert.ok(a >= 0 && b > a, `${file} holds the shell-routes block`);
     // the app's two declarations without their `export ` and types
@@ -232,8 +234,7 @@ test("the app's SHELL_ROUTES is index.html's, but for kit-1772's 'chore'", () =>
   assert.deepEqual({ pages: app.pages, peeks: app.peeks, redirects: app.redirects }, { pages: PAGES, peeks: PEEKS, redirects: Object.entries(REDIRECTS) }, "the app's table is this file's copies");
   if (!fs.existsSync(path.join(KIT, 'dashboard', 'index.html'))) return;
   const page = table('docs/devteam/dashboard/index.html');
-  assert.ok(page.peeks.includes(KIT_1772), "index.html has 'chore': with it gone from there, the exception goes too");
-  assert.deepEqual(app, { ...page, peeks: page.peeks.filter((k) => k !== KIT_1772), links: page.links.filter(([k]) => k !== KIT_1772) }, "the app's table is index.html's without 'chore' (kit-1772: take the exception out)");
+  assert.deepEqual(app, page, "the app's table is index.html's");
 });
 
 test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 }, async (t) => {
@@ -316,6 +317,9 @@ test('the dashboard app end to end, in the tree', { skip: SKIP, timeout: 280000 
     await p.ev("window.__heads = []; addEventListener('hashchange', (e) => __heads.push(new URL(e.newURL).hash)); void 0");
     await p.click('#loop-tabs [data-tab="orient"]');
     await soon("location.hash === '#loop/orient' && document.querySelector('#loop-tabs [data-tab=\"orient\"]').getAttribute('aria-selected') === 'true'", 'Orient chosen, at #loop/orient');
+    // the tab is drawn at the press, before its hashchange comes (pageTabGo, as index.html): wait for that, then for any later one
+    await soon('__heads.length > 0', "the press's hashchange");
+    await p.ev('new Promise((r) => setTimeout(r, 300))');
     assert.deepEqual(await p.ev('JSON.stringify(__heads)').then(JSON.parse), ['#loop/orient'], 'the one address the press wrote');
   });
 

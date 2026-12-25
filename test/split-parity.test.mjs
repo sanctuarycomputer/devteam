@@ -34,7 +34,14 @@ const pWork = path.join(tmp, 'p-work');
 const pSplit = path.join(tmp, 'p-split');
 fs.mkdirSync(pSplit);
 for (const m of fs.readdirSync(path.join(root, 'test', 'split')).filter((f) => /^manifest.*\.json$/.test(f))) fs.copyFileSync(path.join(root, 'test', 'split', m), path.join(pSplit, m));
-const P = run(process.execPath, [tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' }, timeout: 240000 });
+// P's run is a plain process, as test-stress runs the tool, and its stdout the JSON alone (kit-1880). In the tree,
+// pages() imports the tree's test/lib/chrome.mjs (the apps-tests copy), whose top-level afterEach starts node's test
+// runner, which writes to stdout as the run ends: its summary, or, with NODE_TEST_CONTEXT (node --test gives each
+// file one), its stream to a parent that isn't there. Without that variable and with the flags, it goes to stderr.
+// At the source nothing loads node:test, and neither changes anything.
+const pEnv = { ...env, HOME: pHome, DEVTEAM_TEST_CONCURRENCY: '2' };
+delete pEnv.NODE_TEST_CONTEXT;
+const P = run(process.execPath, ['--test-reporter=tap', '--test-reporter-destination=stderr', tool, '--at', 'HEAD', '--repo', root, '--split-dir', pSplit, '--work', pWork, '--files', FAST.join(','), '--startup-runs', '3', '--json'], { cwd: tmp, env: pEnv, timeout: 480000 });
 const pr = (() => { try { return JSON.parse(P.stdout); } catch { return null; } })();
 // In a built tree (the kit in modules: package.json's devteam.layout is 2), P's run takes the tree as its
 // source, and a tree is not a split source (its gateway.mjs is already split), so P2 and C28 skip there,
@@ -47,16 +54,18 @@ const inTree = (dir) => {
 const TREE = inTree(root);
 
 test('P1: --at HEAD writes parity.json and parity.md with every field the summary names', () => {
-  assert.ok(pr, `no JSON (exit ${P.status}): ${P.stderr.slice(-2000)}`);
+  // the first line names what stdout ended with: a report keeps only a failure's first line
+  assert.ok(pr, `no JSON (exit ${P.status}${P.signal ? `, ${P.signal}` : ''}${P.error ? `, ${P.error.code ?? P.error.message}` : ''}); stdout ends ${JSON.stringify((P.stdout ?? '').slice(-120))}\nstderr: ${(P.stderr ?? '').slice(-2000)}`);
   assert.equal(pr.parity, 1);
   assert.match(pr.sha, /^[0-9a-f]{40}$/);
-  if (!pr.split.ok) { assert.equal(pr.clean, false); assert.ok(pr.split.error); return; }
+  // the split works at the source and in the tree (kit-1775): a tree not built is a failure, never an early pass
+  assert.ok(pr.split.ok, `the tree was built: ${pr.split.error}`);
   assert.equal(typeof pr.verify.clean, 'boolean');
   assert.ok(Array.isArray(pr.stale));
   assert.ok(Array.isArray(pr.failing));
   assert.ok(Array.isArray(pr.unported_vm));
   assert.equal(typeof pr.startup.ratio, 'number');
-  assert.equal(pr.pages, fs.existsSync(path.join(root, 'apps')) ? pr.pages : 'no apps yet');
+  assert.ok(fs.existsSync(path.join(root, 'apps')) ? Array.isArray(pr.pages) : pr.pages === 'no apps yet', `pages: ${JSON.stringify(pr.pages)?.slice(0, 200)}`);
   assert.ok(Array.isArray(pr.page_commits.unacknowledged) || pr.page_commits.why);
   const md = fs.readFileSync(path.join(pWork, 'parity.md'), 'utf8');
   for (const line of ['- Source: ', '- Verify: ', '- Stale items: ', '- Failing tests: ', '- Unported node:vm tests: ', '- Start-up (whoami, 3 runs each): ', '- Unacknowledged page commits: ']) assert.ok(md.includes(line), `parity.md lacks "${line}"`);
@@ -600,7 +609,9 @@ test('C42: first data opens a tab per load, navigates it to the page once, and e
 test('C43: today\'s dashboard, which leaves a second load in one tab unanswered, is measured over two loads, and no tab of it is left', { skip: canDrive ? false : 'needs Chrome and Node 22+ (lib/chrome.mjs canDrive)' }, async (t) => {
   const chrome = await openChrome();
   t.after(() => chrome.close());
-  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(root, 'docs/devteam/dashboard/index.html')) });
+  // in the tree, today's dashboard is the app's exported page, served with its files as parity's pages() serves it (kit-1007-dashboard-e2e, cause C)
+  const appOut = path.join(root, 'docs/devteam/apps/dashboard');
+  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(appOut, 'index.html')), out: appOut });
   t.after(() => today.close());
   // Page.close is answered before Chrome drops the tab from its list (on the box it is still listed up to
   // 91 ms after the answer, kit-1452), so one read of the list races the tab's own close. The query tab
@@ -721,14 +732,31 @@ test('C27: the parity parts get test.yml\'s tools and switches: the same pinned 
 });
 
 const job = (name) => { const m = new RegExp(`^  ${name}:\\n((?:    .*\\n|\\s*\\n)*)`, 'm').exec(stress); return m ? m[1] : null; };
-test('C10: test-stress runs parity daily and on PRs touching test/split, apps, package.json, devteam.mjs or an old page; stress never on a PR; test.yml has no parity', () => {
+test('C10: test-stress runs parity daily and on PRs touching test/split, apps, package.json or devteam.mjs; stress never on a PR; test.yml has no parity', () => {
   const on = /^on:\n((?:  .*\n)+)/m.exec(stress)?.[1] ?? '';
-  assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json', 'docs\/devteam\/scripts\/devteam\.mjs', 'docs\/devteam\/dashboard\/index\.html', 'docs\/devteam\/dashboard\/hub\.html', 'docs\/devteam\/dashboard\/canvas\.html', 'docs\/devteam\/dashboard\/browser\.html', 'docs\/devteam\/dashboard\/devteam-ui\.js', 'docs\/devteam\/dashboard\/devteam-ui\.css'\]\n/m);
+  assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json', 'docs\/devteam\/scripts\/devteam\.mjs'\]\n/m);
   assert.match(on, /^  schedule:/m);
-  // and never on a release check's dispatch (kit-1201)
-  assert.match(job('stress') ?? '', /^    if: github\.event_name != 'pull_request' && !inputs\.release_nodes$/m);
+  // what each event starts, from the jobs' own conditions (parity-test and parity-report need parity-build)
+  const starts = (event_name, inputs = {}) => ['stress', 'release', 'parity-build', 'rehearsal'].filter((j) => new Function('github', 'inputs', `return !!(${/^    if: (.*)$/m.exec(job(j))[1]})`)({ event_name }, inputs));
+  assert.deepEqual(starts('schedule'), ['stress', 'parity-build'], 'the daily schedule');
+  assert.deepEqual(starts('pull_request'), ['parity-build'], 'a pull request');
+  assert.deepEqual(starts('push'), ['rehearsal'], 'a push to main');
+  assert.deepEqual(starts('workflow_dispatch'), ['stress'], 'a plain dispatch');
+  assert.deepEqual(starts('workflow_dispatch', { rehearsal: true }), ['rehearsal'], 'a rehearsal\'s dispatch');
+  assert.deepEqual(starts('workflow_dispatch', { release_nodes: true }), ['release'], 'a release check\'s dispatch');
+  assert.deepEqual(starts('workflow_dispatch', { release_nodes: true, rehearsal: true }), ['release'], 'a release check\'s dispatch, whatever else it asks');
+  // the whole cutover rehearsal (kit-1860): on a push to main that changes what it runs, every case, with a time limit
+  assert.match(on, /^  push:\n    branches: \[main\]\n    paths: \['test\/split\/\*\*', 'test\/lib\/entry-trace\.mjs'\]\n/m);
+  assert.match(job('rehearsal') ?? '', /^    timeout-minutes: \d+$/m);
+  assert.match(job('rehearsal'), /^        run: node test\/split\/rehearsal\.mjs --at "\$AT" --work "\$RUNNER_TEMP\/rehearsal"$/m, 'the whole rehearsal: no --cases');
+  assert.match(stress, /^  group: test-stress-.*\(github\.event_name == 'push' \|\| inputs\.rehearsal\) && '-rehearsal'/m, 'a push or a rehearsal\'s dispatch has a concurrency group of its own');
+  const rin = /^      rehearsal:\n((?:        .*\n)+)/m.exec(stress)?.[1] ?? '';
+  assert.match(rin, /^        type: boolean$/m, 'rehearsal is a boolean input');
+  assert.match(rin, /^        default: false$/m, 'rehearsal is false by default');
+  // never on a release check's dispatch (kit-1201), a push or a rehearsal's dispatch (kit-1860)
+  assert.match(job('stress') ?? '', /^    if: github\.event_name != 'pull_request' && github\.event_name != 'push' && !inputs\.release_nodes && !inputs\.rehearsal$/m);
   for (const j of ['parity-build', 'parity-test', 'parity-report']) assert.ok(job(j), `job ${j}`);
-  assert.match(job('parity-build'), /^    if: github\.event_name != 'workflow_dispatch'$/m);
+  assert.match(job('parity-build'), /^    if: github\.event_name != 'workflow_dispatch' && github\.event_name != 'push'$/m);
   assert.match(job('parity-report'), /name: parity-report\n/);
   assert.doesNotMatch(testYml, /parity/);
 });
@@ -809,7 +837,7 @@ test('C46: the release check runs only on a dispatch with release_nodes (a boole
   assert.match(job('release'), /^    if: github\.event_name == 'workflow_dispatch' && inputs\.release_nodes$/m);
   assert.match(job('release-check'), /^    needs: release$/m);
   assert.match(job('release-check'), /^    if: always\(\) && github\.event_name == 'workflow_dispatch' && inputs\.release_nodes$/m);
-  assert.match(job('stress'), /^    if: github\.event_name != 'pull_request' && !inputs\.release_nodes$/m);
+  assert.match(job('stress'), /^    if: .* && !inputs\.release_nodes(?: |$)/m);
   assert.match(stress, /^  group: test-stress-.*inputs\.release_nodes && '-release'/m, 'a release dispatch has a concurrency group of its own');
 });
 

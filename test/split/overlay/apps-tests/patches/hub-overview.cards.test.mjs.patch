@@ -1,0 +1,42 @@
+diff --git a/test/hub-overview.cards.test.mjs b/test/hub-overview.cards.test.mjs
+index eb0333d..86a8b0e 100644
+--- a/test/hub-overview.cards.test.mjs
++++ b/test/hub-overview.cards.test.mjs
+@@ -1,9 +1,28 @@
+ // The hub's Overview in Chrome: the header, the cards, the tabs and the pills (split from test/hub-overview.test.mjs, kit-226).
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
+ import { kit, line, until } from './lib/kit.mjs';
+ import { canDrive } from './lib/chrome.mjs';
+-import { defer, hello, hubHtml } from './lib/hub-overview-fixture.mjs';
++import { defer, hello } from './lib/hub-overview-fixture.mjs';
++// kit-1765: the hub's page is the built hub (docs/devteam/apps/hub/), in place of hub.html, which the tree doesn't
++// have: its index.html at /, and its other files as kit-1021's serveBuild serves the export (the hub-overview copy's
++// lines): a regular file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
++const HUB_APP = path.join(kit, 'apps', 'hub');
++const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
++function serveBuild(s, dir, pathname) {
++  let rel;
++  try { rel = decodeURIComponent(pathname); } catch { return false; }
++  const type = BUILD_TYPES[path.extname(rel).slice(1)];
++  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
++  const file = path.join(dir, rel);
++  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
++  s.writeHead(200, { 'content-type': type });
++  s.end(fs.readFileSync(file));
++  return true;
++}
++const hubHtml = () => fs.readFileSync(path.join(HUB_APP, 'index.html'), 'utf8');
+ import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
+ import { fixtureHub, freePorts, hubPage, cardOf, tabOf } from './lib/hub-overview-chrome-fixture.mjs';
+ const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
+@@ -101,6 +120,7 @@ test('a repaint under an open ⋯ menu leaves the presence popover open, the key
+   const relay = await startPresenceFake({ hub: true, serve: (q, s) => {
+     const u = new URL(q.url, 'http://x');
+     if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
++    if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
+     if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.57.0', instances: list })); }
+     s.writeHead(404, { 'content-type': 'application/json' });
+     s.end('{}');

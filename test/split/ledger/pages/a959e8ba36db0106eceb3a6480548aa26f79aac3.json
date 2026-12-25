@@ -1,0 +1,7 @@
+{
+  "commit": "a959e8ba36db0106eceb3a6480548aa26f79aac3",
+  "pages": {
+    "docs/devteam/dashboard/index.html": "kit-1682-orientation-score-rename"
+  },
+  "note": "kit-1682 (#1487): the Awareness Score is called the Orientation Score, read from d.orientation. The ticket changed the page and the app in the same PR; kit-1950 checked that each of the seven page changes is in the app (shell-page, autonomy/pages, autonomy/awareness, overview-score, overview-hello, threads-core/state)."
+}

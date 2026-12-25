@@ -14,12 +14,16 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, testDir } from './lib/kit.mjs';
+import { kitEntry } from './lib/kit-line.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const KIT = path.join(kit, 'scripts', 'devteam.mjs');
-const src = fs.readFileSync(KIT, 'utf8');
-const df = fs.readFileSync(path.join(testDir, '..', 'cloud', 'Dockerfile'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, KIT, 'utf8');
+const df = cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'cloud', 'Dockerfile'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b}`); return src.slice(i, j); };
 const fns = vm.runInContext(`${cut('/* box-boots start */', '/* box-boots end */')}\n;({ bootNotice, tmpWords, renderEventLine, spanWords })`, vm.createContext({}));
+// the kit's command as this checkout's image runs it: the kit's script, and in the package the link to its entry
+const IMAGE_KIT = `/usr/local/bin/node /opt/devteam/${path.basename(kitEntry(kit)) === 'cli.mjs' ? 'cli.mjs' : 'kit/scripts/devteam.mjs'}`;
 const script = (name) => {
   const m = new RegExp(`COPY --chmod=755 <<'EOF' /usr/local/bin/${name}\\n([\\s\\S]*?)\\nEOF\\n`).exec(df);
   assert.ok(m, `the image has ${name}`);
@@ -40,7 +44,7 @@ function box() {
     fs.writeFileSync(path.join(bin, f), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   }
   const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LANG: 'C.UTF-8', DEVTEAM_BOX: 'off', DEVTEAM_HUB_PORT: '4977' };
-  const read = (f) => { try { return fs.readFileSync(path.join(home, f), 'utf8'); } catch { return ''; } };
+  const read = (f) => { try { return cliRead(fs.readFileSync, fs, path.join(home, f), 'utf8'); } catch { return ''; } };
   return { home, bin, env, read };
 }
 const kitRun = (B, args, env = {}) => spawnSync(process.execPath, [KIT, ...args], { cwd: B.home, encoding: 'utf8', env: { ...B.env, ...env }, timeout: 60000 });
@@ -114,7 +118,7 @@ test('box-events: no key says so in one line; with one, the key goes only in the
   assert.equal(none.status, 0, none.stderr);
   assert.equal(none.stdout.split('\n').filter(Boolean).length, 1);
   assert.match(none.stdout, /^box-events: no Render API key\. The owner adds one: .* first line of \S+\/\.box\/render-api-key, then chmod 600 it\.$/m);
-  assert.match(script('box-events'), /devteam\.mjs machine events "\$@"/);
+  assert.match(script('box-events').replaceAll(IMAGE_KIT, 'KIT'), /^exec KIT machine events "\$@"$/m);
 
   let seen = null;
   const events = [
@@ -168,7 +172,7 @@ test('the boot writes a ledger line, keeps the last readings, words the notice a
   fs.writeFileSync(path.join(B.bin, 'box-healthwatch'), '#!/bin/sh\necho "$BOX_BOOT_AT" > "$HOME/sampler"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(B.home, '.box/boot-ledger'), ledger([['2000-01-01T00:00:00Z']]));
   fs.writeFileSync(path.join(B.home, '.box/last-readings'), 'at=2000-01-01T00:10:00Z boot=2000-01-01T00:00:00Z tmp_mb=7 mem_mb=1024 oom_kill=0\n');
-  const sh = block.replaceAll('/usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs', `${JSON.stringify(process.execPath)} ${JSON.stringify(KIT)}`);
+  const sh = block.replaceAll(IMAGE_KIT, () => `${JSON.stringify(process.execPath)} ${JSON.stringify(KIT)}`);
   const r = spawnSync('sh', ['-c', `note() { echo "$*" >> "$HOME/notes"; }\n${sh}\nwait\necho "$boot_notice" > "$HOME/said"`], { cwd: B.home, encoding: 'utf8', env: { ...B.env, RENDER_INSTANCE_ID: 'srv-x-abc', RENDER_SERVICE_ID: 'srv-x', RENDER_GIT_COMMIT: 'cafe' } });
   assert.equal(r.status, 0, r.stderr);
   const lines = B.read('.box/boot-ledger').trim().split('\n');
@@ -265,7 +269,7 @@ function guardBox() {
   const run = (env = {}) => spawnSync('sh', [guard], { cwd: B.home, encoding: 'utf8', env: { ...B.env, DEVTEAM_TMP_DIR: t, DEVTEAM_TMP_GUARD_MB: '1', ...env }, timeout: 60000 });
   const procs = [];
   const start = (file, body, opts = {}) => { fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); const c = spawn(file, [], { detached: true, stdio: 'ignore', ...opts }); procs.push(c); return c; };
-  const alive = (pid) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return false; } };
+  const alive = (pid) => { try { process.kill(pid, 0); return !/^State:\s+Z/m.test(cliRead(fs.readFileSync, fs, `/proc/${pid}/status`, 'utf8')); } catch { return false; } };
   const moved = () => fs.readdirSync(path.join(B.home, 'tmp')).filter((d) => d.startsWith('tmpguard-'));
   const holding = (pid, dir) => { try { return fs.readdirSync(`/proc/${pid}/fd`).some((f) => { try { return fs.readlinkSync(`/proc/${pid}/fd/${f}`).startsWith(dir); } catch { return false; } }); } catch { return false; } };
   // writable again, so the test's folders can be removed
@@ -412,7 +416,7 @@ test('the /tmp guard: a write during the copy puts the folder back and keeps the
     const r = G.run();
     assert.equal(r.status, 0, r.stderr);
     assert.ok(fs.existsSync(path.join(big, 'f')), 'put back where it was');
-    assert.match(fs.readFileSync(path.join(big, 'f'), 'utf8').slice(-5), /late\n$/, 'with the late write');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(big, 'f'), 'utf8').slice(-5), /late\n$/, 'with the late write');
     assert.deepEqual(fs.readdirSync(G.t), ['busy'], 'no quarantine left');
     assert.equal(G.moved().length, 1);
     assert.ok(fs.existsSync(path.join(G.home, 'tmp', G.moved()[0], 'busy', 'f')), 'the copy is kept');

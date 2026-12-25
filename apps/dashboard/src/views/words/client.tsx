@@ -24,6 +24,8 @@ expose('choicesOf', choicesOf as never);
 expose('qSubject', W.qSubject);
 // index.html's top-level `const picks` (index.html:3380), read by test/dashboard.goals.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'picks', { get: () => wordsState.picks, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+// kit-1675: index.html's top-level `const SECRET_DRAFTS` (:5688), a carry-over test/flash-dashboard-load.test.mjs's R2 sets in the page; a const's assignment throws
+if (typeof window !== 'undefined') Object.defineProperty(window, 'SECRET_DRAFTS', { get: () => wordsState.SECRET_DRAFTS, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // index.html's top-level `const KIND_ICON` (index.html:3516), read by test/dashboard-question-peek.test.mjs; a const's assignment throws
 if (typeof window !== 'undefined') Object.defineProperty(window, 'KIND_ICON', { get: () => wordsState.KIND_ICON, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
 // kit-1664: carry-overs test/flash-not-saved.test.mjs's press-held subtests read in the page (kit-1650): index.html's

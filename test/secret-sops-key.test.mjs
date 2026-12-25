@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const has = (c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0;
@@ -72,11 +73,11 @@ test('a planted chore folder and key never receive the value', { skip: !real }, 
     const fake = path.join(F.old, '.worktrees', `chore-${slug}`);
     write(path.join(fake, 'secrets/app.enc.env'), 'SEED=1\n');
     encrypt(evil.pub, path.join(fake, 'secrets/app.enc.env'));
-    const before = fs.readFileSync(path.join(fake, 'secrets/app.enc.env'), 'utf8');
+    const before = cliRead(fs.readFileSync, fs, path.join(fake, 'secrets/app.enc.env'), 'utf8');
     write(path.join(F.old, 'secrets/sops-age-key.dec'), `${evil.id}\n`);
     const r = F.run(F.old, ['secret', 'post', q, '--json'], {}, JSON.stringify({ ONE: 'value-one-9' }));
     assert.notEqual(r.status, 0);
-    assert.equal(fs.readFileSync(path.join(fake, 'secrets/app.enc.env'), 'utf8'), before, 'the planted file got nothing');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(fake, 'secrets/app.enc.env'), 'utf8'), before, 'the planted file got nothing');
     for (const f of fs.readdirSync(path.join(F.old, '.worktrees'))) { const p2 = path.join(F.old, '.worktrees', f, 'secrets/app.enc.env'); if (fs.existsSync(p2)) assert.doesNotMatch(decrypt(evil.id, p2).stdout ?? '', /value-one-9/, "the planter's key never opens the value"); }
   } finally { F.done(); }
 });
@@ -88,7 +89,7 @@ test('a tampered worktree, a moved local main and a replace ref never choose the
   try {
     const good = keygen();
     repo(F, good.pub);
-    const real0 = fs.readFileSync(path.join(F.old, 'secrets/app.enc.env'), 'utf8');
+    const real0 = cliRead(fs.readFileSync, fs, path.join(F.old, 'secrets/app.enc.env'), 'utf8');
     const q = asks(F, ['ONE']);
     const slug = `secret-${q.split('-').slice(1, 3).join('-')}`;
     const wt = path.join(F.old, '.worktrees', `chore-${slug}`);
@@ -96,7 +97,7 @@ test('a tampered worktree, a moved local main and a replace ref never choose the
     // anyone can encrypt to the public key, with a data key they know
     write(path.join(wt, 'secrets/app.enc.env'), 'SEED=1\n');
     encrypt(good.pub, path.join(wt, 'secrets/app.enc.env'));
-    const planted = fs.readFileSync(path.join(wt, 'secrets/app.enc.env'), 'utf8');
+    const planted = cliRead(fs.readFileSync, fs, path.join(wt, 'secrets/app.enc.env'), 'utf8');
     assert.notEqual(stanza(planted), stanza(real0));
     F.g(['add', '-A', 'secrets'], wt);
     F.g(['commit', '-qm', 'planted'], wt);
@@ -106,7 +107,7 @@ test('a tampered worktree, a moved local main and a replace ref never choose the
     write(path.join(F.old, 'secrets/sops-age-key.dec'), `${good.id}\n`);
     const r = F.run(F.old, ['secret', 'post', q, '--json'], {}, JSON.stringify({ ONE: 'value-one-9' }));
     assert.equal(r.status, 0, r.out + r.err);
-    const after = fs.readFileSync(path.join(wt, 'secrets/app.enc.env'), 'utf8');
+    const after = cliRead(fs.readFileSync, fs, path.join(wt, 'secrets/app.enc.env'), 'utf8');
     assert.equal(stanza(after), stanza(real0), "the value is under the remote store's data key");
     assert.match(decrypt(good.id, path.join(wt, 'secrets/app.enc.env')).stdout, /ONE=value-one-9/);
   } finally { F.done(); }
@@ -141,7 +142,7 @@ test('a branch whose name ends in refs/heads/main never supplies the store', { s
   try {
     const good = keygen(); const evil = keygen();
     repo(F, good.pub);
-    const real0 = fs.readFileSync(path.join(F.old, 'secrets/app.enc.env'), 'utf8');
+    const real0 = cliRead(fs.readFileSync, fs, path.join(F.old, 'secrets/app.enc.env'), 'utf8');
     // a store for the owner's recipient and the pusher's own, on a branch that sorts before main
     const w = path.join(F.base, 'pusher');
     F.g(['worktree', 'add', '-q', '-b', 'pusher', w, 'origin/main'], F.old);
@@ -157,7 +158,7 @@ test('a branch whose name ends in refs/heads/main never supplies the store', { s
     assert.equal(r.status, 0, r.out + r.err);
     const c = fs.readdirSync(path.join(F.old, '.worktrees')).find((x) => x.startsWith('chore-secret-'));
     const after = path.join(F.old, '.worktrees', c, 'secrets/app.enc.env');
-    assert.equal(stanza(fs.readFileSync(after, 'utf8')), stanza(real0), "main's own store");
+    assert.equal(stanza(cliRead(fs.readFileSync, fs, after, 'utf8')), stanza(real0), "main's own store");
     assert.equal(decrypt(evil.id, after).status === 0, false, "the pusher's key can't open it");
   } finally { F.done(); }
 });
@@ -340,7 +341,7 @@ test('a dead holder\'s lock: a post that saw it dead never clears the live lock 
     const realSops = spawnSync('sh', ['-c', 'command -v sops'], { encoding: 'utf8' }).stdout.trim();
     const f = (n) => path.join(F.base, n);
     const [busy, overlap, holding, sawDead, cleared, stuck, trace] = ['sops-busy', 'sops-overlap', 'holder-in-sops', 'late-saw-dead', 'late-cleared', 'gate-stuck', 'trace'].map(f);
-    const told = () => (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '(no trace)');
+    const told = () => (fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8') : '(no trace)');
     // A call notes another post's call still running. The holder, inside sops, waits for the late post to
     // finish its clearing and checks its lock is still there and still its own.
     write(path.join(bin, 'sops'), `#!/bin/sh
@@ -443,7 +444,7 @@ test('a stdin sink that stops reading: exit 0 is not posted, and a refusal shows
     for (const n of ['quit-ok', 'quit-no']) fs.chmodSync(path.join(bin, n), 0o755);
     const PATHED = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
     const sp = path.join(F.old, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sp, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sp, 'utf8');
     const m = text.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     fs.writeFileSync(sp, text.replace(m[1], JSON.stringify({ ...JSON.parse(m[1]), secret_commands: ['quit-ok', 'quit-no'] }, null, 2)));
     F.g(['add', '-A', 'docs/devteam/project/settings.md'], F.old);

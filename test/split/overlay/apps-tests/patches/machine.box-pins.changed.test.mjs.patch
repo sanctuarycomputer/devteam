@@ -1,11 +1,11 @@
 diff --git a/test/machine.box-pins.changed.test.mjs b/test/machine.box-pins.changed.test.mjs
-index 420dcb4..259b70a 100644
+index 4d35174..ed632f2 100644
 --- a/test/machine.box-pins.changed.test.mjs
 +++ b/test/machine.box-pins.changed.test.mjs
-@@ -166,7 +166,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
+@@ -210,7 +210,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
  
  test('IMAGE_RUNS: the three kinds under the rule, with the parts the design names; usage names changed', () => {
-   const { list, at } = imageRunsFromSource();
+   const { list, above } = imageRunsFromSource();
 -  assert.deepEqual(list.files, ['cloud/**', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/operator.md']);
 +  // kit-987: in the tree the hub is the hub app, and the image serves it and the code it shares (apps@1 Serving)
 +  assert.deepEqual(list.files, ['cloud/**', 'apps/hub/**', 'apps/dashboard/src/shared/**', 'docs/devteam/process/operator.md']);

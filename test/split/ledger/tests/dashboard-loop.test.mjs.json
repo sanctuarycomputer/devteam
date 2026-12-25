@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-loop.test.mjs",
-  "ticket": "kit-1563-subpage-paths-contract",
-  "sha256": "a96102a58431d42ed67f08e092320c53f007f460422f0ff16b16b44b3eafb5d2",
+  "ticket": "kit-1772-apps-port-tab-bars-peek-heads-chores",
+  "sha256": "26505484f1655eedba6188f4050322d3db6007b369974db7e2c8bca93b9141ad",
   "source_sha256": "84fa7289905c45b6bda1aa7f3797581b85032c0e51aa57a7701c8ce50b67b3a1",
-  "note": "kit-1563-subpage-paths-contract: dashboard-shell@11, the subpage addresses to the path form; the patch applies unchanged. Before: kit-340-loop-dead-code: the source gained the page-error checks and the leftover-code test; the patch applies unchanged. Before: kit-987-text-tests (the entry was already stale at main)."
+  "note": "kit-1772-apps-port-tab-bars-peek-heads-chores: the leftover-code case reads the app's sources and stylesheets, where it was skipped with no index.html; kit-987's reader is unchanged. Before: kit-1563-subpage-paths-contract: dashboard-shell@11, the subpage addresses to the path form; the patch applies unchanged. Before: kit-340-loop-dead-code: the source gained the page-error checks and the leftover-code test; the patch applies unchanged. Before: kit-987-text-tests (the entry was already stale at main)."
 }

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { json, write } from './kit.mjs';
 import { sleepMs, UNDER } from './recovery-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/suspend-idle-sessions.test.mjs and its split files share, moved verbatim from test/suspend-idle-sessions.test.mjs
 // (kit-1205).
@@ -24,7 +25,7 @@ process.on('exit', () => fs.rmSync(AUX, { recursive: true, force: true }));
 export const WAKE = path.join(AUX, 'wake.cjs');
 write(WAKE, `const fs=require('fs');const path=require('path');const n=path.basename(process.cwd());console.log(${JSON.stringify(IDLE)}.join('\\n'));fs.appendFileSync(${JSON.stringify(path.join(AUX, 'woken.log'))},n+'\\n');process.stdin.setRawMode(true);process.stdin.on('data',(d)=>fs.appendFileSync(path.join(${JSON.stringify(AUX)},n+'.keys'),d));setInterval(()=>{},1000);`);
 
-export const keysOf = (name) => { try { return fs.readFileSync(path.join(AUX, `${name}.keys`), 'utf8'); } catch { return ''; } };
+export const keysOf = (name) => { try { return cliRead(fs.readFileSync, fs, path.join(AUX, `${name}.keys`), 'utf8'); } catch { return ''; } };
 
 export const acts = (F) => json(F.run(['log', '--type', 'act', '--json']).stdout).filter((a) => a.class === 'worker-slots');
 
@@ -32,7 +33,7 @@ export const suspended = (F) => acts(F).filter((a) => String(a.what).startsWith(
 
 export const setting = (F, v) => {
   const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"suspend_idle_minutes": ${JSON.stringify(v)},\n  "project":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"suspend_idle_minutes": ${JSON.stringify(v)},\n  "project":`));
   execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm suspend'], { cwd: F.root });
 };
 

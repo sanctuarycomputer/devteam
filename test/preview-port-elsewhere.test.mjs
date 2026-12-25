@@ -17,6 +17,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture } from './lib/kit.mjs';
 import { kitDecls } from './lib/kit-code.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam');
 // the kit's own file, for browserEnsure's daemon command: import.meta.url at the source (no meaning in a vm script),
@@ -195,7 +196,7 @@ async function quietPort(skip = []) {
   throw new Error('no quiet port in 4450-4499');
 }
 const recFile = (name) => path.join(F.old, 'docs/devteam/run/previews', `${name}.json`);
-const readRec = (name) => JSON.parse(fs.readFileSync(recFile(name), 'utf8'));
+const readRec = (name) => JSON.parse(cliRead(fs.readFileSync, fs, recFile(name), 'utf8'));
 
 test('preview --run keeps its record\'s port until another instance lists it; preview start refuses it on a box and notes it on a laptop', { timeout: 300000 }, async (t) => {
   F ??= fleetFixture('pv-elsewhere');

@@ -11,10 +11,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as canvas from '../docs/devteam/scripts/canvas.mjs';
 import { openChrome, canDrive } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(here, 'fixtures', 'canvas');
-const readFix = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
+const readFix = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8'));
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const exported = (doc) => {
   const r = canvas.exportWeb(doc);

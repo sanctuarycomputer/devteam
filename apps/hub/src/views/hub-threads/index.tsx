@@ -34,6 +34,10 @@ export function tlDraw(...a: Parameters<typeof Card.tlDraw>): ReturnType<typeof 
   return Card.tlDraw(...a);
 }
 
+export function tlFlushFailures(...a: Parameters<typeof Send.tlFlushFailures>): ReturnType<typeof Send.tlFlushFailures> {
+  return Send.tlFlushFailures(...a);
+}
+
 export function tLine(...a: Parameters<typeof Rules.tLine>): ReturnType<typeof Rules.tLine> {
   return Rules.tLine(...a);
 }

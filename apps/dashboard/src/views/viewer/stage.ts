@@ -2,6 +2,7 @@
 // stage's state, showArtifact, the live reload, previews, open and close, and the record-card and menu clicks. The
 // notes (7233-7914) are kit-1086's, behind ./notes (spec, The notes stub).
 import { SHELL_ROUTES } from '../../lib/shell-routes';
+import { flash, unflash } from '../../shared/flash/flash';
 import { peekHead } from '../../shared/shell/shell';
 import { avUploadOff } from '../attachments';
 import { goHead, route } from '../data';
@@ -249,8 +250,11 @@ export function showPreview(name: Loose, info: Loose) {
   $('av-title')!.textContent = info?.label || name;
   ($('av-tab') as Loose)!.href = pvViewer(name);
   const note = !info ? 'This preview is not offered here now' : !info.lens ? "This box's gateway doesn't show previews in a viewer yet; open its link instead" : info.opened ? 'Reload to view this preview' : null;
-  $('av-note')!.hidden = !note;
-  $('av-note')!.textContent = note ?? '';
+  $('av-note')!.hidden = true;
+  $('av-note')!.textContent = '';
+  // what the viewer can't show is a warning flash above it (kit-739): in the viewer tab's zone, else the page's
+  if (note) flash({ key: `viewer:${name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: note, action: info?.opened ? { label: 'Reload', run: () => location.reload() } : undefined });
+  else unflash(`viewer:${name}`);
   // what goes to the lens goes to its origin only; with none known, nothing is framed to hear it
   if (viewerState.TS.kind !== 'preview' || viewerState.TS.name !== name || viewerState.TS.origin !== (info?.origin ?? null)) tsSet('preview', { name, route: '/', target: info?.origin ?? 'null', origin: info?.origin ?? null, session: info?.session ?? null });
   viewerState.TS.up = info?.up ?? null;
@@ -590,8 +594,7 @@ export function bootViewer() {
     if (viewerState.TS.kind !== 'preview' || !String(e.violatedDirective).startsWith('frame-src')) return;
     // the blocked address's origin must be the lens's exactly: a longer port (:48011) shares its prefix
     try { if (new URL(e.blockedURI).origin !== new URL(($('pv-frame')!.getAttribute('src') as Loose), location.href).origin) return; } catch { return; }
-    $('av-note')!.hidden = false;
-    $('av-note')!.textContent = 'Reload to view this preview';
+    flash({ key: `viewer:${viewerState.TS.name}`, tone: 'warning', clears: 'fix', at: 'viewer', text: 'Reload to view this preview', action: { label: 'Reload', run: () => location.reload() } });
   });
   $('av-close')!.addEventListener('click', leaveArtifact);
   $('av-reload')!.addEventListener('click', () => {

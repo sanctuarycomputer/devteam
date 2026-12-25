@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, goals, lines, prio, prios, SUP } from './lib/kit-1202-goal-order.mjs';
 import { fleetFixture, json, kit, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the owner orders goals in one step: 1..n on the named ones, the rest after in their own order', () => {
   const F = fleetFixture('goal-order-owner');
@@ -126,7 +127,7 @@ test("today's one-goal goal-change path is unchanged", () => {
 });
 
 test("supervisor.md's goal-change row asks one --order question to reorder several goals", () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const row = md.split('\n').find((l) => l.startsWith('| `owner-decision`, `--class goal-change`'));
   assert.ok(row, 'the goal-change row');
   assert.match(row, /--order/);

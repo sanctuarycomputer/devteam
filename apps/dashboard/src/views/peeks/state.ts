@@ -12,7 +12,7 @@ export const peeksState = {
     lesson: ['lightbulb', 'Knowledge'], problem: ['triangle-alert', 'Problem'], thread: ['messages-square', 'Message'], planner: ['map', 'Planner'],
     q: ['circle-help', 'Question'], file: ['file-text', 'File'], sensor: ['activity', 'Sensor'],
     observation: ['eye', 'Observation'], signal: ['repeat', 'Recurring signal'], learning: ['trending-up', 'Learning'], lib: ['library', 'Library item'],
-    class: ['shield-check', 'Kind of decision'], recurring: ['calendar-clock', 'Job'], builtin: ['box', 'Built in'],
+    class: ['shield-check', 'Kind of decision'], recurring: ['calendar-clock', 'Job'], builtin: ['box', 'Built in'], chore: ['git-branch', 'Chore'],
   },
   // index.html:5135
   KEY_TIPS: {

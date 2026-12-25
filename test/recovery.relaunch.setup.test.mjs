@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { clearSlots, fixture, UNDER, withSetup } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Session id's worktree made a real checkout of its own (ticket/<id>), with a setup marker that
 // matches setup and its lockfiles, as setupMarker.state writes it: { v: 1, setup, files }, sha256s
@@ -20,7 +21,7 @@ function matchingMarker(F, id, setup) {
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
   const files = {};
   const dirs = ['', ...fs.readdirSync(wt, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name)];
-  for (const d of dirs) for (const l of LOCKS) { const f = path.join(wt, d, l); if (fs.existsSync(f) && fs.lstatSync(f).isFile()) files[d ? `${d}/${l}` : l] = sha(fs.readFileSync(f)); }
+  for (const d of dirs) for (const l of LOCKS) { const f = path.join(wt, d, l); if (fs.existsSync(f) && fs.lstatSync(f).isFile()) files[d ? `${d}/${l}` : l] = sha(cliRead(fs.readFileSync, fs, f)); }
   const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: wt, encoding: 'utf8' }).trim();
   write(path.join(gitDir, 'devteam-setup'), `${JSON.stringify({ v: 1, setup: sha(setup), files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) })}\n`);
 }
@@ -28,7 +29,7 @@ test('with a worktree_setup, a later relaunch in a tick starts only with the ful
   const F = fixture('setup');
   try {
     const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', '"worktree_setup": "sleep 12",\n  "project":'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', '"worktree_setup": "sleep 12",\n  "project":'));
     execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm setup'], { cwd: F.root });
     // a planner's resume runs home's worktree_setup too
     F.worker('demo-90-a'); F.planner('p91'); F.worker('demo-92-c');
@@ -37,7 +38,7 @@ test('with a worktree_setup, a later relaunch in a tick starts only with the ful
     matchingMarker(F, 'demo-93-marked', 'sleep 12');
     F.tick(UNDER(F));
     assert.deepEqual(F.state().relaunched, ['demo-90-a', 'demo-93-marked'], 'the first took 12 s of the 110: under 100 s left for another with a setup to run, but enough for one whose marker matches');
-    const record = json(fs.readFileSync(F.restartsFile, 'utf8'));
+    const record = json(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'));
     assert.ok(!record['plan-p91'] && !record['demo-92-c'], 'the others are not claimed');
     F.tick(UNDER(F));
     assert.deepEqual(F.state().relaunched, ['plan-p91']);
@@ -53,8 +54,8 @@ test('5a: a relaunch hands its setup a deadline 5 s inside its own 100 s', { ski
     F.worker('demo-101-dl');
     const start = Date.now();
     assert.match(F.tick(UNDER(F)), /relaunched demo-101-dl/);
-    const [deadline, clock] = fs.readFileSync(log, 'utf8').trim().split(' ').map(Number);
-    assert.ok(Number.isFinite(deadline) && Number.isFinite(clock), fs.readFileSync(log, 'utf8'));
+    const [deadline, clock] = cliRead(fs.readFileSync, fs, log, 'utf8').trim().split(' ').map(Number);
+    assert.ok(Number.isFinite(deadline) && Number.isFinite(clock), cliRead(fs.readFileSync, fs, log, 'utf8'));
     assert.ok(start + 95000 <= deadline, `the deadline ${deadline} is at least the tick's start ${start} + 95 s`);
     assert.ok(deadline <= clock + 95000, `the deadline ${deadline} is no later than the setup's clock ${clock} + 95 s`);
   } finally { clearSlots(); F.done(); }
@@ -78,7 +79,7 @@ test('5a\': a relaunch that starts the tmux server leaves no deadline in it; a d
     const shown = spawnSync('tmux', ['show-environment', '-g', 'DEVTEAM_SETUP_DEADLINE'], own);
     if (shown.status === 0) assert.doesNotMatch(shown.stdout, /^DEVTEAM_SETUP_DEADLINE=/m, 'the server\'s environment has no deadline');
     else assert.match(shown.stderr, /unknown variable/, `the server answered, without the variable: ${shown.stderr}`);
-    assert.deepEqual(fs.readFileSync(envLog, 'utf8').trim().split('\n'), ['none'], 'the window has no deadline');
+    assert.deepEqual(cliRead(fs.readFileSync, fs, envLog, 'utf8').trim().split('\n'), ['none'], 'the window has no deadline');
     // a tick whose own deadline is already past: ignored, so the setup runs and the session comes back
     F.worker('demo-103-past');
     const out = F.tick(env({ DEVTEAM_SETUP_DEADLINE: String(Date.now() - 60000) }));

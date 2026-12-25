@@ -12,8 +12,11 @@ import { execFileSync } from 'node:child_process';
 import { kit } from './lib/kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, PUBLIC } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-pin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const { tmp, scratch, PAIR, GIT, packagePinPair, instance, expected, SENTINEL } = await setup();
+const { tmp, scratch, PAIR, GIT, packagePinPair, instance: unset, expected, SENTINEL, onMain } = await setup();
+// main sets package_source npm: unset, GitHub's release is asked first (test/package-source-default.test.mjs)
+const instance = (name) => { const I = unset(name); onMain(I, { package_source: 'npm' }); return I; };
 
 test('C1 package pin <tag> writes the pair packagePinPair makes from the registry\'s manifest, layout from devteam.layout', async () => {
   const I = instance('c1');
@@ -31,7 +34,7 @@ test('C1 package pin <tag> writes the pair packagePinPair makes from the registr
     assert.match(I.pair()['package.json'], /"layout": 2/, 'C1 v1.0.0 is layout 2, from its manifest');
     // the kit-952 fixture pair for 0.101.0 is the same bytes
     I.dt(['package', 'pin', 'v0.101.0'], env);
-    for (const f of PAIR) assert.equal(I.pair()[f], fs.readFileSync(path.join(FIXTURES, 'pin', f), 'utf8'), `C1 ${f} for v0.101.0 is the fixture's`);
+    for (const f of PAIR) assert.equal(I.pair()[f], cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'pin', f), 'utf8'), `C1 ${f} for v0.101.0 is the fixture's`);
   } finally { await reg.close(); }
 });
 
@@ -166,7 +169,7 @@ test('C5 unreachable, unpublished, no npm, an npm older than 9.5: the pair as it
 });
 
 test('C5b a package never published on the registry: a skip named never-published, logged, and no finding; one version published and the finding is back', async () => {
-  // the fleets' case (daily review 2026-12-05): package_source unset (npm), and the package itself not on
+  // the fleets' case (daily review 2026-12-05): package_source npm (then the default), and the package itself not on
   // npm, so every kit sync logged package-pin-skipped (unpublished) as a medium finding nobody can clear
   const I = instance('c5b');
   const reg = await startFakeRegistry();

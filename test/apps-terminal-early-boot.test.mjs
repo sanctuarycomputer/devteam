@@ -20,7 +20,7 @@
 //   C1 (8) to (10), in Chrome: the hub that posts at the frame's load alone hears hub-route from the page; after a
 //       bad hub-base it hears none; and it hears none from a framed /view/ page.
 // The build is the tree's (docs/devteam/apps/dashboard), else apps/dashboard/out/, else EARLY_BOOT_OUT; with none
-// C1 skips, saying why, and in a tree with CI set it fails rather than skip when it can't drive Chrome.
+// C1 skips, saying why, and in a tree with CI set it fails rather than skip when there is no Chrome (before Node 22, no WebSocket: it skips).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,11 +28,12 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DASH = path.join(ROOT, 'apps', 'dashboard');
 const KIT = path.join(ROOT, 'docs', 'devteam');
-const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+const read = (...p) => cliRead(fs.readFileSync, fs, path.join(...p), 'utf8');
 // code without its comments, for the source checks (no string in these files holds // or /*)
 const code = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 
@@ -55,7 +56,7 @@ test('S1 the source: early.ts is a use of instrumentation-client that only keeps
   // one caller each: bootTerminal() from client.tsx's effect, takeEarly() from bootTerminal()
   const callers = (name) => {
     const out = [];
-    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.tsx?$/.test(e.name)) { const n = (code(fs.readFileSync(f, 'utf8')).match(new RegExp(`(?<!function )\\b${name}\\(`, 'g')) ?? []).length; if (n) out.push(`${path.relative(DASH, f).split(path.sep).join('/')}:${n}`); } } };
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.tsx?$/.test(e.name)) { const n = (code(cliRead(fs.readFileSync, fs, f, 'utf8')).match(new RegExp(`(?<!function )\\b${name}\\(`, 'g')) ?? []).length; if (n) out.push(`${path.relative(DASH, f).split(path.sep).join('/')}:${n}`); } } };
     walk(path.join(DASH, 'src'));
     return out;
   };
@@ -169,8 +170,12 @@ const inTree = fs.existsSync(path.join(KIT, 'scripts', 'cli.mjs')) && fs.existsS
 const OUT = (process.env.EARLY_BOOT_OUT ? [path.resolve(process.env.EARLY_BOOT_OUT)] : [path.join(KIT, 'apps', 'dashboard'), path.join(DASH, 'out')]).find((d) => fs.existsSync(path.join(d, 'index.html')));
 const RUNS = Number(process.env.EARLY_BOOT_RUNS) || 5;
 const nodeMajor = Number(process.versions.node.split('.')[0]);
-const cantDrive = !canDrive ? 'no Chrome here, or a Node without WebSocket' : nodeMajor < 22 ? `Node ${process.versions.node}: the Chrome tests need Node 22 or later` : null;
+// The Chrome driver (test/lib/chrome.mjs) talks to Chrome over Node's global WebSocket, which came in Node 22: before
+// it the browser cases skip, saying so, even in the tree with CI set (the release check runs Node 18 and 20 there).
+const noSocket = typeof WebSocket !== 'function' || nodeMajor < 22 ? `Node ${process.versions.node} has no global WebSocket, which the Chrome driver needs (Node 22 or later)` : null;
+const cantDrive = !noSocket && !canDrive ? 'no Chrome here' : null;
 const SKIP = !OUT ? 'no dashboard build: run npm run build in apps/dashboard, or node test/split/apps-try.mjs test/apps-terminal-early-boot.test.mjs'
+  : noSocket ? noSocket
   : cantDrive && !(process.env.CI && inTree) ? cantDrive
   : false;
 
@@ -213,7 +218,7 @@ test('C1 framed by a hub that posts only on the frame\'s load, the built dashboa
     const file = path.join(OUT, decodeURIComponent(rel));
     if (!file.startsWith(OUT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return void res.end(); }
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
-    res.end(fs.readFileSync(file));
+    res.end(cliRead(fs.readFileSync, fs, file));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   later(() => new Promise((r) => server.close(r)));

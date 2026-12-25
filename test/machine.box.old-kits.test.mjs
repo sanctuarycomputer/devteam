@@ -5,8 +5,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, until } from './lib/kit.mjs';
-import { agent, box, conversation, machine, prompt, repo, REPO, shown, tmp, tmuxSh } from './lib/machine-fixture.mjs';
+import { agent, box, conversation, machine, prompt, repo, REPO, shown, SID, tmp, tmuxSh } from './lib/machine-fixture.mjs';
 import { lines, OLD, skipOld, claudeCalls, upList, listLine, homeSession, windowsIn } from './lib/kit-1211-machine-box.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // recover --machine as the box runs it: box-recover's flags, a box's own folder of repos and its list.
 const boxCode = path.join(tmp, 'box-code');
@@ -20,7 +21,8 @@ const LEFT = /^left stopped \(not running before the restart; its kit has no gua
 test('a repo on a kit from before the guards is not started from the box\'s list: it says why and what to do, nothing runs, and it stays listed', { skip: !hasTmux || skipOld() }, async () => {
   homeSession();
   // before recover (v0.25 to v0.30), and with recover but no guards (v0.32)
-  const listed = [...OLD, 'v0.32.0'].map((tag) => repo(`old-${tag.replace(/\./g, '-')}`, { tag, dir: boxCode }));
+  // v0.25.0 with a worktree file missing here, as before kit-1668: refused all the same
+  const listed = [...OLD, 'v0.32.0'].map((tag) => repo(`old-${tag.replace(/\./g, '-')}`, { tag, dir: boxCode, settings: tag === 'v0.25.0' ? { worktree_files: ['config/master.key'] } : {} }));
   for (const r of listed) conversation(r);
   const unlisted = repo('old-unlisted', { tag: 'v0.25.0', dir: boxCode });
   repo('old-kit-only', { tag: 'v0.25.0', dir: boxCode, adopt: false });
@@ -45,7 +47,7 @@ test('a repo on a kit from before the guards is not started from the box\'s list
     await new Promise((ok) => setTimeout(ok, 300));
     for (const r of [...listed, unlisted, stale]) assert.equal(claudeCalls(r).length, 0, `no agent ran for ${path.basename(r)}`);
     // the list keeps each one refused, for the next try once its kit is updated; the stale entry goes
-    const kept = fs.readFileSync(upList, 'utf8');
+    const kept = cliRead(fs.readFileSync, fs, upList, 'utf8');
     for (const r of listed) assert.ok(kept.includes(` ${fs.realpathSync(r)}\n`), `${path.basename(r)} kept: ${kept}`);
     assert.ok(!kept.includes(fs.realpathSync(stale)), kept);
     // --force: refused all the same, the list left alone
@@ -53,11 +55,34 @@ test('a repo on a kit from before the guards is not started from the box\'s list
     assert.equal(forced.status, 1);
     assert.deepEqual(Object.keys(lines(forced)), ['old-unlisted']);
     assert.match(lines(forced)['old-unlisted'], NOT);
-    assert.equal(fs.readFileSync(upList, 'utf8'), kept, '--force leaves the list alone');
+    assert.equal(cliRead(fs.readFileSync, fs, upList, 'utf8'), kept, '--force leaves the list alone');
     assert.equal(claudeCalls(unlisted).length, 0);
     const none = boxRecover(['--only', 'no-such']);
     assert.equal(none.status, 1);
     assert.match(none.stderr, /no adopted repo "no-such"/);
+  } finally { tmuxSh(['kill-session', '-t', '=home']); fs.rmSync(upList, { force: true }); }
+});
+
+// A kit the guard accepts names the worktree files missing here, as the old kits' restore did before
+// kit-1668 (moved here from v0.25.0, which is now refused): the dry run, the run, and the prompt that
+// has the supervisor ask the owner for them.
+test('a repo on a current kit comes back from the box\'s list naming the worktree files missing here, and its prompt asks the owner for them', { skip: !hasTmux || skipOld() }, async () => {
+  homeSession();
+  const r = repo('now-secrets', { dir: boxCode, settings: { worktree_files: ['config/master.key'] } });
+  conversation(r);
+  fs.writeFileSync(upList, listLine(r));
+  try {
+    const dry = boxRecover(['--dry-run', '--only', 'now-secrets']);
+    assert.equal(dry.status, 0, dry.stderr + dry.stdout);
+    assert.match(lines(dry)['now-secrets'], new RegExp(`^would resume session ${SID}`));
+    assert.match(lines(dry)['now-secrets'], /\(missing here: config\/master\.key\)/);
+    const did = boxRecover(['--only', 'now-secrets']);
+    assert.equal(did.status, 0, did.stderr + did.stdout);
+    assert.match(lines(did)['now-secrets'], new RegExp(`^resumed session ${SID}`));
+    assert.match(lines(did)['now-secrets'], /asked to get: config\/master\.key/);
+    await until(() => claudeCalls(r).length === 1, 'now-secrets\'s supervisor ran');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(r, 'docs/devteam/run/supervisor-prompt.txt'), 'utf8'), /missing: config\/master\.key.*Inbox.*--secrets.*file:<path>/s);
+    assert.ok(windowsIn('home').includes('sup-now-secrets'), windowsIn('home').join(' '));
   } finally { tmuxSh(['kill-session', '-t', '=home']); fs.rmSync(upList, { force: true }); }
 });
 
@@ -95,7 +120,7 @@ test('after the first deploy, a supervisor only an older image\'s ages still nam
   const kept = repo('fold-kept', { tag: 'v0.25.0', dir });
   const stopped = repo('fold-stopped', { tag: 'v0.25.0', dir });
   for (const r of [kept, stopped]) conversation(r);
-  const fold = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').find((l) => l.startsWith('if [ -f "$up.boot.at" ]; then'));
+  const fold = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8').split('\n').find((l) => l.startsWith('if [ -f "$up.boot.at" ]; then'));
   const up = upList.replace(/\.boot$/, '');
   fs.writeFileSync(upList, `${kept}\n`);
   fs.writeFileSync(`${upList}.at`, `${Math.floor(Date.now() / 1000) - 3600} ${kept}\n${Math.floor(Date.now() / 1000) - 7200} ${stopped}\n`);

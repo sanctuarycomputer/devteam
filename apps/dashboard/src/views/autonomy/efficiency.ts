@@ -1,6 +1,7 @@
 // kit-994: the Efficiency page (index.html's autonomy lines): its card, the charts drawn at the width they get, the
 // waste rows and the suggestions list (which Trust and Awareness reuse).
 import { EFF_COLORS, effM, effNum, effPhaseKeys, effUsd, gapPath, scoreLine, weekName } from '../../lib/autonomy-charts';
+import { flash, unflash } from '../../shared/flash/flash';
 import { esc, subj } from '../shell';
 import { $ } from '../shell/page';
 import { suggView, tCut, tLine } from '../threads-core';
@@ -41,7 +42,15 @@ export function effWhere(d: Loose) {
     ['coins', 'Tokens', effBars({ input: tk.input, output: tk.output, 'cache reads': tk.cache_read, 'cache writes': tk.cache_write }, effM)],
   ];
   const c = m.cost || {}, un = Object.keys(c.unpriced_models || {});
-  const said = `${c.source === 'measured' ? 'Measured from the agents\' own session logs' : 'Nothing measured: spend shows only what agents reported'}${un.length ? ` · <span class="err">Unpriced: ${esc(un.join(', '))}</span>` : ''}`;
+  // models with no price are a warning flash (kit-733, flash@1), flashed when the list changes and cleared once
+  // every model is priced
+  const unSaid = un.length ? `Unpriced: ${un.join(', ')}` : '';
+  if (unSaid !== (effWhere as Loose).said) {
+    (effWhere as Loose).said = unSaid;
+    if (unSaid) flash({ key: 'unpriced', tone: 'warning', clears: 'fix', text: unSaid, detail: 'Spend undercounts until each has a price (model_prices in settings).' });
+    else unflash('unpriced');
+  }
+  const said = c.source === 'measured' ? 'Measured from the agents\' own session logs' : 'Nothing measured: spend shows only what agents reported';
   return `<div class="eff-where">${blocks.map(([ic, h, b]: Loose) => `<div class="eff-obs"><h4 class="props-h"><i class="icon-${ic}" aria-hidden="true"></i> ${h}</h4>${b}</div>`).join('')}</div><p class="eff-src">${said}</p>`;
 }
 // The card, drawn into #efficiency only when it changed, so a redraw keeps focus and a pin's element;

@@ -1,8 +1,8 @@
 {
- "about": "pin 1 with a gone planner, pins 2 and 3 handed to the responder later and accepted: the responder's turn after pin 1's hand-over counts, so the move is a session's, with the supervisor",
+ "about": "pin 1 with a gone planner, pins 2 and 3 handed to the responder later and accepted: the responder's turn after pin 1's hand-over isn't the supervisor's, so the thread waits on the supervisor",
  "thread": "t-20261211-100136000-owner",
  "view": {
-  "waiting": "session",
+  "waiting": "supervisor",
   "with": "supervisor",
   "handed": null,
   "pickup": null
@@ -42,8 +42,7 @@
  "legacy": [],
  "counts": {
   "you": 0,
-  "waiting": 0,
-  "ready": 0,
-  "with": 1
+  "waiting": 1,
+  "ready": 0
  }
 }

@@ -20,27 +20,33 @@ export default function View() {
   return (
     <>
       <section id="loop" data-page="loop">
-        <TabBar
-          plain
-          id="loop-tabs"
-          tabs={[
-            { id: 'observe', label: 'Observe', countId: 'n-observe' },
-            { id: 'orient', label: 'Orient', countId: 'n-orient' },
-            { id: 'decide', label: 'Decide', countId: 'n-decide' },
-            { id: 'act', label: 'Act', countId: 'n-act' },
-          ]}
-        />
-        <div className="loop-panel" data-panel="observe">
-          <Card flush><CardHead icon="eye" label="Observations" growId="c-observe" /><div id="observations"></div></Card>
+        {/* the bar as tabBar writes it, on Observe with no counts, until loopBar (loop-bar.ts) draws it: index.html's
+            #loop-tabs starts empty and is drawn by the same call */}
+        <div id="loop-tabs">
+          <TabBar
+            selected="observe"
+            panel="loop-pane"
+            tabs={[
+              { id: 'observe', label: 'Observe' },
+              { id: 'orient', label: 'Orient' },
+              { id: 'decide', label: 'Decide' },
+              { id: 'act', label: 'Act' },
+            ]}
+          />
         </div>
-        <div className="loop-panel" data-panel="orient" hidden>
-          <Card flush><CardHead icon="book-open" label="Knowledge" growId="c-orient" /><div id="knowledge"></div></Card>
-        </div>
-        <div className="loop-panel" data-panel="decide" hidden>
-          <Card flush><CardHead icon="scale" label="Decisions" growId="c-decide" /><div id="decisions-feed"></div></Card>
-        </div>
-        <div className="loop-panel" data-panel="act" hidden>
-          <Card flush><CardHead icon="zap" label="Acts" growId="c-act" /><div id="acts-feed"></div></Card>
+        <div id="loop-pane" role="tabpanel" aria-labelledby="tab-loop-pane-observe">
+          <div className="loop-panel" data-panel="observe">
+            <Card flush><CardHead icon="eye" label="Observations" growId="c-observe" /><div id="observations"></div></Card>
+          </div>
+          <div className="loop-panel" data-panel="orient" hidden>
+            <Card flush><CardHead icon="book-open" label="Knowledge" growId="c-orient" /><div id="knowledge"></div></Card>
+          </div>
+          <div className="loop-panel" data-panel="decide" hidden>
+            <Card flush><CardHead icon="scale" label="Decisions" growId="c-decide" /><div id="decisions-feed"></div></Card>
+          </div>
+          <div className="loop-panel" data-panel="act" hidden>
+            <Card flush><CardHead icon="zap" label="Acts" growId="c-act" /><div id="acts-feed"></div></Card>
+          </div>
         </div>
       </section>
       <LoopClient />

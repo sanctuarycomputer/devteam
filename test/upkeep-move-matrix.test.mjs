@@ -1,12 +1,14 @@
-// The --move guard (reviews 15 and 17): across the ops in force (none, a pause, a move, a pause issued
-// again after a goal ran), goals run mid-op, goals holding themselves, park and drain, the supervisor and
-// the owner, a --move that exits 0 is always a real move holding Upkeep; one that can't be refuses and
-// writes nothing. Its own file: the matrix is long.
+// The --move guard (reviews 15 and 17): across the ops in force (none, a pause, a move), goals run
+// mid-op, goals holding themselves, park and drain, the supervisor and the owner, a --move that exits 0 is
+// always a real move holding Upkeep; one that can't be refuses and writes nothing. Its own file: the matrix
+// is long. The pause issued again after a goal ran is upkeep-move-matrix-ops.test.mjs (kit-1968: each
+// part under CI's file and shard limits).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line, monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -17,7 +19,7 @@ function setup(name) {
   const Q = first(ok(old, ['ask', '--question', 'Ship it?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP));
   const G = first(ok(old, ['goal', 'add', '--title', 'Alpha', '--priority', '1', '--from', Q], SUP));
   const logDir = path.join(old, 'docs/devteam/run/log');
-  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
+  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
   const owner = (args) => ok(old, [...args, '--owner']);
   const upkeep = () => json(ok(old, ['goal', 'show', 'upkeep', '--json']));
   const mode = (id) => (id === 'upkeep' ? upkeep().hold_view.mode : json(ok(old, ['goal', 'show', id, '--json'])).hold_view?.mode ?? json(ok(old, ['goal', 'show', id, '--json'])).hold?.mode ?? 'run');
@@ -36,15 +38,17 @@ test('every --move that succeeds is a real move holding Upkeep; one that cannot 
     const B = F.owner(['goal', 'add', '--title', 'Beta']).split('\n')[0].trim();
     const C = F.owner(['goal', 'add', '--title', 'Gamma']).split('\n')[0].trim();
     // the log as it stands now, put back before each case
-    const base = new Map(fs.readdirSync(F.logDir).map((f) => [f, fs.readFileSync(path.join(F.logDir, f))]));
+    const base = new Map(fs.readdirSync(F.logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(F.logDir, f))]));
     const reset = () => { for (const f of fs.readdirSync(F.logDir)) if (!base.has(f)) fs.rmSync(path.join(F.logDir, f)); for (const [f, b] of base) fs.writeFileSync(path.join(F.logDir, f), b); };
     let refused = 0, moved = 0, aged = 0, undone = 0, staleHeld = 0;
     // time passing (review 20/21): the whole log moved back past the 6-hour bound, between the ops in
     // force and the --move, in a third of the cases
-    const advance = (h) => { for (const f of fs.readdirSync(F.logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(F.logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * 3600000).toISOString(); return JSON.stringify(o); }).join('\n')); } };
+    const advance = (h) => { for (const f of fs.readdirSync(F.logDir).filter((x) => x.endsWith('.jsonl'))) { const p = path.join(F.logDir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); if (o.at) o.at = new Date(Date.parse(o.at) - h * 3600000).toISOString(); return JSON.stringify(o); }).join('\n')); } };
     // the op(s) in force: none, a pause, a move, or a pause issued again after a goal ran (review 17 F1:
     // the goals go on the new op, Upkeep's marker stays on the first)
-    const priors = ['none', 'park', 'drain', 'park --move', 'drain --move', 'park/run/park', 'drain/run/drain', 'park/run/drain', 'drain/run/park'];
+    // cases 1-60 of the one matrix; the pause issued again after a goal ran (61-108) is in
+    // upkeep-move-matrix-ops.test.mjs
+    const priors = ['none', 'park', 'drain', 'park --move', 'drain --move'];
     let n = 0;
     for (const prior of priors) {
       for (const ran of [false, true]) {

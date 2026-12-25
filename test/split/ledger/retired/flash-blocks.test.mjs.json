@@ -1,0 +1,21 @@
+{
+  "file": "test/flash-blocks.test.mjs",
+  "source_sha256": "4eac6a23570d47df86bbc06d307dc5f30e8978339f5b7efaa9a171d99b928d3f",
+  "authors": [
+    "kit-1450-apps-port-flash-hub",
+    "kit-1675-apps-port-idle-tab-reload",
+    "kit-1672-apps-flash-wrappers-one-place"
+  ],
+  "reviewer": "kit-1672's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "flash regions: index.html's banners, reload listener and click handler sit in column-0 regions, so inboxTitle's part ends before them",
+      "tree": "skipped",
+      "why": "It runs devteam.mjs's part reader over the old page's file, docs/devteam/dashboard/index.html: its column-0 marks let a ticket name one part of that one file. The package has no index.html, so there is nothing for the reader to cut, and the app's code is in modules a ticket names by path. It marks four regions. The covering case checks the reload wiring, in views/data/boot.ts, which the app runs. compound-box.test.mjs's regions case checks the click handler's region in the same file. The flash zone is in views/shell/index.tsx, and flash-measure.test.mjs's A6 measures its place on the page; the banners' region holds only a comment.",
+      "covered_by": {
+        "file": "test/flash-blocks.test.mjs",
+        "name": "flash regions (apps): views/data/boot.ts's reload-wiring region holds kit-1537's wiring, its comment first and its block last"
+      }
+    }
+  ]
+}

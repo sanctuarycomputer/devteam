@@ -1,0 +1,7 @@
+{
+  "file": "test/permalinks-e2e.ids.test.mjs",
+  "ticket": "kit-1773-apps-port-thread-links-and-copy-link",
+  "sha256": "581640c07f2ad15e3bf26f90c5957f0941b51810cc6c22ed9a9d5817c53d735a",
+  "source_sha256": "77de56793de7f1fd0183c1a638297958d590f9b367327912e2ac84c4e33ae7cf",
+  "note": "kit-1773-apps-port-thread-links-and-copy-link: the page list is read from the app's src/lib/shell-routes.ts, where it read index.html."
+}

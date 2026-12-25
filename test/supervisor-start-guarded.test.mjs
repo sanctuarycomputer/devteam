@@ -135,7 +135,9 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
   fs.mkdirSync(home);
   fs.mkdirSync(code);
   try {
-    const cut = (r, from, to, { must = true } = {}) => { const f = path.join(r, 'docs/devteam/scripts/devteam.mjs'); const t = fs.readFileSync(f, 'utf8'); if (must) assert.ok(t.includes(from), from); fs.writeFileSync(f, t.split(from).join(to)); };
+    // the kit's own scripts, wherever its layout puts the text: devteam.mjs (one file), or its modules
+    const scripts = (r) => { const d = path.join(r, 'docs/devteam/scripts'); return fs.readdirSync(d, { recursive: true }).filter((n) => n.endsWith('.mjs')).map((n) => path.join(d, n)); };
+    const cut = (r, from, to, { must = true } = {}) => { let hits = 0; for (const f of scripts(r)) { const t = fs.readFileSync(f, 'utf8'); if (!t.includes(from)) continue; hits++; fs.writeFileSync(f, t.split(from).join(to)); } if (must) assert.ok(hits > 0, from); };
     // a kit's help from before supervisor-policy (it is this test's kit, which lists it once built)
     const older = (r) => cut(r, '\n  supervisor-policy ', '\n  supervisor-polcy ', { must: false });
     // a kit with recover from before the policy held the Bash guard (v0.99 to v0.101)

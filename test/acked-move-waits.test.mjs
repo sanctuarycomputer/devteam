@@ -14,6 +14,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { goalMove, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const H = 3600000;
 const DAY = 24 * H;
@@ -36,7 +37,7 @@ const ackLine = (P, kind, subject, { at = iso(Date.now()), until, reason = 'look
 const rewriteLine = (P, pick, edit) => {
   for (const f of fs.readdirSync(LOG(P))) {
     const file = path.join(LOG(P), f);
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    const lines = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n');
     const i = lines.findIndex((l) => { try { return l && pick(JSON.parse(l)); } catch { return false; } });
     if (i < 0) continue;
     lines[i] = JSON.stringify(edit(JSON.parse(lines[i])));

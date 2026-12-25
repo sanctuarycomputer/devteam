@@ -1,0 +1,7 @@
+{
+  "file": "test/hub-overview.cards.test.mjs",
+  "ticket": "kit-1765-apps-port-live-changes-and-hub-presence",
+  "sha256": "09e960306b8d954ac29df4eccaa48d3f8dde34df6ae07e1c1cfc90bbd0002172",
+  "source_sha256": "c2c24a941cccc48f492979ebdbe16e539e6221dc68876f24f9566d2c4bd0cf85",
+  "note": "kit-1765-apps-port-live-changes-and-hub-presence: the presence popover test's relay serves the built hub (docs/devteam/apps/hub/: its index.html at /, its other files as the hub-overview copy's serveBuild does) in place of hub.html, which the tree doesn't have; every other line as main has it."
+}
