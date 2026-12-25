@@ -28,12 +28,11 @@ function pressUp(e: KeyboardEvent): void {
   pressed = null;
   // the same node still there: the browser's own click
   if (!was || was.el.isConnected || e.defaultPrevented) return;
-  const now = pressOf(document.activeElement);
-  if (!now || now.k !== was.k) return;
-  // ours alone: a repeat after the redraw would have the browser click too
+  // the click is ours or nobody's: after a repeat, the browser would click whatever has the keyboard now
   e.preventDefault();
-  // a confirm only when it asks what it asked as the press began
-  if (now.asks === null || now.asks === was.asks) now.el.click();
+  const now = pressOf(document.activeElement);
+  // the same button, and a confirm only when it asks what it asked as the press began
+  if (now && now.k === was.k && (now.asks === null || now.asks === was.asks)) now.el.click();
 }
 
 let booted = false;

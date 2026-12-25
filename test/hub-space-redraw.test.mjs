@@ -137,17 +137,21 @@ test('a confirm whose question changed inside the press is not pressed', CHROME,
 test('a press that is not on the same button any more does nothing', CHROME, async (t) => {
   const { p, F, A } = await open(t);
   const k = '/srv/alpha:park';
-  // the keyboard moved on
-  await focusK(p, k);
-  assert.deepEqual((await press(p, 'Space', `${REDRAW}; ${kBtn('/srv/beta:park')}.focus()`)).heard, [], 'the keyboard moved on');
+  // the keyboard moved on; held, the key repeats on the other button, and the browser would click it
+  for (const repeat of [0, 1]) {
+    await focusK(p, k);
+    assert.deepEqual((await press(p, 'Space', `${REDRAW}; ${kBtn('/srv/beta:park')}.focus()`, { repeat })).heard, [], `the keyboard moved on${repeat ? ', held' : ''}`);
+  }
   // the keyboard on the menu's other item, as a redraw puts it when the pressed one is gone
-  await focusK(p, '/srv/alpha:menu');
-  await press(p, 'Space');
   const item = (n) => `document.querySelectorAll('.menu-pop [role=menuitem]')[${n}].focus()`;
-  await p.ev(item(1));
-  assert.deepEqual((await press(p, 'Space', `${REDRAW}; ${item(0)}`)).heard, [], 'another item of the menu');
-  await down(p, 'Escape');
-  await up(p, 'Escape');
+  for (const repeat of [0, 1]) {
+    await focusK(p, '/srv/alpha:menu');
+    await press(p, 'Space');
+    await p.ev(item(1));
+    assert.deepEqual((await press(p, 'Space', `${REDRAW}; ${item(0)}`, { repeat })).heard, [], `another item of the menu${repeat ? ', held' : ''}`);
+    await down(p, 'Escape');
+    await up(p, 'Escape');
+  }
   // Escape inside the press
   await focusK(p, k);
   await down(p, 'Space');
