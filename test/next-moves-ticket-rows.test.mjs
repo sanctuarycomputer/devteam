@@ -5,9 +5,10 @@
 // move is held to next-move@1's shape (the checker is kit-287's, as kit-288's goal-rows test copies it).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { addTicket, goalMove, phase, project, readyGoal, ticketMove } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json, write } from './lib/kit.mjs';
 import { familyText } from './lib/kit-1202-shared.mjs';
@@ -21,8 +22,28 @@ const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
 
 const planner = (f) => ({ DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: f });
 
-// the supervisor's hold on a ticket, for a cause the kit can't follow, looked at again in a week
-const hold = (P, id, reason) => P.sup(['ticket', 'hold', id, '--reason', reason, '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]);
+const DAY = 86400000;
+const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+const addedAt = (P, id) => Date.parse(json(P.F.ok(P.F.old, ['ticket', 'show', id])).created_at);
+
+// the supervisor's hold on a ticket, for a cause the kit can't follow, looked at again a week after the
+// ticket was added. Returns that date: a check compares with it, never with a later read of the clock,
+// which a midnight in between would put a day ahead (kit-1990).
+const hold = (P, id, reason) => {
+  const until = dayOf(addedAt(P, id) + 7 * DAY);
+  P.sup(['ticket', 'hold', id, '--reason', reason, '--for', 'external:the-vendor', '--until', until]);
+  return until;
+};
+
+// a subject's move as moves --json prints it, with the kit's clock frozen at ms: in a process of its own,
+// since a warm one is already past --import
+const FREEZE = pathToFileURL(path.join(here, 'lib', 'freeze-clock.mjs')).href;
+function rawAt(P, ms, subject) {
+  const at = new Date(ms).toISOString();
+  const r = spawnSync(process.execPath, ['--import', FREEZE, path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs'), 'moves', '--json'], { cwd: P.F.old, env: P.F.env({ DEVTEAM_ROLE: 'supervisor', DEVTEAM_TEST_FREEZE_AT: at }), encoding: 'utf8', input: '', timeout: 120000 });
+  assert.equal(r.status, 0, `moves --json at ${at}: ${r.error ?? r.stderr}`);
+  return json(r.stdout).moves.find((m) => m.subject === subject) ?? assert.fail(`${subject} has a move at ${at}`);
+}
 test('next-moves A13: ticket rows: waits, start, the owner, merge, resume, blocked on a dependency, can\'t start, and held', async (t) => {
   const P = project('a13', { max_active_tickets: 5, next_move_owed_minutes: 0 });
   readyGoal(P, 'Rows', 'rows');
@@ -61,15 +82,20 @@ test('next-moves A13: ticket rows: waits, start, the owner, merge, resume, block
   });
   await t.test('held, no open question naming it: the supervisor\'s (T2b), never owed; with one open, the owner\'s (T3 first)', () => {
     addTicket(P, 'ch-04-held', 'rows');
-    hold(P, 'ch-04-held', 'waits for the vendor');
-    const m = P.raw('ticket:ch-04-held');
-    assert.equal(m.move, 'held');
-    assert.equal(m.holder, 'supervisor');
-    assert.equal(m.words, 'Held: waits for the vendor. Release it, or ask');
-    assert.equal(m.command, 'ticket release ch-04-held --reason "…"');
-    assert.deepEqual([m.flag, m.rung], ['waiting', 0], 'a hold is a valid wait: waiting, never owed, even past next_move_owed_minutes (0 here)');
-    // its wait: what it waits on, and its --until, which moveFindings reads to tell a lapsed hold
-    assert.deepEqual(m.wait, { causes: [{ ref: 'external:the-vendor', words: 'the-vendor', state: 'open' }], until: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) });
+    const until = hold(P, 'ch-04-held', 'waits for the vendor');
+    // read on both sides of a midnight UTC, tomorrow's: later than every line in the log, before the hold's date
+    const midnight = Date.parse(`${dayOf(addedAt(P, 'ch-04-held') + 2 * DAY)}T00:00:00Z`);
+    for (const ms of [midnight - 1000, midnight + 1000]) {
+      const at = new Date(ms).toISOString();
+      const m = rawAt(P, ms, 'ticket:ch-04-held');
+      assert.equal(m.move, 'held', at);
+      assert.equal(m.holder, 'supervisor');
+      assert.equal(m.words, 'Held: waits for the vendor. Release it, or ask');
+      assert.equal(m.command, 'ticket release ch-04-held --reason "…"');
+      assert.deepEqual([m.flag, m.rung], ['waiting', 0], 'a hold is a valid wait: waiting, never owed, even past next_move_owed_minutes (0 here)');
+      // its wait: what it waits on, and its --until, which moveFindings reads to tell a lapsed hold
+      assert.deepEqual(m.wait, { causes: [{ ref: 'external:the-vendor', words: 'the-vendor', state: 'open' }], until }, `its wait at ${at}`);
+    }
     const Q = P.ask(['--blocks', 'ch-04-held', '--question', 'Still wanted?', '--recommendation', 'yes']);
     const o = ticketMove(P, 'ch-04-held');
     assert.equal(o.move, 'answer-question');

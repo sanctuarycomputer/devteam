@@ -111,6 +111,7 @@ import { recordsInHomeId } from './repos.mjs';
 import { recordsReadable } from './repos.mjs';
 import { recordsRepo } from './repos.mjs';
 import { recurringRunDue } from './chores.mjs';
+import { refuseDisagreeingWriter } from './log-sync.mjs';
 import { replyNow } from './base.mjs';
 import { repo } from './repos.mjs';
 import { repoOfTicket } from './repos.mjs';
@@ -327,10 +328,11 @@ export function tmuxWindowList(session, format = '#W') {
   const r = tmuxAsk(['list-windows', '-t', `=${session}`, '-F', format]);
   return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
-// Environment variables that mark a process as inside one running agent session (Claude Code's).
+// Environment variables that mark a process as inside one running agent session (Claude Code's), and
+// the supervisor policy's own marker (kit-1668), which a window or a server it starts must not inherit.
 // CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG is no marker but a setting every session should keep: the box
 // sets it so an account switch (cswap) stops no session at "This session belongs to another account".
-export const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID)$/;
+export const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID|DEVTEAM_SUPERVISOR_POLICY)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
 export function sessionMarkerPrefix(session = tmuxSession()) {
   const markers = [...new Set([...Object.keys(process.env), ...(sh('tmux', ['show-environment', '-g']) ?? '').split('\n'), ...(sh('tmux', ['show-environment', '-t', `=${session}`]) ?? '').split('\n')].map((l) => l.replace(/^-/, '').split('=')[0]).filter((k) => SESSION_MARKERS.test(k)))].sort();
@@ -854,6 +856,7 @@ export function cmdMessages() {
 export function cmdPhase() {
   const to = positional[0];
   const supervisor = to === 'supervisor';
+  if (!supervisor) refuseDisagreeingWriter(); // before a park closes a preview, and before any other phase's words (kit-1851)
   // A planner logs one phase of its own: parked, when it stops for a drain (supervisor.md, Moving the fleet).
   const planner = !supervisor && !currentTicketId() && writerClass(logWriter()) === 'planner' ? logWriter() : null;
   if (planner && to !== 'parked') die(`a planner logs only phase parked (when drained); its sign of life is its messages, commits and plan file`);
@@ -889,6 +892,7 @@ export function cmdPhase() {
 
 // gate <name> [--junit report.xml] -- <command…>: run a gate and record its time, result and tests.
 export function cmdGate() {
+  refuseDisagreeingWriter(); // before the gate runs: its result could not be logged (kit-1851)
   if (flags.all) return gateAll();
   const name = positional[0];
   if (!name || !rest?.length) die('usage: gate <name> [--junit <report.xml>] -- <command> [args…]   |   gate --all');
@@ -1059,6 +1063,7 @@ export function dirtyHash(exclude) {
 }
 export function cmdTestProof() {
   if (positional[0] === 'verify') return testProofVerify();
+  refuseDisagreeingWriter(); // before the tests run: the run could not be logged (kit-1851)
   const usage = 'usage: test-proof [--ticket <id>] [--gate <name>] [-- <test command…>]   |   test-proof verify [<id>] [--sha s] [--records s] [--json]';
   if (positional.length) die(usage);
   const id = flagStr('ticket') ?? currentTicketId();

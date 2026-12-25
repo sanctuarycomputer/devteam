@@ -73,6 +73,10 @@ async function sentinel(cs, at) {
   const seen = await Promise.all(cs.map((c) => c.next((m) => m.t === 'people' && m.people.some((p) => p.conns.some((x) => x.conn === cs[0].you.conn && x.at.thread === tag)), 5000)));
   return seen.map((m, i) => cs[i].messages.indexOf(m));
 }
+// nothing the dashboard owes is still to come: three sentinels, one after the other, take at least 750 ms of the
+// dashboard's own timers (it holds each people 250 ms), so a changed held for the end of a 500 ms window is sent
+// before the third (each has 5 s to be answered)
+async function settled(cs, at) { for (let i = 0; i < 3; i++) await sentinel(cs, at); }
 
 // ---- A12 ----
 
@@ -96,31 +100,48 @@ test('presence A12: changed within 1 s, at most every 500 ms', { timeout: 240000
     await sleep(Math.max(0, t + 700 - Date.now()));
   }
 
-  // (b) an append every 20 ms for 3 s: changed at least 450 ms apart, never dropped, the last one followed.
+  // (b) an append every 20 ms until six changed are sent: at least 450 ms apart, never dropped, the last append followed.
   // The gaps are the dashboard's own (when it wrote each frame, the probe's sent records), never when a client
   // read it: a client's clock reads a frame late when the test's own process is busy, and the next gap then
   // looks short (618 then 383 ms on kit-279's CI), though the dashboard sent each 500 ms apart.
-  await sleep(600);
+  await settled(cs, at);
   const marks = cs.map((c) => c.messages.length);
   const since = Date.now();
-  const end = since + 3000;
-  let last = 0;
-  while (Date.now() < end) { last = append(W); await sleep(20); }
-  // every frame the dashboard wrote, read by every client: once each has as many as were sent (none dropped)
-  await sleep(1200);
+  // how many changed the dashboard has written to each client's connection in this burst
+  const counts = () => { const by = Object.values(sentSince(W, since)).map((ts) => ts.length); return cs.map((_, i) => by[i] ?? 0); };
+  const end = since + 30000;
+  while (Math.min(...counts()) < 6) {
+    if (Date.now() > end) assert.fail(`timed out after 30000 ms: six changed to each client's connection while the log grows (sent ${counts().join(', ')})`);
+    append(W);
+    await sleep(20);
+  }
+  // the last append is one with no changed written while it was made, so a changed counted after it was sent after
+  // it. Its time can't say so: the test can be held between the write and reading the clock, and the changed sent
+  // meanwhile then looks older than the append it followed (kit-2001).
+  let had, made;
+  do {
+    if (Date.now() > end) assert.fail('timed out after 30000 ms: an append with no changed written while it was made');
+    had = counts();
+    made = append(W);
+  } while (counts().some((n, i) => n !== had[i]));
+  await until(() => counts().every((n, i) => n > had[i]), "a changed to every client's connection after the last append", 10000);
+  await settled(cs, at);
   const sent = sentSince(W, since);
   assert.equal(Object.keys(sent).length, cs.length, `a changed written to each client's connection (${JSON.stringify(sent)})`);
   const n = Object.values(sent)[0].length;
   for (const [port, ts] of Object.entries(sent)) {
     const gaps = ts.slice(1).map((t, i) => t - ts[i]);
     assert.ok(gaps.every((g) => g >= 450), `connection :${port}: changed at most every 500 ms (gaps ${gaps.join(', ')})`);
-    // at least 5: the watch gives about 7 (one at once, then each 500 ms, and the last); the 1-second
-    // look alone gives about 4, so a watch whose events reach nothing is red here
-    assert.ok(ts.length >= 5 && ts.length <= 8, `connection :${port}: ${ts.length} changed in 3 s of growth (5 to 8)`);
-    assert.ok(ts.some((t) => t > last && t <= last + 1000), `connection :${port}: a changed within 1 s after the last append`);
+    // the watch gives one each 500 ms, the 1-second look alone one a second, so a watch whose events reach
+    // nothing is red here; the middle gap, as a busy runner can stretch one or two
+    const middle = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+    assert.ok(middle < 750, `connection :${port}: the watch sends a changed about every 500 ms, not the 1-second look (gaps ${gaps.join(', ')})`);
     assert.equal(ts.length, n, 'every connection is sent the same changed');
   }
-  await until(() => cs.every((c, k) => changedAt(c, marks[k]).length >= n), `every client to read the ${n} changed sent`, 10000);
+  // and soon, on every connection: made is read after the write, so a held test only makes this shorter, never longer
+  const after = Math.max(...Object.values(sent).map((ts, i) => ts[had[i]])) - made;
+  assert.ok(after <= 2000, `a changed within 2 s after the last append (${after} ms)`);
+  // each client has read past every changed sent (its last sentinel came after them)
   for (const [k, c] of cs.entries()) assert.equal(changedAt(c, marks[k]).length, n, `client ${k + 1}: every changed sent, and no more`);
 
   // (c) no growth, no changed

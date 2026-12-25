@@ -236,7 +236,7 @@ test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', asy
     const D = 'd-20261118-000000001-supervisor';
     F.hand('supervisor', { id: D, type: 'decision', class: 'release-scope', what: 'call 1', authority: 'rung', rung: 2 }, 3600000);
     const T = F.owner(['thread', 'new', '--title', 'the call', '--subject', item(`decision:${D}`), '--', 'Hmm']).split('\n')[0];
-    const U = F.hand('owner', { type: 'turn', thread: T, text: 'Wrong. Keep it.', planner_named: '', planner_unlinked: q1 }, 0);
+    const U = F.handAfter('owner', { type: 'turn', thread: T, text: 'Wrong. Keep it.', planner_named: '', planner_unlinked: q1 });
     fails(['correct', D, '--from-turn', U, '--said', 'Wrong.'], new RegExp(`--from-turn ${U}: the owner sent ${U} with the answering chip for ${q1}, which is still open.*never a decision \\(correcting ${D}\\)`));
     F.sup(['withdraw', q1, '--reason', 'test']);
     F.sup(['correct', D, '--from-turn', U, '--said', 'Wrong.']);

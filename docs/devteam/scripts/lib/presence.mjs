@@ -694,6 +694,18 @@ export function canvasSession({ C, ws, draining = () => false }) {
     return canvases.get(slug)?.doc ? canvases.get(slug).dir : folderOf(slug);
   };
 
+  // why the canvas's newest edits can't be read here, so its worktree's file may be behind them, or null (kit-1848):
+  // 'held', another dashboard has it open; 'kept', edits a stopped one kept weren't taken by the openAt before this.
+  // The lock is read first: a dashboard letting a canvas go drops what it kept, its file written, before it unlocks.
+  // A canvas command's lock (its id starts cli-) is not a dashboard's: it holds no edits
+  const elsewhere = (slug) => {
+    if (typeof slug !== 'string' || !SLUG.test(slug) || landed(slug) || canvases.get(slug)?.doc) return null;
+    let o = null;
+    try { o = JSON.parse(readText(runFile(slug, 'lock'))); } catch {}
+    if (isObj(o) && pidLive(o.pid, o.start) && !String(o.id ?? '').startsWith('cli-')) return 'held';
+    return fs.existsSync(heldFile(slug)) ? 'kept' : null;
+  };
+
   // the worktree's own git folder, the one git made for it, or null
   const adminOf = (root) => {
     try {
@@ -1128,6 +1140,24 @@ export function canvasSession({ C, ws, draining = () => false }) {
     return dir ? { who, slug, dir } : 404;
   };
 
+  // what the doc and export routes refuse a canvas asked without `at` with, in §8's order, or null. Never an
+  // older copy without a word (kit-1848)
+  const turned = (slug) => {
+    const dir = openAt(slug);
+    const why = elsewhere(slug);
+    if (why) return { status: 503, body: { why } };
+    if (!dir) return { status: 404 };
+    return !canvases.get(slug)?.doc && where(slug).why ? { status: 503 } : null;
+  };
+  // the document of a canvas `turned` just let through: its session's, else its worktree's file; null for a bad one
+  const newest = (slug) => {
+    const held = canvases.get(slug)?.doc;
+    if (held) return held;
+    const dir = folderOf(slug);
+    const files = dir && filesIn(dir);
+    return files ? readDoc(dir, files) : null;
+  };
+
   return {
     upgrade(req, socket, head) {
       socket.on('error', () => {});
@@ -1149,15 +1179,15 @@ export function canvasSession({ C, ws, draining = () => false }) {
         const doc = docFrom(text, {});
         return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoNow() } } : { status: 500 };
       }
-      if (at !== null || !openAt(slug)) return { status: 404 };
+      if (at !== null) return { status: 404 };
+      const no = turned(slug);
+      if (no) return no;
       const held = canvasOf(slug);
       const repo = await repoOf(held);
-      // read after the wait: a session may have opened, ended or taken edits meanwhile
-      const dir = openAt(slug);
-      if (!dir) return { status: 404 };
-      if (!held.doc && where(slug).why) return { status: 503 };
-      const files = held.doc ? null : filesIn(dir);
-      const doc = held.doc ?? (files && readDoc(dir, files));
+      // judged and read after the wait: a session may have opened, ended or taken edits meanwhile
+      const late = turned(slug);
+      if (late) return late;
+      const doc = newest(slug);
       return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
     },
     // GET /api/canvas/export (kit-1496): { status, body }, in §8's order. The target is judged first; then the
@@ -1175,12 +1205,9 @@ export function canvasSession({ C, ws, draining = () => false }) {
         if (text === null) return { status: 404 };
         doc = docFrom(text, {});
       } else {
-        const dir = at === null ? openAt(slug) : null;
-        if (!dir) return { status: 404 };
-        const held = canvasOf(slug);
-        if (!held.doc && where(slug).why) return { status: 503 };
-        const files = held.doc ? null : filesIn(dir);
-        doc = held.doc ?? (files && readDoc(dir, files));
+        const no = at === null ? turned(slug) : { status: 404 };
+        if (no) return no;
+        doc = newest(slug);
       }
       if (!doc) return { status: 500 };
       const rev = doc.rev;
