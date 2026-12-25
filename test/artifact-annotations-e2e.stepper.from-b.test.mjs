@@ -37,7 +37,9 @@ test('artifact annotations, end to end: 7 (e), 7 (f)', { skip: canDrive ? false 
   // Both must hold: the step lands, and the page it lands on was loaded again, so the change is on it. A link the
   // owner follows wins over both. N2's note is far down its page here: the viewer must be left scrolled to it (landsOn: its pin shows).
   const tall = `${stack.WT}/docs/devteam/project/artifacts/pricing/a.html`;
-  writeFileSync(tall, readFileSync(tall, 'utf8').replace('</style>', 'body { min-height: 4000px; } #annual-price { top: 2400px !important; } #to-b { position: fixed; }</style>'));
+  const page = readFileSync(tall, 'utf8'), taller = page.replace('</style>', 'body { min-height: 4000px; } #annual-price { top: 2400px !important; } #to-b { position: fixed; }</style>');
+  assert.ok(taller !== page, "the tall-page edit left a.html as it was: it has no '</style>' to replace");
+  writeFileSync(tall, taller);
   const CROSS = [
     ['sent while the reload checks b.html', { held: '/pricing/b.html' }],
     ['sent just before the reload starts', { held: '/api/artifact-fp' }],
