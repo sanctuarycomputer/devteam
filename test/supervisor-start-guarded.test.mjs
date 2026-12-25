@@ -138,12 +138,16 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
     // the kit's own scripts, wherever its layout puts the text: devteam.mjs (one file), or its modules
     const scripts = (r) => { const d = path.join(r, 'docs/devteam/scripts'); return fs.readdirSync(d, { recursive: true }).filter((n) => n.endsWith('.mjs')).map((n) => path.join(d, n)); };
     const cut = (r, from, to, { must = true } = {}) => { let hits = 0; for (const f of scripts(r)) { const t = fs.readFileSync(f, 'utf8'); if (!t.includes(from)) continue; hits++; fs.writeFileSync(f, t.split(from).join(to)); } if (must) assert.ok(hits > 0, from); };
+    // an edit in the one script that writes the supervisor's policy (lib/responder.mjs, or devteam.mjs in
+    // one file), as an older kit differed: every other script, kitStartsGuarded's own included, is left
+    // as it is, so a string it holds whole would show (final-5 F1)
+    const cutPolicy = (r, from, to) => { const w = scripts(r).filter((f) => fs.readFileSync(f, 'utf8').includes('DEVTEAM_SUPERVISOR_POLICY: policy')); assert.equal(w.length, 1, `one script writes the policy: ${w}`); const t = fs.readFileSync(w[0], 'utf8'); assert.ok(t.includes(from), from); fs.writeFileSync(w[0], t.split(from).join(to)); };
     // a kit's help from before supervisor-policy (it is this test's kit, which lists it once built)
     const older = (r) => cut(r, '\n  supervisor-policy ', '\n  supervisor-polcy ', { must: false });
     // a kit with recover from before the policy held the Bash guard (v0.99 to v0.101)
     const noBash = bareProject(code, 'no-bash');
     older(noBash);
-    cut(noBash, 'hooks: { PreToolUse: bashOkHook(), Stop:', 'hooks: { Stop:');
+    cutPolicy(noBash, 'hooks: { PreToolUse: bashOkHook(), Stop:', 'hooks: { Stop:');
     // a module kit (v0.127.0 on), its policy in lib/responder.mjs without the Bash hook: nothing else in
     // it holds the hook, kitStartsGuarded's own module included (final-5 F1)
     const BASH_HOOK = 'hooks: { PreToolUse: bashOkHook(), Stop:';
@@ -152,12 +156,12 @@ test('recover --machine: a repo whose kit has no guards is not started, and says
     // a module kit whose policy has the Bash hook but no Stop hook: no script holds the Stop hook's command
     const noStop = bareProject(code, 'no-stop');
     older(noStop);
-    cut(noStop, 'stop-ok --supervisor', 'stop-ok --supervisr');
+    cutPolicy(noStop, 'stop-ok --supervisor', 'stop-ok --supervisr');
     assert.deepEqual(scripts(noStop).filter((s) => fs.readFileSync(s, 'utf8').includes('stop-ok --supervisor')), [], 'no script of no-stop holds the Stop hook');
     // the same kit with a link in lib/ to a file that holds both strings: a link is never read (final-5 F4)
     const linked = bareProject(code, 'linked');
     older(linked);
-    cut(linked, BASH_HOOK, 'hooks: { Stop:');
+    cutPolicy(linked, BASH_HOOK, 'hooks: { Stop:');
     const decoy = path.join(base, 'decoy.mjs');
     fs.writeFileSync(decoy, `// ${BASH_HOOK} stop-ok --supervisor\n`);
     fs.symlinkSync(decoy, path.join(linked, 'docs/devteam/scripts/lib/zz-decoy.mjs'));
