@@ -252,20 +252,21 @@ export function procReadsNow(second = false) {
   }
   return procReads;
 }
-// Whether the processes under a pane's agent used at least 1% of a CPU (100 ticks a second), and more
-// than the kernel's rounding can show (BG_ROUNDING_TICKS), between two reads: this window's last read (run/bg-work, kept 5 s to 15 min old), or the process's shared
+// Whether the processes under a pane's agent used at least 1% of a CPU (100 ticks a second) between
+// two reads: this window's last read (run/bg-work, kept 5 s to 15 min old), or the process's shared
 // first and second reads when there is none. A read under 5 s old gives its own answer. Null when
 // /proc can't be read (the footer decides then); false when nothing runs under the agent or the agent
 // can't be told apart (nothing claimed: stale as before).
-// The kernel floors each of a process's four counters to a tick on its own, so a counter up by d ticks
-// proves only d - 1 of them, and under a millisecond of an idle child's CPU can move two counters at
-// once (kit-1463). So under 5 ticks count only between the shared first and second reads, where the
-// counters are known one by one, and only with a whole tick proved: one counter up by 2, or any tick of a
-// process started since. 5 ticks are more than one process's four counters can round up to.
-// (/proc/<pid>/schedstat is exact, but leaves out a process's other threads and its reaped children.)
-export const BG_ROUNDING_TICKS = 5;
 export const BG_READ_MIN_MS = 5000;
 export const BG_READ_MAX_MS = 15 * 60000;
+// The ticks a read needs beside that 1%, whatever the time between the two. The kernel floors each of a
+// process's four counters to a tick on its own, so a counter up by d ticks proves only d - 1 of them, and
+// under a millisecond of an idle child's CPU can move two counters at once (kit-1463). So under 5 ticks
+// count only between the shared first and second reads, where the counters are known one by one, and only
+// with a whole tick proved: one counter up by 2, or any tick of a process started since. 5 ticks are more
+// than one process's four counters can round up to. (/proc/<pid>/schedstat is exact, but leaves out a
+// process's other threads and its reaped children.)
+export const BG_ROUNDING_TICKS = 5;
 export function paneWorkCpu(window) {
   if (!procReadsNow().first.all) return null;
   const { target } = resolvePane(tmuxTarget(window));
