@@ -19,7 +19,7 @@ import {
   docErrors, opErrors, applyEdit, resolve, makeSeqBook, shapeErrors, freeTexts, skipProblems, measureProblems, SKIP_CASES, MEASURE_CASES,
   startCanvasFake, openCanvas, request, playHttp, playExchange, exchangeOptions, exchangeProblems,
 } from './lib/canvas-fake.mjs';
-import { openChrome, canDrive } from './lib/chrome.mjs';
+import { openChrome, canDrive, endIfGone } from './lib/chrome.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -411,14 +411,29 @@ const IMAGE_BYTES = {
 };
 const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 
+// Polls fn until its answer, awaited, is truthy, and gives that answer. An error is "not yet" (a page has no
+// context mid-navigation), but for a closed page's, which ends the wait at once. The limit cuts off a poll still
+// out. The timeout names the last answered poll's error, if it had one, and how long a poll cut off had been out.
 async function until(fn, what, ms = 5000) {
   const end = Date.now() + ms;
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() > end) assert.fail(`timed out after ${ms} ms: ${what}`);
-    await new Promise((r) => setTimeout(r, 2));
-  }
+  const LATE = {};
+  let timer, last = '';
+  const late = new Promise((r) => { timer = setTimeout(r, ms, LATE); });
+  const timedOut = (out = '') => assert.fail(`timed out after ${ms} ms: ${what}${last}${out}`);
+  try {
+    for (;;) {
+      const sent = Date.now();
+      let v = null;
+      try {
+        v = await Promise.race([fn(), late]);
+        if (v !== LATE) last = '';
+      } catch (e) { endIfGone(e, what); last = `; last: ${e.message}`; }
+      if (v === LATE) timedOut(`; a poll sent ${Date.now() - sent} ms before had no answer`);
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 2));
+      if (Date.now() >= end) timedOut();
+    }
+  } finally { clearTimeout(timer); }
 }
 // `c`'s close code, failing when no close comes within `ms`.
 async function closedWithin(c, ms = 5000) {
@@ -1825,6 +1840,11 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       'a same-origin `Origin` (exactly `http://<Host>`; absent or another is 403), no relay mark, the person headers by presence@1 §4 (403), level `full` (View 403), `Content-Type: application/json` (415)',
       'With `&at=main`, the canvas as main has it, for any canvas on main (open for editing or not), `session` null.',
       'A slug neither open nor on main: 404.',
+      "Without `at`, a canvas whose newest edits this dashboard can't read is refused, never answered with its worktree's file, which may be behind them: 503 `{ \"why\": \"held\" }` while another dashboard has it open",
+      "and 503 `{ \"why\": \"kept\" }` while edits a stopped dashboard kept (`run/canvas/<slug>.held`) can't be taken, unreadable or not a valid document.",
+      'Both are judged before the 404 and the bare 503 above, `held` first; a slug `land` closed is 404 all the same.',
+      "A canvas nobody holds, with nothing kept, is served from its worktree's file.",
+      "read the worktree's `canvas.json` as the routes do, never through a link",
       'Then a slug `land` closed 423, any other slug not open for editing 404: the 423 is judged first.',
       'the image at most 4 MB, the body at most 6 MB (413, judged from `Content-Length` before reading and from what is read)',
       'sniffed by its first bytes as PNG, JPEG, WebP or GIF (anything else, SVG included, 415)',
@@ -1854,8 +1874,9 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       "At most 4 export children run at once on a dashboard, asks that share one counted once: any more wait their turn, shared the same way, and the 30 s run from the ask, the wait in them, so one not answered by then is the 503 below.",
       'Asks made while a child runs share it when the canvas (its slug), the document, the tree and the target are all the same.',
       '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a dashboard with no canvas module 503; a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
+      'then as the doc route: newer edits held elsewhere 503 `{ "why": "held" }` or `{ "why": "kept" }`,',
       'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503, a child that stops or answers other than an export 500; then 200.',
-      'Of the refusals, only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
+      'Of the refusals, only the 400, the 413 and the 503 of `held` or `kept` carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
       "the fake doesn't serve it (404)",
     ]);
     all(md, 'Presence on a canvas', [
@@ -2813,6 +2834,48 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     assert.equal(({}).text, undefined);
     assert.equal(({}).x, undefined);
   });
+});
+
+test('canvas contract: until() waits for the answer of what it polls, and no longer than its limit', async () => {
+  // each poll answers with a Promise, as page.ev does: what counts is what it resolves to. An answer comes at
+  // once or `delay` ms later; HANG never comes; the last one repeats, but for the 1,000th poll: a 30 ms limit
+  // is long past by then
+  const HANG = Symbol('no answer');
+  const polled = async (answers, ms, delay = 0) => {
+    let n = 0;
+    const got = await until(async () => {
+      const a = answers[Math.min(n++, answers.length - 1)];
+      if (n === 1000) return 'still polling, long past its limit';
+      if (delay) await new Promise((r) => setTimeout(r, delay));
+      if (a === HANG) await new Promise(() => {});
+      if (a instanceof Error) throw a;
+      return a;
+    }, 'the thing', ms).catch((e) => e);
+    return { n, got };
+  };
+  const refused = new Error('no context');
+  assert.deepEqual(await polled([false, 0, 'yes'], 60000), { n: 3, got: 'yes' }, 'a Promise of false is not yet');
+  assert.deepEqual(await polled([refused, 'yes'], 60000), { n: 2, got: 'yes' }, 'a refused poll is not yet');
+  let n = 0;
+  assert.equal(await until(() => ++n === 3 && 'plain', 'the thing', 60000), 'plain', 'a poll that answers with no Promise');
+
+  // past the limit: what it waited for, the last answered poll's error and no older one, and a poll cut off.
+  // Where a poll may or may not be out at the limit, either is right
+  const OUT = '(; a poll sent \\d+ ms before had no answer)';
+  const says = async (answers, delay, tail, why) => {
+    const { got } = await polled(answers, 30, delay);
+    assert.match(got.message ?? got, new RegExp(`^timed out after 30 ms: the thing${tail}$`), why);
+  };
+  await says([refused], 0, '; last: no context', 'refused at once, every time');
+  await says([refused], 5, `(; last: no context${OUT}?|${OUT})`, 'refused after a moment, every time');
+  await says([false], 5, `${OUT}?`, 'a plain no after a moment, every time');
+  await says([HANG], 0, OUT, 'never answered');
+  await says([refused, HANG], 0, `; last: no context${OUT}?`, 'refused, then never answered');
+  const cleared = await polled([refused, false], 30);
+  assert.equal(cleared.got.message, `timed out after 30 ms: the thing${cleared.n === 1 ? '; last: no context' : ''}`, 'refused, then a plain no');
+
+  const gone = await polled([Object.assign(new Error('the page closed'), { code: 'DEVTEAM_PAGE_GONE' }), 'yes'], 60000);
+  assert.deepEqual([gone.n, gone.got.message], [1, 'the thing: the page closed'], 'a closed page ends the wait at once');
 });
 
 // The fixtures folder on a port the system chose, every request logged; `extra` adds markup to the page.

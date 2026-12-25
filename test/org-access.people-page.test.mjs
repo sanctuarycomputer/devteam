@@ -28,6 +28,7 @@ const repo = path.resolve(here, '..');
 const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
+const { newClaim } = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway', 'base.mjs')).href);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-people-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -70,7 +71,7 @@ async function gateway(name) {
       res.on('end', () => { let j = null; try { j = JSON.parse(b); } catch {} resolve({ status: res.statusCode, headers: res.headers, cookies: res.headers['set-cookie'] ?? [], body: b, json: j }); });
     });
     r.on('error', reject);
-    const end = () => r.end(body === undefined ? undefined : JSON.stringify(body));
+    const end = () => r.end(body === undefined || typeof body === 'string' ? body : JSON.stringify(body));
     if (hold) { r.flushHeaders(); hold.then(end); } else end();
   }), () => r.destroy(), { from: hold }); };
   // A WebSocket handshake on a name; resolves with the socket once it answers 101 (or the status)
@@ -102,8 +103,9 @@ const post = (gw, action, cookie, body) => gw.req('POST', `/auth/people/${action
 const bodyFor = (action, p) => (action === 'invite' ? { name: `New ${crypto.randomBytes(3).toString('hex')}`, level: 'full' } : action === 'rename' ? { id: p.id, rev: p.rev, name: `${p.name} B` } : { id: p.id, rev: p.rev });
 // No key material nor devices in a People body (kit-1104). One assert per word, read against every
 // field name at any depth, never against the body's text, where a random person id can hold "jwk";
-// then one per kind of secret the state holds for its people, read against every string value. Each
-// failure names its word or kind of secret and the path where it sat.
+// then one per kind of secret the state holds, its people's and the box's own (kit-1107), read against
+// every string value. Each failure names its word or kind of secret and the path where it sat, never
+// the value: the assert compares the path alone, since a reporter prints whatever it compares (kit-2003).
 const KEY_WORDS = ['key', 'jwk', 'endpoint', 'device', 'pushsubs', 'p256dh', 'auth'];
 const fieldsOf = (v, at, out = []) => {
   if (v && typeof v === 'object') {
@@ -124,21 +126,47 @@ const secretsOf = (s) => {
     'passkey public key': [...methods, ...tops.map((k) => ({ data: k }))].flatMap((m) => [m.data?.jwk?.x, m.data?.jwk?.y]),
     'push endpoint': subs.map((x) => x.endpoint),
     'push key': subs.flatMap((x) => [x.p256dh, x.auth]),
+    // the PEM's base64 alone, so the key is found with or without its BEGIN and END lines
+    'thread-signing private key': (s.threadKey?.privateKey ?? '').split('\n').filter((l) => !l.startsWith('-----')),
+    'push-signing private key': [s.vapid?.jwk?.d],
+    'push-signing public key': [s.vapid?.jwk?.x, s.vapid?.jwk?.y, s.vapid?.publicKey],
+    'session hash': [...(s.sessions ?? []), ...(s.peopleSessions ?? [])].map((x) => x.hash),
+    'invite hash': (s.invites ?? []).map((x) => x.hash),
+    // one kind per place a grant keeps a hash, so each must be held
+    'grant refresh hash': (s.grants ?? []).map((g) => g.refresh_hash),
+    'grant spent refresh hash': (s.grants ?? []).flatMap((g) => g.refresh_spent),
+    'grant access hash': (s.grants ?? []).flatMap((g) => g.access.map((a) => a.hash)),
+    'claim hash': [s.claimHash],
   };
 };
 function noKeyMaterial(json, state) {
   const fields = fieldsOf(json, 'body');
   for (const w of KEY_WORDS) {
     const hit = fields.find((f) => f.name?.toLowerCase().includes(w));
-    assert.equal(hit, undefined, `no "${w}" field in People: "${hit?.name}" at ${hit?.at}`);
+    assert.equal(hit?.at, undefined, `no "${w}" field in People: at ${hit?.at}`);
   }
   const strings = fields.filter((f) => typeof f.value === 'string');
   for (const [kind, list] of Object.entries(secretsOf(state))) {
     const secrets = list.filter((x) => typeof x === 'string' && x.length >= 16);
     assert.ok(secrets.length > 0, `the box holds a ${kind} to look for`);
     const hit = strings.find((f) => secrets.some((x) => f.value.includes(x)));
-    assert.equal(hit, undefined, `no ${kind} in People: at ${hit?.at}`);
+    assert.equal(hit?.at, undefined, `no ${kind} in People: at ${hit?.at}`);
   }
+}
+// A computer signed in to the hub as the owner and refreshed once, through the gateway's own routes (as
+// test/gateway-grant.test.mjs does): its grant holds a refresh hash, a spent one and access hashes.
+async function signInComputer({ gw, owner: cookie, ownerKey }) {
+  const verifier = u(crypto.randomBytes(32));
+  const app = { client_id: 'devteam', redirect_uri: 'http://127.0.0.1:53682/cb' };
+  const resource = `${gw.publicUrl}/`;
+  const ok = (r, what) => { assert.equal(r.status, 200, `${what}: ${r.status}`); return r; };
+  const page = ok(await gw.req('GET', `/auth/grant/authorize?${new URLSearchParams({ ...app, resource, response_type: 'code', code_challenge: u(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', label: 'a laptop' })}`, { cookie }), 'the consent page');
+  const consent = /const consent = "([\w-]+)";/.exec(page.body)?.[1];
+  const o = ok(await gw.req('POST', '/auth/grant/consent/options', { cookie, body: { consent } }), 'the consent\'s challenge');
+  const allowed = ok(await gw.req('POST', '/auth/grant/consent', { cookie, body: { consent, decision: 'allow', assertion: ownerKey.get(o.json, gw.publicUrl) } }), 'Allow');
+  const token = async (what, fields) => ok(await gw.req('POST', '/auth/grant/token', { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...app, resource, ...fields }).toString() }), what).json;
+  const first = await token('the code\'s tokens', { grant_type: 'authorization_code', code: new URL(allowed.json.redirect).searchParams.get('code'), code_verifier: verifier });
+  await token('a refresh', { grant_type: 'refresh_token', refresh_token: first.refresh_token });
 }
 const refused = (r, status, code, what) => { assert.equal(r.status, status, `${what}: ${r.status} ${r.body}`); assert.equal(r.json?.code, code, `${what}: ${r.body}`); assert.equal(typeof r.json?.error, 'string', what); };
 
@@ -147,8 +175,14 @@ const refused = (r, status, code, what) => { assert.equal(r.status, status, `${w
 test('org-access A3: the owner reads People with a session only, each row with the actions they may take', async () => {
   const B = await box('a3-list');
   try {
+    // the gateway makes each of its signing keys when first asked for it: both sit in the state before People is read
+    B.gw.g.threadPublicKey();
+    assert.equal((await B.gw.req('GET', '/box.json', { cookie: B.ownerStale })).status, 200, 'the push-signing pair, made for /box.json');
+    await signInComputer(B);
+    newClaim({ load: B.gw.state, save: B.gw.write }); // a claim link's hash, as devteam-reclaim writes it
     const r = await B.gw.req('GET', '/auth/people/list', { cookie: B.ownerStale });
     assert.equal(r.status, 200, `a session signed in ten minutes ago reads it: ${r.body}`);
+    noKeyMaterial(r.json, B.gw.state()); // before any assert that would print a part of the body
     assert.deepEqual(r.json.viewer, { id: B.ownerRow.id, role: 'owner', invite: true });
     const by = Object.fromEntries(r.json.people.map((p) => [p.name, p]));
     assert.deepEqual(r.json.people.map((p) => p.name), ['Owner', 'Sam Rivera', 'Ana Costa', 'Lee Park'], 'the owner first, then as they were added');
@@ -160,7 +194,6 @@ test('org-access A3: the owner reads People with a session only, each row with t
     assert.equal(typeof by['Lee Park'].link.expires, 'number');
     assert.deepEqual([by.Owner.methods, by['Ana Costa'].methods, by['Lee Park'].methods], [1, 1, 0], 'how many sign-in methods each has');
     assert.deepEqual(Object.keys(by['Ana Costa']).sort(), ['actions', 'added_at', 'id', 'last_seen', 'level', 'link', 'methods', 'name', 'rev', 'role', 'you']);
-    noKeyMaterial(r.json, B.gw.state());
     // a person id is random base32 (gateway.mjs newId), so it can spell a word: one that does trips nothing
     const s0 = B.gw.state();
     B.gw.write({ ...s0, people: [...s0.people, { ...row('Kim Jo'), id: 'p-jwkendpointk' }] });

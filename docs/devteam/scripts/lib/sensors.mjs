@@ -446,7 +446,17 @@ export const sensorEntries = (sensors, defaults) => {
 export const sensorList = () => { const s = loadSettings(); return sensorEntries(s.sensors, s.sensor_defaults); };
 export const sensorOf = (name) => sensorList().find((m) => m.name === name) ?? die(`no sensor ${name} in settings (sensors)`);
 export const sensorDir = (name) => path.join(runDir, 'sensors', name);
-export const sensorState = (name) => { try { return JSON.parse(fs.readFileSync(path.join(sensorDir(name), 'state.json'), 'utf8')); } catch { return { state: 'unknown', fails: 0 }; } };
+// The state the last poll saved. A file that holds no object (null, a list, a number, a string, cut-off
+// JSON) reads as no state, so every reader goes on and the next poll writes it anew (kit-1716).
+export const sensorState = (name) => { try { const st = JSON.parse(fs.readFileSync(path.join(sensorDir(name), 'state.json'), 'utf8')); if (isObj(st)) return st; } catch {} return { state: 'unknown', fails: 0 }; };
+// What is wrong with a sensor's state file, in words that follow its name; null when it reads, or there is none yet.
+export function sensorStateProblem(name) {
+  let text;
+  try { text = fs.readFileSync(path.join(sensorDir(name), 'state.json'), 'utf8'); } catch (e) { return e?.code === 'ENOENT' ? null : `can't be read (${e?.code ?? 'an error'})`; }
+  let st;
+  try { st = JSON.parse(text); } catch { return 'is not JSON'; }
+  return isObj(st) ? null : `holds ${st === null ? 'null' : Array.isArray(st) ? 'a list' : `a ${typeof st}`}, not an object`;
+}
 // written aside and renamed over: the dashboard, wait and a manual poll read it while it's written
 export const saveSensorState = (name, st) => writeJsonAtomic(path.join(sensorDir(name), 'state.json'), st);
 // Samples are read once per process (the dashboard and metrics ask several times a refresh).

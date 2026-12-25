@@ -223,6 +223,7 @@ import { sensorIgnores } from './probes.mjs';
 import { sensorList } from './sensors.mjs';
 import { sensorPollBudgetMs } from './sensors.mjs';
 import { sensorState } from './sensors.mjs';
+import { sensorStateProblem } from './sensors.mjs';
 import { sensorStatus } from './sensors.mjs';
 import { sensorSubject } from './sensors.mjs';
 import { sensorTrust } from './sensors.mjs';
@@ -710,6 +711,9 @@ export function collectMetrics(since, reviewsSince = 0) {
         if (ev.length) add('medium', 'production-candidate', `sensor:${m.name}`, `${m.name} shows evidence it watches production (${shown.join('; ')}), and production_sensors doesn't mark it`, `mark it from that evidence with a signal-tuning decision (signal tune production_sensors --to '<value>' --because "<the evidence>"), or say why not, once observe-metrics has written this finding (signal explain metrics:production-candidate:sensor:${m.name} --no-action "<why>")`);
       }
       if (trust === 'stale') add('high', 'production-mark-stale', `sensor:${m.name}`, `production_sensors marks ${m.name}, but its check has changed since: the mark pins ${typeof mark?.check === 'string' ? `${mark.check.slice(0, 19)}…` : 'no check'}, the check is now ${check.slice(0, 19)}…; until it is marked again it counts as unmarked`, 'see what changed in its settings entry or its probe, then mark it again with a signal-tuning decision naming the new check, or remove the mark');
+      // a state file that holds no object reads as none (sensorState): said here, since nothing else shows it
+      const unreadable = sensorStateProblem(m.name);
+      if (unreadable) add('medium', 'sensor-state-unreadable', `sensor:${m.name}`, `${m.name}'s state is unreadable: run/sensors/${m.name}/state.json ${unreadable}, so its last check and its failed checks are not known`, `the next poll writes it anew (sensor poll --name ${m.name}); if this stays or comes back, move what is at that path aside and find what wrote it`);
       const st = sensorState(m.name);
       const ago = now - Date.parse(st.last_at);
       if (st.degraded === true && Date.parse(st.last_at) - Date.parse(st.degraded_since) >= 30 * 60000 && ago >= -60000 && ago <= 3 * m.every_minutes * 60000 + gap) starved.push({ name: m.name, since: st.degraded_since });
@@ -1295,7 +1299,7 @@ export function collectMetrics(since, reviewsSince = 0) {
   if (accounts?.supervisor_limit) {
     // the id is read back from a file any agent could write: only one that could be an id is shown
     const id = SESSION_ID.test(accounts.supervisor_limit.session ?? '') ? accounts.supervisor_limit.session : null;
-    add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${id ? supervisorRecovery(id) : 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
+    add('high', 'supervisor-at-limit', 'supervisor', `the supervisor stopped at a usage limit: "${accounts.supervisor_limit.text}"${accounts.supervisor_limit.refused ? `; not restarted: ${String(accounts.supervisor_limit.refused).slice(0, 200)}` : ''}`, `once an account has room, exit it and resume its session (Claude Code: /exit, then ${supervisorRecovery(id, { pick: true }) ?? 'claude --resume, choosing its conversation'}): a running session keeps the limit even after the login changes`);
   }
   // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
   const quiet = supervisorQuietNow(accounts);
