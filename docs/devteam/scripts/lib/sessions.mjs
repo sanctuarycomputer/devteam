@@ -328,10 +328,11 @@ export function tmuxWindowList(session, format = '#W') {
   const r = tmuxAsk(['list-windows', '-t', `=${session}`, '-F', format]);
   return r.ok ? r.out.split('\n').filter(Boolean) : r.none ? [] : null;
 }
-// Environment variables that mark a process as inside one running agent session (Claude Code's).
+// Environment variables that mark a process as inside one running agent session (Claude Code's), and
+// the supervisor policy's own marker (kit-1668), which a window or a server it starts must not inherit.
 // CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG is no marker but a setting every session should keep: the box
 // sets it so an account switch (cswap) stops no session at "This session belongs to another account".
-export const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID)$/;
+export const SESSION_MARKERS = /^(CLAUDECODE|CLAUDE_CODE_(?!DISABLE_ACCOUNT_DIALOG$)[A-Z0-9_]+|CLAUDE_PID|DEVTEAM_SUPERVISOR_POLICY)$/;
 // `env -u` for the session markers this process or the tmux server carries; empty when there are none.
 export function sessionMarkerPrefix(session = tmuxSession()) {
   const markers = [...new Set([...Object.keys(process.env), ...(sh('tmux', ['show-environment', '-g']) ?? '').split('\n'), ...(sh('tmux', ['show-environment', '-t', `=${session}`]) ?? '').split('\n')].map((l) => l.replace(/^-/, '').split('=')[0]).filter((k) => SESSION_MARKERS.test(k)))].sort();

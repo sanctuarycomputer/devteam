@@ -1,4 +1,4 @@
-// override IMAGE_RUNS sha256:b116207c52c7b6cec5e23502b00cfd1a2216b61e612132ade05beb5a6540edc0
+// override IMAGE_RUNS sha256:48ed1a043094f1f61dc098ae3ca49664c58a0023ba41c04b8254c3596fbfa1e0
 // apps@1 Serving (kit-984): main's IMAGE_RUNS with the hub app and its shared code as files, in place
 // of hub.html, and serveAppFiles beside the seam's two.
 // What the box image runs from its own copy of the kit, or relies on in a project's kit: a change to
@@ -24,7 +24,7 @@ const IMAGE_RUNS = {
     'servePage', 'servePageAsset', 'serveAppFiles',
     // recover --machine (a project's own recover runs from that project's kit, never the image's;
     // its recoverOne is listed below as a crossing, since it writes supervisor-up.json)
-    'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
+    'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'kitStartsGuarded', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine',
     // machine status, tell, alert, pane-state, health
     'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     // the failed owner actions the hub keeps and machine status counts (failed-sends=)

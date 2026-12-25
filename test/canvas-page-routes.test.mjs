@@ -402,6 +402,20 @@ check('C12 the image paths answer only their own method', async () => {
 
 // ---- the page against the fake ----
 
+// The page's editing socket closed from the page's side, and gone at the fake. closePageSocket's count can't say so:
+// it counts every WebSocket the page has, and the presence one, which this fake refuses, may still be connecting
+// just then (kit-2000). Until the returned function is called the page opens no WebSocket (each try throws, which
+// it takes as a failed connect and tries again later), so what a test does while the page is away is done while it
+// is away, however slow the machine.
+async function dropPage(p, fake, rec) {
+  const conns = () => fake.stats().map((c) => c.conn);
+  assert.equal(conns().length, 1, "the page's one editing socket");
+  await p.ev("(() => { const W = window.WebSocket; const Held = function () { throw new Error('held by the test'); }; Held.prototype = W.prototype; Held.real = W; window.WebSocket = Held; })()");
+  await closePageSocket(rec);
+  await within(async () => conns().length === 0, "the page's editing socket gone from the server", async () => conns().join(' '));
+  return () => p.ev('(() => { window.WebSocket = window.WebSocket.real; })()');
+}
+
 test('canvas page routes: C8a a page that opens while saving is paused shows the banner from welcome', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 180000 }, async (t) => {
   const { p, fake, rec, load } = await open(t, { canvases: { every: EVERY }, images: { every: { [IMG_FILE]: IMG } } });
   await live(p);
@@ -425,9 +439,10 @@ test('canvas page routes: C8b a page told paused, away while saving resumed, cle
   await within(async () => (await banner()) === BANNER.paused, 'the paused banner from the paused frame', banner, 5000);
   // dropped; saving resumes while it is away (no resumed frame reaches it); the next welcome says not paused
   const n = welcomeCount(rec);
-  assert.equal(await closePageSocket(rec), 1, "the page's one socket closed");
+  const letBack = await dropPage(p, fake, rec);
   await within(async () => (await body(p, 'live')) === 'off', 'data-live off', async () => body(p, 'live'), 5000);
   fake.resume('every');
+  await letBack();
   await live(p);
   await within(async () => welcomeCount(rec) > n, 'a new welcome');
   assert.equal(gotOf(rec, 'welcome').at(-1).m.paused, undefined, 'the new welcome has no paused');

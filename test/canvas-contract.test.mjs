@@ -1825,6 +1825,11 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       'a same-origin `Origin` (exactly `http://<Host>`; absent or another is 403), no relay mark, the person headers by presence@1 §4 (403), level `full` (View 403), `Content-Type: application/json` (415)',
       'With `&at=main`, the canvas as main has it, for any canvas on main (open for editing or not), `session` null.',
       'A slug neither open nor on main: 404.',
+      "Without `at`, a canvas whose newest edits this dashboard can't read is refused, never answered with its worktree's file, which may be behind them: 503 `{ \"why\": \"held\" }` while another dashboard has it open",
+      "and 503 `{ \"why\": \"kept\" }` while edits a stopped dashboard kept (`run/canvas/<slug>.held`) can't be taken, unreadable or not a valid document.",
+      'Both are judged before the 404 and the bare 503 above, `held` first; a slug `land` closed is 404 all the same.',
+      "A canvas nobody holds, with nothing kept, is served from its worktree's file.",
+      "read the worktree's `canvas.json` as the routes do, never through a link",
       'Then a slug `land` closed 423, any other slug not open for editing 404: the 423 is judged first.',
       'the image at most 4 MB, the body at most 6 MB (413, judged from `Content-Length` before reading and from what is read)',
       'sniffed by its first bytes as PNG, JPEG, WebP or GIF (anything else, SVG included, 415)',
@@ -1854,8 +1859,9 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       "At most 4 export children run at once on a dashboard, asks that share one counted once: any more wait their turn, shared the same way, and the 30 s run from the ask, the wait in them, so one not answered by then is the 503 below.",
       'Asks made while a child runs share it when the canvas (its slug), the document, the tree and the target are all the same.',
       '**Export statuses in order**: the data GET guards (the host check, the relay mark: 403); a dashboard with no canvas module 503; a `target` missing or any other word, `swiftui` among them until it has an exporter, 400 `{ "why": "target" }`, judged before the canvas is looked for;',
+      'then as the doc route: newer edits held elsewhere 503 `{ "why": "held" }` or `{ "why": "kept" }`,',
       'a slug neither open nor on main, a slug only on main asked without `at`, or an `at` other than `main` 404, a canvas whose worktree is off its own branch and that no session holds 503, a document that can\'t be read or isn\'t valid 500; an export over `EXPORT_MAX_CHARS` (§11) 413 `{ "why": "limit" }`; the child past its 30 s 503, a child that stops or answers other than an export 500; then 200.',
-      'Of the refusals, only the 400 and the 413 carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
+      'Of the refusals, only the 400, the 413 and the 503 of `held` or `kept` carry a body. Any method but GET is 404, after the owner-action guards every POST under `/api/canvas/` passes first (403, 415).',
       "the fake doesn't serve it (404)",
     ]);
     all(md, 'Presence on a canvas', [

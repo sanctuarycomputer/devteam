@@ -3,7 +3,10 @@
 // a real Vite app, (between them) the thread layer, and (the second half) a real gateway on
 // *.localhost, with its preview lens and the owner's view of a public page, first against a stand-in
 // instance and then against this dashboard's own viewer. Run by hand (needs Chrome
-// and npm's network once; not in CI). Node 22+.
+// and npm's network once; not in CI). Node 22+. The dashboard and the hub serve the built apps, so build them first, as
+// CI does: for each <app> of hub and dashboard, npm ci && npm run build in apps/<app>, then from the kit's root
+//   mkdir -p docs/devteam/apps; rm -rf docs/devteam/apps/<app>; mv apps/<app>/out docs/devteam/apps/<app>
+// (an old build left there would be what is tested). One full run at a time.
 //   node test/browser/dev-links.mjs [--only threads]
 // A synthetic test can't show what a popup, the hub's sandboxed frame, a clipboard or an HMR socket
 // does: this drives them with real input events.
@@ -182,12 +185,15 @@ class Browser {
     }
     return null;
   }
-  // A real click at a real place on the screen, so a popup and a clipboard write count as the user's.
+  // A real click at a real place on the screen, so a popup and a clipboard write count as the user's. Made once the
+  // element is shown and stands still: one just drawn can move as its card settles, and the press would land beside it.
   async click(pagePrefix, framePrefix, selector) {
     const page = this.pages().find((s) => (s.url ?? '').startsWith(pagePrefix));
     assert.ok(page, `a tab at ${pagePrefix}`);
     await this.cdp.send('Page.bringToFront', {}, page.sessionId).catch(() => {});
-    const rect = await this.evalIn(framePrefix, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('no ' + ${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const at = () => this.evalIn(framePrefix, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('no ' + ${JSON.stringify(selector)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); if (!r.width || !r.height) throw new Error('not shown: ' + ${JSON.stringify(selector)}); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    let rect = await at();
+    await until(async () => { const was = rect; await sleep(200); rect = await at(); return rect.x === was.x && rect.y === was.y; }, `${selector} to stand still`, 10000);
     let ox = 0; let oy = 0;
     if (framePrefix !== pagePrefix) {
       const off = await this.evalIn(pagePrefix, `(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.src.startsWith(${JSON.stringify(framePrefix)})); if (!f) throw new Error('no iframe'); const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
@@ -247,6 +253,8 @@ function dt(args, role = {}, cwd = repo) {
   if (r.status !== 0) throw new Error(`devteam ${args.join(' ')}: ${r.stderr || r.stdout}`);
   return r.stdout.trim();
 }
+// owner_sessions off, as the kit's own fixtures have it (test/lib/kit.mjs, sessionsOff): on, a thread starts an agent
+// session of its own and its turns go there, and what threads() reads is the turn typed into the supervisor's pane.
 function makeRepo() {
   fs.mkdirSync(repo);
   git(['init', '-q', '-b', 'main']);
@@ -255,7 +263,7 @@ function makeRepo() {
   fs.cpSync(kit, path.join(repo, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   dt(['init', '--name', 'demo']);
   const sf = path.join(repo, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', '"gates": {}, "owner_sessions": false, "agent_command": "true", "resume_command": "true"'));
   git(['add', '-A']);
   git(['commit', '-qm', 'init']);
 }
@@ -283,9 +291,12 @@ function startDashboard(port) {
 // ===== the card, the same on a laptop and through the gateway =====
 // The framed Library shows the card live; Copy and Open from it; the page, its HMR socket, an edit.
 async function throughCard({ hubUrl, dashUrl, name, previewUrl, socketPrefix, app }) {
-  await browser.evalIn(dashUrl, `location.hash = '#library'`);
+  // by its link in the nav, once the dashboard has its data: a page asked for while it is still starting can be lost, for a person's press too
+  await until(() => browser.evalIn(dashUrl, `document.getElementById('loading').hidden && !!document.querySelector('nav a[href="#library"]')?.getClientRects().length`), 'the framed dashboard to draw', 60000);
+  await browser.click(hubUrl, dashUrl, 'nav a[href="#library"]');
   const card = `[data-preview="${name}"]`;
-  await until(() => browser.evalIn(dashUrl, `!!document.querySelector('${card} .badge.good')`), 'the Previews card to read live', 60000);
+  // shown, not only there: the cards are drawn while the Library is still hidden, where a click has nothing to land on
+  await until(() => browser.evalIn(dashUrl, `!!document.querySelector('${card} .badge.good')?.getClientRects().length`), 'the Previews card, shown, to read live', 60000);
   stepOk('the framed Library shows the card as live');
   await browser.click(hubUrl, dashUrl, `${card} [data-copy]`);
   await until(() => browser.evalIn(dashUrl, `/Copied/.test(document.querySelector('#toasts .toast')?.textContent ?? '') && document.querySelector('${card} [data-copy]').textContent === 'Copy link'`), 'the Copied toast, Copy link keeping its label');
@@ -325,6 +336,11 @@ async function laptop({ HUB, DASH, app }) {
   const previewUrl = `http://127.0.0.1:${previewPort}/`;
 
   const hub = await browser.newPage(hubUrl);
+  // the hub lands on its Overview, which frames no dashboard: a project's own tab does
+  await until(() => browser.evalIn(hubUrl, `location.hash === '#overview' && !document.getElementById('overview').hidden && [...document.querySelectorAll('[role=tab]')].some((t) => t.textContent.includes('demo'))`), 'the hub on its Overview, the dashboard\'s tab beside it');
+  assert.equal(await browser.frameWhere(dashUrl), null, 'the Overview frames no dashboard');
+  stepOk('the hub lands on its Overview');
+  await browser.evalIn(hubUrl, `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.includes('demo')).click()`);
   await until(() => browser.frameWhere(dashUrl), 'the dashboard frame inside the hub');
   stepOk('the hub frames the dashboard');
   await browser.cdp.send('Browser.grantPermissions', { origin: `http://127.0.0.1:${DASH}`, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
@@ -449,15 +465,32 @@ async function viaGateway({ DASH, HUB, app, G, SP, goal }) {
   const appTab = await throughCard({ hubUrl, dashUrl, name, previewUrl, socketPrefix: `ws://${name}.box.localhost:${G}/?token=`, app });
   void appTab;
 
-  // the hub's Previews link, and the box's list page
-  await browser.click(hubUrl, hubUrl, '#box-links a');
+  // the hub's Previews link, in its Settings (kit-94), which the Overview's head opens; and the box's list page
+  await browser.evalIn(hubUrl, `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.includes('Overview')).click()`);
+  await until(() => browser.evalIn(hubUrl, `!document.getElementById('overview').hidden && !!document.querySelector('#ov-body > .ov-head a.set')`), 'the Overview, with its Settings link');
+  await browser.click(hubUrl, hubUrl, '#ov-body > .ov-head a.set');
+  await until(() => browser.evalIn(hubUrl, `location.hash === '#settings' && !!document.querySelector('#hub-settings a[data-k="settings:Previews"]')`), 'the hub\'s Settings, with its Previews row');
+  // Settings is painted again as its parts load and every 10 s, the link with it, and a press across that gives the link no
+  // click. Only such a press is made again, and said: a link still there with no click fails, and a click it got must open /dev/.
+  const link = '#hub-settings a[data-k="settings:Previews"]';
+  await browser.evalIn(hubUrl, `document.addEventListener('click', (e) => { if (e.target.closest?.(${JSON.stringify(link)})) document.documentElement.dataset.got = '1'; }, true)`);
+  for (let i = 1; i <= 3; i++) {
+    await browser.evalIn(hubUrl, `document.querySelector(${JSON.stringify(link)}).dataset.pressed = '1'`);
+    await browser.click(hubUrl, hubUrl, link);
+    if (await browser.evalIn(hubUrl, `location.pathname.startsWith('/dev/') || document.documentElement.dataset.got === '1'`).catch(() => true)) break; // an error: the page is changing, so it opened
+    assert.ok(await browser.evalIn(hubUrl, `!document.querySelector(${JSON.stringify(link + '[data-pressed]')})`), 'the Previews link was pressed, got no click, and was not replaced');
+    console.log(`note press ${i} on the Previews link fell across a repaint of Settings: the link got no click`);
+  }
   await until(() => (tab.url ?? '').startsWith(`${pub}/dev/`), 'the Previews link to open /dev/');
   await until(() => browser.evalIn(`${pub}/dev/`, `document.body.textContent.includes(${JSON.stringify(name)}) && document.body.textContent.includes('answers')`), 'the list page to show the preview');
-  stepOk('the hub\'s Previews link opens /dev/, which lists the preview as answering');
+  stepOk('the Previews link in the hub\'s Settings opens /dev/, which lists the preview as answering');
 
-  // signing out, then signing in, lands back on the preview
-  await browser.navigate(tab, hubUrl);
-  const status = await until(() => browser.evalIn(hubUrl, `fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status)`), 'sign-out');
+  // signing out, then signing in, lands back on the preview. Signed out from the sign-in page, which asks for nothing by
+  // itself. Signed out from the hub, its next poll is refused and it goes to sign in, which the wait below took for the
+  // preview's.
+  const quiet = `${pub}/auth/login`;
+  await browser.navigate(tab, quiet);
+  const status = await until(() => browser.evalIn(quiet, `fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status)`), 'sign-out');
   assert.equal(status, 200, 'sign-out');
   await browser.navigate(tab, previewUrl);
   await until(() => (tab.url ?? '').startsWith(`${pub}/auth/login`), 'the preview to send a signed-out owner to sign-in');
@@ -472,8 +505,8 @@ async function viaGateway({ DASH, HUB, app, G, SP, goal }) {
   // and all (the signed-out page sends location.href, which only a script can read)
   const inTop = async (expression) => browser.evalFrame({ session: tab, frameId: (await browser.cdp.send('Page.getFrameTree', {}, tab.sessionId)).frameTree.frame.id }, expression);
   const deep = `${dashUrl}#goals`;
-  await browser.navigate(tab, hubUrl);
-  assert.equal(await until(() => browser.evalIn(hubUrl, `fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status)`), 'sign-out again'), 200, 'sign-out again');
+  await browser.navigate(tab, quiet);
+  assert.equal(await until(() => browser.evalIn(quiet, `fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status)`), 'sign-out again'), 200, 'sign-out again');
   await browser.navigate(tab, deep);
   await until(() => (tab.url ?? '').startsWith(`${pub}/auth/login`), 'the dashboard\'s name to send a signed-out owner to sign-in');
   await browser.click(`${pub}/auth/login`, `${pub}/auth/login`, '#go');
@@ -514,6 +547,9 @@ function standIn() {
   spawnSync('tmux', ['new-session', '-d', '-x', '220', '-y', '50', '-s', 'dt-sup', '-n', 'main', `${process.execPath} ${agent} ${keys}`], { env });
   return { target: 'dt-sup:main', typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
 }
+// How long what the log now says may take to reach the page: its read every 10 s, and dashboard-data built again, which
+// waits for a build already running (about 5 s each on a quiet machine, several times that on a loaded one).
+const REBUILD_MS = 90000;
 async function threads({ DASH, pane }) {
   const dash = `http://127.0.0.1:${DASH}/`;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -551,8 +587,8 @@ async function threads({ DASH, pane }) {
   // the question asked in the thread takes the card's pinned bottom, one at a time (kit-716), with kit-715's answer layout
   // asked while the owner is in the reply box: the chat stays, with Back to the question in its bar (kit-716), pressed here
   const qbar = `#tl-card #tl-c-bar #t-qa-${Q}`;
-  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') || !!document.querySelector('#tl-c-bar [data-qa-back]')`), 'the question in the card\'s bottom, or Back to it', 30000);
-  if (await browser.evalIn(dash, `!document.querySelector('${qbar}')`)) await browser.click(dash, dash, '#tl-c-bar [data-qa-back]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') || !!document.querySelector('#tl-c-bar [data-qa-back]:not([hidden])')`), 'the question in the card\'s bottom, or Back to it', REBUILD_MS);
+  if (await browser.evalIn(dash, `!document.querySelector('${qbar}')`)) await browser.click(dash, dash, '#tl-c-bar [data-qa-back]:not([hidden])');
   await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') && document.querySelector('${qbar} .qv-head > b')?.textContent.trim() === 'Question 1 of 1'`), 'the question in the card\'s bottom, Question 1 of 1', 30000);
   // the card redraws on its poll, so each attempt finds its elements again; a click that lands on a redrawn card is tried again
   const answered = () => JSON.parse(dt(['questions', '--id', Q, '--json']))[0].status === 'answered';
@@ -571,9 +607,11 @@ async function threads({ DASH, pane }) {
   await browser.evalIn(dash, 'document.activeElement?.blur()');
   const before = await until(pinAt, 'the pin on the goal');
   await browser.evalIn(dash, `document.querySelector('${card}').dataset.mark = 'old'`);
-  await until(() => browser.evalIn(dash, `!!document.querySelector('${card}') && !document.querySelector('${card}[data-mark]')`), 'the 10 s rebuild', 25000);
+  // the list is drawn again only when what it shows changed, so the goal changes: its target, as the card says it
+  dt(['goal', 'set', G, '--target', '400'], SUP);
+  await until(() => browser.evalIn(dash, `(() => { const g = document.querySelector('${card}'); return !!g && !g.dataset.mark && g.textContent.includes('target 400'); })()`), 'the goal drawn again with its new target', REBUILD_MS);
   assert.equal(await pinAt(), before);
-  stepOk('the pin is on the goal again after the 10 s rebuild');
+  stepOk('the pin is on the goal again after a rebuild that drew its card anew');
   dt(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders'], SUP);
   // a proposal arriving with the card open is said in its bar (kit-714): Resolve shows it, with Accept
   await until(() => browser.evalIn(dash, `!!document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`), 'an outcome is proposed', 10000);
@@ -927,6 +965,9 @@ async function main() {
   const DASH = block + 1;
   env = { ...process.env, TMUX_TMPDIR: tmuxDir, DEVTEAM_HUB_PORT: String(HUB), DEVTEAM_PORT_BASE: String(block + 1), DEVTEAM_CSWAP: 'off', PATH: `${nodeBin}${path.delimiter}${process.env.PATH}`, DEVTEAM_PREVIEW_TICK_MS: '1000', DEVTEAM_OWN_KIT: '1' };
   for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_HOME', 'TMUX', 'TMUX_PANE', 'DEVTEAM_PUBLIC_URL', 'DEVTEAM_PREVIEWS', 'PORT', 'DEVTEAM_SUPERVISOR']) delete env[k];
+  // a HOME of its own, and with it DEVTEAM_BOX=off: on a devteam box the kit would read the box's own files, its gateway's key among them
+  Object.assign(env, { HOME: path.join(base, 'home'), DEVTEAM_BOX: 'off' });
+  fs.mkdirSync(env.HOME);
   makeRepo();
   const app = only ? null : makeApp();
   const pane = standIn();
