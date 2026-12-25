@@ -201,8 +201,8 @@ export function backgroundWork(window, minutesSilent, s = loadSettings()) {
   bgWorkSeen.set(window, found);
   return found;
 }
-// The process table: pid -> { comm, ppid, ticks, start }, ticks utime+stime and cutime+cstime (a test
-// runner's reaped children count); null when /proc can't be read (not Linux).
+// The process table: pid -> { comm, ppid, ticks, fields, start }, fields utime, stime, cutime and cstime
+// (a test runner's reaped children count) and ticks their sum; null when /proc can't be read (not Linux).
 export function readProcTable() {
   const proc = process.env.DEVTEAM_PROC ?? '/proc';
   let names;
@@ -213,7 +213,8 @@ export function readProcTable() {
     try { t = fs.readFileSync(path.join(proc, n, 'stat'), 'utf8'); } catch { continue; }
     const close = t.lastIndexOf(')');
     const f = t.slice(close + 2).split(' ');
-    all.set(Number(n), { comm: t.slice(t.indexOf('(') + 1, close), ppid: Number(f[1]), ticks: Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14]), start: f[19] });
+    const fields = [11, 12, 13, 14].map((i) => Number(f[i]));
+    all.set(Number(n), { comm: t.slice(t.indexOf('(') + 1, close), ppid: Number(f[1]), ticks: fields.reduce((a, b) => a + b, 0), fields, start: f[19] });
   }
   return all;
 }
@@ -258,6 +259,14 @@ export function procReadsNow(second = false) {
 // can't be told apart (nothing claimed: stale as before).
 export const BG_READ_MIN_MS = 5000;
 export const BG_READ_MAX_MS = 15 * 60000;
+// The ticks a read needs beside that 1%, whatever the time between the two. The kernel floors each of a
+// process's four counters to a tick on its own, so a counter up by d ticks proves only d - 1 of them, and
+// under a millisecond of an idle child's CPU can move two counters at once (kit-1463). So under 5 ticks
+// count only between the shared first and second reads, where the counters are known one by one, and only
+// with a whole tick proved: one counter up by 2, or any tick of a process started since. 5 ticks are more
+// than one process's four counters can round up to. (/proc/<pid>/schedstat is exact, but leaves out a
+// process's other threads and its reaped children.)
+export const BG_ROUNDING_TICKS = 5;
 export function paneWorkCpu(window) {
   if (!procReadsNow().first.all) return null;
   const { target } = resolvePane(tmuxTarget(window));
@@ -278,19 +287,25 @@ export function paneWorkCpu(window) {
   // nothing under the agent, or no telling which process is the agent: nothing to wait for
   if (!first || !Object.keys(first).length) return false;
   let now = { at: reads.first.at, cpu: first };
+  let proved = false;
   if (!(age <= BG_READ_MAX_MS)) {
     prev = now;
     const second = procReadsNow(true).second;
     const cpu = second.all && procTreeTicks(second.all, pid, server);
     if (!cpu) return false;
     now = { at: second.at, cpu };
+    proved = Object.keys(cpu).some((k) => {
+      const p = Number(k.split(':')[0]);
+      const was = k in first ? reads.first.all.get(p).fields : null;
+      return second.all.get(p).fields.some((t, i) => (was ? t - was[i] >= 2 : t >= 1));
+    });
   } else if (reads.second?.all) {
     const cpu = procTreeTicks(reads.second.all, pid, server);
     if (cpu) now = { at: reads.second.at, cpu };
   }
   let used = 0;
   for (const [k, t] of Object.entries(now.cpu)) used += Math.max(0, t - (prev.cpu?.[k] ?? 0));
-  const busy = used >= Math.max(2, (now.at - prev.at) / 1000);
+  const busy = used >= Math.max(proved ? 2 : BG_ROUNDING_TICKS, (now.at - prev.at) / 1000);
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}`; fs.writeFileSync(tmp, JSON.stringify({ pid, at: now.at, cpu: now.cpu, busy })); fs.renameSync(tmp, file); } catch {}
   return busy;
 }
