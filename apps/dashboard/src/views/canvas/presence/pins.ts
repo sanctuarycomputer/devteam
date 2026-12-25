@@ -192,8 +192,13 @@ export async function readPins(): Promise<void> {
   if (list !== null) takePins(list);
   if (pins.again) readPins();
 }
-// An owner-channel turn's writer: its person's name, else "Owner".
-export const writerName = (u: Json): string => (isObj(u.person) && typeof u.person.name === 'string' && u.person.name !== '' ? u.person.name : PIN_TEXT.owner);
+// An owner-channel turn's writer: its person's name, else "Owner"; then the computer it was posted
+// from, when its line names one, flattened as the dashboard's thread flattens it (views/thread/thread.ts).
+export const writerName = (u: Json): string => {
+  const name = isObj(u.person) && typeof u.person.name === 'string' && u.person.name !== '' ? u.person.name : PIN_TEXT.owner;
+  if (typeof u.via_label !== 'string') return name;
+  return `${name} via ${u.via_label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim() || 'a computer'}`;
+};
 // This canvas's pins from the threads: open, an artifact subject naming this slug, anchored to a node.
 export function takePins(threads: Json[]): void {
   const mine: Pin[] = [];
