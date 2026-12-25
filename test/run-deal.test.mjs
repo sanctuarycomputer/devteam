@@ -163,3 +163,68 @@ test('test.yml states the shard counts\' rule: under 225 s a shard, at most 16 a
   for (const g of ['rest', 'chrome']) assert.ok(jobs.filter((j) => j === g).length <= 16, `${g}: at most 16 shards`);
   assert.ok(jobs.length <= 30, `${jobs.length} kit jobs, at most 30`);
 });
+
+// kit-1830: test-stress.yml's scheduled stress run deals the chrome and rest groups over its shards, so its repeats
+// end well inside the job's limit. In one job they came to 5.7 hours of a 4-hour limit, so the daily run was cut.
+const stressYml = () => cliRead(fs.readFileSync, fs, path.join(testDir, '..', '.github', 'workflows', 'test-stress.yml'), 'utf8');
+const stressJob = () => /^  stress:\n((?:    .*\n|\s*\n)*)/m.exec(stressYml())?.[1] ?? '';
+// a workflow expression over the event and its inputs, read as the JavaScript it also is
+const expr = (text, event, inputs = {}) => new Function('github', 'inputs', 'fromJSON', `return (${text});`)({ event_name: event }, inputs, JSON.parse);
+function stressShards(event, inputs) {
+  const text = /^        shard: \$\{\{ (.*) \}\}$/m.exec(stressJob())?.[1];
+  assert.ok(text, 'the stress job has a matrix of shards');
+  return expr(text, event, inputs);
+}
+test('the stress job deals a full run over shards 1/n to n/n, each once, and runs chosen files in one job', () => {
+  const daily = stressShards('schedule');
+  assert.ok(daily.length > 1, 'more than one shard');
+  assert.deepEqual(daily, daily.map((_, k) => `${k + 1}/${daily.length}`));
+  assert.deepEqual(stressShards('workflow_dispatch', { files: '' }), daily, 'a dispatch with no files');
+  assert.deepEqual(stressShards('workflow_dispatch', { files: 'test/search.test.mjs' }), ['1/1'], 'chosen files');
+  assert.match(stressJob(), /^      fail-fast: false$/m, 'a red shard never stops the others');
+  assert.match(stressJob(), /^      matrix:\n        shard: .*\n    \S/m, 'the matrix is its shards alone: an exclude would drop files unseen');
+});
+test('the stress step gives run.mjs its shard, chosen files none, and refuses a blank files', { skip: process.platform === 'win32' ? 'bash' : false }, () => {
+  const job = stressJob();
+  assert.match(job, /^          SHARD: \$\{\{ matrix\.shard \}\}$/m, 'the step reads its shard from the matrix');
+  const inputs = /# --- inputs ---\n([\s\S]*?)# --- end inputs ---/.exec(job)?.[1];
+  assert.ok(inputs, 'the step has its inputs block');
+  const runs = job.split('\n').map((l) => l.trim()).filter((l) => /^node test\/run\.mjs /.test(l));
+  assert.equal(runs.length, 1, 'one line starts run.mjs');
+  // the step's own line, node standing in to print the arguments it gets
+  const script = ['set -euo pipefail', "node() { printf '%s\\n' \"$@\"; }", inputs, 'ALL=6', 'CHROME=6', runs[0].replace(/ 2>&1 .*$/, '')].join('\n');
+  const sel = (FILES, SHARD) => spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, REPEAT: '3', LOAD: '0', FILES, SHARD }, encoding: 'utf8', timeout: 10000 });
+  const rest = '--repeat\n3\n--concurrency\n6\n--chrome-concurrency\n6\n';
+  assert.equal(sel('', '3/8').stdout, `test/run.mjs\n--group\nchrome,rest\n--shard\n3/8\n${rest}`);
+  assert.equal(sel('test/a.test.mjs test/b.test.mjs', '1/1').stdout, `test/run.mjs\ntest/a.test.mjs\ntest/b.test.mjs\n${rest}`);
+  const blank = sel('  ', '1/1');
+  assert.equal(blank.status, 2, blank.stdout + blank.stderr);
+  assert.match(blank.stdout, /files is blank/);
+});
+// Weighed seconds over the files a shard runs at once (4 CPUs x the larger halves / 2), times the repeats, on a runner
+// as slow as the slowest measured: run 51831522524's took 1.52 times the recorded times, and the quickest 0.88. The
+// third left holds the job's setup and a stuck file's watchdog on some repeats. Files with no weight are left out, as above.
+const SLOW_RUNNER = 1.52;
+test('the scheduled stress shards deal timings.json with no shard over two thirds of the job\'s limit on a slow runner, and a dispatch keeps 240 minutes', () => {
+  const job = stressJob();
+  const num = (re, what) => { const v = Number(re.exec(job)?.[1]); assert.ok(v >= 1, what); return v; };
+  const limit = /^    timeout-minutes: (?:\$\{\{ (.*) \}\}|(\d+))$/m.exec(job);
+  assert.ok(limit, 'the stress job has a limit');
+  const minutesOn = (event) => (limit[2] ? Number(limit[2]) : expr(limit[1], event));
+  const minutes = minutesOn('schedule');
+  assert.equal(minutesOn('workflow_dispatch'), 240, 'a dispatch may ask for 5 repeats, or load');
+  const repeat = num(/REPEAT: \$\{\{ inputs\.repeat \|\| '(\d)' \}\}/, 'a scheduled run has a repeat count');
+  const atOnce = Math.floor((4 * Math.max(num(/REST_HALVES: '(\d)'/, 'REST_HALVES'), num(/CHROME_HALVES: '(\d)'/, 'CHROME_HALVES'))) / 2);
+  const kitRoot = path.join(testDir, '..');
+  const times = R.timingsFor(JSON.parse(cliRead(fs.readFileSync, fs, path.join(kitRoot, 'test', 'timings.json'), 'utf8')), 24);
+  const weighed = fs.readdirSync(path.join(kitRoot, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`).filter((f) => typeof times[f] === 'number');
+  const matrix = /^        shard: /m.test(job) ? stressShards('schedule') : ['1/1'];
+  const took = matrix.map((s) => {
+    const [i, n] = s.split('/').map(Number);
+    const files = R.planRun({ files: weighed, groups: ['chrome', 'rest'], shard: { i, n } }, kitRoot, 24).map((p) => p.file);
+    return (files.reduce((a, f) => a + times[f], 0) * repeat * SLOW_RUNNER) / atOnce / 60;
+  });
+  const worst = Math.max(...took);
+  const bar = (2 * minutes) / 3;
+  assert.ok(worst <= bar, `stress in ${matrix.length} shard(s): worst ${worst.toFixed(1)} min on a slow runner, over ${bar.toFixed(1)} min, two thirds of the ${minutes}-minute limit`);
+});

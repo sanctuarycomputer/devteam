@@ -16,6 +16,27 @@ import { world, ASK, POSTS } from './lib/kit-1206-artifact-close-ask.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
 
+// kit-1940: the page's data as a server still answering from a build before the artifact was made gives it: no row of
+// two-pages but those at keep. On until the tab goes; returns once the page has such data. Each /api/view asked is in
+// __views, and its answer waits while __viewHold is set, until __viewGo(); no data is read once __dataStop is set.
+const unlisted = async (V, keep = []) => {
+  await V.p.ev(`(() => { const f = window.fetch.bind(window), held = [];
+    window.__views = []; window.__viewHold = false; window.__viewGo = () => { window.__viewHold = false; held.splice(0).forEach((go) => go()); };
+    window.fetch = async (u, o) => {
+      const view = String(u).startsWith('/api/view?');
+      if (view) window.__views.push(new URLSearchParams(String(u).split('?')[1]).get('at'));
+      const r = await f(u, o);
+      if (view && window.__viewHold) await new Promise((go) => held.push(go));
+      if (!String(u).includes('/api/data') || !r.ok) return r;
+      if (window.__dataStop) await new Promise(() => {});
+      const d = await r.json();
+      d.library.artifacts = d.library.artifacts.filter((a) => a.slug !== 'two-pages' || ${J(keep)}.includes(a.at));
+      return new Response(JSON.stringify(d), { status: r.status, headers: r.headers });
+    }; void load({ force: true }); })()`);
+  await V.soon(LISTED(keep), 'setup: the page has data without those rows of two-pages');
+};
+const LISTED = (keep) => `Array.isArray(DATA.library?.artifacts) && JSON.stringify(DATA.library.artifacts.filter((a) => a.slug === 'two-pages').map((a) => a.at)) === ${J(J(keep))}`;
+
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const WORLD = oneWorld(async (t) => { const w1 = await world(t, { make: ['ask-guard', 'ask-hold', 'ask-hold2', 'ask-keep'] }, (t) => harness(t, 'artifact-close-ask')); return { ...w1 }; }, SKIP);
 
@@ -51,6 +72,24 @@ test('the ask before a close (part 8 of 15: A5)', { skip: SKIP, timeout: 1500000
     s = await askedBy(V, 'x', 'A5 sent back');
     assert.match(s.tx, /^1 note on Two pages isn't handed over yet\./, 'A5: a note sent back asks again');
     assert.deepEqual(await V.p.ev("[...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter((k) => /remind|ask/i.test(k))"), [], 'A5: nothing stored');
+  });
+});
+
+test('the ask before a close (kit-1940: A5, not listed yet)', { skip: SKIP, timeout: 1500000 }, async (t) => {
+  const { visit, sub, note, openAt, pressId, askedBy } = await WORLD(t);
+  await sub("A5: a draft the Library doesn't list yet is named by its title when first asked, and asked again after a new note", async () => {
+    const V = await visit('#library');
+    await unlisted(V);
+    await openAt(V, 'ask-guard');
+    let s = await askedBy(V, 'x', 'A5 unlisted');
+    assert.match(s.tx, /^2 notes on Two pages aren't handed over yet\./, 'A5 unlisted: the first ask');
+    await pressId(V, 'av-ask-later');
+    await V.closedOn('#library', "A5 unlisted I'll come back");
+    const C = note('ask-guard');
+    await openAt(V, 'ask-guard', [C]);
+    s = await askedBy(V, 'x', 'A5 unlisted, a new note');
+    assert.match(s.tx, /^3 notes on Two pages aren't handed over yet\./, 'A5 unlisted: a new note asks again');
+    assert.equal(await V.p.ev(LISTED([])), true, 'setup: A5 still not listed as it was asked');
   });
 });
 
