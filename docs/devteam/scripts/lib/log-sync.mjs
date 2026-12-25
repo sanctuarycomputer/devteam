@@ -451,6 +451,12 @@ export function writerAgrees() {
   if (process.env.DEVTEAM_ROLE !== 'supervisor') return true;
   return inResponderWorktree() || !(process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE || sessionBranch().kind);
 }
+// The refusal for a writer that disagrees with its role. appendLog asks it before every line; a command
+// that does work before its first line (a gate's run, a park's closed previews) asks it before that work
+// too, so what would be refused at the end is refused at the start (kit-1851). Nothing where they agree.
+export function refuseDisagreeingWriter() {
+  if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
+}
 // Append one object. Under the file's lock: catch a live file up with the durable copy if that is
 // ahead, drop a half-written last line, stamp a time after the file's last line (ids unique, lines
 // ordered even if the clock steps back), validate exactly what will be read back, write one line.
@@ -459,7 +465,7 @@ export function writerAgrees() {
 export function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   // kit-1819: before anything is touched (the owner cursor, the file, a pane after it), a supervisor's
   // role that would write as a ticket, a plan or a thread's session writes nothing, whatever by says
-  if (!writerAgrees()) die(`nothing is written: DEVTEAM_ROLE is supervisor, but this ${process.env.DEVTEAM_TICKET || process.env.DEVTEAM_FEATURE ? 'session' : 'checkout'} writes as ${logWriter()}, and the role never decides who a line is from${supervisorWayOut()}`);
+  refuseDisagreeingWriter();
   // kit-1417: an outside writer is a file, never a session. Its lines come from the outside path alone, which
   // runs as the supervisor and names the writer in by; a session (its ticket, or its branch) of such a name writes nothing
   const b = process.env.DEVTEAM_TICKET ? null : sessionBranch();
