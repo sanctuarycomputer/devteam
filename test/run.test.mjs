@@ -63,6 +63,62 @@ test('cli-runner keeps its compile cache in DEVTEAM_TEST_SHARED_TMP', { skip: !m
   }
 });
 
+// kit-2004: run.mjs trims the cache only as one of its own runs starts; a file run by itself has only
+// the runner's check. Sparse files stand in for the entries a head's many calls leave behind. No
+// timing: node's own COMPILE_CACHE debug lines say whether a call used the entry on disk.
+test('cli-runner keeps its compile cache under 200 MB over runs at two kit heads, and a second call still uses it', { skip: !module.enableCompileCache && 'no module.enableCompileCache before Node 22.1' }, () => {
+  const S = fresh('cache-cap');
+  try {
+    const cache = path.join(S, 'devteam-kit-compile-cache');
+    const old = path.join(cache, 'v0-x64-test');
+    fs.mkdirSync(old, { recursive: true });
+    const files = () => fs.readdirSync(cache, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+    const bytes = () => files().reduce((a, f) => a + fs.statSync(f).size, 0);
+    let at = 1000;
+    const leave = (head, count) => { for (let i = 0; i < count; i++) { const f = path.join(old, `${head}-${i}`); fs.writeFileSync(f, ''); fs.truncateSync(f, 40e6); fs.utimesSync(f, ++at, at); } };
+    const run = (head) => {
+      const script = path.join(S, head, 'kit.mjs');
+      fs.mkdirSync(path.dirname(script), { recursive: true });
+      fs.writeFileSync(script, `export const f = () => ${JSON.stringify(head)};\nconsole.log(f());\n`);
+      // node writes the entry just after the runner reports its exit, so a later call may come too soon
+      const code = `import { runNode } from ${JSON.stringify(pathToFileURL(path.join(lib, 'cli.mjs')).href)};
+        const used = () => { const c = runNode(${JSON.stringify(script)}, []); const out = c.stdout + c.stderr; return { ran: out.includes(${JSON.stringify(`${head}\n`)}), hit: /\\/${head}\\/kit\\.mjs.* was accepted/.test(out) }; };
+        const first = used(); let later = used();
+        for (let i = 0; i < 20 && !later.hit; i++) { await new Promise((r) => setTimeout(r, 50)); later = used(); }
+        console.log('CALLS ' + JSON.stringify([first, later]));`;
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: nodeEnv({ DEVTEAM_TEST_SHARED_TMP: S, DEVTEAM_TEST_COLD: undefined, NODE_DEBUG_NATIVE: 'COMPILE_CACHE' }), encoding: 'utf8', timeout: 60000 });
+      assert.equal(r.status, 0, r.stderr);
+      const calls = JSON.parse(/^CALLS (.*)$/m.exec(r.stdout)[1]);
+      assert.ok(calls.every((c) => c.ran), `${head} ran`);
+      return calls.map((c) => c.hit);
+    };
+    const stamp = path.join(cache, 'checked');
+    const checkedAt = (ms) => fs.utimesSync(stamp, new Date(ms), new Date(ms));
+    leave('before', 6);
+    assert.deepEqual(run('head-a'), [false, true], "head a's later call uses the entry its first call wrote");
+    assert.ok(bytes() < 200e6, `after head a: ${bytes()} bytes`);
+    assert.ok(fs.existsSync(path.join(old, 'before-5')) && !fs.existsSync(path.join(old, 'before-0')), 'the oldest went first');
+    // 160 MB: past the 150 MB trigger. A check just made is not made again; eleven seconds on, the next runner checks
+    leave('head-a', 3);
+    const t0 = Date.now();
+    checkedAt(t0);
+    run('head-a');
+    // on a machine too slow to make the calls in ten seconds, a second check is right
+    if (Date.now() - t0 < 10_000) assert.ok(fs.existsSync(path.join(old, 'before-5')), 'no second check inside ten seconds');
+    checkedAt(Date.now() - 11_000);
+    assert.deepEqual(run('head-b'), [false, true], "head b's later call uses the entry its first call wrote");
+    assert.ok(bytes() < 150e6, `after head b: ${bytes()} bytes`);
+    // a clock moved back leaves a check dated ahead: it doesn't count
+    leave('head-b', 3);
+    checkedAt(Date.now() + 3600_000);
+    assert.deepEqual(run('head-a'), [true, true], "the trims kept head a's newer entry");
+    assert.ok(bytes() < 150e6, `after a check dated ahead: ${bytes()} bytes`);
+    assert.deepEqual(fs.readdirSync(S).sort(), ['devteam-kit-compile-cache', 'head-a', 'head-b'], 'nothing written beside the cache');
+  } finally {
+    fs.rmSync(S, { recursive: true, force: true });
+  }
+});
+
 // kit-950: a warm process reports its exit only after the script's own exit listeners have run. The
 // kit writes run/cache as it ends; a test that reads it once runNode returns must find it written.
 // No timing: each listener looks at its slot (cli.mjs's dt-cli-*/<n> under TMPDIR, the one holding
