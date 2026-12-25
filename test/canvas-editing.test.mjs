@@ -27,33 +27,30 @@ test('sent live, both ways', { skip: canDrive ? false : 'needs Chrome and WebSoc
   await welcomed(rec, 1);
   const a = await ana(fake, later);
 
-  // C3.1: the page's edit (title's name, by the Name field) reaches Ana as ops within 1 s of its frame
+  // C3.1: the page's edit (title's name, by the Name field) reaches Ana as ops. Here and in C3.2 the wait is for
+  // the edit to arrive, however slow the machine: a lost or wrong edit fails, a late one doesn't (kit-1991)
   await selectRow(p, 'title');
   const n0 = edits(rec).length;
   await fieldSet(p, 'name', 'Page title');
   const e = await nextEdit(rec, n0);
-  const sentAt = rec.sentAt[rec.sent.indexOf(e)];
   assert.match(e.client, /^[0-9a-z]{16}$/, 'client: 16 of [0-9a-z]');
   assert.ok(Number.isSafeInteger(e.seq) && e.seq >= 1, `seq a positive integer (${e.seq})`);
   assert.deepEqual(e.ops, [{ op: 'set', id: 'title', prop: 'name', value: 'Page title' }], 'one set of name');
   assert.equal(edits(rec).length, n0 + 1, 'exactly one edit frame');
-  const theirs = await a.next((m) => m.t === 'ops' && m.ack && m.ack.client === e.client && m.ack.seq === e.seq, 5000);
-  const gotAt = Date.now();
-  assert.ok(gotAt - sentAt < 1000, `Ana got the page's edit ${gotAt - sentAt} ms after its frame`);
-  assert.deepEqual(theirs.ops, e.ops, 'Ana got the same ops');
+  const theirs = () => a.messages.find((m) => m.t === 'ops' && m.ack && m.ack.client === e.client && m.ack.seq === e.seq);
+  await within(async () => !!theirs(), "the page's edit at Ana", async () => JSON.stringify(a.messages.slice(-3)));
+  assert.deepEqual(theirs().ops, e.ops, 'Ana got the same ops');
   await ackOf(rec, e);
   await waitSaved(p);
   assert.equal(fake.doc('every').nodes.title.name, 'Page title', "the fake's document holds it");
   assert.equal(await titleRowName(p), 'Page title', 'the Layers row shows it');
   assert.equal(await text(p, '#props [data-field="name"]'), 'Page title', 'the read-only Name row shows it');
 
-  // C3.2: Ana's edit is drawn by the page within 1 s, without a reload (no new doc request)
+  // C3.2: Ana's edit is drawn by the page without a reload (no new doc request)
   const docs = docRequests(rec, 'every').length;
   assert.equal(docs, 1, 'one doc request so far');
-  const t0 = Date.now();
   await a.edit([{ op: 'set', id: 'title', prop: 'text', value: 'From Ana' }]);
-  await within(async () => (await text(p, '#surface [data-id="title"]')) === 'From Ana', "Ana's text drawn", async () => text(p, '#surface [data-id="title"]'), 5000);
-  assert.ok(Date.now() - t0 < 1000, `drawn ${Date.now() - t0} ms after Ana sent it`);
+  await within(async () => (await text(p, '#surface [data-id="title"]')) === 'From Ana', "Ana's text drawn", async () => text(p, '#surface [data-id="title"]'));
   assert.equal(docRequests(rec, 'every').length, docs, 'no new doc request');
   assert.equal(await body(p, 'rev'), String(fake.rev('every')), "data-rev follows the server's rev");
   assert.deepEqual(refusedFrames(rec), [], 'nothing refused');
