@@ -19,6 +19,7 @@ import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { QID, JOBS, check, chore, putJobs, setup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
 import { BEHIND, MULTI_BASES } from './lib/kit-1209-recurring-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SPLIT = (key) => new RegExp(`changes the jobs \\(recurring\\.json\\) and also ${key}: one answer lands one change, so split this into two PRs`);
 
@@ -105,7 +106,7 @@ test('A4: an answer for one job lands nothing else; a null lands only that remov
     // Deterministic: B1, whose file is main's, is committed after B2, so merge-base names it.
     const qe = T.yes({ recurring: { ee: null } });
     T.syncMain();
-    const before = fs.readFileSync(path.join(T.old, JOBS), 'utf8');
+    const before = cliRead(fs.readFileSync, fs, path.join(T.old, JOBS), 'utf8');
     const ago = (secs) => { const d = `${Math.floor(Date.now() / 1000) - secs} +0000`; return { GIT_AUTHOR_DATE: d, GIT_COMMITTER_DATE: d }; };
     T.g(['checkout', '-q', '-b', 'cc-side']);
     putJobs(T.old, (j) => { const { ee, ...rest } = j; return { ee, ...rest }; });

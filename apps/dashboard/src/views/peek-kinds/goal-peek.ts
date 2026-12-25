@@ -171,7 +171,7 @@ export function openJob(name: Loose) {
     }
   }
   // kit-166 final-1 F1: a job that isn't found has no History to show
-  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2>${loadingHtml({ html: 'Loading…' })}` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? `<p class="err">Could not load it just now (${esc(p.error)}); trying again.</p>` : '<p class="muted">No such job.</p>'}`);
+  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2>${loadingHtml({ html: 'Loading…' })}` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? '' : '<p class="muted">No such job.</p>'}`);
   const j = { ...(row || {}), ...(e || {}), name };
   const check = j.kind === 'check';
   const runs = p && !p.error && Array.isArray(p.runs) ? p.runs.filter((r: Loose) => r && typeof r === 'object') : null;

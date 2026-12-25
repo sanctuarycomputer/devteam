@@ -124,7 +124,9 @@ const WATCH = `(() => {
   window.__backs = 0; window.__gos = []; window.__replaces = [];
   H.back = function () { window.__backs++; return back.call(this); };
   H.go = function (n) { window.__gos.push(n); return go.call(this, n); };
-  H.replaceState = function (s, t, u) { window.__replaces.push({ url: u === undefined ? null : String(u), page: s && s.page, leave: /leaveArtifact/.test(String(new Error().stack)) }); return rep.apply(this, arguments); };
+  // kit-1772: the app's build shortens function names, so the viewer's own is put back on the function the page exposes
+  const named = () => { const f = window.leaveArtifact; if (typeof f === 'function' && f.name !== 'leaveArtifact') Object.defineProperty(f, 'name', { value: 'leaveArtifact', configurable: true }); };
+  H.replaceState = function (s, t, u) { named(); window.__replaces.push({ url: u === undefined ? null : String(u), page: s && s.page, leave: /leaveArtifact/.test(String(new Error().stack)) }); return rep.apply(this, arguments); };
   window.__own = [];
   window.__ownFrom = new WeakMap();
   window.__ownHold = null;
@@ -501,7 +503,7 @@ export async function harness(t, fixture) {
   // and the page, loaded without it in its policy, says to reload; every tab after loads with it.
   {
     const V = await visit(PV, { lens: true });
-    await V.soon("(document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden) || (TS.kind === 'preview' && TS.ready)", 'setup: the first look at the preview opened its relay');
+    await V.soon("(flashState().list().some((e) => e.text === 'Reload to view this preview')) || (TS.kind === 'preview' && TS.ready)", 'setup: the first look at the preview opened its relay');
     await V.reload();
     await V.soon("TS.kind === 'preview' && TS.ready && TS.route === '/'", 'setup: the preview shown through its relay once the page names it');
   }

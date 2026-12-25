@@ -12,10 +12,11 @@ import { fileURLToPath } from 'node:url';
 import * as canvas from '../docs/devteam/scripts/canvas.mjs';
 import * as fake from './lib/canvas-fake.mjs';
 import { bareProject, freePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(here, 'fixtures', 'canvas');
-const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), 'utf8'));
+const fixture = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIXTURES, name), 'utf8'));
 const FIXTURE_NAMES = ['doc-every-type.json', 'doc-minimal.json', 'hostile.json'];
 
 // ---- helpers: the scanner and what reads its tree (T2's tests reuse these) ----

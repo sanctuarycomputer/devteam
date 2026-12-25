@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ARTS = 'docs/devteam/project/artifacts';
@@ -39,7 +40,7 @@ test('C1: diskOid\'s cache stops at its cap, dropping the oldest entries, and ke
     const old = Object.fromEntries(Array.from({ length: OID_CACHE_MAX + 500 }, (_, i) => [`/gone/${i}.html\u00000\u00000`, '0'.repeat(40)]));
     fs.writeFileSync(cache, JSON.stringify(old));
     assert.ok(data().library.artifacts.some((a) => a.slug === 'demo' && a.at === 'web-01-a'), 'the draft is listed');
-    const kept = JSON.parse(fs.readFileSync(cache, 'utf8'));
+    const kept = JSON.parse(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     const keys = Object.keys(kept);
     assert.ok(keys.length <= OID_CACHE_MAX, `at most ${OID_CACHE_MAX} entries, not ${keys.length}`);
     const mine = path.join(fs.realpathSync(wt), ARTS, 'demo', 'index.html');

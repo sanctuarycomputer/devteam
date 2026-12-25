@@ -10,7 +10,7 @@
 // second listener.
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
-import { MERMAID_SLOT, bootFilePeek, openFile } from './files';
+import { FILES, FILE_FLIGHT, MERMAID_SLOT, bootFilePeek, openFile, renderMermaid } from './files';
 import { GOAL_PEEK, GOAL_PEEK_SECTIONS } from './goal-peek';
 import { openGoal } from './goals';
 import { LINEAGE_FLIGHT } from './lineage';
@@ -21,11 +21,15 @@ type Loose = any;
 expose('openGoal', openGoal);
 expose('openFile', openFile);
 expose('openQuestion', openQuestion);
+// kit-1616: carry-overs test/flash-overlays.test.mjs reads in the page: renderMermaid, FILES and FILE_FLIGHT (APPS.md)
+expose('renderMermaid', renderMermaid);
 
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'GOAL_PEEK', { get: () => GOAL_PEEK, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
   Object.defineProperty(window, 'GOAL_PEEK_SECTIONS', { get: () => GOAL_PEEK_SECTIONS, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
   Object.defineProperty(window, 'LINEAGE_FLIGHT', { get: () => LINEAGE_FLIGHT, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  Object.defineProperty(window, 'FILES', { get: () => FILES, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
+  Object.defineProperty(window, 'FILE_FLIGHT', { get: () => FILE_FLIGHT, set: () => { throw new TypeError('Assignment to constant variable.'); }, configurable: false });
   Object.defineProperty(window, 'MERMAID', { get: () => MERMAID_SLOT.get(), set: (v: Loose) => { MERMAID_SLOT.set(v); }, configurable: false });
 }
 

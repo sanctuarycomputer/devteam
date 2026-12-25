@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fleetFixture, hasTmux, kit } from './lib/kit.mjs';
 import { fixture as recoveryFixture, UNDER } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // cold children only: a warm slot is a node started before the test set NODE_OPTIONS
 process.env.DEVTEAM_TEST_COLD = '1';
@@ -46,7 +47,7 @@ for (const n of ['execFileSync', 'spawnSync', 'execFile', 'spawn']) {
 require('node:module').syncBuiltinESMExports();
 `);
 const traced = (trace) => ({ NODE_OPTIONS: `--require ${PRELOAD}`, STATUS_TRACE: trace });
-const traceLines = (trace) => (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const traceLines = (trace) => (fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 // ---- the source: every git status call has optional locks off ----
 
@@ -198,7 +199,7 @@ function offenders(src) {
 }
 
 test('every git status the kit runs has optional locks off', async (t) => {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   await t.test('the shared helpers run git with GIT_OPTIONAL_LOCKS=0', () => {
     const missing = Object.keys(HELPERS).filter((name) => !helperOk(src, name));
     assert.deepEqual(missing, [], 'helpers that don\'t set GIT_OPTIONAL_LOCKS=0');
@@ -298,11 +299,11 @@ function waitingGit(wt) {
   for (const p of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(p)) continue;
     try {
-      const cmd = fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0');
+      const cmd = cliRead(fs.readFileSync, fs, `/proc/${p}/cmdline`, 'utf8').split('\0');
       if (path.basename(cmd[0]) !== 'git' || !cmd.includes('status')) continue;
       const c = cmd.indexOf('-C');
       if (!same(c >= 0 ? cmd[c + 1] : fs.readlinkSync(`/proc/${p}/cwd`), wt)) continue;
-      if (fs.readFileSync(`/proc/${p}/wchan`, 'utf8').trim() === 'wait_for_partner') return p;
+      if (cliRead(fs.readFileSync, fs, `/proc/${p}/wchan`, 'utf8').trim() === 'wait_for_partner') return p;
     } catch {}
   }
   return null;
@@ -422,6 +423,6 @@ test('the kit\'s own writes still take the index lock: a handoff\'s commit with 
     const r = spawnSync(process.execPath, [X.dt, 'handoff'], { cwd: wt, env: X.env({ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: X.ID }), input: 'what is done: nothing yet\n', encoding: 'utf8' });
     assert.notEqual(r.status, 0, `handoff should be refused: ${r.stdout}`);
     assert.match(r.stderr, /index\.lock': File exists/);
-    assert.equal(fs.readFileSync(lock, 'utf8'), 'held by a person\n', 'the lock is the holder\'s, untouched');
+    assert.equal(cliRead(fs.readFileSync, fs, lock, 'utf8'), 'held by a person\n', 'the lock is the holder\'s, untouched');
   } finally { fs.rmSync(lock, { force: true }); }
 });

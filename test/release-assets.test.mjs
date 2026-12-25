@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(REPO, 'test', 'release', 'release-assets.mjs');
@@ -165,9 +166,9 @@ function world({ release = true, name = '@sanctuarycomputer/devteam' } = {}) {
     d, state, cwd, dir: path.join(d, 'signed'),
     asset: (n, bytes) => fs.writeFileSync(path.join(state, 'assets', n), bytes),
     has: (n) => fs.existsSync(path.join(state, 'assets', n)),
-    read: (n) => fs.readFileSync(path.join(state, 'assets', n), 'utf8'),
+    read: (n) => cliRead(fs.readFileSync, fs, path.join(state, 'assets', n), 'utf8'),
     set: (f, v) => fs.writeFileSync(path.join(state, f), v),
-    log: () => (fs.existsSync(path.join(state, 'log.jsonl')) ? fs.readFileSync(path.join(state, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
+    log: () => (fs.existsSync(path.join(state, 'log.jsonl')) ? cliRead(fs.readFileSync, fs, path.join(state, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
     run: (extra = [], env = {}) => {
       const home = path.join(d, 'home');
       fs.mkdirSync(home, { recursive: true });
@@ -180,7 +181,7 @@ function world({ release = true, name = '@sanctuarycomputer/devteam' } = {}) {
   w.calls = (sub) => w.log().filter((x) => x.argv.slice(0, sub.length).join(' ') === sub.join(' '));
   w.uploads = () => w.calls(['release', 'upload']).map((x) => path.basename(x.argv[3]));
   w.releaseCalls = () => w.calls(['release']);
-  w.npmLog = () => (fs.existsSync(path.join(state, 'npm-log.jsonl')) ? fs.readFileSync(path.join(state, 'npm-log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  w.npmLog = () => (fs.existsSync(path.join(state, 'npm-log.jsonl')) ? cliRead(fs.readFileSync, fs, path.join(state, 'npm-log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   w.npmCalls = (sub) => w.npmLog().filter((x) => x.argv[0] === sub);
   // --npm, with this run's pair already on the release
   w.npm = (env = {}) => w.run({ args: ['--npm', '--tag', T, '--repo', R, '--commit', C, '--min-npm', '11.5.1'] }, { npm_config_registry: 'https://example.invalid/', ...env });
@@ -244,7 +245,7 @@ test('A3 a good pair for this commit already there: nothing uploaded, kept, even
 test('A4 one asset there that is this run\'s byte for byte (the pack; the bundle): the other is uploaded, and the end pair verifies', () => {
   for (const [there, other] of [[PACK, BUNDLE], [BUNDLE, PACK]]) {
     const w = world();
-    w.asset(there, fs.readFileSync(path.join(w.dir, there)));
+    w.asset(there, cliRead(fs.readFileSync, fs, path.join(w.dir, there)));
     const r = w.run();
     assert.equal(r.code, 0, `A4 ${there} there: exit 0 (${r.all})`);
     assert.deepEqual(w.uploads(), [other], `A4 ${there} there: only ${other} is uploaded`);
@@ -486,7 +487,7 @@ test('N2 --npm, the version not on npm (empty view; E404): npm publish of the re
     assert.equal(p.length, 1, `N2 ${label}: one npm publish`);
     assert.deepEqual(p[0].argv, PUBLISH_ARGV(p[0].argv[1]), `N2 ${label}: the publish argv`);
     assert.equal(path.basename(p[0].argv[1]), PACK, `N2 ${label}: it publishes the pack by its name`);
-    assert.equal(fs.readFileSync(path.join(w.state, 'published.tgz'), 'utf8'), 'run 1', `N2 ${label}: the release's bytes`);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(w.state, 'published.tgz'), 'utf8'), 'run 1', `N2 ${label}: the release's bytes`);
     for (const x of w.npmLog()) {
       assert.deepEqual(Object.keys(x.npm_config).sort(), ['npm_config_globalconfig', 'npm_config_userconfig'], `N2 ${label}: npm ${x.argv[0]} has no other npm_config_*`);
       assert.deepEqual(x.configs, { user: '', global: '' }, `N2 ${label}: npm ${x.argv[0]} reads two empty config files`);
@@ -578,7 +579,7 @@ test('N7 --npm: a failed release view, a failed download and a killed verify eac
 });
 
 test('A8 across every case above (the N cases too), no gh call carries --clobber and no upload met a name already there', () => {
-  const all = worlds.flatMap((s) => (fs.existsSync(path.join(s, 'log.jsonl')) ? fs.readFileSync(path.join(s, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []));
+  const all = worlds.flatMap((s) => (fs.existsSync(path.join(s, 'log.jsonl')) ? cliRead(fs.readFileSync, fs, path.join(s, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []));
   assert.ok(all.length > 0, 'A8 the cases above left logs');
   assert.deepEqual(all.filter((x) => x.argv.includes('--clobber')), [], 'A8 no --clobber');
   assert.deepEqual(all.filter((x) => x.argv[0] === 'release' && x.argv[1] === 'upload' && x.exists), [], 'A8 no upload met a name already there');

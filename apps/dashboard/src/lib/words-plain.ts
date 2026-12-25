@@ -245,7 +245,12 @@ export function actView(a?: Loose) {
     case 'approve-spec': return { head: `Approved the spec for ${t}`, detail: strip(/^(approved?\s+)?(rescoped\s+)?spec at [0-9a-f]+[^:]*:?\s*/i) };
     case 'approve-plan': return { head: `Approved the build plan for ${t}`, detail: strip(/^plan at [0-9a-f]+:?\s*/i) };
     case 'approve-design-change': return { head: `Approved a change to how ${t || 'a ticket'} is built`, detail: linkify(a.what) };
-    case 'merge-word': return { head: `Merged ${t || linkify(a.what)}` };
+    case 'merge-word': {
+      // a ticket's records landed in home ahead of its code (merge.mjs's records act, which has no refs)
+      const rec = String(a.what).match(/^merged home's ticket\/\S+ at [0-9a-f]+: the records of ([^\s,]+)/)?.[1];
+      if (rec) return { head: `Saved the records of ${ticketMap().has(rec) ? tlink(rec) : esc(rec)}` };
+      return { head: `Merged ${t || linkify(a.what)}` };
+    }
     case 'merge-chore': {
       const c = String(a.what).match(/merged chore-(\S+) at/)?.[1] || '';
       const head = c === 'log' ? 'Saved the decision log to the repo' : c.startsWith('devteam-sync-') ? `Upgraded devteam to ${esc(syncTag(c.slice(13)))}` : c.startsWith('retro-') ? `Saved the retro for ${esc(c.slice(6))}` : `Merged a housekeeping change (${esc(c)})`;

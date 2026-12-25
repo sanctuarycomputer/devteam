@@ -2,17 +2,38 @@
 // page and byte-identical in index.html and hub.html; the JS block runs in node:vm with no DOM or
 // page global, and its store, queue and markup do what the contract says, on a fake clock; the
 // contract states what it must; and index.html's regions this ticket lays down are in their place.
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-1450): "the page" is now the apps' sources and builds. The CSS block is read from
+// apps/dashboard/src/shared/flash/flash.css; the JS block from apps/dashboard/lib-dist/shared/flash/flash.js (flash.ts
+// compiled, its types gone), sliced at its markers, each top-level `export ` taken off, and run in node:vm as the
+// page's was. A1's "byte-identical in index.html and hub.html" reads as both apps importing the one file (flash.css and
+// flash.ts), and its "no page declares its names outside it" reads each app's src/** (.ts, .tsx) but flash.ts. The
+// "flash regions" case is page-only and skipped: it runs devteam.mjs's part reader over index.html's column-0 regions,
+// which the apps have no counterpart of (the ledger entry says so).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { test as nodeTest } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const KIT = path.join(here, '..', 'docs', 'devteam');
-const read = (f) => fs.readFileSync(path.join(KIT, 'dashboard', f), 'utf8');
-const PAGES = { 'index.html': read('index.html'), 'hub.html': read('hub.html') };
+const ROOT = path.join(here, '..');
+const FLASH = path.join(ROOT, 'apps', 'dashboard', 'src', 'shared', 'flash');
+const LIB_JS = path.join(ROOT, 'apps', 'dashboard', 'lib-dist', 'shared', 'flash', 'flash.js');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB_JS) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the two blocks' files: flash.css, and flash.ts as compiled, each top-level `export ` off (the page's text, untyped)
+const FILES = {
+  'flash.css': fs.readFileSync(path.join(FLASH, 'flash.css'), 'utf8'),
+  'flash.js': UNBUILT ? '/* devteam-flash-js start *//* devteam-flash-js end */' : fs.readFileSync(LIB_JS, 'utf8').replace(/^export /gm, ''),
+};
+// each app's sources (.ts, .tsx, .css), path and text
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+const SRC = Object.fromEntries(['dashboard', 'hub'].map((app) => [app, walk(path.join(ROOT, 'apps', app, 'src')).filter((f) => /\.(?:ts|tsx|css)$/.test(f)).sort().map((f) => ({ file: path.relative(ROOT, f).split(path.sep).join('/'), text: fs.readFileSync(f, 'utf8') }))]));
 const CONTRACT = fs.readFileSync(path.join(here, 'contracts', 'flash.md'), 'utf8');
 const count = (src, s) => src.split(s).length - 1;
 // a value out of the vm's realm, as plain data (its arrays aren't this realm's, so deepEqual would refuse them)
@@ -22,7 +43,7 @@ const block = (src, name) => {
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
   return src.slice(a, b + `/* ${name} end */`.length);
 };
-const JS = block(PAGES['index.html'], 'devteam-flash-js');
+const JS = block(FILES['flash.js'], 'devteam-flash-js');
 // the block in a context of its own, nothing in it but what a test hands it
 const load = (ctx = {}) => { const c = vm.createContext({ ...ctx }); vm.runInContext(JS, c); return c; };
 const EXPORTS = 'flash, unflash, toast, bindFlash, bindToasts, flashOrder, flashSummary, toastQueue, flashStore, flashHtml, toastHtml';
@@ -50,12 +71,16 @@ function fakeClock() {
 }
 
 test('flash A1: one of each block per page, byte-identical across the pages; the JS runs in vm with no DOM or page global; no page declares its names outside it', () => {
-  for (const name of ['devteam-flash-css', 'devteam-flash-js']) {
-    for (const [f, src] of Object.entries(PAGES)) {
-      assert.equal(count(src, `/* ${name} start */`), 1, `${f}: one ${name} start marker`);
-      assert.equal(count(src, `/* ${name} end */`), 1, `${f}: one ${name} end marker`);
-    }
-    assert.equal(block(PAGES['hub.html'], name), block(PAGES['index.html'], name), `${name} is byte-identical in hub.html and index.html`);
+  // kit-1450: one of each block, in its file; both apps import the one file (the page's byte-identical copies)
+  for (const [name, f] of [['devteam-flash-css', 'flash.css'], ['devteam-flash-js', 'flash.js']]) {
+    assert.equal(count(FILES[f], `/* ${name} start */`), 1, `${f}: one ${name} start marker`);
+    assert.equal(count(FILES[f], `/* ${name} end */`), 1, `${f}: one ${name} end marker`);
+  }
+  for (const app of ['dashboard', 'hub']) {
+    const code = SRC[app].filter((x) => !x.file.startsWith('apps/dashboard/src/shared/flash/'));
+    assert.ok(code.some((x) => /(?:@import\s+|import\s+)["'](?:@shared|[./]+shared)\/flash\/flash\.css["']/.test(x.text)), `the ${app} app imports flash.css`);
+    // a value import, not `import type` (which brings no code in)
+    assert.ok(code.some((x) => /^import\s+(?!type\b)[^;]*?\bfrom\s+["'](?:@shared|[./]+shared)\/flash\/flash["']/m.test(x.text)), `the ${app} app imports flash.ts`);
   }
   // no window, no document, no page function: evaluating it reads none
   assert.doesNotThrow(() => vm.runInContext(JS, vm.createContext({})));
@@ -64,8 +89,10 @@ test('flash A1: one of each block per page, byte-identical across the pages; the
   // every name the block declares at its top level, declared nowhere else on either page
   const names = [...JS.matchAll(/^(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
   assert.ok(names.includes('flash') && names.includes('toast') && names.length >= 20, `the block's names: ${names.join(', ')}`);
-  for (const [f, src] of Object.entries(PAGES)) {
-    const rest = src.replace(block(src, 'devteam-flash-js'), '');
+  // kit-1450: each app's code but flash.ts is the rest of the page
+  for (const app of ['dashboard', 'hub']) {
+    const f = `the ${app} app`;
+    const rest = SRC[app].filter((x) => /\.tsx?$/.test(x.file) && x.file !== 'apps/dashboard/src/shared/flash/flash.ts').map((x) => x.text).join('\n');
     for (const n of names) {
       const re = new RegExp(`(?:\\bfunction\\*?\\s+|\\b(?:const|let|var|class)\\s+)${n.replace(/\$/g, '\\$')}(?![\\w$])`);
       assert.doesNotMatch(rest, re, `${f} declares ${n} outside devteam-flash-js`);
@@ -266,8 +293,8 @@ function fileParts() {
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   return vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
 }
-test('flash regions: index.html\'s banners, reload listener and click handler sit in column-0 regions, so inboxTitle\'s part ends before them', () => {
-  const P = fileParts()(PAGES['index.html'], 'index.html');
+test('flash regions: index.html\'s banners, reload listener and click handler sit in column-0 regions, so inboxTitle\'s part ends before them', { skip: 'page-only: devteam.mjs\'s part reader over index.html\'s column-0 regions; the apps have no index.html' }, () => {
+  const P = fileParts()(fs.readFileSync(path.join(KIT, 'dashboard', 'index.html'), 'utf8'), 'index.html');
   const L = P.lines;
   const one = (name) => { const pl = P.places.get(name); assert.equal(pl?.length, 1, `${name}: one place`); return pl[0]; };
   const marks = { 'html-flash': (w) => `<!-- html-flash ${w} -->`, 'html-banners': (w) => `<!-- html-banners ${w} -->`, 'reload-wiring': (w) => `/* reload-wiring ${w} */`, 'click-actions': (w) => `/* click-actions ${w} */` };
@@ -292,4 +319,19 @@ test('flash regions: index.html\'s banners, reload listener and click handler si
   assert.equal(c[c.length - 1], '});');
   const it = one('inboxTitle');
   assert.ok(it.to < R['reload-wiring'].from, `inboxTitle's part (${it.from}-${it.to}) ends before reload-wiring (${R['reload-wiring'].from})`);
+});
+
+// kit-1675: the apps' counterpart of the regions case's reload-wiring asserts (kit-1537), which run over index.html
+// only: views/data/boot.ts's reload-wiring region (inside bootData, so indented) holds the same wiring, its comment
+// first and its block last, as index.html's does. It reads the app's sources, so it needs no build.
+nodeTest('flash regions (apps): views/data/boot.ts\'s reload-wiring region holds kit-1537\'s wiring, its comment first and its block last', () => {
+  const L = fs.readFileSync(path.join(ROOT, 'apps', 'dashboard', 'src', 'views', 'data', 'boot.ts'), 'utf8').split('\n');
+  const a = L.indexOf('  /* reload-wiring start */'), b = L.indexOf('  /* reload-wiring end */');
+  assert.ok(a >= 0 && b > a, 'the region, its start before its end');
+  assert.equal(L.lastIndexOf('  /* reload-wiring start */'), a, 'one start marker');
+  assert.equal(L.lastIndexOf('  /* reload-wiring end */'), b, 'one end marker');
+  const rw = L.slice(a + 1, b).map((l) => l.trim());
+  assert.equal(rw[0], '// Reload is the page-updated flash\'s action (loadNow). An updated page also reloads a tab with nothing');
+  assert.equal(rw[rw.length - 1], '})();');
+  assert.ok(rw.includes('setInterval(check, RELOAD_CHECK_MS);'), 'the 1 s check');
 });

@@ -43,13 +43,13 @@ export function awarenessScore(a: Loose) {
 // Suggestions: Efficiency's list, each titled by its kind; a click or Enter starts or opens its thread (effSuggGo)
 export const awSuggestions = (xs: Loose) => suggestionsList(xs.map((x: Loose) => ({ id: String(x.id), title: Object.hasOwn(AW_SUGG_WORDS, String(x.kind)) ? (AW_SUGG_WORDS as Loose)[x.kind] : 'Suggestion', what: x.what ?? '', evidence: x.evidence ?? '', effect: x.effect ?? '' })));
 export function awarenessCard(a: Loose) {
-  return `<div class="card eff-card aw-card">${cardHead('eye', 'Awareness Score', { extra: '<span class="muted">this week</span>' })}${
+  return `<div class="card eff-card aw-card">${cardHead('eye', 'Orientation Score', { extra: '<span class="muted">this week</span>' })}${
     effSection('Score', a ? awarenessScore(a) : effNone())}${
     effSection('Suggestions', a ? awSuggestions(Array.isArray(a.suggestions) ? a.suggestions : []) : effNone())}</div>`;
 }
 // The page, written into #awareness only when its HTML changed, so a redraw keeps focus and a pin's element
 export function renderAwareness(d: Loose) {
-  const html = awarenessCard(d.awareness || null);
+  const html = awarenessCard(d.orientation || null);
   const el = $('awareness');
   if (!el || (el as Loose).__html === html) return;
   (el as Loose).__html = html;

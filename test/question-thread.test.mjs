@@ -1,3 +1,5 @@
+// kit-1128 (apps tree copy; ruling d-20261202-215223642): main's test with only E1's source read changed: E1 reads the
+// app's lib/words-plain.ts and lib/review-page.ts, types stripped, in place of index.html; every assert as main's.
 // A question's view (kit-715, design question-threads.md "A question's view", owner decisions D2 and D4): a question
 // opened from the Inbox feed shows its context at the top and its whole answer pinned at the bottom (at most 60% of the
 // panel, scrolling inside, Answer always in view); what it posts is what kit-100's card posted for the same picks; Ask
@@ -9,6 +11,9 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { open, openRow, part, rectOf, card, fresh, SEEN } from './lib/kit-1208-question-thread.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // kit-1378: the view at rest before one box is measured against another: the fonts in, no note box's growth frame
 // pending (CB_FRAME, compound-box; a page without it skips that part), and no animation unfinished on any box holding one of sels.
@@ -106,8 +111,12 @@ test('question view: its context open at the top, the whole answer pinned at the
   });
 });
 
-test('question view: one answer layout in qt-question, taking a question and a heading', () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+test('question view: one answer layout in qt-question, taking a question and a heading', { skip: NO_STRIP }, async () => {
+  // the apps tree has no index.html: its two files that hold these functions, types stripped (the blanks stripping leaves
+  // before ) or , dropped, as the kit's copies' stripped helper does) and export dropped at each line's start
+  const { default: module } = await import('node:module');
+  const stripped = (rel) => module.stripTypeScriptTypes(fs.readFileSync(new URL(`../apps/dashboard/src/${rel}`, import.meta.url), 'utf8')).replace(/ +(?=[),])/g, '').replace(/^export /gm, '');
+  const html = `${stripped('lib/words-plain.ts')}\n${stripped('lib/review-page.ts')}`;
   const region = html.match(/\/\* qt-question start \*\/([\s\S]*?)\/\* qt-question end \*\//)?.[1] ?? '';
   assert.match(region, /^function qAnswer\(q, heading\b/m, 'E1 qAnswer(q, heading, …) is defined in qt-question');
   const qc = html.match(/^function questionCard\([\s\S]*?^}/m)?.[0] ?? '';

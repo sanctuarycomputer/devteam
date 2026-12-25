@@ -22,6 +22,7 @@ import { pathToFileURL } from 'node:url';
 import { json, line as logLine, multiFixture, write } from './lib/kit.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
 import { ready } from './lib/detail-round11.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -133,8 +134,8 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.deepEqual([w2.count, w2.of], [w1.count + 1, w1.of + 1], 'the bare pick is');
 
     // H2: a kit that drops detail (an older one) hashes the question the same, so the answer stands
-    const file = fs.readdirSync(logDir).find((f) => /^supervisor-/.test(f) && fs.readFileSync(path.join(logDir, f), 'utf8').includes(`"id":"${qe}"`));
-    const text = fs.readFileSync(path.join(logDir, file), 'utf8');
+    const file = fs.readdirSync(logDir).find((f) => /^supervisor-/.test(f) && cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').includes(`"id":"${qe}"`));
+    const text = cliRead(fs.readFileSync, fs, path.join(logDir, file), 'utf8');
     const asked = text.split('\n').find((l) => l.includes(`"id":"${qe}"`) && l.includes('"op":"new"'));
     fs.writeFileSync(path.join(logDir, file), text.replace(asked, asked.replace(',"detail":true', '')));
     const dropped = view(qe);

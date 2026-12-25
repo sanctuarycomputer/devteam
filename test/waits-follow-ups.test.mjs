@@ -12,9 +12,10 @@ import { addTicket, moveErrors, project, readyGoal, sleep } from './lib/kit-1202
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { json, kit, testDir } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HOUR = 3600000, DAY = 24 * HOUR;
-const SRC = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
 const WORKER = (id) => ({ DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id });
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const first = (s) => s.split('\n')[0].trim();

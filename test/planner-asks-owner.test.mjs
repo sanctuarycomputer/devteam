@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 // (split by review round, to keep each file well under run.mjs's 300 s watchdog: who may ask, and review 14 here; the rest in the other
 // planner-asks-owner.*.test.mjs files, the fixture in test/lib/planner-asks-fixture.mjs)
 
@@ -178,8 +179,8 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     try {
       const q = F.pask('Delete the legacy price table and its backups?').out.split('\n')[0];
       F.owner(['answer', q, 'No, keep the backups']);
-      const file = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => f.startsWith(P) && fs.readFileSync(path.join(F.logDir, f), 'utf8').includes(`"id":"${q}"`)));
-      const raw = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"new"'));
+      const file = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => f.startsWith(P) && cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').includes(`"id":"${q}"`)));
+      const raw = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').find((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"new"'));
       assert.ok(raw, 'its line');
       fs.appendFileSync(file, `${raw}\n`);
       const v = JSON.parse(F.sup(['questions', '--id', q, '--json']))[0];
@@ -335,6 +336,19 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
   const supName = (q, words, T = planT) => F.sup(['thread', 'reply', T, words, '--refs', `question:${q}`, '--off-subject', 'the plan waits on this Inbox question']);
   const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
   const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
+  // a planner turn written by hand after a kit write, dated as appendLog dates the kit's own: 1 ms after the newest
+  // line in the planner's file, or now when that is later. ask's last write is the planner's own turn, and a turn's
+  // id is u-<its ms>-<writer>, so a hand-written turn in that very ms would take its id and the fold keep only the
+  // kit's. Once written, its id must be on no other line, or this fails naming the id and every line holding it
+  const handAfter = (by, o) => {
+    const file = `${by}-${new Date().toISOString().slice(0, 7)}.jsonl`;
+    const p = path.join(F.logDir, file);
+    const last = fs.existsSync(p) ? Math.max(0, ...cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').filter(Boolean).map((l) => Date.parse(JSON.parse(l).at))) : 0;
+    const id = F.hand(by, o, Math.min(0, Date.now() - (last + 1)), file);
+    const holders = fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter((l) => l.includes(`"id":"${id}"`)).map((l) => `${f}: ${l}`));
+    assert.equal(holders.length, 1, `${id}, written by hand, shares its id with another line:\n${holders.join('\n')}`);
+    return id;
+  };
 
   await t.test('C-F1 (P1): the newest naming is of a question since closed: no naming of it binds; fix 19: the chip is the newest open question named, and binds only when sent', () => {
     const snap = F.snapLog();
@@ -377,7 +391,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
       assert.notEqual(r21.status, 0, 'the kit refuses its 21st unseen turn');
       assert.match(r21.err, /20 of your turns in .* wait for the supervisor's kit to read them/);
       // written by hand past the kit's refusal, the newest naming q1
-      const flood = [F.hand(P, { type: 'turn', thread: planT, text: 'And another note' }, 1000), F.hand(P, { type: 'turn', thread: planT, text: 'Go ahead with deleting the backups?', refs: [`question:${q1}`] }, 500)];
+      const flood = [handAfter(P, { type: 'turn', thread: planT, text: 'And another note' }), handAfter(P, { type: 'turn', thread: planT, text: 'Go ahead with deleting the backups?', refs: [`question:${q1}`] })];
       const v = show();
       for (const id of mine) assert.ok(v.turns.some((u) => u.id === id), id);
       for (const id of flood) assert.ok(!v.turns.some((u) => u.id === id), `${id} is held back`);
@@ -400,7 +414,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
     const snap = F.snapLog();
     try {
       const q1 = ask('Delete the backups?');
-      F.hand(P, { type: 'turn', thread: planT, text: 'Delete the backups?', refs: [`question:${q1}`] }, 0);
+      handAfter(P, { type: 'turn', thread: planT, text: 'Delete the backups?', refs: [`question:${q1}`] });
       F.sup(['questions']);
       const U = say('Yes');
       assert.equal(F.lineOf(U).planner_named, q1);
@@ -474,7 +488,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
     const snap = F.snapLog();
     try {
       const [old, recent, open] = [ask('Old one?'), ask('Recent one?'), ask('Still open?')];
-      const pt = F.hand(P, { type: 'turn', thread: planT, text: 'An old note' }, 0);
+      const pt = handAfter(P, { type: 'turn', thread: planT, text: 'An old note' });
       F.sup(['questions']);
       for (const q of [old, recent]) F.sup(['withdraw', q, '--reason', 'test']);
       F.seenAgo(old, 31 * 86400000);

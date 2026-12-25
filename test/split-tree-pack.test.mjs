@@ -11,6 +11,9 @@
 // manifest drift that stops HEAD's split, and a file the pack needs patched (docs/devteam/.gitignore,
 // package.json) that is no longer the one its patch was made from, when the patch no longer applies. Any other
 // result is judged.
+// In the split tree (package.json devteam.layout 2, kit-1776), the checkout is what ships: no split runs,
+// the repo packed is HEAD's own files, extracted as the split hands a split commit back (split.mjs extract),
+// and nothing can drift under a patch.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -33,7 +36,16 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 // ---- the tree at HEAD, with the whole overlay ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 const repo = path.join(tmp, 'repo');
-const split = run(process.execPath, [tool, '--repo', root, '--split-dir', splitSrc, '--at', sha, '--out', repo, '--json'], { cwd: os.tmpdir(), timeout: 200_000 });
+const SPLIT_TREE = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))?.devteam?.layout === 2; } catch { return false; } })();
+// in the tree, HEAD's files as git has them: no split.mjs runs
+function extractHead() {
+  fs.mkdirSync(repo);
+  const tar = spawnSync('git', ['-C', root, 'archive', '--format=tar', sha], { env, maxBuffer: 1 << 30, timeout: 200_000 });
+  if (tar.status !== 0) return { status: tar.status ?? 1, stdout: '{}', stderr: `git archive ${sha}: ${String(tar.stderr)}` };
+  const x = spawnSync('tar', ['-x', '-f', '-', '-C', repo], { input: tar.stdout, env, timeout: 200_000 });
+  return { status: x.status ?? 1, stdout: '{}', stderr: String(x.stderr ?? '') };
+}
+const split = SPLIT_TREE ? extractHead() : run(process.execPath, [tool, '--repo', root, '--split-dir', splitSrc, '--at', sha, '--out', repo, '--json'], { cwd: os.tmpdir(), timeout: 200_000 });
 let report = {};
 try { report = JSON.parse(split.stdout); } catch { /* the assertions name it */ }
 // HEAD drifted from the manifest (split-release.test.mjs's kinds): the split writes nothing, and every test skips
@@ -47,6 +59,7 @@ const SPLIT_SKIP = split.status === 1 && splitLines.length > 0 && splitLines.eve
 // patch was made from (its full index line); a patch that fails on the very file it was made from is judged
 const PATCHED = [['apps-serve', 'gitignore.patch', 'docs/devteam/.gitignore'], ['package-release', 'package-json.patch', 'package.json']];
 function driftSkip() {
+  if (SPLIT_TREE) return false;
   if (SPLIT_SKIP) return SPLIT_SKIP;
   for (const [area, patch, file] of PATCHED) {
     const p = path.join(splitSrc, 'overlay', area, 'patches', patch);
@@ -88,7 +101,7 @@ function plant() {
 let pack = null;
 const packed = () => (pack ??= packOnce());
 async function packOnce() {
-  assert.equal(split.status, 0, `the split at HEAD runs: ${split.stderr}`);
+  assert.equal(split.status, 0, `${SPLIT_TREE ? 'HEAD is extracted' : 'the split at HEAD runs'}: ${split.stderr}`);
   // git and npm get a HOME of their own, so no user config reaches the tree's commit or the pack (task-1 F4)
   const home = path.join(tmp, 'home');
   fs.mkdirSync(home);

@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { P, SELF, STRAT, SELF_MD, STRATEGY, SRC, logLines, withProject } from './lib/kit-1209-self.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // self.md with a paragraph added
 const withProse = (extra) => SELF_MD.replace('It controls its code', `${extra}\n\nIt controls its code`);
@@ -129,7 +130,7 @@ test('the names hold: chore pr refuses a self.md draft on a public or unknown re
   await check('C29 the visibility chore pr read is recorded under run/ for metrics', () => {
     const f = path.join(W.old, 'docs/devteam/run/repo-visibility.json');
     assert.ok(fs.existsSync(f), 'C29 chore pr records the visibility it read in run/repo-visibility.json');
-    const rec = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const rec = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
     assert.equal(rec.visibility, 'public', 'C29 run/repo-visibility.json holds the last answer');
     assert.ok(!Number.isNaN(Date.parse(rec.at)), 'C29 with when it was read');
   });
@@ -238,7 +239,7 @@ test('the names hold reads only the self.md blobs a chore introduces: main\'s, m
     assert.equal(p.pushed(), true, 'C31 pushed');
   });
   await check('C31 once the chore edits self.md, the hold lists the head\'s word and names neither merge commit', () => {
-    const p = W.chorePr('m', (wt) => write(path.join(wt, SELF), fs.readFileSync(path.join(wt, SELF), 'utf8').replace('It controls its code', 'It keeps a log.\n\nIt controls its code')));
+    const p = W.chorePr('m', (wt) => write(path.join(wt, SELF), cliRead(fs.readFileSync, fs, path.join(wt, SELF), 'utf8').replace('It controls its code', 'It keeps a log.\n\nIt controls its code')));
     assert.notEqual(p.status, 0, `C31 chore pr refuses the edited draft\n${p.text}`);
     assert.match(p.text, /"Vellum" \(prose\)/, 'C31 it lists Vellum at the head');
     assert.doesNotMatch(p.text, /"Vellum" \(prose\) in /, 'C31 as the head\'s word, not an earlier commit\'s');

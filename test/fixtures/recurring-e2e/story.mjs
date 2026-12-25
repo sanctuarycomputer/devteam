@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { json, write } from '../../lib/kit.mjs';
 import { SUP, QID, setup } from '../recurring-registry/shared.mjs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 export const HOUR = 3600000;
 export const DAY = 86400000;
@@ -56,7 +57,7 @@ export function story() {
 
   const logDir = path.join(T.old, LOG);
   const files = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl'));
-  const lines = () => files().flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => files().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const observations = (kind, name) => lines().filter((l) => l.type === 'observation' && l.kind === kind && l.subject === `recurring:${name}`).sort((a, b) => a.at.localeCompare(b.at));
   const runs = (name) => observations('recurring-run', name);
   const metrics = () => json(supOk(['metrics', '--json'])).findings;
@@ -74,7 +75,7 @@ export function story() {
     const out = new Map();
     for (const f of files()) {
       const m = /^([a-z][a-z0-9-]*)-(\d{4}-\d{2})\.jsonl$/.exec(f);
-      const moved = fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => {
+      const moved = cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => {
         const o = JSON.parse(l);
         if (typeof o.at === 'string') o.at = iso(Date.parse(o.at) - ms);
         if (o.run && typeof o.run.slot === 'string') o.run.slot = iso(Date.parse(o.run.slot) - ms);

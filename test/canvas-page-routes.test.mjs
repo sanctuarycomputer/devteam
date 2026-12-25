@@ -10,15 +10,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { dashboardOnFreePort, fleetFixture, PORTS, testDir, write } from './lib/kit.mjs';
+import { dashboardOnFreePort, fleetFixture, kit, PORTS, testDir, write } from './lib/kit.mjs';
 import { openCanvas, request } from './lib/canvas-fake.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { BANNER, DOM_GONE, EVERY, IMG, IMG_FILE, PAGE_FILE, ackOf, afterWelcome, body, closePageSocket, editsTimed, gotOf, kept, live, open, recorder, rename, shownText, welcomeCount, within } from './lib/canvas-fixture.mjs';
 import { LIMITS } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ART = 'docs/devteam/project/artifacts';
 const FIX = path.join(testDir, 'fixtures', 'canvas');
-const MINIMAL = JSON.parse(fs.readFileSync(path.join(FIX, 'doc-minimal.json'), 'utf8'));
+const MINIMAL = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, 'doc-minimal.json'), 'utf8'));
 const MB = 1024 * 1024;
 const WAIT = 20000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,12 +93,17 @@ check('C1 GET /view/canvas/<slug> serves canvas.html under exactly the design\'s
   B.canvas('demo');
   const r = await request(`${B.url}/view/canvas/demo`);
   assert.equal(r.status, 200, 'GET /view/canvas/demo: 200');
-  assert.equal(r.headers['content-security-policy'], POLICY, 'the policy, exactly');
+  // kit-1783 (apps@1 Serving): in the tree the page is the dashboard build's /view/canvas/, under the
+  // design's policy with script-src 'self' and the build's hashes for that route
+  const built = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
+  const policy = POLICY.replace("script-src 'self' 'unsafe-inline'", `script-src 'self'${built.map((h) => ` '${h}'`).join('')}`);
+  assert.equal(r.headers['content-security-policy'], policy, 'the policy, exactly');
   assert.match(r.headers['content-type'], /^text\/html/, 'HTML');
   assert.equal(r.headers['cache-control'], 'no-store', 'no-store');
   assert.equal(r.headers['x-content-type-options'], 'nosniff', 'nosniff');
   assert.equal(r.headers['referrer-policy'], 'no-referrer', 'no referrer');
-  assert.ok(r.body.equals(fs.readFileSync(PAGE_FILE)), "the body is canvas.html's bytes");
+  // kit-1783 (apps@1 Serving): the build's view/canvas/index.html
+  assert.ok(r.body.equals(cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'dashboard', 'view', 'canvas', 'index.html'))), "the body is canvas.html's bytes");
 });
 
 check('C2 the page route answers only GET, and only a slug', async () => {
@@ -122,8 +128,8 @@ test('canvas page routes: C3 the page from the real dashboard runs under its pol
   later(() => chrome.close());
   const dir = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
   const portFile = path.join(dir, 'DevToolsActivePort');
-  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(fs.readFileSync(portFile, 'utf8')), 'DevToolsActivePort');
-  const devPort = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(cliRead(fs.readFileSync, fs, portFile, 'utf8')), 'DevToolsActivePort');
+  const devPort = cliRead(fs.readFileSync, fs, portFile, 'utf8').split('\n')[0];
   const list = async () => (await fetch(`http://127.0.0.1:${devPort}/json/list`)).json();
   const before = new Set((await list()).map((x) => x.id));
   const p = await chrome.newPage();
@@ -159,7 +165,7 @@ check('C4 POST /api/canvas/image saves a PNG, a JPEG, a WebP and a GIF by their 
     const r = await post(B, 'up', image(bytes));
     assert.equal(r.status, 200, `${ext}: 200`);
     assert.deepEqual(r.json, { src: `images/${hex16(bytes)}.${ext}` }, `${ext}: its src`);
-    assert.ok(fs.readFileSync(path.join(B.dirOf('up'), r.json.src)).equals(bytes), `${ext}: the bytes on disk`);
+    assert.ok(cliRead(fs.readFileSync, fs, path.join(B.dirOf('up'), r.json.src)).equals(bytes), `${ext}: the bytes on disk`);
   }
   const again = await post(B, 'up', image(IMG, 'again.png'));
   assert.deepEqual([again.status, again.json], [200, { src: `images/${hex16(IMG)}.png` }], 'the same bytes again: the same src');

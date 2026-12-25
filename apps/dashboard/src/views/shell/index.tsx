@@ -5,6 +5,7 @@ import './regions.css';
 import * as ShellJs from '../../shared/shell/shell';
 import '../../lib/shell-routes';
 import * as Page from '../../lib/shell-page';
+import { BASE_PATH } from '../../shared/paths';
 import '../../lib/shell-view-only';
 import './state';
 import './pages';
@@ -67,10 +68,10 @@ function Nav({ group }: { group: string }) {
 export default function Shell() {
   return (
     <>
-      <link rel="preconnect" href="https://fonts.googleapis.com" />
-      <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" precedence="default" />
-      <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lucide-static@0.460.0/font/lucide.css" precedence="default" />
+      {/* Geist, Geist Mono and Lucide's icon font, from the app itself (public/fonts/), so a policy of font-src and
+          style-src 'self' (the alpha's) allows them (kit-1963) */}
+      <link rel="stylesheet" href={`${BASE_PATH}/fonts/geist.css`} precedence="default" />
+      <link rel="stylesheet" href={`${BASE_PATH}/fonts/lucide.css`} precedence="default" />
       <script dangerouslySetInnerHTML={{ __html: FRAME_GUARD }} />
       <div className="app" data-view="shell">
         {/* html-side start */}

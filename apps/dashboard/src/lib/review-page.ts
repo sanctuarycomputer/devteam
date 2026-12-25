@@ -20,7 +20,7 @@ const wired: { [k: string]: Fn } = {};
 const SEAMS = ["$","esc","subj","empty","cardHead","nextChip","nextTime","rankWhy","tlink","when","who","words","qplain","qinline","qblock","linkOf","rankRow","press","cardFields","putBackCard","answerPress","markAnswered","seenHash","peekHide","openFile","sha256Js","compoundBox","qSubject","qRiskAge","qAnswer","flash","unflash","toast"] as const;
 // kit-1759: two more, each a stub's unfilled value until wired (lib/question-detail.ts's qTooLong, attachments'
 // sendable), and the note's limit, none until wired: a caller that wires only the seams above sends as before
-const OPT_SEAMS = ['qTooLong', 'sendable'] as const;
+const OPT_SEAMS = ['qTooLong', 'sendable', 'reportFailure'] as const;
 let Q_WORDS_MAX = Infinity;
 export type ReviewWire = { shell: Loose; reviewState: typeof ReviewState; peeksState: Loose; viewerState: Loose; goalsState: Loose; wordsState: Loose; Q_WORDS_MAX: number } & { [k in (typeof SEAMS)[number]]: Fn } & { [k in (typeof OPT_SEAMS)[number]]: Fn };
 // each key given replaces that key; the rest keep theirs
@@ -43,6 +43,8 @@ const $ = (...a: Loose[]) => need('$')(...a);
 const opt = (n: string, unfilled: () => Loose) => (...a: Loose[]) => (typeof wired[n] === 'function' ? wired[n](...a) : unfilled());
 const qTooLong = opt('qTooLong', () => '');
 const sendable = opt('sendable', () => ({ why: '', files: [] }));
+// kit-1706: data's reportFailure (views/data/failures.ts), for pushDraft's report
+const reportFailure = opt('reportFailure', () => undefined);
 const esc = (...a: Loose[]) => need('esc')(...a);
 const subj = (...a: Loose[]) => need('subj')(...a);
 const empty = (...a: Loose[]) => need('empty')(...a);
@@ -72,10 +74,9 @@ const qSubject = (...a: Loose[]) => need('qSubject')(...a);
 const qRiskAge = (...a: Loose[]) => need('qRiskAge')(...a);
 const qAnswer = (...a: Loose[]) => need('qAnswer')(...a);
 const compoundBox = (...a: Loose[]) => need('compoundBox')(...a);
-// kit-1539: flash@1's three names (kit-735's review messages); toast is wired through window, so a test's wrap sees it
-const flash = (...a: Loose[]) => need('flash')(...a);
-const unflash = (...a: Loose[]) => need('unflash')(...a);
-const toast = (...a: Loose[]) => need('toast')(...a);
+// kit-1539: the shared flash module's three names (kit-735's review messages) are called as need('flash')(…), with no
+// delegator of their own here: shared/flash/flash.ts alone declares them (flash-blocks A1). toast is wired through
+// window, so a test's wrap sees it
 
 // ---- review questions: the agent's page in a sandboxed frame; the answer in the dashboard's own panel ----
 // The page may only propose a result. The panel below it shows that exact result, drawn by this
@@ -284,12 +285,12 @@ export async function openReview(raw?: Loose) {
     // the head keeps only Close; what failed is the flash, and Retry reads it again
     if (reviewState.RV !== me) return;
     $('rv-head').innerHTML = `<div class="rv-top"><h4>${esc(qid)}</h4>${RV_CLOSE}</div>`;
-    unflash('review-load');
-    flash({ key: 'review-load', tone: 'error', clears: 'fix', text: 'The review didn’t load:', detail: e.message, action: { label: 'Retry', run: () => { if (reviewState.RV !== me) return; reviewState.RV = null; return openReview(raw); } } });
+    need('unflash')('review-load');
+    need('flash')({ key: 'review-load', tone: 'error', clears: 'fix', text: 'The review didn’t load:', detail: e.message, action: { label: 'Retry', run: () => { if (reviewState.RV !== me) return; reviewState.RV = null; return openReview(raw); } } });
     return;
   }
   if (reviewState.RV !== me) return;
-  unflash('review-load');
+  need('unflash')('review-load');
   me.info = info;
   me.readonly = info.status !== 'open';
   renderReviewHead();
@@ -310,7 +311,7 @@ export function closeReview() {
   $('rv-frame-wrap').innerHTML = '';
   $('rv-panel').hidden = true;
   // its messages are about it: they go with it
-  unflash('review-*');
+  need('unflash')('review-*');
   return true;
 }
 
@@ -447,8 +448,8 @@ export function showSaved() {
   const off = s.server !== 'ok' && s.server !== 'pending';
   el.textContent = `Saved ${t} · ${s.local ? 'this browser' : 'not in this browser'}${s.server === 'ok' ? ' + on disk' : s.server === 'pending' ? ', on disk shortly' : ''}`;
   // a save that didn't reach the disk is a warning until one does (pending leaves it as it is)
-  if (s.server === 'ok') unflash('review-disk');
-  else if (off) flash({ key: 'review-disk', tone: 'warning', clears: 'fix', text: `Your progress is not on disk: ${s.server}`, detail: s.local ? 'It is saved in this browser; the next change tries the disk again.' : 'It isn’t in this browser either: keep this page open, or it is lost.' });
+  if (s.server === 'ok') need('unflash')('review-disk');
+  else if (off) need('flash')({ key: 'review-disk', tone: 'warning', clears: 'fix', text: `Your progress is not on disk: ${s.server}`, detail: s.local ? 'It is saved in this browser; the next change tries the disk again.' : 'It isn’t in this browser either: keep this page open, or it is lost.' });
 }
 
 export function saveDraft(state?: Loose) {
@@ -468,11 +469,17 @@ export async function pushDraft(me?: Loose) {
   me.saveTimer = null;
   me.pending = null;
   if (!d) return;
+  let status: Loose = null;
   try {
     const r = await fetch('/api/review-draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: me.qid, ...d }), keepalive: JSON.stringify(d).length < 60000 });
+    status = r.status;
     const out = await r.json();
     if (me.saved) me.saved.server = r.ok ? 'ok' : out.error || 'failed';
   } catch (e: Loose) { if (me.saved) me.saved.server = e.message; }
+  // for the operator, once until a draft saves again: an outage's every keystroke is one failure
+  const failed = !(status >= 200 && status < 300);
+  if (failed && !me.draftFailed) reportFailure({ action: 'review-draft', status: status ?? undefined, id: me.qid });
+  me.draftFailed = failed;
   if (reviewState.RV === me) showSaved();
 }
 
@@ -485,12 +492,12 @@ export function openFromReview(m?: Loose) {
     let u;
     try { u = new URL(m.href); } catch { return; }
     const known = new Set(lsGet(sitesKey()) || []).has(u.host);
-    const open = () => { window.open(u.href, '_blank', 'noopener,noreferrer'); toast(`Opened ${u.host}`); };
+    const open = () => { window.open(u.href, '_blank', 'noopener,noreferrer'); need('toast')(`Opened ${u.host}`); };
     if (known) return void open();
     // the owner's own click opens it, the first time per site per question; × is Don't open. A new request is a new message.
     const key = sitesKey();
-    unflash('review-link');
-    flash({ key: 'review-link', tone: 'info', clears: 'sticky', text: `The page wants to open a link on ${u.host}:`, detail: `${u.href}. Opening it lets this question’s page open ${u.host} links without asking.`, action: { label: 'Open it', run: () => { lsSet(key, [...new Set([...(lsGet(key) || []), u.host])]); unflash('review-link'); open(); } } });
+    need('unflash')('review-link');
+    need('flash')({ key: 'review-link', tone: 'info', clears: 'sticky', text: `The page wants to open a link on ${u.host}:`, detail: `${u.href}. Opening it lets this question’s page open ${u.host} links without asking.`, action: { label: 'Open it', run: () => { lsSet(key, [...new Set([...(lsGet(key) || []), u.host])]); need('unflash')('review-link'); open(); } } });
     return;
   }
   // a committed file opens in the file view, over the review, at the pinned commit by default
@@ -553,7 +560,7 @@ export async function reviewAnswer(btn?: Loose) {
       me.pending = null;
       lsDel(rvKey(me.qid, me.info.review.page.sha256));
       // the draft's messages go with it: the pane reopens as the record without closeReview (final-1 F1)
-      unflash('review-disk'); unflash('review-link');
+      need('unflash')('review-disk'); need('unflash')('review-link');
       markAnswered(me.qid, String(out.out || '').replace(/^answered \S+: /, '') || 'Answered');
       // the record: the same page, read-only, with the result as stored
       if (reviewState.RV === me) { reviewState.RV = null; openReview(location.hash.slice(1)); }
@@ -583,7 +590,7 @@ export async function reviewDecline(id?: Loose, note?: Loose, errId?: Loose, btn
     $('rv-decline-note').value = note;
     return;
   }
-  clearTimeout(me.saveTimer); me.pending = null; unflash('review-disk'); unflash('review-link'); reviewState.RV = null; openReview(location.hash.slice(1));
+  clearTimeout(me.saveTimer); me.pending = null; need('unflash')('review-disk'); need('unflash')('review-link'); reviewState.RV = null; openReview(location.hash.slice(1));
 }
 
 export const fleetMoveReady = () => !!(goalsState.FLEET.data && goalsState.FLEET.data.ready);

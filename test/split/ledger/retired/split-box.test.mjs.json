@@ -1,0 +1,28 @@
+{
+  "file": "test/split-box.test.mjs",
+  "source_sha256": "91162ee9616df747e1f3d058bcd3a5e08d982815d531dbc761baa1e5bcbb15af",
+  "authors": [
+    "kit-1776-split-tests-apps-and-image-on-the-package"
+  ],
+  "reviewer": "kit-1776's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "B1: the package-box area is applied whole, each patch after the earlier area's to its file, with no conflict and nothing of it stale",
+      "tree": "skipped",
+      "why": "It judges only the split's report: that the package-box area's two patches were applied, each after the earlier area's, with no conflict and none stale. A split tree, like the package, is not split again (split.mjs hands a layout-2 commit back unchanged), so there is no report to read.",
+      "split_tool": {
+        "ships_nothing": "It opens no shipped file, only the split's JSON report. What those patches put in the image is checked in the tree by this file's other tests on HEAD's own files: B2a-B2c the Dockerfile, B3 the link's RUN, B4a-B4c box-image.yml, B5 the gateway's start.",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    },
+    {
+      "name": "B2d: and nothing else changes from the gateway's tree Dockerfile, but comments",
+      "tree": "skipped",
+      "why": "It compares the tree's Dockerfile with main's Dockerfile plus the gateway area's patch, to show the package-box patch changed nothing else. In the tree the Dockerfile is HEAD's own and already holds both patches, so applying the gateway's patch to it fails: the comparison is the split's diff, not a property of the shipped file.",
+      "split_tool": {
+        "ships_nothing": "It judges what the patch changed, not what ships. The shipped Dockerfile's content is checked in the tree by B2a (no hub.html, DEVTEAM_HUB_APP), B2b (every command through /opt/devteam/cli.mjs), B2c (the link's RUN after the alpha step, a quoted heredoc) and B3 (the link's RUN run under /bin/sh).",
+        "ci_job": "test.yml: kit (24, rest N/M), at the source on every pull request and push to main"
+      }
+    }
+  ]
+}

@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, write } from './kit.mjs';
 import { fixture, SUP } from './next-step-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const P = 'docs/devteam/project';
 export const SELF = `${P}/self.md`;
 export const STRAT = `${P}/strategy.md`;
 export const EXT = `${P}/exterior.md`;
-export const world = (f) => fs.readFileSync(new URL(`../fixtures/world/${f}`, import.meta.url), 'utf8');
+export const world = (f) => cliRead(fs.readFileSync, fs, new URL(`../fixtures/world/${f}`, import.meta.url), 'utf8');
 export const SELF_MD = world('self.md');
 export const STRATEGY = world('strategy.md');
 export const EXTERIOR_MD = world('exterior.md');
@@ -116,6 +117,6 @@ export const withProject = (name, opts, body) => async (t) => {
 };
 
 // the live log's lines
-export const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+export const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 export const writeIn = (w, rel, text) => write(path.join(w, rel), text);
 

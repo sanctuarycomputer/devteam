@@ -11,10 +11,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { testDir } from './kit.mjs';
 import { ART, project } from './canvas-saving-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const FIX = path.join(testDir, 'fixtures', 'canvas');
 export const C = await import(pathToFileURL(path.join(testDir, '..', 'docs', 'devteam', 'scripts', 'canvas.mjs')).href);
-const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
+const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, f), 'utf8'));
 export const EXPORT_DOC = fixture('doc-export.json');
 export const HOSTILE = fixture('hostile.json');
 export const IMAGES = fs.readdirSync(path.join(FIX, 'images'));
@@ -24,9 +25,9 @@ export const exportOf = (target, doc, slug, tree = null) => (target === 'web' ? 
 export const printed = (r) => r.files.map((f) => (r.files.length === 1 ? f.text : `==> ${f.name} <==\n${f.text}`)).join('');
 // a folder's files, by path: text, an image as base64
 export const filesIn = (dir) => Object.fromEntries(fs.readdirSync(dir, { recursive: true }).map(String).sort().filter((f) => fs.statSync(path.join(dir, f)).isFile())
-  .map((f) => [f, fs.readFileSync(path.join(dir, f)).toString(f.startsWith('images') ? 'base64' : 'utf8')]));
+  .map((f) => [f, cliRead(fs.readFileSync, fs, path.join(dir, f)).toString(f.startsWith('images') ? 'base64' : 'utf8')]));
 // an export as the folder --out writes: its files by name, the report's images under images/
-export const asFolder = (r) => Object.fromEntries([...r.files.map((f) => [f.name, f.text]), ...r.report.images.map((f) => [`images/${f}`, fs.readFileSync(path.join(FIX, 'images', f)).toString('base64')])].sort(([a], [b]) => (a < b ? -1 : 1)));
+export const asFolder = (r) => Object.fromEntries([...r.files.map((f) => [f.name, f.text]), ...r.report.images.map((f) => [`images/${f}`, cliRead(fs.readFileSync, fs, path.join(FIX, 'images', f)).toString('base64')])].sort(([a], [b]) => (a < b ? -1 : 1)));
 export const textOf = (doc) => `${JSON.stringify(doc, null, 2)}\n`;
 
 // A component of 100 texts, a component of 100 of its instances, and 200 of those on the page: a document of
@@ -95,7 +96,7 @@ async function filled(P, home) {
   const starts = path.join(home, 'export-starts.txt');
   fs.writeFileSync(path.join(scripts, 'canvas.mjs'), wrapper(starts));
   // the pids of the children that began an export of the canvas marked `mark`, in order
-  const startsOf = (mark) => (fs.existsSync(starts) ? fs.readFileSync(starts, 'utf8') : '').split('\n').filter((l) => l.startsWith(`${mark} `)).map((l) => Number(l.split(' ')[1]));
+  const startsOf = (mark) => (fs.existsSync(starts) ? cliRead(fs.readFileSync, fs, starts, 'utf8') : '').split('\n').filter((l) => l.startsWith(`${mark} `)).map((l) => Number(l.split(' ')[1]));
   const H = { HOME: home };
   const cli = (args) => P.cli(args, H);
   const ok = async (args) => { const r = await cli(args); assert.equal(r.status, 0, `${args.join(' ')}\n${r.text}`); return r; };

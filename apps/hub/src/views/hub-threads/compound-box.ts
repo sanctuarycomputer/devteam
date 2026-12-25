@@ -7,6 +7,7 @@ import { escHtml } from '@shared/shell/shell';
 import { el } from '../hub-overview';
 import { oaToast } from '../hub-settings';
 import { $ } from '../hub-shell/panes';
+import { tlReport } from './send';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- nodes with attached fields, and the server's JSON
 type Loose = any;
@@ -86,13 +87,14 @@ async function attUpload(p: Loose, file: Loose) {
   };
   try {
     const res = await fetch(`upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
-    if (res.status === 401) return void location.reload();
-    if (!res.ok) return void done(await attReason(res));
+    if (res.status === 401) { tlReport({ action: 'upload', status: 401, files: 1 }); return void location.reload(); }
+    // a refusal is the hub's (it keeps its own line too), reported for the operator; never the file's name
+    if (!res.ok) { const why = await attReason(res); tlReport({ action: 'upload', status: res.status, files: 1 }); return void done(why); }
     let j: Loose = null;
     try { j = await res.json(); } catch {}
     if (j && typeof j.path === 'string') done(null, { state: 'ok', path: j.path, bytes: typeof j.size === 'number' ? j.size : file.size });
     else done(`the hub answered ${res.status}`);
-  } catch { done("the upload was cut off: the file may be over this machine's limit, or the hub stopped"); }
+  } catch { tlReport({ action: 'upload', said: 'upload', files: 1 }); done("the upload was cut off: the file may be over this machine's limit, or the hub stopped"); }
 }
 function addFiles(key: Loose, files: Loose) {
   if (!files.length) return;

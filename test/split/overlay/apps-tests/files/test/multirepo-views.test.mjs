@@ -11,6 +11,9 @@ import path from 'node:path';
 import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, freePort, serverUp, write, review, json, monoFixture, multiFixture } from './lib/kit.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 // apps-tests (kit-997): the dashboard's code is the app's now (apps/dashboard), not one page. The peek cache is
 // lib-dist/lib/peeks-cache.js (built from src/lib/peeks-cache.ts); the sibling case reads the app's .ts sources with
@@ -157,7 +160,7 @@ test('fleet status checks a sibling session against its own remote and lists eve
   } finally { F.done(); }
 });
 
-test('the dashboard reads a sibling ticket\'s documents from its repo', async () => {
+test('the dashboard reads a sibling ticket\'s documents from its repo', { skip: NO_STRIP }, async () => {
   const F = multiFixture('dash-sibling');
   const { old, g, okIn, ticket } = F;
   try {

@@ -72,7 +72,7 @@ export function progressBlock(items: Loose) {
     <h3>Tickets</h3>${live.length ? `<div class="board board-peek" style="--cols:${new Set(live.map(columnOf)).size}">${boardCols(live, new Set((shell.DATA as Loose).critical_path), { only: true })}</div>` : empty('None')}` });
 }
 export const uniq = (xs: Loose) => [...new Set(xs.filter((x: Loose) => x !== undefined && x !== null && x !== ''))];
-export const notFound = (kind: Loose, id: Loose, peek: Loose, text: Loose, { noRecord = false, rec = null }: Loose = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${peek?.transient ? `<p class="err">Could not load it just now (${esc(peek.error)}); trying again.</p>` : text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
+export const notFound = (kind: Loose, id: Loose, peek: Loose, text: Loose, { noRecord = false, rec = null }: Loose = {}) => showDrawer(`<h2 id="drawer-title">${esc(id)}</h2>${attrs({ id, peek, type: kind, noRecord, rec })}${!peek?.transient && text ? `<p class="muted">${text}</p>` : ''}${historySection(peek, id)}`);
 // How long each phase took, as one bar: from each phase line to the next (or to the merge, or now).
 export function phaseStrip(lines: Loose, endAt: Loose) {
   const ps = lines.filter((l: Loose) => l.type === 'phase' && l.to !== 'supervisor').sort((a: Loose, b: Loose) => a.at.localeCompare(b.at));

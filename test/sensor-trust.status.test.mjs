@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { scratch, STALL, SALIENCE, server, checkOf, fixture } from './lib/sensor-trust-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 scratch('dt-sensor-trust.status-');
 
@@ -100,7 +101,7 @@ describe('sensor-trust.status', { concurrency: 4 }, () => {
     fs.appendFileSync(path.join(logDir, `owner-${month}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', channel: 'cli', type: 'problem', id, status: 'mitigated', at: new Date(d.getTime() + 1000).toISOString(), by: 'owner' })}\n`);
     await F.poll('web');
     // its subject is the incident, not sensor:web: read the log for it
-    const all = fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl')).flatMap((x) => fs.readFileSync(path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const all = fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl')).flatMap((x) => cliRead(fs.readFileSync, fs, path.join(logDir, x), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     const paused = all.find((o) => o.type === 'observation' && o.kind === 'verify-paused' && o.subject === id);
     assert.ok(paused, `the poll wrote verify-paused for the incident (${JSON.stringify(all.filter((o) => o.type === 'observation').map((o) => o.kind))})`);
     assert.equal(paused.source, 'web', 'under the sensor the incident names');

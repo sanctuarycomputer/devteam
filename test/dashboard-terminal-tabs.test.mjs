@@ -9,7 +9,11 @@ import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { sleep, shared, open, focusScreen, screenText, pasteIn, SUB } from './lib/kit-1209-dashboard-terminal-tabs.mjs';
 
+// xterm.js as the page loads it: the old page from jsdelivr (5.5.0), the dashboard app from its own vendor/xterm/
+// (kit-1966; the tree serves the app), each with the same integrity
 const XTERM = 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js';
+const XTERM_OWN = /\/vendor\/xterm\/xterm\.js$/;
+const XTERM_SRI = 'sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/';
 after(async () => { if (!shared) return; const s = await shared; await s.chrome.close(); await s.dash.stop(); s.F.done(); });
 
 // The router (dashboard-shell@3, th): th=supervisor and th=shell exclude t and u; opening a thread from a terminal tab
@@ -42,13 +46,13 @@ test('terminal routing: a thread opened from a terminal tab opens on Threads (th
 test("terminal A11: th=supervisor draws the fake's screen with xterm.js, loaded with its integrity hash only on the first open", { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
   const R = await open(t, { fake: { lines: ['hello from the fake', '\x1b[32mgreen\x1b[0m line'] } });
   // not loaded before a terminal tab is open
-  assert.equal(await R.p.ev(`performance.getEntriesByType('resource').filter((e) => e.name.includes('@xterm/xterm')).length + document.querySelectorAll('script[src*="@xterm/xterm"]').length`), 0, 'xterm.js is not asked for before a terminal tab opens');
+  assert.equal(await R.p.ev(`performance.getEntriesByType('resource').filter((e) => /\\/xterm\\.(js|css)$/.test(new URL(e.name).pathname)).length + document.querySelectorAll('script[src$="/xterm.js"]').length`), 0, 'xterm.js is not asked for before a terminal tab opens');
   await R.p.ev(`location.hash = '#overview?th=supervisor'`);
   await R.soon(`${screenText()}.includes('hello from the fake')`, "the fake's screen drawn by xterm");
   assert.ok(await R.p.ev(`${screenText()}.includes('green line')`), 'an SGR line drawn as its text');
-  const s = await R.p.ev(`(() => { const e = document.querySelector('script[src="${XTERM}"]'); return e && { integrity: e.integrity, cross: e.crossOrigin }; })()`);
-  assert.ok(s, 'xterm.js is loaded from jsdelivr at 5.5.0');
-  assert.match(s.integrity, /^sha384-[A-Za-z0-9+/]{64}$/, 'with an integrity hash');
+  const s = await R.p.ev(`(() => { const e = document.querySelector('script[src$="/xterm.js"]'); return e && { src: e.src, own: new URL(e.src).origin === location.origin, integrity: e.integrity, cross: e.crossOrigin }; })()`);
+  assert.ok(s && (s.src === XTERM || (s.own && XTERM_OWN.test(s.src))), `xterm.js is loaded from jsdelivr at 5.5.0, or from the app's own vendor/xterm/: ${s?.src}`);
+  assert.equal(s.integrity, XTERM_SRI, 'with its integrity hash');
   assert.equal(s.cross, 'anonymous');
   // kit-712: the Supervisor tab is the sub bar's, under the Terminal tab; each selected and enabled
   assert.equal(await R.p.ev(`document.querySelector('${SUB('supervisor')}').getAttribute('aria-selected')`), 'true', 'the Supervisor tab is selected');

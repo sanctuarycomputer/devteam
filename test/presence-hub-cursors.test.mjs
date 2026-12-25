@@ -16,10 +16,27 @@ import path from 'node:path';
 import { kit, testDir } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { startPresenceFake } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
-const FAKE = fs.readFileSync(path.join(testDir, 'fixtures', 'dashboard-frame-fake.html'), 'utf8');
+// kit-1765: the hub's page is the built hub (docs/devteam/apps/hub/), in place of hub.html, which the tree doesn't
+// have: its index.html at /, and its other files as kit-1021's serveBuild serves the export (the hub-overview copy's
+// lines): a regular file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
+const HUB_APP = path.join(kit, 'apps', 'hub');
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(fs.readFileSync(file));
+  return true;
+}
+const hubHtml = () => fs.readFileSync(path.join(HUB_APP, 'index.html'), 'utf8');
+const FAKE = cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'dashboard-frame-fake.html'), 'utf8');
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(f, what = 'the condition', ms = 15000) {
   const end = Date.now() + ms;
@@ -79,6 +96,7 @@ async function fixture(t, { box = false } = {}) {
       const u = new URL(q.url, 'http://x');
       const json = (o) => { s.writeHead(200, { 'content-type': 'application/json' }); s.end(JSON.stringify(o)); };
       if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+      if (q.method === 'GET' && serveBuild(s, HUB_APP, u.pathname)) return;
       if (u.pathname === '/instances.json') return json({ hub: 1, kit: 'v0.70.0', instances: F.list });
       if (u.pathname === '/alpha.json') return json({ on: false, verified: false });
       if (u.pathname === '/operator/threads') return json({ threads: [], operator: { state: 'running', can_start: false, box: false } });
@@ -127,7 +145,9 @@ async function hubPage(t, F, who, hash = '#overview', width = 1440) {
   await p.send('Runtime.enable');
   await size(p, width);
   // every server move this page hears, kept for the test (a move heard and not drawn is the point of some checks)
-  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "window.__heard = []; addEventListener('load', () => presence.onMove((m) => window.__heard.push(m)));" });
+  // kit-1765: the built hub's presence comes after the window's load (its threads view's chunk), not before it as
+  // hub.html's inline script had it: the hook waits for it
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "window.__heard = []; addEventListener('load', function hook() { if (typeof presence === 'undefined') return void setTimeout(hook, 20); presence.onMove((m) => window.__heard.push(m)); });" });
   p.until = (what, expr, ms) => until(() => p.ev(expr), what, ms);
   await p.send('Page.navigate', { url: `${F.origin[who.id]}/${hash}` });
   await p.until(`${who.id}'s hub, live as ${who.id}`, `document.readyState === 'complete' && typeof select === 'function' && presence.live() && presence.you()?.id === ${JSON.stringify(who.id)}`);

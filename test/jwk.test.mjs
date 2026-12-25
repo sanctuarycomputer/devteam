@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ecKeys, ed25519Keys, rsaJwk } from './lib/jwk.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SELF = 'test/jwk.test.mjs';
@@ -38,7 +39,7 @@ test('no test file makes a JWK with export({ format: \'jwk\' }) or exportKey(\'j
   for (const p of testFiles(here)) {
     const rel = path.relative(path.dirname(here), p).split(path.sep).join('/');
     if (rel === SELF) continue;
-    const lines = jwkCalls(fs.readFileSync(p, 'utf8'));
+    const lines = jwkCalls(cliRead(fs.readFileSync, fs, p, 'utf8'));
     if (lines.length) found.push(`${rel}:${lines.join(',')}`);
   }
   assert.deepEqual(found, [], 'make the key with test/lib/jwk.mjs instead (kit-875)');

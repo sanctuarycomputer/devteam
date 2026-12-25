@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { json, threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A ready goal read from a repo check, approved by the owner (as goal-met.test.mjs's first test).
 function readyGoal(F) {
@@ -27,7 +28,7 @@ test('the answer line records the pick beside the words, and words alone wait fo
   const text = () => TEXTS[n++];
   const gc = () => { const t = text(); return firstId(F.sup(['ask', '--class', 'goal-change', '--goal', F.goal, '--change', JSON.stringify({ title: `X${n}` }), '--question', t, '--recommendation', 'Yes', '--choices', YN, ...RATE])); };
   const view = (q) => json(F.owner(['questions', '--id', q, '--json']))[0];
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.by === 'owner' && l.answer !== undefined).pop();
   const approve = (q) => run(['goal', 'set', F.goal, '--approved', q], SUP);
   try {
@@ -166,7 +167,7 @@ test('the answer line records the pick beside the words, and words alone wait fo
   const text = () => TEXTS[n++];
   const plain = (...more) => firstId(F.sup(['ask', '--question', text(), '--recommendation', 'Yes', '--choices', YN, ...RATE, ...more]));
   const view = (q) => json(F.owner(['questions', '--id', q, '--json']))[0];
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.by === 'owner' && l.answer !== undefined).pop();
   try {
     // the goal is running, so the fold holds every goal set to its goal-change answer too

@@ -13,6 +13,7 @@ import { canDrive } from './lib/chrome.mjs';
 import { schema } from './fixtures/browser/check.mjs';
 import { site, own, standIn, cli, e, a, devWindows, statusJson, valid, lines, ok, snap, refOf, dashLog, dashLines, dashSame, dashboard, browserFile } from './lib/kit-1207-browser.mjs';
 import { until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -103,7 +104,7 @@ test('S1 help and prompt', opts, async () => {
   const p = run('prompt', 'supervisor');
   assert.equal(p.status, 0, p.stderr);
   // kit-1532: supervisor.md's browser section says what --stdin is for
-  const doc = fs.readFileSync(path.join(e.old, 'docs/devteam/process/supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(e.old, 'docs/devteam/process/supervisor.md'), 'utf8');
   const section = doc.slice(doc.indexOf('## The browser: outside websites'), doc.indexOf('\n## ', doc.indexOf('## The browser: outside websites') + 1) >>> 0);
   assert.ok(section.includes('`type <ref> --stdin` takes long text, or text with quotes, from a pipe or a file, never a secret'), 'supervisor.md\'s browser section says what --stdin is for (kit-1532)');
   // kit-789: the prompt hands the browser over for a login instead of typing the owner's secret

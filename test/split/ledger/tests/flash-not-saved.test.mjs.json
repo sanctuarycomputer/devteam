@@ -1,0 +1,7 @@
+{
+  "file": "test/flash-not-saved.test.mjs",
+  "ticket": "kit-1782-tests-read-the-app-not-the-old-page",
+  "sha256": "249abb35c08654fe2896c9abbfa1d3801f939d2f657ff5ee905230281b4a9b5a",
+  "source_sha256": "2e1e794cf231bd349433c82f41afd6b196550c39540b3bc530e8998e4472e519",
+  "note": "the five source checks read the dashboard app's files (kit-1782)"
+}

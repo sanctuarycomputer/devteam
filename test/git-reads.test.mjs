@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, multiFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('status: merges of every shape, each review read, in a few git calls whatever the ticket count', () => {
   const F = fleetFixture('git-reads');
@@ -50,7 +51,7 @@ test('status: merges of every shape, each review read, in a few git calls whatev
     write(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec '${real}' "$@"\n`);
     fs.chmodSync(path.join(bin, 'git'), 0o755);
     const st = json(ok(old, ['status', '--json'], { PATH: `${bin}${path.delimiter}${process.env.PATH}` }));
-    const made = fs.readFileSync(calls, 'utf8').trim().split('\n');
+    const made = cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n');
 
     for (const id of ids) assert.equal(st.tickets.find((t) => t.id === id).merge_sha, want[id], id);
     assert.equal(st.reviews.by_stage.plan.first_passes, 5, 'every ticket with a review on its branch or on main');

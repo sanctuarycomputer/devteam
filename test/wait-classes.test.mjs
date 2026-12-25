@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { orderProject } from './lib/graph-order.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -248,7 +249,7 @@ test('C9: no tmux is asked: a stand-in tmux that logs each call and fails sees n
     assert.ok(fs.existsSync(calls), 'moves asks the stand-in, so the stand-in is on PATH');
     fs.rmSync(calls);
     const R = read();
-    assert.equal(fs.existsSync(calls), false, `waits asked tmux: ${fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''}`);
+    assert.equal(fs.existsSync(calls), false, `waits asked tmux: ${fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8') : ''}`);
     assert.deepEqual(R, R3);
   } finally {
     process.env.PATH = was;
@@ -260,7 +261,7 @@ test('C9: no tmux is asked: a stand-in tmux that logs each call and fails sees n
 test('C8: no words decide a class: every reason, question, act and message text rewritten, the read is the same', () => {
   const dir = path.join(F.old, 'docs/devteam/run/log');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'));
-  const was = new Map(files.map((f) => [f, fs.readFileSync(path.join(dir, f))]));
+  const was = new Map(files.map((f) => [f, cliRead(fs.readFileSync, fs, path.join(dir, f))]));
   let n = 0;
   try {
     for (const f of files) {

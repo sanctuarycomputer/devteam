@@ -1,0 +1,19 @@
+{
+  "file": "test/apps-css-order.test.mjs",
+  "source_sha256": "791951e5dfed24d3d99d17ce212dc508f110fff169d01fa9c8e775dd45f2feac",
+  "authors": [
+    "kit-1782-tests-read-the-app-not-the-old-page"
+  ],
+  "reviewer": "kit-1782's final reviewer (supervisor)",
+  "tests": [
+    {
+      "name": "O0 REGIONS is index.html's regions, in its order",
+      "tree": "skipped",
+      "why": "It compares the test's own REGIONS list with the old page's <style> in docs/devteam/dashboard/index.html, which the package doesn't have. It never reads the app, so no check of the app is lost. The app half passes in the tree: O1 holds the dashboard app's stylesheets to the same REGIONS list's order, with no region twice and none from outside the list; it does not fail on a region that no stylesheet has.",
+      "covered_by": {
+        "file": "test/apps-css-order.test.mjs",
+        "name": "O1 the entry's @imports give index.html's regions in index.html's order, each once, and reach every region of the dashboard's CSS"
+      }
+    }
+  ]
+}

@@ -10,7 +10,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import module from 'node:module';
 import { FEAT, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
+// kit-1762: in the tree the page is the dashboard app (kit-package-apps). What this file cuts by name out of index.html it
+// cuts out of the app's files (appText: each with its types taken off and `export ` dropped, so a name is cut as the
+// page's is), and a node:vm context that runs the app's lines gets the app's state objects over the test's own globals
+// (appState: shell.DATA is DATA, threadsPanelState.TL is TL, and so on).
+const CHIP_FILES = ['views/thread-parts/answer-chip.ts', 'views/viewer/notes/index.ts', 'lib/thread-send.ts'];
+const PENDING_FILES = ['lib/data-inbox.ts', 'lib/words-plain.ts', 'views/data/boot.ts', 'views/threads-panel/panel.ts', 'views/threads-panel/feed.ts', 'views/thread-parts/answer-chip.ts'];
+const appText = (...files) => files.map((f) => module.stripTypeScriptTypes(cliRead(fs.readFileSync, fs, new URL(`../apps/dashboard/src/${f}`, import.meta.url), 'utf8')).replace(/^export /gm, '')).join('\n');
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
+const appState = (ctx) => Object.assign(ctx, {
+  shell: { get DATA() { return ctx.DATA; }, get INBOX_D() { return ctx.INBOX_D; } },
+  attachmentsState: { get ANSWERED() { return ctx.ANSWERED; } },
+  threadsPanelState: { get TL() { return ctx.TL; }, get tlFresh() { return ctx.tlFresh; }, set tlFresh(v) { ctx.tlFresh = v; } },
+  threadsCoreState: { get T_TURN_MAX() { return ctx.T_TURN_MAX; }, get T_ENCODED_MAX() { return ctx.T_ENCODED_MAX; }, get T_TITLE_MAX() { return ctx.T_TITLE_MAX; } },
+  threadState: { get TH() { return ctx.TH; } },
+  viewerState: { get TS() { return ctx.TS; } },
+});
 
 const planRef = `planner:${FEAT}`;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -169,9 +189,9 @@ test("planner-asks-1 round 24 (final W N2, final X N1 and N4): a hand-written co
   });
 });
 
-test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip turn in another question\'s thread is named so; the feed row reads its place; the alpha app says the same words', async (t) => {
+test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip turn in another question\'s thread is named so; the feed row reads its place; the alpha app says the same words', { skip: NO_STRIP }, async (t) => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = appText(...PENDING_FILES);
   const A = { id: 'u-1', thread: 't-card', own_thread: true, at: '2026-12-07T15:00:00.000Z', text: 'Yearly' };
   const B = { id: 'u-2', thread: 't-plan', at: '2026-12-07T15:05:00.000Z', text: 'How long  is\nthe trial?' };
   // (round 25, final Z N1: named by that question's words, in_question_words, never its id)
@@ -200,7 +220,7 @@ test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip tu
   assert.match(feed, /last: pendingLast\(q\) \?\? \(rec \? `Recommended: \$\{rec\.label\}` : ''\) \};/);
   // the alpha app's copies (lib/data-inbox.ts, lib/words-plain.ts, threads-panel/feed.ts) say the same words, on a Node
   // that strips TypeScript types (22.18+, 23.6+); the build (tsc) checks their types
-  const feedTs = fs.readFileSync(new URL('../apps/dashboard/src/views/threads-panel/feed.ts', import.meta.url), 'utf8');
+  const feedTs = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/threads-panel/feed.ts', import.meta.url), 'utf8');
   assert.match(feedTs, /last: pendingLast\(q\) \?\? \(rec \? `Recommended: \$\{rec\.label\}` : ''\) \};/, 'feed.ts takes the row from data-inbox\'s pendingLast');
   // (round 25, final Z N3: a Node that can't strip types reports a skip, never a pass)
   if (!process.features?.typescript) { t.skip('this Node strips no TypeScript types (22.18+, 23.6+): the alpha app\'s copies are unchecked here'); return; }

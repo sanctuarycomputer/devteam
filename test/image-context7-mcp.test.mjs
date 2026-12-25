@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
-const df = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile'), 'utf8');
+const df = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'Dockerfile'), 'utf8');
 const block = /# context7-mcp start\n([\s\S]*?)# context7-mcp end/.exec(df)?.[1];
 const URL = 'https://mcp.context7.com/mcp';
 
@@ -35,10 +36,10 @@ shift; exec ${JSON.stringify(spawnSync('sh', ['-c', 'command -v timeout'], { enc
     const r = spawnSync('sh', ['-c', `note() { echo "$*" >> "$HOME/notes"; }\n${block}\necho "after:\${c7key-unset}" >> "$HOME/ran"`], { cwd: home, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, ...env } });
     assert.equal(r.status, 0, r.stderr);
     assert.doesNotMatch(r.stdout + r.stderr, /ctx7sk/, 'nothing of the key on the boot\'s own output');
-    assert.equal(fs.readFileSync(path.join(home, 'ran'), 'utf8').trim(), 'after:unset', 'the boot went on past the block, with the key unset');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(home, 'ran'), 'utf8').trim(), 'after:unset', 'the boot went on past the block, with the key unset');
     fs.rmSync(path.join(home, 'ran'));
   };
-  const calls = () => (fs.existsSync(path.join(home, 'calls')) ? fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n') : []);
+  const calls = () => (fs.existsSync(path.join(home, 'calls')) ? cliRead(fs.readFileSync, fs, path.join(home, 'calls'), 'utf8').trim().split('\n') : []);
   return { home, boot, calls, done: () => fs.rmSync(home, { recursive: true, force: true }) };
 }
 
@@ -56,7 +57,7 @@ test('added once without a key, and a server the owner removed stays removed', (
   try {
     B.boot();
     assert.deepEqual(B.calls(), ['mcp|get|context7|', `mcp|add|--transport|http|--scope|user|context7|${URL}|`]);
-    assert.match(fs.readFileSync(path.join(B.home, 'box.log'), 'utf8'), /added-to-log/, "the add's output goes to box.log");
+    assert.match(cliRead(fs.readFileSync, fs, path.join(B.home, 'box.log'), 'utf8'), /added-to-log/, "the add's output goes to box.log");
     assert.ok(fs.existsSync(path.join(B.home, '.box/context7-mcp')));
     fs.rmSync(path.join(B.home, 'has-c7'));
     B.boot();
@@ -78,7 +79,7 @@ test("with the owner's key, it goes as the header, trimmed, and never into box.l
 function noKeyIn(home) {
   for (const f of ['box.log', 'notes']) {
     const p = path.join(home, f);
-    if (fs.existsSync(p)) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), /ctx7sk/, `no key in ${f}`);
+    if (fs.existsSync(p)) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), /ctx7sk/, `no key in ${f}`);
   }
 }
 
@@ -91,7 +92,7 @@ test('a keyed add that fails, or a claude that hangs, is noted without the key a
       K.boot(env);
       assert.ok(Date.now() - t < 20000, 'the time limit holds the boot to it');
       assert.ok(!fs.existsSync(path.join(K.home, '.box/context7-mcp')), 'no mark');
-      assert.match(fs.readFileSync(path.join(K.home, 'notes'), 'utf8'), /could not add the Context7 MCP/);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(K.home, 'notes'), 'utf8'), /could not add the Context7 MCP/);
       noKeyIn(K.home);
     } finally { K.done(); }
   }
@@ -105,7 +106,7 @@ test('a key file with no key on its first line is noted, and nothing is added or
       W.boot();
       assert.deepEqual(W.calls(), [], 'no claude call');
       assert.ok(!fs.existsSync(path.join(W.home, '.box/context7-mcp')), 'no mark, so the next boot tries again');
-      assert.match(fs.readFileSync(path.join(W.home, 'notes'), 'utf8'), /context7-key has no key on its first line/);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(W.home, 'notes'), 'utf8'), /context7-key has no key on its first line/);
       noKeyIn(W.home);
     } finally { W.done(); }
   }
@@ -123,7 +124,7 @@ test('one already there is marked and left alone; a failed add is noted and trie
   try {
     F.boot({ NO_ADD: '1' });
     assert.ok(!fs.existsSync(path.join(F.home, '.box/context7-mcp')));
-    assert.match(fs.readFileSync(path.join(F.home, 'notes'), 'utf8'), /could not add the Context7 MCP/);
+    assert.match(cliRead(fs.readFileSync, fs, path.join(F.home, 'notes'), 'utf8'), /could not add the Context7 MCP/);
     F.boot();
     assert.ok(fs.existsSync(path.join(F.home, '.box/context7-mcp')), 'the next boot adds it');
   } finally { F.done(); }

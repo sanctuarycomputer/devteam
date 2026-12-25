@@ -13,8 +13,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { LIMITS, request } from './lib/canvas-fake.mjs';
 import { ART, closeAll, draw, heard, join, person, project, until } from './lib/canvas-saving-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+const read = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8'); } catch { return null; } };
 const docOf = (P, slug) => JSON.parse(P.text(slug));
 // a command's run, timed from its start to the first message on c that `pick` takes
 async function timed(P, c, args, pick) {

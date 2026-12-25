@@ -8,10 +8,12 @@
 // first) are kept by ./early, which src/instrumentation-client.ts runs before hydration, and bootTerminal() takes them.
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
+import { isTermTab } from '../../lib/terminal-defs';
 import { bootTerminal } from './boot';
 import { tpasteNote } from './paste';
 import { TERM, termPaint, termTab } from './term';
 
+expose('isTermTab', isTermTab); // kit-1773: test/dashboard-thread-links.test.mjs calls it in the page
 expose('termPaint', termPaint);
 expose('termTab', termTab);
 // paste-e2e clears the note through it (kit-1766)

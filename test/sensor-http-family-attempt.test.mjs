@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { bareProject } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-http-family-'));
 const servers = [];
@@ -36,7 +37,7 @@ s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}
   servers.push(s);
   for (let i = 0; i < 200 && !fs.existsSync(up); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(up), 'the test server is listening');
-  return { port: Number(fs.readFileSync(up, 'utf8')), path: own };
+  return { port: Number(cliRead(fs.readFileSync, fs, up, 'utf8')), path: own };
 }
 
 // the preload: HOST resolves to these addresses, in order; with stallMs the thread is held once the connect
@@ -64,7 +65,7 @@ dns.lookup = function (host, opts, cb) {
 };
 `);
   const read = () => {
-    const lines = fs.readFileSync(attempts, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+    const lines = cliRead(fs.readFileSync, fs, attempts, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
     return { def: Number(lines.find((l) => l[0] === 'default')?.[1]), connects: lines.filter((l) => l[0] === 'connect').map((l) => Number(l[1])) };
   };
   return { file, read };
@@ -95,7 +96,7 @@ function fixture(name, sensors, nodeOptions) {
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin]);
   const f = path.join(root, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   j.sensors = sensors;
@@ -115,7 +116,7 @@ function fixture(name, sensors, nodeOptions) {
     const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import ${pathToUrl(nodeOptions)}`.trim() }, encoding: 'utf8', timeout: 300000 });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   };
-  const samples = (s) => fs.readFileSync(path.join(root, 'docs/devteam/run/sensors', s, 'samples.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const samples = (s) => cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/sensors', s, 'samples.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { dt, samples };
 }
 const pathToUrl = (p) => new URL(`file://${p}`).href;

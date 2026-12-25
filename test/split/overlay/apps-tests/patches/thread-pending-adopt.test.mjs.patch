@@ -1,0 +1,31 @@
+diff --git a/test/thread-pending-adopt.test.mjs b/test/thread-pending-adopt.test.mjs
+index 57731890b67d1c7ba275b12196e760d8e121a04d..b8e42adc8cab9e8a7dd52f080a5712797c2238d8 100644
+--- a/test/thread-pending-adopt.test.mjs
++++ b/test/thread-pending-adopt.test.mjs
+@@ -6,6 +6,9 @@
+ // goes into the server's thread, before or after the read named it; /api/threads names client on owner's turns only.
+ // One scratch dashboard in headless Chrome. The page's POSTs and its threads reads go through a hook (RF below) that
+ // holds a read before it goes, or a thread-new's answer after the server gave it, until the test lets it go.
++// Ported to the apps (kit-1804): only the page hook (RF) changes. The poll is stopped by its function (f === window.load)
++// and the Send's ticker is known by its words, since the build renames functions; lsGet and tlDraftKey, which the app
++// has but not as globals, are defined there as index.html has them. Every assert is main's, word for word.
+ // Ports: none of its own (a free port for the dashboard; lib/kit.mjs's block for the rest)
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+@@ -18,12 +21,14 @@ import { soonIn } from './lib/dashboard-page.mjs';
+ 
+ const J = JSON.stringify;
+ const RF = `(() => {
++  window.lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
++  window.tlDraftKey = (key) => 'devteam.thread.draft.' + key;
+   const si = window.setInterval;
+   window.setInterval = function (f, ms, ...a) {
+-    if (f && f.name === 'load' && ms === 10000) return 0;
++    if (f && f === window.load && ms === 10000) return 0;
+     const id = si.call(this, f, ms, ...a);
+     // the Send's "Still sending" ticker (tlSend's tick): its live intervals, counted
+-    if (f && f.name === 'tick' && ms === 1000) window.__ticks.add(id);
++    if (f && ms === 1000 && String(f).includes("The server hasn't answered yet.")) window.__ticks.add(id);
+     return id;
+   };
+   const ci = window.clearInterval;

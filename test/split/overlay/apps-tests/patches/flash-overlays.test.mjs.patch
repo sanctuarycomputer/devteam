@@ -1,0 +1,151 @@
+diff --git a/test/flash-overlays.test.mjs b/test/flash-overlays.test.mjs
+index 5a9525a4645166f8309d81cf77a72a2cd5b80eb9..ab3c25ffddab999afab70b56bc995a4c257aeac2 100644
+--- a/test/flash-overlays.test.mjs
++++ b/test/flash-overlays.test.mjs
+@@ -13,15 +13,20 @@ import { spawnSync } from 'node:child_process';
+ import fs from 'node:fs';
+ import os from 'node:os';
+ import path from 'node:path';
+-import vm from 'node:vm';
+ import { fileURLToPath } from 'node:url';
+ import { PORTS, bareProject, dashboardOnFreePort, libraryFixture } from './lib/kit.mjs';
+ import { canDrive, openChrome } from './lib/chrome.mjs';
+ import { cliRead } from './lib/cli-source.mjs';
+ 
+-const INDEX = fileURLToPath(new URL('../docs/devteam/dashboard/index.html', import.meta.url));
++// kit-1616: the pages are the apps in the tree. A0 reads the dashboard app's sources (the type casts and ! taken out, so
++// main's patterns match them), and A3 runs the shell's module, built, which both apps import (@shared/shell/shell)
++const APP_SRC = fileURLToPath(new URL('../apps/dashboard/src', import.meta.url));
++const HUB_SRC = fileURLToPath(new URL('../apps/hub/src', import.meta.url));
++const SHELL_LIB = new URL('../apps/dashboard/lib-dist/shared/shell/shell.js', import.meta.url);
++const tsFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? tsFiles(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
++const appText = (dir) => tsFiles(dir).map((f) => fs.readFileSync(f, 'utf8')).join('\n').replace(/\((\$\('[\w-]+'\)) as Loose\)!?/g, '$1').replace(/(\$\('[\w-]+'\))!/g, '$1');
+ const SHELL_MD = fileURLToPath(new URL('./contracts/shell.md', import.meta.url));
+-const src = () => cliRead(fs.readFileSync, fs, INDEX, 'utf8');
++const src = () => appText(APP_SRC);
+ 
+ // window.__k739: peek ['<kind>:<id>'] and file ['<path>'] fail; view fails an artifact's describe (from
+ // localStorage 'k739.view' at load, so a viewer tab fails from its first read); prev answers a preview's /api/view
+@@ -55,9 +60,12 @@ const gone = (key) => `!(${SHOWN}).some((e) => e.key === ${JSON.stringify(key)})
+ const press = (zone, key) => `(document.querySelector(${JSON.stringify(`${sel(zone, key)} button[data-fl="run"]`)}).click(), true)`;
+ // a bar marked, the page redrawn twice: still the same node (a flash raised again with nothing changed draws nothing)
+ const MARKED = (q) => `(async () => { const b = document.querySelector(${JSON.stringify(q)}); if (!b) return 'no bar'; b.__k739 = 1; redraw(); redraw(); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return document.querySelector(${JSON.stringify(q)})?.__k739 === 1; })()`;
+-// only a Retry may read while held: the drawer's refresh does nothing and a kept peek failure stays fresh
+-const HOLD = "(window.__k739rd = refreshDrawer, refreshDrawer = () => {}, [...PEEK_FAIL.values()].forEach((f) => { f.at = Date.now() + 3600e3; }), true)";
+-const UNHOLD = '(refreshDrawer = window.__k739rd, true)';
++// only a Retry may read while held, and a kept peek failure stays fresh. (kit-1616: index.html's refreshDrawer is
++// replaced; the app's data view has its own import of it, so the poll itself is held, by a load that never ends: load()
++// starts none while one is out. A poll already out draws the peek when it lands, so it is waited for, and so is any read
++// it starts: hold first, and only then let the read work again, or that poll could do Retry's job)
++const HOLD = "(async () => { const tick = () => new Promise((r) => setTimeout(r, 20)); while (loading) await loading.catch(() => {}); loading = new Promise(() => {}); do await tick(); while (FILE_FLIGHT.size || PEEK_FLIGHT.size); [...PEEK_FAIL.values()].forEach((f) => { f.at = Date.now() + 3600e3; }); return true; })()";
++const UNHOLD = '(loading = null, true)';
+ // no read of a peek or a file out: the page starts no second one, so a good one begun before a failure is set up would
+ // land after it, and the failure never show (kit-1660). Looked at in the same evaluation that sets the failure up
+ const IDLE = '!FILE_FLIGHT.size && !PEEK_FLIGHT.size';
+@@ -76,6 +84,8 @@ const ART = 'flash-art';
+ 
+ test('flash overlay A0: index.html draws none of these failures as a red line or a viewer note', () => {
+   const s = src();
++  // (a control: the casts are out, and each surface's own line is in what is read)
++  for (const k of ["$('av-note').textContent", 'Could not load it just now.', 'Could not load the thread:', 'Versions could not be read', 'This file is gone', "This diagram didn't render:"]) assert.ok(s.includes(k), `A0 reads ${k}`);
+   // every one at once, so one still there never hides another
+   const left = [
+     [/<p class="err">Could not load it just now \(/, "a peek's 'Could not load it just now (…); trying again.' (notFound, openJob)"],
+@@ -92,13 +102,8 @@ test('flash overlay A0: index.html draws none of these failures as a red line or
+   assert.deepEqual(left, [], 'no red line or viewer note left for them');
+ });
+ 
+-test('flash overlay A3: threadsTabs.render(id, el, { onError }) calls onError with the message and writes nothing; without onError it writes the red line as before; shell.md states the option', () => {
+-  const s = src();
+-  const a = s.indexOf('/* devteam-shell-js start */'), b = s.indexOf('/* devteam-shell-js end */');
+-  assert.ok(a >= 0 && b > a, 'the shell block is in index.html');
+-  const ctx = vm.createContext({});
+-  vm.runInContext(`${s.slice(a, b)}\n;globalThis.__tt = threadsTabs;`, ctx);
+-  const tt = ctx.__tt;
++test('flash overlay A3: threadsTabs.render(id, el, { onError }) calls onError with the message and writes nothing; without onError it writes the red line as before; shell.md states the option', async () => {
++  const { threadsTabs: tt } = await import(`${SHELL_LIB.href}?kit-1616`);
+   tt.register({ id: 'bad', label: 'Bad', render: () => { throw new Error('it broke'); } });
+   tt.register({ id: 'good', label: 'Good', render: (el) => { el.innerHTML = '<p>fine</p>'; } });
+   const said = [];
+@@ -113,6 +118,10 @@ test('flash overlay A3: threadsTabs.render(id, el, { onError }) calls onError wi
+   assert.equal(el2.innerHTML, '<p class="err">Bad could not draw: it broke</p>', 'without onError: the red line, as before');
+   const md = cliRead(fs.readFileSync, fs, SHELL_MD, 'utf8');
+   assert.match(md, /threadsTabs\.render\(id, el(, \{ onError \})?\)[^\n]*onError/, 'shell.md states onError on render');
++  // the hub's half: it imports this same module, and draws no tab with it, so nothing it shows changes
++  const hub = appText(HUB_SRC);
++  assert.match(hub, /from '@shared\/shell\/shell'/, 'the hub imports the shell');
++  assert.equal(hub.includes('threadsTabs'), false, 'the hub draws no Threads tab');
+ });
+ 
+ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, () => {
+@@ -152,7 +161,7 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+     // the fixture ticket's peek, which the scratch project's log doesn't hold: the thread's one message
+     const msg = { type: 'message', op: 'new', id: 'm-20261201-000000000-pay-06-coupons', by: 'pay-06-coupons', to: 'supervisor', kind: 'info', text: 'the coupons ticket says hi', at: '2026-12-01T00:00:00.000Z' };
+     await p.ev(`(window.__k739.answer['ticket:pay-06-coupons'] = ${JSON.stringify({ ticket: { id: 'pay-06-coupons' }, history: [msg], files: [], deps: {} })}, window.__k739.data = { tickets: ${JSON.stringify(patch.tickets)} }, load({ force: true }).then(() => true))`);
+-    await soon("ticketMap().has('pay-06-coupons')", 'the fixture tickets');
++    await soon("DATA.tickets.some((t) => t.id === 'pay-06-coupons')", 'the fixture tickets');
+   });
+   after(async () => {
+     for (const stop of [() => p?.close(), () => chrome?.close(), () => dash?.stop()]) { try { await stop(); } catch {} }
+@@ -201,9 +210,9 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+       await soon(`${inZone('#peek-flashes', key)} && !${inZone('#flashes', key)}`, `${kind}: opened again, under the peek's head again`);
+       // Retry reads it again; with the read now answered, the flash goes. Only Retry may read it: the drawer's own
+       // refresh is held and the kept failure made fresh, so neither a poll nor its 10 s expiry reads it first
++      await p.ev(HOLD);
+       const reads = await p.ev("window.__k739.reads['/api/peek'] || 0");
+       await p.ev("(window.__k739.peek = [], true)");
+-      await p.ev(HOLD);
+       try {
+         await p.ev(press('#peek-flashes', key));
+         await soon(`(window.__k739.reads['/api/peek'] || 0) > ${reads}`, `${kind}: Retry reads the peek again`);
+@@ -226,8 +235,8 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+       assert.deepEqual(await p.ev(`(({ seq, ...e }) => e)(${one(tkey)})`), { key: tkey, tone: 'error', at: 'peek', text: 'Could not load the thread:', detail: 'the log is busy', action: 'Retry' }, `${where}: the thread's flash`);
+       await soon(inZone('#peek-flashes', tkey), `${where}: the thread's flash under the peek's head`);
+       assert.deepEqual(await p.ev(`[${NO_RED('#drawer-body')}, /could not load the thread/i.test($('drawer-body').textContent)]`), [0, false], `${where}: no red line in the peek`);
+-      await p.ev("(window.__k739.peek = [], true)");
+       await p.ev(HOLD);
++      await p.ev("(window.__k739.peek = [], true)");
+       try {
+         await p.ev(press('#peek-flashes', tkey));
+         await soon(`${gone(tkey)} && /the coupons ticket says hi/.test($('drawer-body').textContent)`, `${where}: Retry read the thread, its flash gone, the thread shown`);
+@@ -253,6 +262,9 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+   test('flash overlay A4: the viewer\'s notes and "Versions could not be read" show as flashes above the open viewer, with Reload or Retry where the note says so; #av-note shows nothing for them', async () => {
+     const NOTE = "($('av-note').hidden ? null : $('av-note').textContent)";
+     const VIEWING = "!$('artifact-view').hidden";
++    // the stand-in lens's origin is outside the page's frame-src, so the app refuses its frame, as index.html does: in the
++    // tree that would fail the case (lib/chrome.mjs), so that one origin is spared
++    p.spare((v) => v.directive === 'frame-src' && v.blocked === 'http://127.0.0.1:9');
+     // a preview: not offered, no viewer on this gateway, opened after the page loaded (Reload)
+     for (const [name, info, text, action] of [
+       // a preview's name is two words (openPreview drops any other)
+@@ -361,8 +373,8 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+     // closed: the message in the page zone; Retry there reads the file (only Retry: the drawer's refresh held) and clears it
+     await p.ev("(location.hash = '#overview', true)");
+     await soon(`!document.body.classList.contains('peek-open') && ${inZone('#flashes', key)}`, 'closed, the file\'s flash in the page zone');
+-    await p.ev('(window.__k739.file = [], true)');
+     await p.ev(HOLD);
++    await p.ev('(window.__k739.file = [], true)');
+     try {
+       const reads = await p.ev("window.__k739.reads['/api/file'] || 0");
+       await p.ev(press('#flashes', key));
+@@ -377,9 +389,8 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+     await p.ev('(window.__k739.file = [], refreshDrawer(), true)');
+     await soon(`${gone(key)} && !!document.querySelector('#drawer-body .viewer')`, 'read by the refresh, the file drawn clears its flash');
+     await REOPEN_FINE(p, soon, { arm: `window.__k739.file = [${JSON.stringify(file)}]`, disarm: 'window.__k739.file = []', hash: `#file?path=${file}`, key, shown: "!!document.querySelector('#drawer-body .viewer')", what: 'the file' });
+-    // a diagram that doesn't render (Mermaid stood in for: its render throws), in the open peek; redraws held, so no
+-    // draw of the peek (a late read, a refresh) takes the stand-in diagram away while it is read
+-    await p.ev("(window.__k739redraw = redraw, redraw = () => {}, true)");
++    // a diagram that doesn't render (Mermaid stood in for: its render throws), in the open peek; the poll
++    // held and no read out, so no draw of the peek takes the stand-in diagram away while it is read
+     await p.ev(HOLD);
+     const dkey = `diagram:file/${file}`;
+     try {
+@@ -389,7 +400,7 @@ describe('flash overlay: a scratch dashboard', { skip: canDrive ? false : 'needs
+       assert.deepEqual(await p.ev(`(({ seq, ...e }) => e)(${one(dkey)})`), { key: dkey, tone: 'error', at: 'peek', text: "This diagram didn't render:", detail: 'Parse error on line 2:', action: null });
+       await soon(inZone('#peek-flashes', dkey), 'the diagram\'s flash under the peek\'s head');
+       assert.deepEqual(await p.ev("[document.querySelectorAll('#k739-md .err').length, !!document.querySelector('#k739-md pre > code.language-mermaid')]"), [0, true], 'no red line; the source stays as code');
+-    } finally { await p.ev('(redraw = window.__k739redraw, true)'); await p.ev(UNHOLD); }
++    } finally { await p.ev(UNHOLD); }
+     // closed, then opened again where its diagram renders: the message, moved to the page zone, goes (final-1 F1)
+     await p.ev("(location.hash = '#overview', true)");
+     await soon(`!document.body.classList.contains('peek-open') && ${inZone('#flashes', dkey)}`, 'the diagram: closed, its message in the page zone');

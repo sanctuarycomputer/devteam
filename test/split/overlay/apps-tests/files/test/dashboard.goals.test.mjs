@@ -11,6 +11,9 @@ import { cliSource } from './lib/cli-source.mjs';
 import { freePort, write, json, fleetFixture, startDashboard, until } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
 import { uiForms } from './lib/ui-forms.mjs';
+// kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
+// which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
+const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
@@ -68,7 +71,7 @@ function goalCards(over = {}) {
   return ctx.api;
 }
 
-test("a goal at its target: the card's Mark met is an owner action, same-origin only, and reads the check again", async (t) => {
+test("a goal at its target: the card's Mark met is an owner action, same-origin only, and reads the check again", { skip: NO_STRIP }, async (t) => {
   const F = fleetFixture('mark-met');
   const later = cleanup(t);
   later(() => F.done());
@@ -143,7 +146,7 @@ test("a goal approval's choices are the three verdicts, each one the server take
 // kit-1213: the goal cards are drawn through the shared forms: the Mark met bar through holdBarHtml, and each
 // card's data-subject and data-title from shell-page's subj, so a change to either reaches the cards. Each case
 // runs the cards with that one name spied on: a card that writes its own copy draws nothing through the spy.
-test('the goal cards draw Mark met through holdBarHtml and take data-subject and data-title from subj', async (t) => {
+test('the goal cards draw Mark met through holdBarHtml and take data-subject and data-title from subj', { skip: NO_STRIP }, async (t) => {
   const g = { id: 'g-20261207-000000000-supervisor', title: ' Fish & "chips",\n it\'s <on> ', status: 'ready', at_target: { value: 12 }, measure: { source: 'prod' }, check: { definition: [] }, created_at: '2026-12-01T00:00:00Z', readings: [] };
   const R = { goals: [], features: {} };
   await t.test('Mark met through holdBarHtml', () => {
