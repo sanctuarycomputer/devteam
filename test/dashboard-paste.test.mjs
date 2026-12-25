@@ -368,9 +368,19 @@ test('text box paste sends: in every box with a paperclip a pasted image goes wi
   };
   const posted = (name, p) => `(window.__posts ?? []).some((x) => { const b = JSON.parse(x.body); return (b.files ?? []).some((f) => f.name === ${J(name)} && f.path === ${J(p.path)} && f.bytes === ${p.bytes}); })`;
 
+  // What an earlier press changed reaches the page seconds after its post. A row that lands above the one a test has
+  // aimed at moves it, and the press opens its neighbour (kit-1979). So before these two rows are pressed, the page has
+  // the server's word of the earlier presses whose rows can land above them.
+  const answered = (id) => `(DATA?.ooda?.answered ?? []).some((q) => q.id === ${J(id)})`;
+  const landed = {
+    'the Overrule field': [answered(X.Q.keys), `TL.raw.some((x) => x.id === ${J(X.TR)} && x.status === 'resolved')`],
+    "a lesson's note": [answered(R2)],
+  };
+
   for (const [bname, open, field, button, , press] of filed) {
     if (bname === 'the Inbox answer note') continue;
     await t.test(`text box paste sends: ${bname}`, async () => {
+      for (const word of landed[bname] ?? []) assert.ok(await until(word, 60000), `${bname}: the page has what an earlier press changed (${word})`);
       await open(P);
       await helpers();
       const key = await P.p.ev(`document.querySelector(${J(field)}).closest('.cbox').dataset.drop`);

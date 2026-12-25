@@ -58,7 +58,8 @@ test('D4 a beforeunload is answered Leave: the click goes on to the next page, t
 test('D5 a dialog between verbs is answered, the next frame and verb arrive, and that verb names it once', opts, async () => {
   await up();
   const c = await viewer();
-  await later();
+  // each poll's answer held, so a page with several polls in flight would ask again after this answer (kit-1877)
+  await later(1000);
   await asked();
   const s = await stillGoing(c, /heading "later confirm returned false"/);
   assert.ok(s.out.split('\n').includes(LATER), s.out);
