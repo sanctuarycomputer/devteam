@@ -60,11 +60,16 @@ export function avFreshFrame(id: Loose) {
   f.addEventListener('load', avFrameLoad);
   return f;
 }
+// The titles /api/view said (viewerHead.status), by where the version is served (artSrc): for one the Library has no row
+// of, its data being older than the artifact. By version, not on AV, which every route to the same stage makes anew.
+const servedTitles = new Map<string, string>();
 export function avHeader() {
   const rows = ((shell.DATA as Loose)?.library?.artifacts ?? []).filter((x: Loose) => x.slug === viewerState.AV.slug);
   const a = rows.find((x: Loose) => x.at === viewerState.AV.at);
   // a picked earlier version has no row (it is a tree): the title it has stays, so a poll never resets it to the slug
-  if (!viewerState.AV.picked?.earlier) $('av-title')!.textContent = a && !a.error && a.title ? a.title : viewerState.AV.slug;
+  // with no row: the title /api/view said, else another listed version's, as the ask before a close has it (avRemindTake)
+  const title = a ? !a.error && a.title : servedTitles.get(artSrc(viewerState.AV.slug, viewerState.AV.at)) ?? rows.find((x: Loose) => x.title)?.title;
+  if (!viewerState.AV.picked?.earlier) $('av-title')!.textContent = title || viewerState.AV.slug;
   avKindDraw(rows.length ? (a ?? rows[0]).kind ?? 'mock' : null);
   avVerDraw();
   avPubDraw();
@@ -146,7 +151,13 @@ export function showArtifact(slug: Loose, at: Loose, { title = null, note = null
     avKindDraw(null);
     avVerDraw();
     avPubDraw();
-  } else avHeader();
+  } else {
+    avHeader();
+    // no row of the artifact at all, and its title not known (main's, opened unasked): asked, the stage up meanwhile
+    if (!servedTitles.has(artSrc(slug, at)) && !((shell.DATA as Loose)?.library?.artifacts ?? []).some((x: Loose) => x.slug === slug)) {
+      viewerHead.status(slug, at).then(() => { if (viewerState.AV?.slug === slug && viewerState.AV.at === at) avHeader(); });
+    }
+  }
   // an earlier version picked from the list is read-only, and says so
   const said = picked?.earlier ? `Showing ${picked.label}, read-only` : note;
   $('av-note')!.hidden = !said;
@@ -454,9 +465,17 @@ viewerHead.unnamed = (raw: Loose) => {
   const m = /^artifact\/wt\/([^/?]+)\//.exec(raw);
   try { return !!m && decodeURIComponent(m[1]).startsWith('origin:'); } catch { return false; }
 };
-// Whether this checkout serves the artifact at that version (/api/view, as the viewer tab asks it): its status, 0 for no answer
+// Whether this checkout serves the artifact at that version (/api/view, as the viewer tab asks it): its status, 0 for no answer;
+// the title it says is kept (servedTitles)
 viewerHead.status = async (slug: Loose, at: Loose) => {
-  try { return (await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`)).status; } catch { return 0; }
+  let status = 0;
+  try {
+    const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`);
+    status = r.status;
+    const title = r.ok ? (await r.json())?.title : null;
+    if (typeof title === 'string' && title) servedTitles.set(artSrc(slug, at), title);
+  } catch {}
+  return status;
 };
 // A preview's route from the head: sent once its lens is ready (go), and only a path of the app's own (tGoRoute, which
 // its lens checks again); one that isn't is dropped from the head. None, or the route the app is on: nothing.
