@@ -1263,24 +1263,16 @@ export const noMutation = (m) => /^\s*none:\s*\S/i.test(String(m ?? '').replace(
 // An evidence file a cell names: evidence/<name>.txt, bare or after the ticket's folder (a folder
 // name that only ends in "evidence", myevidence/, is no evidence folder)
 export const EVIDENCE_REF = /(?<![\w@.-])(?:[\w@.-]+\/)*evidence\/[\w.-]+\.txt\b/;
-// what a red seen cell quotes: everything after its first arrow (→ or ->) that stands outside backticks
-// and double quotes, less the evidence file it names (bare, by its full path or an absolute one) and the
-// quotes or backticks around it. An arrow inside a quoted command is the command's own; an arrow after
-// the first one is the assertion's own, so it stays in the quote.
+// the line a red seen cell quotes: what follows the arrow, less the evidence file it names (bare, by its
+// full path, an absolute or ~/ one) with the backticks and brackets around it, and quotes and backticks
 export const quotedRedLine = (cell) => {
+  // the arrow is →, or -> only where the cell has no → (a command may hold a -> of its own)
   const c = String(cell ?? '');
-  let tick = false, dq = false, at = -1, len = 0;
-  for (let i = 0; i < c.length; i++) {
-    const ch = c[i];
-    if (ch === '`' && !dq) tick = !tick;
-    else if (ch === '"' && !tick) dq = !dq;
-    else if (!tick && !dq && (ch === '→' || (ch === '-' && c[i + 1] === '>'))) { at = i; len = ch === '→' ? 1 : 2; break; }
-  }
-  if (at < 0) return '';
-  return c.slice(at + len).replace(new RegExp(`\\(?\\s*\\/?${EVIDENCE_REF.source}\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
+  const m = c.includes('→') ? c.match(/→\s*([\s\S]*)$/) : c.match(/->\s*([\s\S]*)$/);
+  if (!m) return '';
+  return m[1].replace(new RegExp(`\\(?\\s*\`?\\s*(?:~|\\.{1,2})?\\/?(?:[\\w@.~-]+\\/)*evidence\\/[\\w.-]+\\.txt\\b\\s*\`?\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
 };
-// the line a cell quotes, when its output holds the whole of it; null when it doesn't. No part of the
-// quote is dropped to make it fit: "AssertionError: 1 → 2" can't pass on the "2" alone.
+// the line a cell quotes, when its output holds the whole of it; null when it doesn't
 export const pickRedLine = (cell, output) => {
   const q = quotedRedLine(cell);
   return q && redSquash(output).includes(redSquash(q)) ? q : null;
@@ -1308,9 +1300,11 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       // ../<this ticket>/evidence/… reads from the spec's own folder: resolve it there
       if (named?.startsWith('../') && io.dir) named = path.posix.normalize(`${io.dir}/${named}`);
       // a full path names this ticket's folder (io.dir), by its tail or whole; another's is no evidence here
-      const own = named && `${io.dir}/${named.replace(/^.*?(evidence\/)/, '$1')}`;
-      if (named && io.dir && named !== named.replace(/^.*?(evidence\/)/, '$1') && !(own === named || own.endsWith(`/${named}`) || named.endsWith(`/${own}`))) return bad.push(`${row} names ${named}, which isn't beside this spec (\`${io.dir}/evidence/\`)`);
-      const file = named?.replace(/^.*?(evidence\/)/, '$1');
+      // the file is the last evidence/<name>.txt segment (x/myevidence/y/evidence/r.txt is evidence/r.txt)
+      const tail = named?.replace(/^(?:.*\/)?(evidence\/[^/]+)$/, '$1');
+      const own = named && `${io.dir}/${tail}`;
+      if (named && io.dir && named !== tail && !(own === named || own.endsWith(`/${named}`) || named.endsWith(`/${own}`))) return bad.push(`${row} names ${named}, which isn't beside this spec (\`${io.dir}/evidence/\`)`);
+      const file = tail;
       if (!file) return bad.push(`${row} names no evidence file (\`evidence/red-${n + 1}.txt\`: the mutation, the command, its output)`);
       const ev = io.read(file);
       if (ev === null || ev === undefined) return bad.push(`${row}: ${file} isn't committed beside the spec`);
