@@ -90,17 +90,21 @@ test('a hostile text is read in seconds, not minutes', () => {
   }
 });
 
-test('a large text is read in under 2 s, without a throw', () => {
+// 5 s is not a speed to keep. It is well over what these take on CI's slowest runner (2.2 s; 0.8 s on a machine
+// with cores to spare). A quadratic reader must take well over it, so a text it would read in about 5 s is made
+// longer, and the limit stays: the comments, the fence's spaces, the held words and the nested [ were, after
+// slow forms this reader has had took 2 to 7 s on the shorter ones; on these they take 13 s and more (kit-2010).
+test('a large text is read in under 5 s, without a throw', () => {
   const name = (i) => `Z${i.toString(36).replace(/\d/g, (d) => 'abcdefghij'[d])}x`;
   const distinct = (n) => Array.from({ length: n }, (_, i) => name(i)).join(' ');
   for (const [what, x] of [
     ['a 200,000-line paragraph', 'word\n'.repeat(200000)],
-    ['20,000 comments on a line', `x ${'<!-- -->'.repeat(20000)}`],
-    ["50,000 spaces inside a fence's info string", `\`\`\`a${' '.repeat(50000)}b\n\`\`\``],
+    ['60,000 comments on a line', `x ${'<!-- -->'.repeat(60000)}`],
+    ["150,000 spaces inside a fence's info string", `\`\`\`a${' '.repeat(150000)}b\n\`\`\``],
     ['100,000 apostrophes in a word', `Za${"'".repeat(100000)}b`],
-    ['20,000 distinct held words', distinct(20000)],
+    ['80,000 distinct held words', distinct(80000)],
     ['3,000 Z words', distinct(3000)],
-    ['40,000 nested [ then links', `${'['.repeat(40000)}${'[a](b) '.repeat(40000)}`],
+    ['80,000 nested [ then links', `${'['.repeat(80000)}${'[a](b) '.repeat(80000)}`],
     ['100,000 spaces in a heading', `### a${' '.repeat(100000)}b`],
     ['a heading of 50,000 [x](', `### ${'[x]('.repeat(50000)}`],
     ['100,000 ![ then 100,000 ](', `${'!['.repeat(100000)}${']('.repeat(100000)}`],
@@ -115,7 +119,7 @@ test('a large text is read in under 2 s, without a throw', () => {
       const start = process.hrtime.bigint();
       assert.doesNotThrow(() => check(`# T\n\n${x}\n`), `${doc}: ${what}`);
       const s = Number(process.hrtime.bigint() - start) / 1e9;
-      assert.ok(s < 2, `${doc}: ${what} took ${s.toFixed(2)} s`);
+      assert.ok(s < 5, `${doc}: ${what} took ${s.toFixed(2)} s`);
     }
   }
 });

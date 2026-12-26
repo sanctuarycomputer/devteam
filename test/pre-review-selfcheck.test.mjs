@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line } from './lib/kit.mjs';
-import { SPEC, PLAN, setup } from './lib/pre-review-selfcheck.mjs';
+import { SPEC, PLAN, RED_1, setup } from './lib/pre-review-selfcheck.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
 test('A1: a spec draft fails the check its mutant breaks, and passes whole', () => {
@@ -26,8 +26,12 @@ test('A1: a spec draft fails the check its mutant breaks, and passes whole', () 
     commit('sc-01-spec', { 'spec.md': SPEC.replace('## Refusals and edges', '## Notes') });
     assert.deepEqual(failed(sc('sc-01-spec', ['spec']).out), ['refusals-and-edges'], 'no Refusals and edges fails refusals-and-edges');
     // an escaped pipe is a pipe inside a cell (GFM, tableCells), not a border: the columns hold
-    commit('sc-01-spec', { 'spec.md': SPEC.replace('| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 |', '| C1 | it matches `a\\|b` | the regex is dropped | rg -n "file\\|share" src → src/a.mjs:3: no match |') });
-    assert.deepEqual(failed(sc('sc-01-spec', ['spec']).out), [], 'escaped pipes in a check and a red seen cell keep the columns');
+    const piped = SPEC.replace('| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 (evidence/red-1.txt) |', '| C1 | it matches `a\\|b` | the regex is dropped | rg -n "file\\|share" src → src/a.mjs:3: no match (evidence/red-1.txt) |');
+    assert.notEqual(piped, SPEC, 'the row is replaced');
+    commit('sc-01-spec', { 'spec.md': piped, 'evidence/red-1.txt': RED_1.replace('  AssertionError: expected 1', '  src/a.mjs:3: no match') });
+    const out = sc('sc-01-spec', ['spec']).out;
+    assert.deepEqual(failed(out), [], 'escaped pipes in a check and a red seen cell keep the columns');
+    assert.equal(out.checks.find((c) => c.check === 'red-evidence').warn, undefined, 'the quoted line after the escaped pipes is read whole');
   } finally { F.done(); }
 });
 

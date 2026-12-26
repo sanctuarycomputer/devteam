@@ -113,12 +113,20 @@ test('S1 help and prompt', opts, async () => {
   assert.ok(p.stdout.includes('never type a password or one-time code yourself (supervisor.md, The browser: outside websites)'), 'the supervisor prompt says never to type one, citing the section');
 });
 
-// B4 to B6 count the dashboard log's lines. Its last start-up line is its hub's (up, or why not), written
-// after the dashboard has read its kit's version (git calls that can take seconds on a loaded runner), so
-// they count once that line is there, never after a quiet window (kit-1866)
+// B4 to B6 count the dashboard log's lines, so they count once its hub's last start-up line is there: "hub on …",
+// or "hub: <why not>" from a hub that can't start. "hub: in this process (…)" isn't it: the dashboard logs that
+// before it reads its kit's version (git calls that can take seconds on a loaded runner) and starts the hub, so a
+// count taken between the two sees "hub on" arrive as an extra line (kit-1866, kit-2016). Without that line the
+// wait fails 60 s after the dashboard is up, naming the line and showing the log.
+const HUB_SETTLED = /\] hub(?: on http:\/\/127\.0\.0\.1:\d+|: (?!in this process \().*)$/;
 async function dashboardUp() {
   const port = await dashboard();
-  await until(() => dashLog().some((l) => /\] hub(?: on http:\/\/127\.0\.0\.1:\d+|: .*)$/.test(l)), "the dashboard's hub line");
+  const end = Date.now() + 60000;
+  await until(() => {
+    if (dashLog().some((l) => HUB_SETTLED.test(l))) return true;
+    assert.ok(Date.now() < end, `no "hub on" or "hub: <why not>" line in the dashboard's log in 60 s: ${dashLog().join(' | ').slice(-400)}`);
+    return false;
+  }, "the dashboard's hub line");
   return port;
 }
 
