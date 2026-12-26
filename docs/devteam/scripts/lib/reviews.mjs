@@ -1226,37 +1226,52 @@ const CITE_RE = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\
 const SHAPE_ONLY = /^(?:not ok|fail(?:s|ed|ing|ure)?|errors?|red|x|✗|exit(?: code)? ?\d+|\d+ (?:fail(?:s|ed|ing|ures?)?|errors?))$/i;
 // An evidence file's three sections. A section starts at a column-0 "## Mutation|Command|Output" line
 // outside a code fence and runs to the next column-0 "## " line outside one, so a "# Subtest" in TAP
-// output or a "## " in a diff's context never ends it. One fence around a section's body is dropped;
-// its lines are kept as written (a diff's blank context line is " ", and git needs it).
+// output or a "## " in a diff's context never ends it. A fence opens on three or more ` or ~ and
+// closes only on a line of the same character, at least as many, and nothing else (CommonMark), so a
+// ``` inside a ```` fence, or a ~~~ inside a ``` one, stays in the body. One fence around a section's
+// body is dropped; its lines are kept as written (a diff's blank context line is " ", and git needs
+// it). Line ends are read as LF, except in the mutation, which keeps each line's own (a diff of a
+// CRLF file needs its \r); the applies check tries it as written, then as LF.
+const FENCE_OPEN = /^(`{3,}|~{3,})/;
+const fenceCloses = (open, l) => { const m = l.match(/^(`{3,}|~{3,})\s*$/); return !!m && m[1][0] === open[0] && m[1].length >= open.length; };
 export const evidenceSections = (text) => {
-  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
+  const raw = String(text ?? '').split('\n');
   const got = {};
   let at = null;
-  let fenced = false;
-  for (const l of lines) {
-    if (/^(```|~~~)/.test(l)) fenced = !fenced;
-    const h = !fenced && l.match(/^##\s+(\S.*?)\s*$/);
+  let fence = null;
+  for (const r of raw) {
+    const l = r.replace(/\r$/, '');
+    if (fence) { if (fenceCloses(fence, l)) fence = null; } else if (FENCE_OPEN.test(l)) fence = l.match(FENCE_OPEN)[1];
+    const h = !fence && l.match(/^##\s+(\S.*?)\s*$/);
     if (h) { const k = h[1].toLowerCase().match(/^(mutation|command|output)\b/)?.[1] ?? null; at = k && !(k in got) ? k : null; if (at) got[at] = []; continue; }
-    if (at) got[at].push(l);
+    if (at) got[at].push(at === 'mutation' ? r : l);
   }
   const body = (b) => {
     if (!b) return null;
-    while (b.length && b[0] === '') b.shift();
-    while (b.length && b[b.length - 1] === '') b.pop();
-    if (b.length >= 2 && /^(```|~~~)/.test(b[0]) && /^(```|~~~)\s*$/.test(b[b.length - 1])) b = b.slice(1, -1);
+    const bare = (x) => x.replace(/\r$/, '');
+    while (b.length && bare(b[0]) === '') b.shift();
+    while (b.length && bare(b[b.length - 1]) === '') b.pop();
+    const open = b.length >= 2 && bare(b[0]).match(FENCE_OPEN)?.[1];
+    if (open && fenceCloses(open, bare(b[b.length - 1]))) b = b.slice(1, -1);
     return b.join('\n').trim() ? b.join('\n') : null;
   };
   return { mutation: body(got.mutation), command: body(got.command), output: body(got.output) };
 };
 // a mutation of "none: <why>": the behaviour is new, and the check was seen red on main as it is
-export const noMutation = (m) => /^\s*none:\s*\S/i.test(String(m ?? ''));
-// the line a red seen cell quotes: what follows the arrow, less the evidence file it names, quotes and backticks
+// (backticks, bold or italics around it are no part of it)
+export const noMutation = (m) => /^\s*none:\s*\S/i.test(String(m ?? '').replace(/[`*_]/g, ''));
+// the line a red seen cell quotes: what follows the arrow, less the evidence file it names (bare or
+// by its full path), quotes and backticks
+// An evidence file a cell names: evidence/<name>.txt, bare or after the ticket's folder
+export const EVIDENCE_REF = /(?:[\w@.-]+\/)*evidence\/[\w.-]+\.txt\b/;
 export const quotedRedLine = (cell) => {
-  // the arrow is →, or -> only where the cell has no → (a command may hold a -> of its own)
+  // the arrow is the last →, or the last -> where the cell has no →: a command may hold one of its
+  // own, and what follows the last is still a part of the line, so it is still in the output
   const c = String(cell ?? '');
-  const m = c.includes('→') ? c.match(/→\s*([\s\S]*)$/) : c.match(/->\s*([\s\S]*)$/);
-  if (!m) return '';
-  return m[1].replace(/\(?\s*\bevidence\/[\w.-]+\.txt\b\s*\)?/g, '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
+  const arrow = c.includes('→') ? '→' : '->';
+  const at = c.lastIndexOf(arrow);
+  if (at < 0) return '';
+  return c.slice(at + arrow.length).replace(new RegExp(`\\(?\\s*${EVIDENCE_REF.source}\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
 };
 const redSquash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
@@ -1277,7 +1292,10 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       const cell = r[red] ?? '';
       const row = `row ${n + 1} (${r[0] || '?'})`;
       if (/^deferred:\s*plan task\s*\d+/i.test(cell) || !/(→|->)\s*\S/.test(cell)) return; // red-seen judges these
-      const file = cell.match(/\bevidence\/[\w.-]+\.txt\b/)?.[0];
+      const named = cell.match(EVIDENCE_REF)?.[0];
+      // a full path names this ticket's folder (io.dir), or it is another's evidence
+      if (named && io.dir && named !== named.replace(/^.*?(evidence\/)/, '$1') && !`${io.dir}/${named.replace(/^.*?(evidence\/)/, '$1')}`.endsWith(named)) return bad.push(`${row} names ${named}, which isn't beside this spec (\`${io.dir}/evidence/\`)`);
+      const file = named?.replace(/^.*?(evidence\/)/, '$1');
       if (!file) return bad.push(`${row} names no evidence file (\`evidence/red-${n + 1}.txt\`: the mutation, the command, its output)`);
       const ev = io.read(file);
       if (ev === null || ev === undefined) return bad.push(`${row}: ${file} isn't committed beside the spec`);
@@ -1331,7 +1349,8 @@ export function evidenceIo(R, ref, id) {
       if (!m) continue;
       n = null;
       const files = tree(X, m);
-      const hits = files.includes(p) ? [p] : files.filter((f) => f.endsWith(`/${p}`));
+      // a bare file name (x.rb) is matched whole only: by its end it could be any file of that name
+      const hits = files.includes(p) ? [p] : p.includes('/') ? files.filter((f) => f.endsWith(`/${p}`)) : [];
       // a name many files end with (index.js) says too little to judge: no finding
       if (hits.length > 20) { n = undefined; break; }
       for (const f of hits) { const t = X.git(['show', `${m}:${f}`], top(X)); if (t !== null) n = Math.max(n ?? 0, t.split('\n').length); }
@@ -1340,15 +1359,21 @@ export function evidenceIo(R, ref, id) {
     counted.set(p, n);
     return n;
   };
+  // --recount: a diff trimmed or written by hand often has hunk counts that are off by a line; git
+  // counts them again from the hunk itself. A diff with \r in it is tried as written (a CRLF file's
+  // diff), then with LF ends (an evidence file saved with CRLF throughout).
   const applies = (diff) => {
     if (!main) return null;
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-selfcheck-'));
     try {
       const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index'), GIT_OPTIONAL_LOCKS: '0' };
-      fs.writeFileSync(path.join(tmp, 'm.diff'), diff.endsWith('\n') ? diff : `${diff}\n`);
       execFileSync('git', ['read-tree', main], { cwd, env, stdio: 'ignore', timeout: 60000 });
-      try { execFileSync('git', ['apply', '--check', '--cached', path.join(tmp, 'm.diff')], { cwd, env, stdio: 'ignore', timeout: 60000 }); return true; } catch { return false; }
+      const tries = diff.includes('\r') ? [diff, diff.replace(/\r(?=\n|$)/g, '')] : [diff];
+      return tries.some((d) => {
+        fs.writeFileSync(path.join(tmp, 'm.diff'), d.endsWith('\n') ? d : `${d}\n`);
+        try { execFileSync('git', ['apply', '--check', '--cached', '--recount', path.join(tmp, 'm.diff')], { cwd, env, stdio: 'ignore', timeout: 60000 }); return true; } catch { return false; }
+      });
     } catch { return null; } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   };
-  return { read: (rel) => (ref ? R.git(['show', `${ref}:${dir}/${rel}`]) : null), applies, lineCount };
+  return { dir, read: (rel) => (ref ? R.git(['show', `${ref}:${dir}/${rel}`]) : null), applies, lineCount };
 }
