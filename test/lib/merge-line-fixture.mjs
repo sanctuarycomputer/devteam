@@ -136,4 +136,4 @@ const fixWorld = (X, D) => ({ landed = H, fix = 170 * MIN, answer = 'info', by =
 // timeout could name no test. One turn of the event loop before each lets the results so far out.
 beforeEach(() => new Promise((r) => { setImmediate(r); }));
 
-export { MIN, F, old, ok, g, SUP, sup, first, gd, stamp, origin, G, RUN, LOG, base, sv, MAIN0, W, seq, add, phase, message, ask, tell, on, put, commit, work, final, main, ticket, SPEC, world, movesNow, move, metrics, KINDS, said, statusOf, SEVEN, inLine, fixWorld, H };
+export { MIN, F, old, ok, g, SUP, sup, first, gd, stamp, origin, G, RUN, LOG, sv, W, add, phase, message, ask, tell, on, put, commit, work, final, main, ticket, world, movesNow, move, metrics, said, statusOf, SEVEN, inLine, fixWorld, H };

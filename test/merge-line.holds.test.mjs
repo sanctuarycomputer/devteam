@@ -8,7 +8,7 @@ import { json, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
 import { kitFns } from './lib/kit-code.mjs';
 import { cliRead } from './lib/cli-source.mjs';
-import { MIN, F, old, ok, g, SUP, sup, first, stamp, origin, G, RUN, LOG, sv, add, world, movesNow, move, metrics, said, statusOf, SEVEN, H } from './lib/merge-line-fixture.mjs';
+import { MIN, F, old, ok, SUP, sup, first, stamp, origin, G, RUN, LOG, sv, add, world, movesNow, move, metrics, said, statusOf, SEVEN, H } from './lib/merge-line-fixture.mjs';
 
 test('records in home: a code fix since its finals, answered with info, is in line; a final with no Records line keeps it out', () => {
   for (const withRecords of [true, false]) {
