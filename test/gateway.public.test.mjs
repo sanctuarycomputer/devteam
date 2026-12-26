@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import vm from 'node:vm';
-import { HUB, P, tmp, authenticator, gateway, bareProject, until, seedPublic, kit } from './lib/kit-1211-gateway.mjs';
+import { HUB, P, listenOn, tmp, authenticator, gateway, bareProject, until, seedPublic, kit } from './lib/kit-1211-gateway.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 const G = await import('../cloud/gateway.mjs');
 
@@ -168,7 +168,7 @@ test('the public store: content-addressed blobs, one change at a time, swept to 
 // asked it to record. lie serves other bytes for a file than its manifest names; tree and title
 // override what the manifest says; trickle sends a file a byte every that many ms; asked lists
 // every request; reset puts back what it was made with.
-function standIn(port, arts, { project = 'beta', root = '/srv/beta' } = {}) {
+async function standIn(port, arts, { project = 'beta', root = '/srv/beta' } = {}) {
   const made = JSON.stringify({ arts, project, root });
   const S = { recorded: [] };
   S.reset = () => Object.assign(S, JSON.parse(made), { lie: {}, tree: {}, title: {}, trickle: {}, asked: [], getOrigins: [] });
@@ -202,7 +202,8 @@ function standIn(port, arts, { project = 'beta', root = '/srv/beta' } = {}) {
       return;
     }
     reply(404, '{"error":"not found"}');
-  }).listen(port, '127.0.0.1');
+  });
+  await listenOn(srv, port);
   S.close = () => new Promise((r) => { standIns.delete(port); srv.close(r); });
   standIns.set(port, S);
   return S;
@@ -214,7 +215,7 @@ const standIns = new Map();
 async function listHub(list = []) {
   const H = { list, names: new Map() };
   const srv = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ hub: 1, instances: H.list })); });
-  await new Promise((ok, no) => { srv.once('error', no); srv.listen(HUB, '127.0.0.1', ok); });
+  await listenOn(srv, HUB);
   // the instance at port: a stand-in's own project and root, or one the test named
   H.only = (port) => { const S = standIns.get(port); H.list = [{ devteam: 1, port, ...(S ? { name: S.project, root: S.root } : H.names.get(port)) }]; };
   H.close = () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); });
@@ -310,7 +311,7 @@ test('public artifacts: the owner confirms on the box\'s own page, and anyone re
     assert.deepEqual(acts.map((a) => [a.class, a.what, a.artifact, a.tree, a.channel]), [['artifact-publish', 'publish', 'hello', T, 'dashboard']]);
     // after a publish nothing on the box is trusted again: the kit gone, an impostor on its port
     await kitA.stop();
-    const impostor = http.createServer((q, s) => s.end('evil')).listen(P + 1, '127.0.0.1');
+    const impostor = await listenOn(http.createServer((q, s) => s.end('evil')), P + 1);
     try {
       p = await pubGet('/hello/');
       assert.deepEqual([p.status, p.body], [200, HELLO['index.html']]);
@@ -322,7 +323,7 @@ test('public artifacts: the owner confirms on the box\'s own page, and anyone re
 test('public artifacts: a publish is refused unless every byte, the tree and the manifest are what the owner confirmed', async () => {
   const gw = await gateway('public-refuse');
   gw.hub = await listHub();
-  const S = standIn(P + 10, { a: { 'index.html': '<p>a', 'x/y.js': 'y()' }, b: { 'index.html': '<p>b' } });
+  const S = await standIn(P + 10, { a: { 'index.html': '<p>a', 'x/y.js': 'y()' }, b: { 'index.html': '<p>b' } });
   const pubGet = (route) => gw.req('GET', route, { on: 'beta', cookie: '' });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
@@ -378,9 +379,9 @@ test('public artifacts: a publish is refused unless every byte, the tree and the
 test('public artifacts: a project stays with its checkout unless the owner moves it; a new port is no move', async () => {
   const gw = await gateway('public-bind');
   gw.hub = await listHub();
-  const one = standIn(P + 11, { a: { 'index.html': '<p>one' } }, { root: '/srv/one' });
-  const two = standIn(P + 12, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
-  const twoAgain = standIn(P + 13, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
+  const one = await standIn(P + 11, { a: { 'index.html': '<p>one' } }, { root: '/srv/one' });
+  const two = await standIn(P + 12, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
+  const twoAgain = await standIn(P + 13, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
   const served = async () => (await gw.req('GET', '/a/', { on: 'beta', cookie: '' })).body;
   const bound = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(gw.dir, 'state.json'), 'utf8')).public.beta;
   try {
@@ -405,7 +406,7 @@ test('public artifacts: a project stays with its checkout unless the owner moves
 test('public artifacts: the box holds at most DEVTEAM_PUBLIC_MAX bytes for the public', async () => {
   const gw = await gateway('public-cap', { publicMax: 10 });
   gw.hub = await listHub();
-  const S = standIn(P + 14, { small: { 'index.html': '<p>12345' }, big: { 'index.html': '<p>more than ten bytes' } });
+  const S = await standIn(P + 14, { small: { 'index.html': '<p>12345' }, big: { 'index.html': '<p>more than ten bytes' } });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     assert.ok((await confirmAndPublish(gw, P + 14, ['small'])).results[0].ok);
@@ -419,8 +420,8 @@ test('public artifacts: the box holds at most DEVTEAM_PUBLIC_MAX bytes for the p
 test('public artifacts: a move keeps only the slug moved; the old checkout\'s others are no longer public', async () => {
   const gw = await gateway('public-move');
   gw.hub = await listHub();
-  const one = standIn(P + 15, { a: { 'index.html': '<p>one a' }, b: { 'index.html': '<p>one b' } }, { root: '/srv/one' });
-  const two = standIn(P + 16, { a: { 'index.html': '<p>two a' } }, { root: '/srv/two' });
+  const one = await standIn(P + 15, { a: { 'index.html': '<p>one a' }, b: { 'index.html': '<p>one b' } }, { root: '/srv/one' });
+  const two = await standIn(P + 16, { a: { 'index.html': '<p>two a' } }, { root: '/srv/two' });
   const pubGet = (route) => gw.req('GET', route, { on: 'beta', cookie: '' });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
@@ -503,8 +504,8 @@ test('public artifacts: on a new box a forged record leads to an unticked, expla
 test('public artifacts: unpublish takes a page down, and records it only where that project is', async () => {
   const gw = await gateway('public-down');
   gw.hub = await listHub();
-  const S = standIn(P + 15, { a: { 'index.html': '<p>a' }, b: { 'index.html': '<p>b' }, d: { 'index.html': '<p>d' } });
-  const other = standIn(P + 16, {}, { root: '/srv/elsewhere' });
+  const S = await standIn(P + 15, { a: { 'index.html': '<p>a' }, b: { 'index.html': '<p>b' }, d: { 'index.html': '<p>d' } });
+  const other = await standIn(P + 16, {}, { root: '/srv/elsewhere' });
   const pubStatus = async (route) => (await gw.req('GET', route, { on: 'beta', cookie: '' })).status;
   const down = (body, opts = {}) => gw.req('POST', '/public/unpublish', { body, ...opts });
   try {
@@ -556,7 +557,7 @@ test('public artifacts: unpublish takes a page down, and records it only where t
 test('public artifacts: a slow instance holds up no other change, and its item runs out of time', async () => {
   const gw = await gateway('public-slow', { publicItemMs: 1500, publicDeadlineMs: 10000 });
   gw.hub = await listHub();
-  const S = standIn(P + 22, { a: { 'index.html': 'x'.repeat(20) } });
+  const S = await standIn(P + 22, { a: { 'index.html': 'x'.repeat(20) } });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     seedPublic(gw.dir, 'alpha', 'other', { 'index.html': 'o' });
@@ -588,7 +589,7 @@ test('DEVTEAM_PUBLIC_MAX: anything but a positive number of bytes stops the gate
   make({});
   const gw = await gateway('public-max1', { publicMax: '1' });
   gw.hub = await listHub();
-  const S = standIn(P + 23, { a: { 'index.html': '<p>a' } });
+  const S = await standIn(P + 23, { a: { 'index.html': '<p>a' } });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     const { results } = await confirmAndPublish(gw, P + 23, ['a']);
@@ -600,9 +601,9 @@ test('DEVTEAM_PUBLIC_MAX: anything but a positive number of bytes stops the gate
 test('public artifacts: "move it" moves from the root the page showed, and says what comes down', async () => {
   const gw = await gateway('public-rebind');
   gw.hub = await listHub();
-  const one = standIn(P + 18, { a: { 'index.html': '<p>one' }, m2: { 'index.html': '<p>m2' } }, { root: '/srv/one' });
-  const two = standIn(P + 19, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
-  const three = standIn(P + 21, { a: { 'index.html': '<p>three' } }, { root: '/srv/three' });
+  const one = await standIn(P + 18, { a: { 'index.html': '<p>one' }, m2: { 'index.html': '<p>m2' } }, { root: '/srv/one' });
+  const two = await standIn(P + 19, { a: { 'index.html': '<p>two' } }, { root: '/srv/two' });
+  const three = await standIn(P + 21, { a: { 'index.html': '<p>three' } }, { root: '/srv/three' });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     assert.ok((await confirmAndPublish(gw, P + 18, ['a', 'm2'])).results.every((x) => x.ok));
@@ -619,7 +620,7 @@ test('public artifacts: "move it" moves from the root the page showed, and says 
 test('public artifacts: a sweep that fails after an unpublish still takes the page down', async () => {
   const gw = await gateway('public-sweepfail');
   gw.hub = await listHub();
-  const S = standIn(P + 15, { a: { 'index.html': '<p>a' } });
+  const S = await standIn(P + 15, { a: { 'index.html': '<p>a' } });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     assert.ok((await confirmAndPublish(gw, P + 15, ['a'])).results[0].ok);
@@ -635,7 +636,7 @@ test('public artifacts: a sweep that fails after an unpublish still takes the pa
 test('public artifacts: the gateway\'s /public pages load only as a document, never in another site\'s frame', async () => {
   const gw = await gateway('public-frame');
   gw.hub = await listHub();
-  const S = standIn(P + 15, { a: { 'index.html': '<p>a' } });
+  const S = await standIn(P + 15, { a: { 'index.html': '<p>a' } });
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     assert.ok((await confirmAndPublish(gw, P + 15, ['a'])).results[0].ok);
@@ -652,7 +653,8 @@ test('public artifacts: the gateway\'s /public pages load only as a document, ne
 test('x-devteam-public: a dashboard learns what the box serves, from the gateway alone', async () => {
   const gw = await gateway('public-header');
   gw.hub = await listHub([{ devteam: 1, name: 'alpha', root: '/srv/alpha', port: P + 17 }]);
-  const up = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json', 'x-devteam-public': '{"forged":1}' }); res.end('{}'); }).listen(P + 17, '127.0.0.1');
+  const up = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json', 'x-devteam-public': '{"forged":1}' }); res.end('{}'); });
+  await listenOn(up, P + 17);
   try {
     assert.equal((await gw.claim(authenticator())).status, 200);
     seedPublic(gw.dir, 'alpha', 'hello', { 'index.html': 'x' }, { root: '/srv/alpha', port: P + 17 });

@@ -1,16 +1,6 @@
 {
   "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused.",
   "files": {
-    "test/gateway.test.mjs": {
-      "reason": "flipped 8 times on test.yml from 2026-12-05 to 12-19 (the last three: 48768293567, 49143709008, 50431253906), and in the stress runs of 12-04 (47282653400) and 12-22 (50991554161)",
-      "cause": "(1) two test files running at once can take the same port range: freeRange() in test/lib/kit-1211-gateway.mjs starts from the process id mod 90 and only checks that the ports are free at that moment; both failed on 17800 on 12-22, and later tests in the file then fail until the watchdog. (2) '/dev/ lists every preview on the box' misses one preview's row, or a preview answers 503 (once it then hung until the watchdog): not found. kit-2019-gateway-tests-port-clash owns the fix",
-      "until": "2027-01-25"
-    },
-    "test/gateway.public.test.mjs": {
-      "reason": "failed in the 2026-12-22 stress run (50991554161) beside gateway.test.mjs, with EADDRINUSE on the same port 17800",
-      "cause": "two test files running at once can take the same port range: freeRange() in test/lib/kit-1211-gateway.mjs starts from the process id mod 90 and only checks that the ports are free at that moment. kit-2019-gateway-tests-port-clash owns the fix",
-      "until": "2027-01-25"
-    },
     "test/artifact-note-shots-page.test.mjs": {
       "reason": "flipped 11 times on CI in K1 from 2026-12-04 to 12-25 (the last three: 49703141392, 51057467502, 51736030042), and once in C7f, on 12-11 (48728116777 attempt 2)",
       "cause": "K1 (WebRTC): Chrome refuses setLocalDescription with 'Fingerprint provided but no identity available'; why is not known. kit-2020-note-shots-webrtc-identity owns the fix",

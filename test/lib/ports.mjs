@@ -14,7 +14,7 @@
 // true for any split of those files:
 // - +10/11 next-step's dashboard (next-step*.test.mjs; pinned)
 // - +70/71..95 accounts (accounts*.test.mjs)
-// The gateway test claims no block: it picks ports of its own, outside 20000..32699.
+// The gateway tests' hub and instance block are +50 to +75 of the block (lib/kit-1211-gateway.mjs).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
