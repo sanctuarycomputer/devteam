@@ -3,7 +3,7 @@
   "files": {
     "test/gateway.test.mjs": {
       "reason": "flipped 8 times on test.yml from 2026-12-05 to 12-19 (the last three: 48768293567, 49143709008, 50431253906), and in the stress runs of 12-04 (47282653400) and 12-22 (50991554161)",
-      "cause": "(1) two test files running at once can take the same port range: freeRange() in test/lib/kit-1211-gateway.mjs starts from the process id mod 90 and only checks that the ports are free at that moment; both failed on 17800 on 12-22. (2) '/dev/ lists every preview on the box' misses one preview's row, or a preview answers 503: not found. After either, a hub left running fails later tests until the watchdog. kit-2019-gateway-tests-port-clash owns the fix",
+      "cause": "(1) two test files running at once can take the same port range: freeRange() in test/lib/kit-1211-gateway.mjs starts from the process id mod 90 and only checks that the ports are free at that moment; both failed on 17800 on 12-22, and later tests in the file then fail until the watchdog. (2) '/dev/ lists every preview on the box' misses one preview's row, or a preview answers 503 (once it then hung until the watchdog): not found. kit-2019-gateway-tests-port-clash owns the fix",
       "until": "2027-01-25"
     },
     "test/gateway.public.test.mjs": {
@@ -18,12 +18,12 @@
     },
     "test/split-switch-e2e.test.mjs": {
       "reason": "flipped on CI in S5 on 2026-12-03 (47022519579), 12-04 (47343004431), 12-06 (47702382615 attempt 2) and 12-19 (50443266321); two Node 18 timeouts after S4 on 12-03 (47124406492, 47142321083)",
-      "cause": "S5 sees the dashboard's second start, then reads its log at once, before the 'restarting:' line it asserts is there. kit-2022-switch-e2e-s5-restart-line owns the fix",
+      "cause": "S5 wants the 'restarting:' line to name current's switch. Each time it failed the line was there, but named only the changed kit files. Likely, not proved: watchTick in docs/devteam/scripts/lib/dashboard/server.mjs reads current for that line, then restartHold() reads it again, and the install lands in between. The timeouts: not found. kit-2022-switch-e2e-s5-restart-line owns the fix",
       "until": "2027-01-25"
     },
     "test/split-hub-pointer.test.mjs": {
       "reason": "flipped on CI in P1 on 2026-12-03 (47229234291) and 12-09 (48212152605), and in P2 in the 12-18 release check (50377698290, Node 22)",
-      "cause": "P1 finds no process listening on the hub's port; P2d's pruning removes nothing where it should remove the oldest install. Not found; P3, named here before, has not failed since 12-03. kit-2021-hub-pointer-p1-p2-flake owns the fix",
+      "cause": "P1 gets no answering hub with a listener on its port within 30 s; P2d's pruning removes nothing where it should remove the oldest install. Not found; P3, named here before, has not failed since 12-03. kit-2021-hub-pointer-p1-p2-flake owns the fix",
       "until": "2027-01-25"
     }
   }
