@@ -1,6 +1,6 @@
 // IT-2, a busy session: a turn for it is held once, under the owner's floor and the pane's typing lock, and the
-// owner's next turn releases the floor. In a file of its own (kit-2023): each of its waits for the
-// session's watcher, for a say or for a turn typed fails by name after 60 s, inside the file's watchdog.
+// owner's next turn releases the floor. In a file of its own (kit-2023): its step's 60 s waits (for
+// the session's watcher, the say within the settle, a turn typed) fail by name inside the file's watchdog.
 // Run with TMUX unset: the fixture has its own tmux server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

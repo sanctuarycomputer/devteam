@@ -47,7 +47,7 @@ export const heldOf = (F, w) => {
   const list = () => (fs.existsSync(root) ? fs.readdirSync(root).filter((d) => d === key || d.startsWith(`${key}.claim-`)).flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => path.join(d, f))) : []);
   const files = () => locked(list);
   // a line typed since it was listed is gone (a flusher removes it outside the lock): left out here, so the count
-  // the test takes next fails by its own name, with what was typed
+  // the test takes next fails by its own name
   const backdate = () => locked(() => {
     for (const f of list()) {
       const [d, n] = f.split('/');
