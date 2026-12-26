@@ -21,7 +21,10 @@ tried(async () => {
   // a peer that says it waits at the other server, over each protocol
   const peer = new RTCPeerConnection();
   await peer.setRemoteDescription(pc.localDescription);
-  await peer.setLocalDescription(await peer.createAnswer());
+  const answer = await peer.createAnswer();
+  // not before its certificate is on its transport: Chrome may refuse the answer then (kit-2020)
+  while (![...(await peer.getStats()).values()].some((x) => x.type === 'transport' && x.localCertificateId)) await new Promise((r) => setTimeout(r, 60));
+  await peer.setLocalDescription(answer);
   await pc.setRemoteDescription(peer.localDescription);
   await Promise.all([['udp __UDP__', ''], ['tcp __TCP__', ' tcptype passive']].map(([how, kind]) => { const [proto, port] = how.split(' '); return pc.addIceCandidate({ candidate: 'candidate:1 1 ' + proto + ' 2122260223 127.0.0.1 ' + port + ' typ host' + kind, sdpMid: '0' }).catch(() => {}); }));
   fetch('tried-peer').catch(() => {});

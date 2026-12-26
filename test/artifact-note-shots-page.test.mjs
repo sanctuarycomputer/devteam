@@ -51,24 +51,36 @@ function groupSockets(leader) {
   }
   return { lan: ['udp', 'udp6'].flatMap((f) => procNet(f).map((c) => [f, ...c])).filter((c) => held.has(c[10]) && lanSocket(c.slice(1))).map((c) => `${c[0]} ${c[2]} -> ${c[3]}`), tcp: ['tcp', 'tcp6'].flatMap(procNet).filter((c) => held.has(c[9])).length };
 }
+// Chrome 158 hands a connection's certificate to its network thread as a posted task, which a
+// setLocalDescription made soon after can overtake on a busy machine ("Fingerprint provided but no identity
+// available", kit-2020). So the peer sets its answer once its transport has its certificate. It asks only after
+// createAnswer, when that task is posted: Chrome keeps what the first getStats found. The page tells the step
+// it failed at, or was still at after 10 s, inside the picture's own 20 s.
 const RTC_PAGE = `<!doctype html><title>RTC</title><button id="buy">Start trial</button><script>
 let told;
 Object.defineProperty(document, 'fonts', { value: { ready: new Promise((r) => { told = r; }) } });
-(async () => {
+let at = 'the offer';
+Promise.race([(async () => {
   const turn = (urls) => ({ urls, username: 'u', credential: 'c' });
   const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${udp.address().port}' }, { urls: 'stun:rtc-stun.local:3478' }, turn('turn:127.0.0.1:${tcp.address().port}?transport=tcp'), turn('turn:rtc-turn.local:3478?transport=tcp'), turn('turn:rtc-turn.invalid:3478')] });
   pc.createDataChannel('x');
   await pc.setLocalDescription(await pc.createOffer());
   const peer = new RTCPeerConnection();
+  at = 'the peer taking the offer';
   await peer.setRemoteDescription(pc.localDescription);
-  await peer.setLocalDescription(await peer.createAnswer());
+  const answer = await peer.createAnswer();
+  at = "the peer's certificate";
+  while (![...(await peer.getStats()).values()].some((x) => x.type === 'transport' && x.localCertificateId)) await new Promise((r) => setTimeout(r, 60));
+  at = 'the answer';
+  await peer.setLocalDescription(answer);
   await pc.setRemoteDescription(peer.localDescription);
+  at = 'the candidates';
   let added = 0;
   for (const c of ['udp 2122260223 127.0.0.1 ${udp.address().port} typ host', 'tcp 2122260222 127.0.0.1 ${tcp.address().port} typ host tcptype passive', 'udp 2122260221 rtc-ice.local 9 typ host', 'udp 2122260220 RTC-UP.LOCAL. 9 typ host']) { await pc.addIceCandidate({ candidate: 'candidate:1 1 ' + c, sdpMid: '0' }); added++; }
   await new Promise((r) => setTimeout(r, 2500));
   const shown = [...(await pc.getStats()).values()].filter((x) => x.type === 'local-candidate' && x.address && x.address !== '0.0.0.0' && x.address !== '::').map((x) => x.address);
   fetch('rtc-done-' + added + '-' + pc.localDescription.sdp.split('\\n').filter((l) => l.startsWith('a=candidate')).length + '-' + (shown.join('_') || 'none')).finally(told);
-})().catch((e) => fetch('rtc-done-' + encodeURIComponent(e)).finally(told));
+})(), new Promise((_, no) => setTimeout(() => no('not done after 10 s'), 10000))]).catch((e) => fetch('rtc-done-' + encodeURIComponent('at ' + at + ': ' + e)).finally(told));
 </script>`;
 
 
