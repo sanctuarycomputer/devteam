@@ -54,6 +54,7 @@ import { doorPickNamed } from './log-sync.mjs';
 import { doorPickUndone } from './log-sync.mjs';
 import { dropLogCache } from './log-sync.mjs';
 import { edgeWhy } from './holds.mjs';
+import { evidenceIo } from './reviews.mjs';
 import { execFileSync } from 'node:child_process';
 import { factsRepo } from './repos.mjs';
 import { features } from './graph.mjs';
@@ -143,6 +144,7 @@ import { rungFor } from './trust.mjs';
 import { rungHistory } from './trust.mjs';
 import { saysRun } from './remediation.mjs';
 import { scopeValid } from './links.mjs';
+import { selfCheckEvidence } from './reviews.mjs';
 import { setDieThrows } from './base.mjs';
 import { sevScope } from './probes.mjs';
 import { signalKeyOf } from './observe.mjs';
@@ -1127,6 +1129,7 @@ export function cmdSelfcheck() {
   const draft = draftBlob(R, id, stage, ref);
   if (text === null) die(`no ${stage}.md for ${id} on ticket/${id}: commit the draft first; the self-check reads what the reviewer will`);
   const checks = selfCheckDraft(stage, text);
+  if (stage === 'spec') checks.push(...selfCheckEvidence(text, evidenceIo(R, ref, id)));
   const { from, rules } = selfCheckRules(stage);
   // ticks: "<n>: evidence" (n from the list printed) or "<rule>: evidence"
   const ticks = listFlag('tick');
@@ -1151,7 +1154,7 @@ export function cmdSelfcheck() {
   }
   if (flags.json) { json({ stage, ticket: id, sha, ok, recorded: record, checks, rules_from: from, rules: rules.map((r) => ({ ...r, ticked: ticked.get(r.rule) ?? null })), problems: tickProblems }); if (!ok) process.exitCode = 1; return; }
   const said = [`self-check of ${id}'s ${stage} at ${sha ? sha.slice(0, 12) : '?'}${ok ? ': PASS' : ': not yet'}`, '', 'checks on the draft:'];
-  for (const c of checks) said.push(`  ${c.ok ? 'ok  ' : 'FAIL'} ${c.check}${c.ok ? '' : `: ${c.why}`}`);
+  for (const c of checks) said.push(`  ${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.check}${!c.ok ? `: ${c.why}` : c.warn ? `: ${c.warn}` : ''}`);
   said.push('', `the rules ${stage} reviews here block on most (${from}); tick each with what you checked:`);
   rules.forEach((r, i) => said.push(`  ${i + 1}. [${ticked.has(r.rule) ? 'x' : ' '}] ${r.rule}${r.count ? ` ×${r.count}` : ''}: ${r.hint}`));
   for (const p of tickProblems) said.push(`  ! ${p}`);
