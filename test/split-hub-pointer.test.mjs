@@ -174,8 +174,11 @@ function holders(hub, folder) {
   const out = [];
   for (const pid of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
     const how = [];
-    if (inside(link(`/proc/${pid}/cwd`))) how.push('its cwd');
-    if (fromOf(pid, hub) === folder) how.push('its command line');
+    const cwd = link(`/proc/${pid}/cwd`);
+    if (inside(cwd)) how.push('its cwd');
+    // a word as written, and where it leads now
+    const leads = (w) => { const q = path.resolve(cwd ?? '/', w); if (inside(q)) return true; try { return inside(fs.realpathSync(q)); } catch { return false; } };
+    try { if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').some((w) => w.includes('/') && leads(w))) how.push('its command line'); } catch {}
     try { for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) { const l = link(`/proc/${pid}/fd/${fd}`); if (inside(l)) how.push(`open ${path.relative(dir, l)}`); } } catch {}
     if (how.length) out.push(`${named(pid)}: ${how.join(', ')}`);
   }
@@ -315,7 +318,7 @@ test('P4: close() stops the child hub while the dashboard lives on', { skip: SKI
   const hubPort = nextPort();
   const file = path.join(tmp, 'harness.mjs');
   fs.writeFileSync(file, HARNESS);
-  const h = spawn(process.execPath, [file, pathToFileURL(path.join(KIT, 'docs/devteam/scripts/lib/dashboard/hub.mjs')).href], { cwd: KIT, env: { ...base, HOME: home, DEVTEAM_HUB_PORT: String(hubPort), DEVTEAM_HUB_POINTER_MS: '200', DEVTEAM_HUB_RETRY_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const h = spawn(process.execPath, [file, pathToFileURL(path.join(KIT, 'docs/devteam/scripts/lib/dashboard/hub.mjs')).href], { cwd: KIT, env: { ...base, HOME: home, DEVTEAM_HUB_PORT: String(hubPort), DEVTEAM_PORT_BASE: String(INSTANCES), DEVTEAM_HUB_POINTER_MS: '200', DEVTEAM_HUB_RETRY_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   let out = '';
   h.stdout.on('data', (b) => { out += b; });
   h.stderr.on('data', (b) => { out += b; });
