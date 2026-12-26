@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { threadsFixture, write, json, review } from './lib/kit.mjs';
 import { cliRead } from './lib/cli-source.mjs';
+import { RED_1 } from './lib/pre-review-selfcheck.mjs';
 
 const SPEC = `# Spec
 
@@ -17,13 +18,13 @@ const SPEC = `# Spec
 
 | claim | source |
 |---|---|
-| send logs a message | scripts/devteam.mjs:100 |
+| send logs a message | docs/devteam/scripts/devteam.mjs:1 |
 
 ## Acceptance
 
 | check | done-when | fails when | red seen |
 |---|---|---|---|
-| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 |
+| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 (evidence/red-1.txt) |
 
 ## Refusals and edges
 
@@ -53,6 +54,8 @@ function setup(name) {
   const commit = (id, files) => {
     const branches = F.g(['branch', '--list', `ticket/${id}`], F.old);
     F.g(branches ? ['checkout', '-q', `ticket/${id}`] : ['checkout', '-q', '-b', `ticket/${id}`, 'main'], F.old);
+    // a spec carries its red runs' evidence, as a worker commits it beside the spec
+    if (files['spec.md'] !== undefined) files = { 'evidence/red-1.txt': RED_1, ...files };
     for (const [f, t] of Object.entries(files)) write(path.join(F.old, `docs/devteam/project/tickets/${id}/${f}`), t);
     F.g(['add', '-A', `docs/devteam/project/tickets/${id}`], F.old);
     F.g(['commit', '-qm', `${id} records`, '--allow-empty'], F.old);

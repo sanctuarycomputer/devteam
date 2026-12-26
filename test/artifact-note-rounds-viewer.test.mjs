@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
-import { J, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
+import { J, VIEWER_UP, setupWait } from './fixtures/artifact-viewer/harness.mjs';
 import { notes, HTML, AT, ROW, withFrame } from './fixtures/artifact-notes-viewer/kit.mjs';
 
 // kit-938's fake, r01: the hand-over's id (its round), and each note's round and pin
@@ -39,12 +39,17 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
   const rowsOf = `[...document.querySelectorAll('#tl-list li')].filter((li) => li.querySelector('.th-row')).map((li) => ({ round: li.querySelector('.th-row').dataset.nrRow ?? null, open: li.querySelector('.th-row').dataset.tlOpen, title: li.querySelector('.th-w')?.textContent ?? '', where: li.querySelector('.th-where')?.textContent ?? '', words: li.querySelector('.nr-words')?.textContent ?? null, mark: li.querySelector('.th-st')?.getAttribute('aria-label') ?? null }))`;
   const pricing = (V) => V.p.ev(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open))`);
   const card = '#nr-card';
+  // The page's data lists pricing by its title. The dashboard starts before the artifact is made, and one whose builds
+  // take over 5 s answers from its last build and paces the next, so the row can come many seconds after the page; until
+  // then a round is named by its slug, as it should be (kit-1999)
+  const listed = (V) => setupWait(V.p, `DATA.library?.artifacts?.some((a) => a.slug === 'pricing' && a.title === 'Pricing mock')`, "setup: the page's data lists pricing by its title");
   const pinOf = (id) => `(() => { const b = document.querySelector('#av-pins [data-tl-pin="${id}"]'); return b ? { html: b.innerHTML, muted: b.classList.contains('nr-muted'), label: b.getAttribute('aria-label') } : null; })()`;
 
   await sub('V1: the Threads tab shows one row per round, "<title> · <N> notes", its pages and its state; no row per note', async () => {
     const V = await tabOf(R01(), '#library?th=threads');
     await V.soon(`!!document.querySelector('#tl-list .th-row')`, 'setup: the Threads list drawn');
-    // the rows' titles are the Library's once it has loaded (the slug until then)
+    // the rows' titles are the Library's once it lists the artifact (the slug until then)
+    await listed(V);
     await V.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).every((r) => r.title.startsWith('Pricing mock ·'))`, 4000);
     const rows = await pricing(V);
     assert.deepEqual(rows.map((r) => [r.round, r.title, r.where, r.words]).sort(), [
@@ -74,6 +79,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     const done = (pin, id) => inM(pin, { ...ROW.C1(), status: 'resolved', resolved_at: `2026-11-26T10:2${pin}:00.000Z`, outcome: `done ${id}` });
     const W = await tabOf({ [N.trial]: done(1, 'a'), [N.plans]: done(2, 'b'), [N.annual]: done(3, 'c') }, '#library?th=resolved');
     await W.soon(`!!document.querySelector('#tl-list .th-row')`, 'setup: the Resolved list drawn');
+    await listed(W);
     await W.settle(`${rowsOf}.filter((r) => ${J(Object.values(N))}.includes(r.open)).every((r) => r.title.startsWith('Pricing mock ·'))`, 4000);
     assert.deepEqual((await pricing(W)).map((r) => [r.round, r.title, r.words]), [[KEY_M, 'Pricing mock · 3 notes', 'Resolved']], 'one resolved row');
     // the resolved row stands for the round's newest resolved note and shows its time (kit-1468): not the first in pin
@@ -88,6 +94,7 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
 
   await sub('V2: the row opens one card: its notes in pin order, each with the owner\'s words, its state, a reply box and Show or Show me; to check, the mark, its picture and Resolve', async () => {
     const V = await tabOf(R01({ [N.annual]: inM(3, ROW.C12()) }), '#library?th=threads');
+    await listed(V);
     await V.soon(`!!document.querySelector('[data-nr-row="${KEY_M}"]')`, 'setup: the round\'s row');
     await V.p.click(`[data-nr-row="${KEY_M}"]`);
     await V.soon(`${VIEWER_UP} && TS.ready && TS.at === 'plan-pricing'`, 'the viewer opens on the round\'s version');

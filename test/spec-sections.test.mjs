@@ -36,6 +36,7 @@ test('A2: worker.md §4 gives the acceptance table a red seen cell per check, de
   assert.match(b, /`check \| done-when \| fails when \| red seen`/, b);
   assert.match(b, /`command → the failing line`/, b);
   assert.match(b, /empty only as `deferred: plan task N`/, b);
+  assert.match(b, /`## Mutation`, the change that broke the behaviour as a unified diff against main/, b);
   assert.match(b, /that check's own assertion, never one shadowed by an earlier failure in the same test/, b);
   assert.match(b, /the mutation removes only that behaviour, so another check doesn't catch it first/, b);
   assert.match(b, /Every done-when has at least one row/, b);
