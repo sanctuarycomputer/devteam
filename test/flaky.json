@@ -5,14 +5,6 @@
       "reason": "failed, then went green at the same commit, in six CI runs: 51859019673 and 51866409335 on 2026-12-25; 51870655924, 51884033905 and 51909031166 on 12-26 (these five green on attempt 2); and 51914181204 on main on 12-26 (green on its retry in the run)",
       "cause": "its one test is '7 (e), 7 (f)'; in these runs every failure is in 7 (f), none in 7 (e). Show me on N2's row, sent just before the draft reloads, leaves N2's pin not shown (all but 51909031166); from b.html, the page's path read null (51884033905) or its hash empty where #tab2 was just seen (51909031166). Whether the page or the test is at fault: not found. kit-2013-from-b-7f-pin-shown owns the fix",
       "until": "2027-01-25"
-    },
-    "test/gateway.test.mjs": {
-      "reason": "run 51922423559 on main (7c19f1e3) on 2026-12-26: failed, then passed on its retry in the run",
-      "cause": "'a preview: the owner reaches the dev server on its own name' got 502 \"that preview's server stopped answering\" once, while /dev/ listed that preview as answering. Not found; kit-2019's port fix was in that commit. kit-2025-gateway-preview-502 owns the fix",
-      "until": "2027-01-25",
-      "tests": [
-        "a preview: the owner reaches the dev server on its own name, with localhost headers and nothing of the owner's"
-      ]
     }
   }
 }
