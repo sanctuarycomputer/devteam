@@ -1555,28 +1555,59 @@ const previewRow = (name, port, over = {}) => ({ name, port, project: 'alpha', s
 // A dev server on the port the OS gives it at listen, its own ready signal: a port probed, closed and
 // bound later (freePort) is anyone's in between, on a runner busy with other suites. Never a port the
 // gateway refuses a preview by design (its terminal's, the hub's, the instance block).
-async function devServer(srv, S, host = '127.0.0.1') {
+async function devServer(srv, S) {
   for (let i = 0; i < 5; i++) {
-    await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(0, host, () => { srv.off('error', reject); resolve(); }); });
+    await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(0, '127.0.0.1', () => { srv.off('error', reject); resolve(); }); });
     const { port } = srv.address();
     if (port !== S.gw.ttydPort && port !== HUB && !(port >= P && port < P + 25)) return port;
     await new Promise((r) => srv.close(r));
   }
   return assert.fail(`no dev port apart from the gateway's own (terminal ${S.gw.ttydPort}, hub ${HUB}, instances ${P}..${P + 24})`);
 }
+// A dev server on ::1 alone. The relay tries 127.0.0.1 first, so nothing may listen on its port there
+// either, and a port the OS gives on ::1 may be another program's on 127.0.0.1, which then takes the
+// relay's request and can hang up on it (kit-2025). So it is one of the 24 above the instances, in the block this
+// process holds by a lock: below the ports the OS gives out, and seen free on 127.0.0.1 first.
+async function devServerV6(srv) {
+  for (let port = HUB + 26; port < HUB + 50; port++) {
+    if (!(await bindable(port))) continue;
+    try {
+      await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(port, '::1', () => { srv.off('error', reject); resolve(); }); });
+      return port;
+    } catch (e) { if (e.code !== 'EADDRINUSE') throw e; }
+  }
+  return assert.fail(`no port of ${HUB + 26}..${HUB + 49} is free on both 127.0.0.1 and ::1`);
+}
+// What answers GET / on a port itself, asked past the relay: its status and body, or why there is none.
+const READY_MS = 20000;
+const askedItself = (host, port) => new Promise((resolve) => {
+  const lost = (e) => resolve(e.code === 'ABORT_ERR' ? `no answer in ${READY_MS / 1000} s` : e.code ?? e.message);
+  http.get({ host, port, agent: false, path: '/', signal: AbortSignal.timeout(READY_MS) }, (res) => {
+    let b = '';
+    res.on('data', (c) => { b += c; });
+    res.on('error', lost);
+    res.on('end', () => resolve(`${res.statusCode} ${JSON.stringify(b.slice(0, 200))}`));
+  }).on('error', lost);
+});
 // What the ports were, and what the gateway's own page of previews says, for a failure's message.
 async function previewState(S, devPort) {
   const dev = await S.gw.req('GET', '/dev/');
   return `dev port ${devPort}, terminal ${S.gw.ttydPort}, hub ${HUB}, instances ${P}..${P + 24}; /dev/ ${dev.status}: ${dev.body.replace(/<(style|script)[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 1500)}`;
 }
-// One request through the relay, after the poll, before anything is asserted: the app's own answer,
-// first time, with no second read of the hub (the map is the poll's). Never retried: a 503 here is the
-// failure under test, reported with the ports and the gateway's view instead of a bare status.
-async function previewReady(S, name, devPort, body) {
+// First the state the relay needs, from the ports themselves: the dev server answers on its own address,
+// and for one on ::1 alone nothing is on 127.0.0.1. Then one request through the relay, after the poll,
+// before anything is asserted: the app's own answer, first time, with no second read of the hub (the map
+// is the poll's). Never retried: a 503 here is the failure under test, reported with the ports and the
+// gateway's view instead of a bare status. Each of these requests ends within READY_MS.
+async function previewReady(S, name, devPort, body, host = '127.0.0.1') {
+  const own = await askedItself(host, devPort);
+  if (own !== `200 ${JSON.stringify(body)}`) assert.fail(`${name}: its dev server on ${host} port ${devPort} ${/^\d/.test(own) ? 'gave another answer' : 'stopped answering'}: ${own}`);
+  const first = host === '::1' ? await askedItself('127.0.0.1', devPort) : 'ECONNREFUSED';
+  if (first !== 'ECONNREFUSED') assert.fail(`${name}: another program is on 127.0.0.1 port ${devPort}, which the relay tries before ::1: ${first}`);
   const hits = S.hub.hits;
-  const r = await S.req(name, 'GET', '/', { headers: { 'sec-fetch-mode': 'cors', accept: '*/*' } });
+  const r = await S.req(name, 'GET', '/', { headers: { 'sec-fetch-mode': 'cors', accept: '*/*' }, signal: AbortSignal.timeout(READY_MS) }).catch((e) => ({ status: e.code === 'ABORT_ERR' ? `no answer in ${READY_MS / 1000} s` : e.code, body: '' }));
   if (r.status === 200 && r.body === body && S.hub.hits === hits) return;
-  assert.fail(`${name}: ${r.status} ${JSON.stringify(r.body.slice(0, 200))} (hub read ${S.hub.hits - hits} more times); ${await previewState(S, devPort)}`);
+  assert.fail(`${name}: ${r.status} ${JSON.stringify(r.body.slice(0, 200))} (hub read ${S.hub.hits - hits} more times); its dev server itself now: ${await askedItself(host, devPort)}; ${await previewState(S, devPort)}`);
 }
 
 test('a preview: the owner reaches the dev server on its own name, with localhost headers and nothing of the owner\'s', async () => {
@@ -1596,6 +1627,7 @@ test('a preview: the owner reaches the dev server on its own name, with localhos
   // an upstream instance, for the header on /api/data
   const inst = http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'application/json' }); s.end('{}'); });
   await listenOn(inst, P + 2);
+  const v6 = http.createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c; }); q.on('end', () => s.end(`v6:${b}`)); });
   const site = origin('cool-tiger');
   try {
     hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)])];
@@ -1640,12 +1672,11 @@ test('a preview: the owner reaches the dev server on its own name, with localhos
     assert.equal(seen.at(-1).h.origin, `http://localhost:${devPort}`);
     assert.equal((await req('cool-tiger', 'GET', '/sw.js', { headers: { 'service-worker': 'script' } })).status, 403);
     // a server bound to ::1 alone answers too, a body surviving the retry
-    const v6 = http.createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c; }); q.on('end', () => s.end(`v6:${b}`)); });
-    const v6Port = await devServer(v6, S, '::1').catch((e) => { if (['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(e.code)) return null; throw e; });
+    const v6Port = await devServerV6(v6).catch((e) => { if (['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(e.code)) return null; throw e; });
     if (v6Port) {
       hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort), previewRow('cool-owl', v6Port)])];
       await gw.g.pollPush();
-      await previewReady(S, 'cool-owl', v6Port, 'v6:');
+      await previewReady(S, 'cool-owl', v6Port, 'v6:', '::1');
       assert.equal((await req('cool-owl', 'POST', '/s', { headers: { origin: origin('cool-owl') }, body: { a: 1 } })).body, 'v6:{"a":1}', `the body survives the retry on ::1 (port ${v6Port})`);
       v6.close();
       hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)])];
@@ -1658,7 +1689,7 @@ test('a preview: the owner reaches the dev server on its own name, with localhos
     assert.equal((await gw.req('GET', '/x', { headers: { host: `x_y.${S.box}` } })).status, 421, 'a name that is no label is still another name');
     assert.equal((await gw.req('GET', '/box.json')).headers['x-devteam-previews'], undefined);
     assert.equal((await gw.req('GET', '/healthz', { headers: { host: S.box } })).body, 'ok', 'the platform\'s check comes in on the service\'s name');
-  } finally { await S.close(); dev.close(); inst.close(); }
+  } finally { await S.close(); dev.close(); inst.close(); v6.close(); }
 });
 
 test('a preview that is down, ambiguous or unknown answers 503, a page only to a navigation, and only to the owner', async () => {

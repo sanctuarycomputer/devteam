@@ -132,13 +132,15 @@ async function gatewayOn(port, name, extra) {
   let jar = '';
   let flowJar = ''; // the flow cookie of a passkey ceremony, sent to the box's own name beside the session
   // on: an instance's port, for its subdomain; else the box's own name. flow: '' sends and stores no flow cookie
-  const req = (method, route, { body, headers = {}, cookie = jar, flow, on = route.startsWith('/auth/') ? 'auth' : undefined } = {}) => new Promise((resolve, reject) => {
+  // signal: ends the request, which then rejects
+  const req = (method, route, { body, headers = {}, cookie = jar, flow, signal, on = route.startsWith('/auth/') ? 'auth' : undefined } = {}) => new Promise((resolve, reject) => {
     const self = on === 'auth' ? auth : on === 'term' ? term : on === 'public' ? site : on ? inst(on) : publicUrl;
     const sent = [cookie, self === publicUrl ? (flow ?? flowJar) : ''].filter(Boolean).join('; ');
     const h = { host: new URL(self).host, ...(method !== 'GET' ? { origin: self, 'content-type': 'application/json' } : {}), ...(sent ? { cookie: sent } : {}), ...headers };
     for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
-    const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h, signal }, (res) => {
       let b = '';
+      res.on('error', reject);
       res.on('data', (c) => { b += c; });
       res.on('end', () => {
         const sc = res.headers['set-cookie']?.find((c) => c.startsWith('devteam_session='));
