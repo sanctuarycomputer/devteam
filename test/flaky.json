@@ -1,11 +1,6 @@
 {
   "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused.",
   "files": {
-    "test/artifact-note-shots-page.test.mjs": {
-      "reason": "flipped 11 times on CI in K1 from 2026-12-04 to 12-25 (the last three: 49703141392, 51057467502, 51736030042), and once in C7f, on 12-11 (48728116777 attempt 2)",
-      "cause": "K1 (WebRTC): Chrome refuses setLocalDescription with 'Fingerprint provided but no identity available'; why is not known. kit-2020-note-shots-webrtc-identity owns the fix",
-      "until": "2027-01-25"
-    },
     "test/split-switch-e2e.test.mjs": {
       "reason": "flipped on CI in S5 on 2026-12-03 (47022519579), 12-04 (47343004431), 12-06 (47702382615 attempt 2) and 12-19 (50443266321); two Node 18 timeouts after S4 on 12-03 (47124406492, 47142321083)",
       "cause": "S5 wants the 'restarting:' line to name current's switch. Each time it failed the line was there, but named only the changed kit files. Likely, not proved: watchTick in docs/devteam/scripts/lib/dashboard/server.mjs reads current for that line, then restartHold() reads it again, and the install lands in between. The timeouts: not found. kit-2022-switch-e2e-s5-restart-line owns the fix",
