@@ -2,7 +2,8 @@
 // is checked against the link's main and its Today citations against the link's files, not home's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { json } from './lib/kit.mjs';
+import path from 'node:path';
+import { json, write } from './lib/kit.mjs';
 import { homeRecords, recordsFixture } from './lib/multirepo-home-fixture.mjs';
 import { SPEC, RED_1 } from './lib/pre-review-selfcheck.mjs';
 
@@ -29,6 +30,13 @@ test('L1: a linked ticket\'s red run is checked against its own repo\'s main, an
     homeRecords(F, id, { 'spec.md': spec('src/main.js:5') });
     got = check();
     assert.match(got('citations').why ?? got('citations').warn, /Today cites src\/main\.js:5, but src\/main\.js has \d lines at main/);
+    // a bare name the link has only in a folder (src/main.js for main.js) is no finding, even where
+    // home has a file of that name at its top that is shorter
+    write(path.join(old, 'main.js'), 'home\n');
+    F.g(['add', 'main.js'], old); F.g(['commit', '-qm', 'main.js'], old); F.g(['push', '-q', 'origin', 'main'], old);
+    homeRecords(F, id, { 'spec.md': spec('main.js:5') });
+    got = check();
+    assert.deepEqual([got('citations').ok, got('citations').why ?? null, got('citations').warn ?? null], [true, null, null], JSON.stringify(got('citations')));
     // the same mutation against a file the link's main doesn't have fails to apply
     homeRecords(F, id, { 'spec.md': spec('src/main.js:1'), 'evidence/red-1.txt': ev.replace(/src\/main\.js/g, 'src/absent.js') });
     got = check();

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { selfCheckEvidence, quotedRedLine, evidenceSections, noMutation, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/reviews.mjs';
+import { selfCheckEvidence, quotedRedLine, pickRedLine, evidenceSections, noMutation, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/reviews.mjs';
 import { SPEC, RED_1, setup } from './lib/pre-review-selfcheck.mjs';
 import { write } from './lib/kit.mjs';
 
@@ -152,6 +152,20 @@ test('E13: selfcheck spec reads the committed evidence and applies the mutation 
     commit('sre-01-ev', { 'evidence/red-1.txt': RED_1.replace(/```diff\n[\s\S]*?```/, `\`\`\`diff\n${miscounted}\n\`\`\``) });
     const recount = sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'red-evidence');
     assert.deepEqual([recount.ok, recount.warn ?? null], [true, null], JSON.stringify(recount));
+    // a plain diff of two files (no diff --git lines), and two per-file diffs with a blank line
+    // between them, apply as written: --recount, which misreads both, is only a second try
+    write(path.join(F.old, 'src/n.sh'), 'one\ntwo\n');
+    F.g(['add', 'src/n.sh'], F.old); F.g(['commit', '-qm', 'n.sh'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old);
+    write(path.join(F.old, 'src/m.sh'), '#!/bin/sh\n# check it\necho broken\n\necho done\n');
+    write(path.join(F.old, 'src/n.sh'), 'one\nthree\n');
+    const dm = F.g(['diff', '--', 'src/m.sh'], F.old), dn = F.g(['diff', '--', 'src/n.sh'], F.old);
+    F.g(['checkout', '--', 'src/m.sh', 'src/n.sh'], F.old);
+    const plain = `${dm}\n${dn}\n`.split('\n').filter((l) => !/^(diff --git|index) /.test(l)).join('\n');
+    for (const [name, m] of [['plain two-file diff', plain], ['two diffs, a blank line between', `${dm}\n\n${dn}`]]) {
+      commit('sre-01-ev', { 'evidence/red-1.txt': RED_1.replace(/```diff\n[\s\S]*?```/, `\`\`\`diff\n${m}\n\`\`\``) });
+      const two = sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'red-evidence');
+      assert.deepEqual([two.ok, two.warn ?? null], [true, null], `${name}: ${JSON.stringify(two)}`);
+    }
     // an evidence file saved with CRLF ends throughout still reads and applies
     commit('sre-01-ev', { 'evidence/red-1.txt': RED_1.replace(/```diff\n[\s\S]*?```/, `\`\`\`diff\n${diff}\n\`\`\``).replace(/\n/g, '\r\n') });
     const crlf = sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'red-evidence');
@@ -206,4 +220,26 @@ test('E21: CRLF: the command and output read as LF; the mutation keeps each line
   const s = evidenceSections('## Mutation\r\n\r\n```diff\r\n-a\r\n+b\r\n```\r\n\r\n## Command\r\n\r\nnode t.mjs\r\n\r\n## Output\r\n\r\nexpected: 1\r\n');
   assert.deepEqual([s.command, s.output], ['node t.mjs', 'expected: 1']);
   assert.equal(s.mutation, '-a\r\n+b\r');
+});
+
+test('E22: an arrow in the assertion doesn\'t cut the quote short: the longest quote the output holds counts, a shorter one only with 8 or more characters', () => {
+  const cell = 'node t → AssertionError: 1 → 2 (evidence/red-1.txt)';
+  assert.equal(pickRedLine(cell, 'not ok 1\n  AssertionError: 1 → 2\n'), 'AssertionError: 1 → 2');
+  assert.equal(pickRedLine(cell, 'not ok 1\n  got 2\n'), null, '"2" alone is no quote');
+  assert.equal(pickRedLine('node t -> expected a->b (evidence/red-1.txt)', 'expected a->b'), 'expected a->b');
+  assert.equal(pickRedLine('node t -> expected a->b (evidence/red-1.txt)', 'b\n'), null);
+  assert.equal(pickRedLine('node -e "x->y" -> AssertionError: boom (evidence/red-1.txt)', 'AssertionError: boom'), 'AssertionError: boom', 'an arrow in the command still is no part of the quote');
+  const text = SPEC.replace('AssertionError: expected 1 (evidence', 'AssertionError: 1 → 2 (evidence');
+  assert.equal(why(run(text, { files: { 'evidence/red-1.txt': RED_1.replace('AssertionError: expected 1', 'AssertionError: 1 → 2') } }), 'red-evidence').ok, true);
+  assert.match(why(run(text, { files: { 'evidence/red-1.txt': RED_1.replace('AssertionError: expected 1', 'got 2') } }), 'red-evidence').why, /its quoted line isn't in/);
+});
+
+test('E23: an evidence path with ./ or an absolute path to this ticket\'s folder counts; a folder that only ends like it, or myevidence/, does not', () => {
+  const dir = 'docs/devteam/project/tickets/sc-1';
+  const cell = (ref) => SPEC.replace('(evidence/red-1.txt)', `(${ref})`);
+  assert.equal(why(run(cell('./evidence/red-1.txt'), { dir }), 'red-evidence').ok, true);
+  assert.equal(why(run(cell(`/data/x/${dir}/evidence/red-1.txt`), { dir }), 'red-evidence').ok, true);
+  assert.equal(quotedRedLine(`node t → AssertionError: expected 1 (/data/x/${dir}/evidence/red-1.txt)`), 'AssertionError: expected 1');
+  assert.match(why(run(cell('c-1/evidence/red-1.txt'), { dir }), 'red-evidence').why, /names c-1\/evidence\/red-1\.txt, which isn't beside this spec/);
+  assert.match(why(run(cell('myevidence/red-1.txt'), { dir }), 'red-evidence').why, /names no evidence file/);
 });

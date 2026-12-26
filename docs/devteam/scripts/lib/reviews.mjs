@@ -1260,18 +1260,29 @@ export const evidenceSections = (text) => {
 // a mutation of "none: <why>": the behaviour is new, and the check was seen red on main as it is
 // (backticks, bold or italics around it are no part of it)
 export const noMutation = (m) => /^\s*none:\s*\S/i.test(String(m ?? '').replace(/[`*_]/g, ''));
-// the line a red seen cell quotes: what follows the arrow, less the evidence file it names (bare or
-// by its full path), quotes and backticks
-// An evidence file a cell names: evidence/<name>.txt, bare or after the ticket's folder
-export const EVIDENCE_REF = /(?:[\w@.-]+\/)*evidence\/[\w.-]+\.txt\b/;
-export const quotedRedLine = (cell) => {
-  // the arrow is the last →, or the last -> where the cell has no →: a command may hold one of its
-  // own, and what follows the last is still a part of the line, so it is still in the output
+// An evidence file a cell names: evidence/<name>.txt, bare or after the ticket's folder (a folder
+// name that only ends in "evidence", myevidence/, is no evidence folder)
+export const EVIDENCE_REF = /(?<![\w@.-])(?:[\w@.-]+\/)*evidence\/[\w.-]+\.txt\b/;
+// what a red seen cell may quote: what follows each arrow (→, or -> where the cell has no →), less the
+// evidence file it names (bare, by its full path or an absolute one), quotes and backticks; the text
+// after the first arrow first. A command may hold an arrow of its own, and so may the assertion.
+export const redLineCandidates = (cell) => {
   const c = String(cell ?? '');
   const arrow = c.includes('→') ? '→' : '->';
-  const at = c.lastIndexOf(arrow);
-  if (at < 0) return '';
-  return c.slice(at + arrow.length).replace(new RegExp(`\\(?\\s*${EVIDENCE_REF.source}\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
+  const out = [];
+  for (let at = c.indexOf(arrow); at >= 0; at = c.indexOf(arrow, at + arrow.length)) {
+    out.push(c.slice(at + arrow.length).replace(new RegExp(`\\(?\\s*\\/?${EVIDENCE_REF.source}\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim());
+  }
+  return out;
+};
+// the line after the last arrow: what a cell quotes when no output is at hand to choose by
+export const quotedRedLine = (cell) => redLineCandidates(cell).at(-1) ?? '';
+// the line a cell quotes, by its output: the longest of its candidates the output holds. A shorter one
+// (an arrow in the command cut it, or one in the assertion did) counts only with 8 or more characters
+// besides spaces, so "AssertionError: 1 → 2" can't pass on the "2" alone. null: none is in the output.
+export const pickRedLine = (cell, output) => {
+  const out = redSquash(output);
+  return redLineCandidates(cell).find((q, i) => q && out.includes(redSquash(q)) && (i === 0 || q.replace(/\s/g, '').length >= 8)) ?? null;
 };
 const redSquash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
@@ -1292,9 +1303,10 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       const cell = r[red] ?? '';
       const row = `row ${n + 1} (${r[0] || '?'})`;
       if (/^deferred:\s*plan task\s*\d+/i.test(cell) || !/(→|->)\s*\S/.test(cell)) return; // red-seen judges these
-      const named = cell.match(EVIDENCE_REF)?.[0];
-      // a full path names this ticket's folder (io.dir), or it is another's evidence
-      if (named && io.dir && named !== named.replace(/^.*?(evidence\/)/, '$1') && !`${io.dir}/${named.replace(/^.*?(evidence\/)/, '$1')}`.endsWith(named)) return bad.push(`${row} names ${named}, which isn't beside this spec (\`${io.dir}/evidence/\`)`);
+      const named = cell.match(EVIDENCE_REF)?.[0]?.replace(/^(?:\.\/)+/, '');
+      // a full path names this ticket's folder (io.dir), by its tail or whole; another's is no evidence here
+      const own = named && `${io.dir}/${named.replace(/^.*?(evidence\/)/, '$1')}`;
+      if (named && io.dir && named !== named.replace(/^.*?(evidence\/)/, '$1') && !(own === named || own.endsWith(`/${named}`) || named.endsWith(`/${own}`))) return bad.push(`${row} names ${named}, which isn't beside this spec (\`${io.dir}/evidence/\`)`);
       const file = named?.replace(/^.*?(evidence\/)/, '$1');
       if (!file) return bad.push(`${row} names no evidence file (\`evidence/red-${n + 1}.txt\`: the mutation, the command, its output)`);
       const ev = io.read(file);
@@ -1302,9 +1314,10 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       const s = evidenceSections(ev);
       const gap = ['mutation', 'command', 'output'].filter((k) => !s[k]);
       if (gap.length) return bad.push(`${row}: ${file} has no ${gap.map((k) => `## ${k[0].toUpperCase()}${k.slice(1)}`).join(', ')}`);
-      const q = quotedRedLine(cell);
-      if (!q || SHAPE_ONLY.test(q.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${q}" says only that it failed; quote the assertion's own line`);
-      if (!redSquash(s.output).includes(redSquash(q))) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
+      const q = pickRedLine(cell, s.output);
+      const shown = q ?? quotedRedLine(cell);
+      if (!shown || SHAPE_ONLY.test(shown.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${shown}" says only that it failed; quote the assertion's own line`);
+      if (q === null) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
       if (!noMutation(s.mutation) && io.applies(s.mutation) === false) return bad.push(`${row}: ${file}'s mutation doesn't apply to main`);
     });
     add('red-evidence', list(bad));
@@ -1351,6 +1364,9 @@ export function evidenceIo(R, ref, id) {
       const files = tree(X, m);
       // a bare file name (x.rb) is matched whole only: by its end it could be any file of that name
       const hits = files.includes(p) ? [p] : p.includes('/') ? files.filter((f) => f.endsWith(`/${p}`)) : [];
+      // a bare name the code repo has only in a folder (server/package.json for package.json) is no
+      // finding: it is likely that file, cited from its folder, and never home's of the same name
+      if (!hits.length && !p.includes('/') && X === C && C !== H && files.some((f) => f.endsWith(`/${p}`))) { n = undefined; break; }
       // a name many files end with (index.js) says too little to judge: no finding
       if (hits.length > 20) { n = undefined; break; }
       for (const f of hits) { const t = X.git(['show', `${m}:${f}`], top(X)); if (t !== null) n = Math.max(n ?? 0, t.split('\n').length); }
@@ -1359,8 +1375,8 @@ export function evidenceIo(R, ref, id) {
     counted.set(p, n);
     return n;
   };
-  // --recount: a diff trimmed or written by hand often has hunk counts that are off by a line; git
-  // counts them again from the hunk itself. A diff with \r in it is tried as written (a CRLF file's
+  // --recount, when the diff doesn't apply as written: a diff trimmed or written by hand often has hunk
+  // counts that are off by a line; git counts them again from the hunk itself. A diff with \r in it is tried as written (a CRLF file's
   // diff), then with LF ends (an evidence file saved with CRLF throughout).
   const applies = (diff) => {
     if (!main) return null;
@@ -1371,7 +1387,10 @@ export function evidenceIo(R, ref, id) {
       const tries = diff.includes('\r') ? [diff, diff.replace(/\r(?=\n|$)/g, '')] : [diff];
       return tries.some((d) => {
         fs.writeFileSync(path.join(tmp, 'm.diff'), d.endsWith('\n') ? d : `${d}\n`);
-        try { execFileSync('git', ['apply', '--check', '--cached', '--recount', path.join(tmp, 'm.diff')], { cwd, env, stdio: 'ignore', timeout: 60000 }); return true; } catch { return false; }
+        // as written first: --recount misreads some diffs that apply (a plain diff of two files, or two
+        // diffs with a blank line between them), so it is only tried on one that doesn't
+        const ok = (more) => { try { execFileSync('git', ['apply', '--check', '--cached', ...more, path.join(tmp, 'm.diff')], { cwd, env, stdio: 'ignore', timeout: 60000 }); return true; } catch { return false; } };
+        return ok([]) || ok(['--recount']);
       });
     } catch { return null; } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   };
