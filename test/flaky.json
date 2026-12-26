@@ -13,11 +13,6 @@
       "tests": [
         "a preview: the owner reaches the dev server on its own name, with localhost headers and nothing of the owner's"
       ]
-    },
-    "test/split-switch-e2e.test.mjs": {
-      "reason": "flipped on CI in S5 on 2026-12-03 (47022519579), 12-04 (47343004431), 12-06 (47702382615 attempt 2) and 12-19 (50443266321); two Node 18 timeouts after S4 on 12-03 (47124406492, 47142321083)",
-      "cause": "S5 wants the 'restarting:' line to name current's switch. Each time it failed the line was there, but named only the changed kit files. Likely, not proved: watchTick in docs/devteam/scripts/lib/dashboard/server.mjs reads current for that line, then restartHold() reads it again, and the install lands in between. The timeouts: not found. kit-2022-switch-e2e-s5-restart-line owns the fix",
-      "until": "2027-01-25"
     }
   }
 }
