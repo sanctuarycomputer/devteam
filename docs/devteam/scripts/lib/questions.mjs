@@ -884,8 +884,8 @@ export function selfCheckDraft(stage, text) {
 // Each acceptance row that isn't deferred names a committed evidence file, evidence/red-<row>.txt
 // beside the spec, holding the mutation (a unified diff), the command, and the output it printed; the
 // row's quoted line must be in that output, and be more than a bare "fail" or "error"; the mutation
-// must apply to main. Every path:line in Today (sources) must exist at main, and every backticked
-// path:line in the rest of the spec must be one Today cites. Nothing is run. Until RED_EVIDENCE_FROM
+// must apply to main. A path:line in Today (sources) of a file main has must be a line it has (a
+// path main has no file for, a gem's or one the ticket makes, is left to the reviewer). Nothing is run. Until RED_EVIDENCE_FROM
 // a gap is a warning, so drafts already in flight when the rule shipped still pass.
 export const RED_EVIDENCE_FROM = '2027-01-04';
 const CITE_RE = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?/g;
@@ -901,7 +901,7 @@ export const quotedRedLine = (cell) => {
   if (!m) return '';
   return m[1].replace(/\(?\s*\bevidence\/[\w.-]+\.txt\b\s*\)?/g, '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
 };
-const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const redSquash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
 const citesIn = (s) => [...String(s ?? '').matchAll(CITE_RE)].map((m) => ({ path: m[1], from: Number(m[2]), to: Number(m[3] ?? m[2]), text: m[0] })).filter((c) => !c.path.startsWith('.') && !/^[\d.]+$/.test(c.path) && !/(^|\/)(node_modules|dist|build|tmp|coverage)\//.test(c.path));
 // io: { read(rel) → text|null (a file beside the spec in the committed draft), applies(diff) → true|false|null
@@ -929,7 +929,7 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       if (gap.length) return bad.push(`${row}: ${file} has no ${gap.map((k) => `## ${k[0].toUpperCase()}${k.slice(1)}`).join(', ')}`);
       const q = quotedRedLine(cell);
       if (!q || SHAPE_ONLY.test(q.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${q}" says only that it failed; quote the assertion's own line`);
-      if (!squash(s.output).includes(squash(q))) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
+      if (!redSquash(s.output).includes(redSquash(q))) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
       if (io.applies(s.mutation) === false) return bad.push(`${row}: ${file}'s mutation doesn't apply to main`);
     });
     add('red-evidence', list(bad));
@@ -939,17 +939,11 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
     const cited = citesIn(today.join('\n'));
     const bad = [];
     for (const c of cited) {
+      // a path main has no file for is no finding here: a gem's or a package's source, a file the
+      // ticket makes, or a name that isn't a path; a line past the end of a file main has is
       const n = io.lineCount(c.path);
-      if (n === undefined) continue; // no main to read: can't tell
-      if (n === null) bad.push(`Today cites ${c.text}, but there's no ${c.path} at main`);
-      else if (c.to > n || c.from < 1) bad.push(`Today cites ${c.text}, but ${c.path} has ${n} lines at main`);
-    }
-    const at = lines.findIndex((l) => /^##\s+Today\b/i.test(l.trim()));
-    const rest = lines.filter((_, i) => i < at || i > at + today.length).join('\n');
-    for (const m of rest.matchAll(/`([^`\n]+)`/g)) for (const c of citesIn(m[1])) {
-      // only a file main has: a host:port or a name that isn't a path here is no code claim
-      if (typeof io.lineCount(c.path) !== 'number') continue;
-      if (!cited.some((t) => t.path === c.path && c.from >= t.from && c.to <= t.to)) bad.push(`\`${c.text}\` is cited in the spec but not in Today (sources)`);
+      if (typeof n !== 'number') continue;
+      if (c.to > n || c.from < 1) bad.push(`Today cites ${c.text}, but ${c.path} has ${n} lines at main`);
     }
     add('citations', list([...new Set(bad)]));
   }
@@ -1198,20 +1192,26 @@ function evidenceIo(R, ref, id) {
   const C = repoOfTicketId(id);
   const main = C.mainRef();
   const cwd = C.name === 'home' ? (HOME_CWD ?? process.cwd()) : C.root;
-  // a file's lines at main: in the ticket's code repo, else home's (records cite both); null: neither has it; undefined: no main
+  // a file's lines at main, in the ticket's code repo, then home's (records cite both). A spec may cite
+  // a path from the folder its component lives in (lib/x.rb for server/lib/x.rb): a path no file has
+  // whole is matched by its end, and the longest of those files counts. null: no file; undefined: no main.
   const H = repo('home');
-  const memo = new Map();
+  const counted = new Map();
+  const trees = new Map();
+  const tree = (X, m) => { if (!trees.has(X)) trees.set(X, (X.git(['ls-tree', '-r', '--name-only', m]) ?? '').split('\n').filter(Boolean)); return trees.get(X); };
   const lineCount = (p) => {
-    if (memo.has(p)) return memo.get(p);
+    if (counted.has(p)) return counted.get(p);
     let n;
     for (const X of C === H ? [C] : [C, H]) {
       const m = X.mainRef();
       if (!m) continue;
-      const t = X.git(['show', `${m}:${p}`]);
-      if (t !== null) { n = t.split('\n').length; break; }
       n = null;
+      const files = tree(X, m);
+      const hits = files.includes(p) ? [p] : files.filter((f) => f.endsWith(`/${p}`)).slice(0, 20);
+      for (const f of hits) { const t = X.git(['show', `${m}:${f}`]); if (t !== null) n = Math.max(n ?? 0, t.split('\n').length); }
+      if (n !== null) break;
     }
-    memo.set(p, n);
+    counted.set(p, n);
     return n;
   };
   const applies = (diff) => {

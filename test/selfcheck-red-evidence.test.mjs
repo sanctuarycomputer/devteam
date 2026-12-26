@@ -1,9 +1,9 @@
 // The spec self-check reads the red runs and citations against files (worker.md §4): each acceptance
 // row that isn't deferred names a committed evidence file (the mutation, the command, its output), its
 // quoted line is in that output and says more than "failed", and the mutation applies to main; every
-// Today (sources) path:line is a line main has, and a backticked path:line elsewhere in the spec is one
-// Today cites. Until RED_EVIDENCE_FROM a gap warns, so drafts in flight at the release still pass. One
-// assertion per behaviour, each with its mutant named in the PR.
+// Today (sources) path:line of a file main has is a line it has. Until RED_EVIDENCE_FROM a gap warns, so
+// drafts in flight at the release still pass. One assertion per behaviour, each with its mutant named
+// in the PR.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { selfCheckEvidence, quotedRedLine, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/questions.mjs';
@@ -61,18 +61,14 @@ test('E8: a deferred row and a row with no red run are left to red-seen', () => 
   assert.equal(why(run(text, { files: {} }), 'red-evidence').ok, true);
 });
 
-test('E9: a Today citation of a file main lacks, or past its end, fails citations', () => {
-  assert.match(why(run(SPEC, { main: { 'src/a.mjs': 10 } }), 'citations').why, /Today cites docs\/devteam\/scripts\/devteam\.mjs:1, but there's no docs\/devteam\/scripts\/devteam\.mjs at main/);
+test('E9: a Today citation past the end of a file main has fails citations; one of a file main lacks (a gem, a new file) does not', () => {
+  assert.equal(why(run(SPEC, { main: { 'src/a.mjs': 10 } }), 'citations').ok, true);
   assert.match(why(run(SPEC.replace('devteam.mjs:1 |', 'devteam.mjs:900-905 |')), 'citations').why, /has 400 lines at main/);
 });
 
-test('E10: a backticked path:line in the body that Today does not cite fails; a host:port or a file main lacks does not', () => {
-  const text = SPEC.replace('## Refusals and edges', 'The check reads `src/a.mjs:3`.\n\n## Refusals and edges');
-  assert.match(why(run(text), 'citations').why, /`src\/a\.mjs:3` is cited in the spec but not in Today \(sources\)/);
-  const inRange = SPEC.replace('devteam.mjs:1 |', 'devteam.mjs:1-50 |').replace('## Refusals and edges', 'See `docs/devteam/scripts/devteam.mjs:20`.\n\n## Refusals and edges');
-  assert.equal(why(run(inRange), 'citations').ok, true, 'a line inside a cited range is cited');
-  const notCode = SPEC.replace('## Refusals and edges', 'It listens on `127.0.0.1:3000` and `example.com:443`, and makes `src/new.mjs:4`.\n\n## Refusals and edges');
-  assert.equal(why(run(notCode), 'citations').ok, true);
+test('E10: a backticked path:line outside Today is left to the reviewer (a pointer to where a test goes is no claim)', () => {
+  const text = SPEC.replace('## Refusals and edges', 'The test goes at `src/a.mjs:3`.\n\n## Refusals and edges');
+  assert.equal(why(run(text), 'citations').ok, true);
 });
 
 test('E11: before RED_EVIDENCE_FROM a gap is a warning, not a failure', () => {
@@ -93,6 +89,13 @@ test('E13: selfcheck spec reads the committed evidence and applies the mutation 
     commit('sre-01-ev', { 'spec.md': SPEC });
     const ok = sc('sre-01-ev', ['spec']).out.checks;
     assert.deepEqual(ok.filter((c) => /red-evidence|citations/.test(c.check)).map((c) => [c.check, c.ok, c.warn ?? null]), [['red-evidence', true, null], ['citations', true, null]], JSON.stringify(ok));
+    // a path from a component's folder is matched by its end; a line past that file's end fails
+    commit('sre-01-ev', { 'spec.md': SPEC.replace('docs/devteam/scripts/devteam.mjs:1 |', 'scripts/devteam.mjs:2 |') });
+    assert.equal(sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'citations').ok, true);
+    commit('sre-01-ev', { 'spec.md': SPEC.replace('docs/devteam/scripts/devteam.mjs:1 |', 'scripts/devteam.mjs:99999 |') });
+    const past = sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'citations');
+    assert.match(past.why ?? past.warn, /Today cites scripts\/devteam\.mjs:99999, but scripts\/devteam\.mjs has \d+ lines at main/);
+    commit('sre-01-ev', { 'spec.md': SPEC });
     // a mutation whose context main doesn't have: git apply --check refuses it
     commit('sre-01-ev', { 'evidence/red-1.txt': RED_1.replace('--- /dev/null\n+++ b/src/selfcheck-mutant.mjs\n@@ -0,0 +1 @@\n', '--- a/src/absent.mjs\n+++ b/src/absent.mjs\n@@ -1 +1 @@\n-export const ok = true;\n') });
     const bad = sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'red-evidence');
