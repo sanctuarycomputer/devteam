@@ -9,7 +9,8 @@
 // the shell gone (test/lib/kit.mjs), and DEVTEAM_TEST_KIT_WATCH_CLOCK naming a file of ms the
 // watcher adds to its clock.
 // Ports: +41/42 each test's hub and base (serial)
-// This part: with layout 2, current switching to main's pin restarts once (W5).
+// This part: with layout 2, current switching to main's pin restarts once (W5), and the restart names the switch
+// even when it lands just after a tick read current (W5b).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ import crypto from 'node:crypto';
 import { setup } from './lib/kit-1204-watch-install.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
-const { sleep, within, L1, L2, F2, instance, verifiedInstall, switchCurrent, hello, dashboard } = await setup();
+const { sleep, within, L1, L2, F2, instance, verifiedInstall, switchCurrent, current, kitAs, hello, dashboard } = await setup();
 
 test('W5 with main pinning layout 2, current switching to main\'s pin restarts the dashboard once; to another install, it holds', { timeout: 240000 }, async () => {
   const t = await instance('w5', { pin: L2 });
@@ -52,4 +53,30 @@ test('W5 with main pinning layout 2, current switching to main\'s pin restarts t
   await sleep(3000);
   assert.equal(d.count(/restarting: /), 1, 'W5 current names another install: no restart');
   assert.equal(d.count(/waiting for docs\/devteam\/\.kit\/current to name main's pin/), why + 1, 'W5 why, said once');
+});
+
+// kit-2022: loaded into the dashboard, it lands a waiting switch (.kit/.next) right after a watch tick read current as
+// absent, so whatever that tick reads next sees the switch
+const LAND = `import fs from 'node:fs';
+const real = fs.lstatSync;
+fs.lstatSync = function (p, ...a) {
+  try { return real.call(fs, p, ...a); } finally {
+    if (String(p).endsWith('/.kit/current') && /watchTick/.test(new Error().stack)) { try { fs.renameSync(p.replace(/current$/, '.next'), p); } catch {} }
+  }
+};
+`;
+test('W5b kit files changed and current switching to main\'s pin just after a tick read it: one restart, its line naming both', { timeout: 240000 }, async () => {
+  const t = await instance('w5b', { pin: L2 });
+  verifiedInstall(t, L2);
+  const land = path.join(t.base, 'land.mjs');
+  fs.writeFileSync(land, LAND);
+  const d = await dashboard(t, { NODE_OPTIONS: `--import=${land}` });
+  kitAs(t, 'b');
+  await within(() => d.count(/kit watch: kit files changed [^\n]*\(it names nothing\) before restarting/) === 1, 'W5b it holds while current names nothing', 20000);
+  fs.symlinkSync(F2, path.join(t.kitTree, '.next'));
+  await within(() => current(t) === F2, 'W5b the switch landed just after a tick read current', 20000);
+  await within(() => d.starts().length === 2, 'W5b it restarted', 20000);
+  const said = d.log().split('\n').filter((l) => /restarting: /.test(l));
+  assert.equal(said.length, 1, `W5b one restart (${said.join(' | ')})`);
+  assert.match(said[0], new RegExp(`restarting: kit files changed \\([^)]+\\) and docs/devteam/\\.kit/current switched to ${F2.replace(/\./g, '\\.')} `), 'W5b the restart names the switch it waited for');
 });

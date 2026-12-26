@@ -959,8 +959,7 @@ export async function cmdDashboard() {
     if (f) { try { off = Number(fs.readFileSync(f, 'utf8').trim()) || 0; } catch {} }
     return Date.now() + off;
   };
-  const currentName = () => packageStatus({ tree: kitTree }).current;
-  const startCurrent = currentName();
+  const startCurrent = packageStatus({ tree: kitTree }).current;
   // main's pin: undefined until first read; null for none (or no main); else { blobs, label, version,
   // layout, integrity, folder }, the last three null when the pair isn't one
   let pin;
@@ -1037,10 +1036,10 @@ export async function cmdDashboard() {
       });
     });
   };
-  // why a restart waits (main pins layout 2 and current isn't its pin), or null
-  const restartHold = () => {
+  // why a restart waits (main pins layout 2 and current isn't its pin), or null. st is the tick's one read of
+  // .kit: read again here, an install landing between the two let a restart go whose line left the switch out
+  const restartHold = (st) => {
     if (pin?.layout !== 2) return null;
-    const st = packageStatus({ tree: kitTree });
     const c = st.current ? st.installs.find((i) => i.folder === st.current) : null;
     if (c?.verified && st.current === pin.folder && c.record.layout === 2 && c.record.version === pin.version && c.record.integrity === pin.integrity) return null;
     return `waiting for docs/devteam/.kit/current to name main's pin ${pin.folder} (it names ${st.current ? `${st.current}${c?.verified ? '' : ', unverified'}` : 'nothing'}) before restarting; an install of that pin (by merge, this watcher or package install) switches it`;
@@ -1050,7 +1049,8 @@ export async function cmdDashboard() {
     if (checking || restarting || pin === undefined) return;
     const print = kitPrint(self, lastPrint);
     const two = pin?.layout === 2;
-    const cur = two ? currentName() : null;
+    const st = two ? packageStatus({ tree: kitTree }) : null;
+    const cur = st?.current ?? null;
     const key = `${kitPrintKey(print)}\0current\0${cur ?? ''}`;
     const same = key === `${kitPrintKey(lastPrint)}\0current\0${lastCur ?? ''}`;
     lastPrint = print;
@@ -1064,7 +1064,7 @@ export async function cmdDashboard() {
     if (pinReadNo <= seenNo) return;
     const files = kitPrintDiff(startPrint, print);
     const what = [files.length ? `kit files changed (${files.join(', ')})` : null, two && cur !== startCurrent ? `docs/devteam/.kit/current switched to ${cur ?? 'nothing'} (main's pin is ${pin.folder}) from ${startCurrent ?? 'nothing'}` : null].filter(Boolean).join(' and ');
-    const hold = restartHold();
+    const hold = restartHold(st);
     if (hold) return sayOnce(`hold\0${key}`, `kit watch: ${what}: ${hold}; staying on ${startKit ?? 'unknown'}`);
     checking = true;
     execFile(process.execPath, ['--input-type=module', '-e', "import { spawnSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url';\nconst dir = path.dirname(process.argv[1]);\nconst top = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.isDirectory() && e.name.endsWith('.mjs')).map((e) => e.name).sort();\nfor (const f of top) { const r = spawnSync(process.execPath, ['--check', path.join(dir, f)], { encoding: 'utf8' }); if (r.status !== 0) { process.stderr.write(`scripts/${f} does not parse: ${String(r.stderr).split('\\n').find((l) => /Error/.test(l)) ?? `exit ${r.status}`}\\n`); process.exit(1); } }\nconst lib = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(p); } else if (e.name.endsWith('.mjs')) lib.push(p); } };\nwalk(path.join(dir, 'lib')); lib.sort();\nconst rel = (f) => path.relative(dir, f).split(path.sep).join('/');\nfor (const f of lib) { try { await import(pathToFileURL(f).href); } catch (e) { const at = /^file:\\/\\/(\\/[^\\n]*?):\\d+$/m.exec(String(e?.stack ?? ''))?.[1]; process.stderr.write(`the kit does not load: scripts/${rel(at ? decodeURIComponent(at) : f)}: ${String(e?.message ?? e).split('\\n')[0]}\\n`); process.exit(1); } }", self], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, _o, stderr) => {
