@@ -90,7 +90,10 @@ test('a hostile text is read in seconds, not minutes', () => {
   }
 });
 
-test('a large text is read in under 2 s, without a throw', () => {
+// 5 s is not a speed to keep. It is well over what these take on CI's slowest runner (2.2 s; 0.8 s on a machine
+// with cores to spare), and well under what reading one of them in quadratic time takes (25 s and more, for the
+// nested [ before ab181de02). A text whose quadratic time is near the limit is made longer; the limit stays (kit-2010).
+test('a large text is read in under 5 s, without a throw', () => {
   const name = (i) => `Z${i.toString(36).replace(/\d/g, (d) => 'abcdefghij'[d])}x`;
   const distinct = (n) => Array.from({ length: n }, (_, i) => name(i)).join(' ');
   for (const [what, x] of [
@@ -100,7 +103,7 @@ test('a large text is read in under 2 s, without a throw', () => {
     ['100,000 apostrophes in a word', `Za${"'".repeat(100000)}b`],
     ['20,000 distinct held words', distinct(20000)],
     ['3,000 Z words', distinct(3000)],
-    ['40,000 nested [ then links', `${'['.repeat(40000)}${'[a](b) '.repeat(40000)}`],
+    ['80,000 nested [ then links', `${'['.repeat(80000)}${'[a](b) '.repeat(80000)}`],
     ['100,000 spaces in a heading', `### a${' '.repeat(100000)}b`],
     ['a heading of 50,000 [x](', `### ${'[x]('.repeat(50000)}`],
     ['100,000 ![ then 100,000 ](', `${'!['.repeat(100000)}${']('.repeat(100000)}`],
@@ -115,7 +118,7 @@ test('a large text is read in under 2 s, without a throw', () => {
       const start = process.hrtime.bigint();
       assert.doesNotThrow(() => check(`# T\n\n${x}\n`), `${doc}: ${what}`);
       const s = Number(process.hrtime.bigint() - start) / 1e9;
-      assert.ok(s < 2, `${doc}: ${what} took ${s.toFixed(2)} s`);
+      assert.ok(s < 5, `${doc}: ${what} took ${s.toFixed(2)} s`);
     }
   }
 });
