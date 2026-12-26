@@ -3,7 +3,7 @@
 // layout-2 install (a child, `node <folder>/node_modules/<name>/docs/devteam/scripts/cli.mjs hub`, run in
 // the dashboard's project), and in its own process as today otherwise. Checks are numbered as in the ticket's spec.
 // The tree is generated once at this checkout's HEAD with the whole overlay; each dashboard runs the
-// tree's cli.mjs in a project, with a scratch HOME, its hub port and instance block from free ports (never
+// tree's cli.mjs in a project, with a scratch HOME, its ports from the block this process holds (never
 // 4320), and every DEVTEAM_* but the test's own unset (test/lib/kit.mjs). Which process serves the hub is
 // read from /proc: the one listening on the hub port, and its cwd. Linux only.
 // Drift skips, naming it (the parity run reports both), so a regular PR is never failed here: manifest
@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { freePort } from './lib/kit.mjs';
+import { PORTS } from './lib/kit.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tool = path.join(root, 'test', 'split', 'split.mjs');
@@ -28,6 +28,12 @@ const NAME = '@sanctuarycomputer/devteam';
 const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|npm_config_)/i.test(k)));
 const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', env: base, maxBuffer: 1 << 28, timeout: 180_000, ...o });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'split-hub-pointer-'));
+// Ports: +0 to +49 of the block, each given once, to a hub or a dashboard; the instance block a hub scans is
+// +50 to +74, where nothing listens. A port the OS picked and let go of can be given again: when a dashboard
+// got its own hub's port, the hub found a server there that is no hub and gave up for good (kit-2021).
+const INSTANCES = PORTS + 50;
+let given = 0;
+const nextPort = () => { assert.ok(given < 50, 'the file has used the 50 ports it gives'); return PORTS + given++; };
 const sleep = (n) => new Promise((r) => setTimeout(r, n));
 // a bounded wait: the value, or null once ms have passed (the assertion after it names what was wanted)
 const waitFor = async (f, ms = 30000) => { for (const end = Date.now() + ms; ;) { const v = await f(); if (v) return v; if (Date.now() > end) return null; await sleep(100); } };
@@ -81,7 +87,7 @@ let pinPair = null, prune = null;
 if (!SKIP && made.status === 0) {
   const SRC = path.join(tmp, 'src');
   fs.mkdirSync(SRC);
-  const plain = { ...base, HOME: path.join(tmp, 'init-home'), DEVTEAM_HUB_PORT: String(await freePort()) };
+  const plain = { ...base, HOME: path.join(tmp, 'init-home'), DEVTEAM_HUB_PORT: String(nextPort()) };
   const tar = run('git', ['-C', root, 'archive', sha], { encoding: 'buffer' });
   assert.equal(run('tar', ['-x', '-f', '-', '-C', SRC], { input: tar.stdout }).status, 0, 'the source extracts');
   const git = (dir, ...a) => assert.equal(run('git', ['-C', dir, ...a], { env: plain }).status, 0, `git ${a.join(' ')}`);
@@ -157,12 +163,42 @@ function fromOf(pid, hub) {
 // every process running from an install
 const runningFrom = (hub, folder) => fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((pid) => fromOf(pid, hub) === folder);
 
+// what a pid is, for a message
+const named = (pid) => { try { return `${pid} (${fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim().slice(-160)})`; } catch { return String(pid); } };
+// every process that holds an install as packagePrune reads it (its cwd, an open file, a word of its command
+// line), and how, for a message
+function holders(hub, folder) {
+  const dir = path.join(fs.realpathSync(hub), folder);
+  const inside = (p) => p === dir || p?.startsWith(`${dir}/`);
+  const link = (p) => { try { return fs.readlinkSync(p); } catch { return null; } };
+  const out = [];
+  for (const pid of fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+    const how = [];
+    const cwd = link(`/proc/${pid}/cwd`);
+    if (inside(cwd)) how.push('its cwd');
+    // a word as written, and where it leads now
+    const leads = (w) => { const q = path.resolve(cwd ?? '/', w); if (inside(q)) return true; try { return inside(fs.realpathSync(q)); } catch { return false; } };
+    try { if (fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').some((w) => w.includes('/') && leads(w))) how.push('its command line'); } catch {}
+    try { for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) { const l = link(`/proc/${pid}/fd/${fd}`); if (inside(l)) how.push(`open ${path.relative(dir, l)}`); } } catch {}
+    if (how.length) out.push(`${named(pid)}: ${how.join(', ')}`);
+  }
+  return out;
+}
+// Pruning keeps an install while any process has a file of it open, and a dashboard opens every install's
+// at each read of current (200 ms apart here): a prune that meets one keeps the folder, rightly, for the
+// next prune. So prune until one removes something, for 10 s; then what the last left, and who held `folder`.
+async function pruned(hub, keep, folder) {
+  let held = [];
+  const removed = await waitFor(() => { const r = prune(hub, keep); if (!r.length) held = [...new Set([...held, ...holders(hub, folder)])]; return r.length ? r : null; }, 10000);
+  return { removed: removed ?? [], held: held.join('; ') || 'nothing seen' };
+}
+
 // ---- a dashboard from the tree, in a process group of its own ----
 const dashes = new Set();
 after(() => { for (const d of dashes) try { process.kill(-d.p.pid, 'SIGKILL'); } catch {} fs.rmSync(tmp, { recursive: true, force: true }); });
-async function dashboard(home, hubPort, portBase) {
-  const port = await freePort();
-  const env = { ...base, HOME: home, DEVTEAM_HUB_PORT: String(hubPort), DEVTEAM_PORT_BASE: String(portBase), DEVTEAM_OWN_KIT: '1', DEVTEAM_DASHBOARD_RESTART: 'off', DEVTEAM_HUB_POINTER_MS: '200', DEVTEAM_HUB_RETRY_MS: '300', DEVTEAM_RUN: path.join(KIT, `.run-${port}`) };
+async function dashboard(home, hubPort) {
+  const port = nextPort();
+  const env = { ...base, HOME: home, DEVTEAM_HUB_PORT: String(hubPort), DEVTEAM_PORT_BASE: String(INSTANCES), DEVTEAM_OWN_KIT: '1', DEVTEAM_DASHBOARD_RESTART: 'off', DEVTEAM_HUB_POINTER_MS: '200', DEVTEAM_HUB_RETRY_MS: '300', DEVTEAM_RUN: path.join(KIT, `.run-${port}`) };
   const p = spawn(process.execPath, [path.join(KIT, 'docs/devteam/scripts/cli.mjs'), 'dashboard', '--port', String(port)], { cwd: KIT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let out = '';
   p.stdout.on('data', (b) => { out += b; });
@@ -176,7 +212,8 @@ async function dashboard(home, hubPort, portBase) {
 }
 const hubList = async (hubPort) => { try { const r = await fetch(`http://127.0.0.1:${hubPort}/instances.json`, { headers: { 'sec-fetch-site': 'same-origin' }, signal: AbortSignal.timeout(3000) }); return await r.json(); } catch { return null; } };
 const hubAnswers = async (hubPort) => (await hubList(hubPort))?.hub === 1;
-const ports = async () => [await freePort(), await freePort()];
+// the dashboard's own words about its hub, for a message
+const hubSaid = (d) => d.log().split('\n').filter((l) => /\bhub\b/.test(l)).slice(-4).join(' | ') || 'nothing';
 
 test('P1: with current naming no install, an unverified one, a verified layout-1 one, a layout-2 one without cli.mjs, or one whose hub ends at once, the hub runs in the dashboard\'s own process', { skip: SKIP }, async () => {
   const cases = [
@@ -190,10 +227,12 @@ test('P1: with current naming no install, an unverified one, a verified layout-1
     const home = newHome();
     const f = make(home);
     if (f) point(home, f);
-    const [hubPort, portBase] = await ports();
-    const d = await dashboard(home, hubPort, portBase);
-    const pid = await waitFor(async () => (await hubAnswers(hubPort)) && listener(hubPort));
-    assert.equal(pid, d.p.pid, `${what}: the dashboard's own process serves the hub`);
+    const hubPort = nextPort();
+    const d = await dashboard(home, hubPort);
+    // a hub that says it won't serve never will: no wait for one
+    let gaveUp = false;
+    const pid = await waitFor(async () => ((await hubAnswers(hubPort)) && listener(hubPort)) || (gaveUp = /won't serve the hub/.test(d.log())));
+    assert.equal(gaveUp ? null : pid, d.p.pid, `${what}: the dashboard's own process serves the hub on ${hubPort} (listening there: ${named(listener(hubPort))}; the dashboard is ${d.p.pid} and said: ${hubSaid(d)})`);
     const list = await hubList(hubPort);
     assert.equal(typeof list?.kit, 'string', `${what}: the hub reports the project's kit, as today (${JSON.stringify(list.kit)})`);
     assert.match(d.log(), why, `${what}: the dashboard says why it runs the hub itself`);
@@ -206,8 +245,8 @@ test('P2: a verified layout-2 current runs the hub from its folder; current move
   const hub = path.join(home, '.devteam', 'hub');
   const A = install(home, '1.0.0'), B = install(home, '1.1.0'), U = install(home, '1.2.0', { verified: false });
   point(home, A.folder);
-  const [hubPort, portBase] = await ports();
-  const d = await dashboard(home, hubPort, portBase);
+  const hubPort = nextPort();
+  const d = await dashboard(home, hubPort);
   // P2a: the hub runs from A, in a child of its own
   const a = await waitFor(async () => { const pid = (await hubAnswers(hubPort)) && listener(hubPort); return pid && pid !== d.p.pid && fromOf(pid, hub) === A.folder ? pid : null; });
   assert.ok(a, `P2a: a process of its own running ${A.folder}'s cli.mjs serves the hub (listener ${listener(hubPort)}, the dashboard ${d.p.pid}, running from ${fromOf(listener(hubPort), hub)})`);
@@ -231,7 +270,8 @@ test('P2: a verified layout-2 current runs the hub from its folder; current move
   point(home, U.folder);
   await sleep(1000);
   assert.equal(listener(hubPort), b, 'P2d: B\'s process still serves the hub');
-  assert.deepEqual(prune(hub, [U.folder]), [A.folder], 'P2d: pruning removes A only');
+  const d1 = await pruned(hub, [U.folder], A.folder);
+  assert.deepEqual(d1.removed, [A.folder], `P2d: pruning removes A only (A was held by: ${d1.held})`);
   assert.ok(fs.existsSync(B.dir), 'P2d: B, held by its hub, is kept');
   // P2e: a child that dies is started again, from what current names (B, once current is back on it)
   point(home, B.folder);
@@ -242,7 +282,8 @@ test('P2: a verified layout-2 current runs the hub from its folder; current move
   process.kill(d.p.pid, 'SIGTERM');
   assert.ok(await waitFor(() => !alive(b2), 10000), 'P2f: B\'s hub stops with its dashboard');
   point(home, U.folder);
-  assert.deepEqual(prune(hub, [U.folder]), [B.folder], 'P2f: B, no longer held, is removed');
+  const f1 = await pruned(hub, [U.folder], B.folder);
+  assert.deepEqual(f1.removed, [B.folder], `P2f: B, no longer held, is removed (B was held by: ${f1.held})`);
   await d.stop();
 });
 
@@ -251,10 +292,10 @@ test('P3: two dashboards with the same verified current run one hub between them
   const hub = path.join(home, '.devteam', 'hub');
   const A = install(home, '1.0.0');
   point(home, A.folder);
-  const [hubPort, portBase] = await ports();
-  const x = await dashboard(home, hubPort, portBase);
+  const hubPort = nextPort();
+  const x = await dashboard(home, hubPort);
   assert.ok(await waitFor(async () => { const pid = (await hubAnswers(hubPort)) && listener(hubPort); return pid && fromOf(pid, hub) === A.folder; }), 'the first dashboard\'s hub runs from A');
-  const y = await dashboard(home, hubPort, portBase);
+  const y = await dashboard(home, hubPort);
   await sleep(3000);
   assert.equal(runningFrom(hub, A.folder).length, 1, `one process runs from A: ${runningFrom(hub, A.folder).join(', ')}`);
   assert.match(y.log(), /something answers on \d+; 1\.0\.0-\w+'s hub starts once it is free/, `the second says it waits: ${y.log().slice(-400)}`);
@@ -274,10 +315,10 @@ test('P4: close() stops the child hub while the dashboard lives on', { skip: SKI
   const hub = path.join(home, '.devteam', 'hub');
   const A = install(home, '1.0.0');
   point(home, A.folder);
-  const [hubPort] = await ports();
+  const hubPort = nextPort();
   const file = path.join(tmp, 'harness.mjs');
   fs.writeFileSync(file, HARNESS);
-  const h = spawn(process.execPath, [file, pathToFileURL(path.join(KIT, 'docs/devteam/scripts/lib/dashboard/hub.mjs')).href], { cwd: KIT, env: { ...base, HOME: home, DEVTEAM_HUB_PORT: String(hubPort), DEVTEAM_HUB_POINTER_MS: '200', DEVTEAM_HUB_RETRY_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const h = spawn(process.execPath, [file, pathToFileURL(path.join(KIT, 'docs/devteam/scripts/lib/dashboard/hub.mjs')).href], { cwd: KIT, env: { ...base, HOME: home, DEVTEAM_HUB_PORT: String(hubPort), DEVTEAM_PORT_BASE: String(INSTANCES), DEVTEAM_HUB_POINTER_MS: '200', DEVTEAM_HUB_RETRY_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   let out = '';
   h.stdout.on('data', (b) => { out += b; });
   h.stderr.on('data', (b) => { out += b; });
