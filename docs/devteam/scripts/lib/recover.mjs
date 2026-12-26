@@ -358,10 +358,13 @@ export function recoverOne() {
   // (only read here: it is written once the supervisor has really started, below)
   const hc = hostCheck({ start: true, write: false });
   if (hc.refused) return { say: `NOT started (${hc.refused})` };
-  if (dry) return { say: `would ${how}${tail}` };
   // its Stop hook: an ask of the owner left in its window with no Inbox question goes back to it.
-  // Written before the start is claimed, so a failed write leaves no claim behind
-  cmd = withSupervisorPolicy(cmd);
+  // Written before the start is claimed, so a failed write leaves no claim behind; a dry run writes
+  // nothing, and says the refusal a start would (kit-1929)
+  const guarded = withSupervisorPolicy(cmd, id ? 'resume_command' : 'agent_command', { write: !dry });
+  if (guarded.refused) return { say: `NOT started (${guarded.refused})` };
+  if (dry) return { say: `would ${how}${tail}` };
+  cmd = guarded.cmd;
   // Claimed before a window opens: a shell pane says nothing, so anyone who gets past the lock must
   // find this. Taken back on any exit that started nothing, so the next try doesn't wait it out.
   writeJson(SUPERVISOR_UP_FILE, { ...(rec ?? {}), starting: Date.now() });

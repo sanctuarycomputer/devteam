@@ -379,11 +379,22 @@ export function supervisorPolicy() {
   fs.writeFileSync(policy, `${JSON.stringify({ env: { DEVTEAM_SUPERVISOR_POLICY: policy }, hooks: { PreToolUse: bashOkHook(), Stop: [{ hooks: [{ type: 'command', command: `node '${path.join(mainRoot, 'docs', 'devteam', 'scripts', 'devteam.mjs')}' stop-ok --supervisor` }] }] } }, null, 2)}\n`);
   return policy;
 }
+// Why a Claude Code command can't take a policy of the kit's, or null: it has a --settings of its own
+// (setting names whose command it is), and Claude Code reads only the last one, so either the kit's or
+// the owner's would be dropped without a word (kit-1929). It never repeats the command: --settings can
+// hold inline JSON.
+const ownSettingsRefusal = (cmd, setting) => (/(^|[\s'"])--settings(?=[\s='"]|$)/.test(cmd) ? `${setting} in project/settings.md already has --settings, which would replace the kit's policy and its guards: drop it on origin's main branch, where a start reads it, and put what it sets in .claude/settings.local.json, which Claude Code reads beside the kit's` : null);
 // A Claude Code supervisor command with that policy: any other agent command as it is. Written only
 // where a supervisor is started (recover, restartSupervisor); a command that is only printed (the
 // by-hand line, which a read such as fleet status shows) writes nothing and names the file, which
 // that line's own first half writes (supervisorRecovery).
-export const withSupervisorPolicy = (cmd, { write = true } = {}) => (/^claude(\s|$)/.test(cmd ?? '') && !/\s--settings\s/.test(` ${cmd} `) ? cmd.replace(/^claude/, `claude --settings '${write ? supervisorPolicy() : supervisorPolicyFile()}'`) : cmd);
+// { cmd }, or { refused } when the command has a --settings of its own.
+export function withSupervisorPolicy(cmd, setting, { write = true } = {}) {
+  if (!/^claude(\s|$)/.test(cmd ?? '')) return { cmd };
+  const refused = ownSettingsRefusal(cmd, setting);
+  if (refused) return { refused };
+  return { cmd: cmd.replace(/^claude/, `claude --settings '${write ? supervisorPolicy() : supervisorPolicyFile()}'`) };
+}
 // The agent's trust in its folder, before it starts (agent_trust_command); a dialog left up is a finding.
 export function trustWorktree(wt, s, R) {
   if (s.agent_trust_command && typeof s.agent_trust_command !== 'string') warn('agent_trust_command is not a string (a shell command), so it was not run');
