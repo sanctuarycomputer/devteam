@@ -195,7 +195,7 @@ test('E17: a fence closes only on its own character, at least as long: a ``` ins
   assert.equal(t.output, '~~~\n## Output still');
 });
 
-test('E18: the arrow is the last one: a -> or → in the command is not it', () => {
+test('E18: an arrow inside the command\'s quotes or backticks is the command\'s own, not the cell\'s arrow', () => {
   assert.equal(quotedRedLine('node -e "a->b" -> expected: 1 (evidence/red-1.txt)'), 'expected: 1');
   assert.equal(quotedRedLine('jq ".a → .b" → got 2 (evidence/red-1.txt)'), 'got 2');
   const text = SPEC.replace('node test/x.mjs → AssertionError', 'node -e "x → y" test/x.mjs → AssertionError');
@@ -222,16 +222,32 @@ test('E21: CRLF: the command and output read as LF; the mutation keeps each line
   assert.equal(s.mutation, '-a\r\n+b\r');
 });
 
-test('E22: an arrow in the assertion doesn\'t cut the quote short: the longest quote the output holds counts, a shorter one only with 8 or more characters', () => {
+test('E22: the quote is all of what follows the first arrow outside quotes: an arrow in the assertion stays in it, and the output must hold the whole of it', () => {
   const cell = 'node t → AssertionError: 1 → 2 (evidence/red-1.txt)';
+  assert.equal(quotedRedLine(cell), 'AssertionError: 1 → 2');
   assert.equal(pickRedLine(cell, 'not ok 1\n  AssertionError: 1 → 2\n'), 'AssertionError: 1 → 2');
   assert.equal(pickRedLine(cell, 'not ok 1\n  got 2\n'), null, '"2" alone is no quote');
   assert.equal(pickRedLine('node t -> expected a->b (evidence/red-1.txt)', 'expected a->b'), 'expected a->b');
   assert.equal(pickRedLine('node t -> expected a->b (evidence/red-1.txt)', 'b\n'), null);
   assert.equal(pickRedLine('node -e "x->y" -> AssertionError: boom (evidence/red-1.txt)', 'AssertionError: boom'), 'AssertionError: boom', 'an arrow in the command still is no part of the quote');
-  const text = SPEC.replace('AssertionError: expected 1 (evidence', 'AssertionError: 1 → 2 (evidence');
-  assert.equal(why(run(text, { files: { 'evidence/red-1.txt': RED_1.replace('AssertionError: expected 1', 'AssertionError: 1 → 2') } }), 'red-evidence').ok, true);
-  assert.match(why(run(text, { files: { 'evidence/red-1.txt': RED_1.replace('AssertionError: expected 1', 'got 2') } }), 'red-evidence').why, /its quoted line isn't in/);
+});
+
+// each case through the whole check: the cell replaces the fixture's, and its evidence output holds `out`
+const RED_CASES = [
+  ['node -e "a->b" t -> got 2 (evidence/red-1.txt)', 'got 2', true, 'a short quote after a quoted command\'s own arrow'],
+  ['`jq ".a → .b" f` → 1 !== 2 (evidence/red-1.txt)', '1 !== 2', true, 'an arrow inside backticks'],
+  ['`node t.mjs` -> AssertionError: 1 → 2 (evidence/red-1.txt)', 'got 2', false, 'a -> cell with → in its assertion can\'t pass on the "2"'],
+  ['`node t.mjs` -> AssertionError: 1 → 2 (evidence/red-1.txt)', 'AssertionError: 1 → 2', true, 'the same cell, its whole line in the output'],
+  ['node t -> AssertionError: state 9 → expected done ok (evidence/red-1.txt)', 'expected done ok', false, 'no made-up prefix before an inner arrow'],
+  ['node t → AssertionError: 1 → 2 (evidence/red-1.txt)', 'AssertionError: 1 → 2', true, 'an inner arrow of the same kind'],
+];
+test('E24: the red seen cases, through the whole check', () => {
+  for (const [cell, out, ok, what] of RED_CASES) {
+    const text = SPEC.replace('node test/x.mjs → AssertionError: expected 1 (evidence/red-1.txt)', cell);
+    const r = why(run(text, { files: { 'evidence/red-1.txt': RED_1.replace('AssertionError: expected 1', out) } }), 'red-evidence');
+    assert.equal(r.ok, ok, `${what}: ${cell} / ${out}: ${r.why ?? ''}`);
+    if (!ok) assert.match(r.why, /its quoted line isn't in/, what);
+  }
 });
 
 test('E23: an evidence path with ./ or an absolute path to this ticket\'s folder counts; a folder that only ends like it, or myevidence/, does not', () => {
@@ -242,4 +258,11 @@ test('E23: an evidence path with ./ or an absolute path to this ticket\'s folder
   assert.equal(quotedRedLine(`node t → AssertionError: expected 1 (/data/x/${dir}/evidence/red-1.txt)`), 'AssertionError: expected 1');
   assert.match(why(run(cell('c-1/evidence/red-1.txt'), { dir }), 'red-evidence').why, /names c-1\/evidence\/red-1\.txt, which isn't beside this spec/);
   assert.match(why(run(cell('myevidence/red-1.txt'), { dir }), 'red-evidence').why, /names no evidence file/);
+});
+
+test('E25: ../<this ticket>/evidence/… resolves to this spec\'s folder; ../<another>/evidence/… does not', () => {
+  const dir = 'docs/devteam/project/tickets/sc-1';
+  const cell = (ref) => SPEC.replace('(evidence/red-1.txt)', `(${ref})`);
+  assert.equal(why(run(cell('../sc-1/evidence/red-1.txt'), { dir }), 'red-evidence').ok, true);
+  assert.match(why(run(cell('../sc-2/evidence/red-1.txt'), { dir }), 'red-evidence').why, /tickets\/sc-2\/evidence\/red-1\.txt, which isn't beside this spec/);
 });

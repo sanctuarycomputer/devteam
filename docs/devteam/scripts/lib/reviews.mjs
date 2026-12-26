@@ -1263,26 +1263,27 @@ export const noMutation = (m) => /^\s*none:\s*\S/i.test(String(m ?? '').replace(
 // An evidence file a cell names: evidence/<name>.txt, bare or after the ticket's folder (a folder
 // name that only ends in "evidence", myevidence/, is no evidence folder)
 export const EVIDENCE_REF = /(?<![\w@.-])(?:[\w@.-]+\/)*evidence\/[\w.-]+\.txt\b/;
-// what a red seen cell may quote: what follows each arrow (→, or -> where the cell has no →), less the
-// evidence file it names (bare, by its full path or an absolute one), quotes and backticks; the text
-// after the first arrow first. A command may hold an arrow of its own, and so may the assertion.
-export const redLineCandidates = (cell) => {
+// what a red seen cell quotes: everything after its first arrow (→ or ->) that stands outside backticks
+// and double quotes, less the evidence file it names (bare, by its full path or an absolute one) and the
+// quotes or backticks around it. An arrow inside a quoted command is the command's own; an arrow after
+// the first one is the assertion's own, so it stays in the quote.
+export const quotedRedLine = (cell) => {
   const c = String(cell ?? '');
-  const arrow = c.includes('→') ? '→' : '->';
-  const out = [];
-  for (let at = c.indexOf(arrow); at >= 0; at = c.indexOf(arrow, at + arrow.length)) {
-    out.push(c.slice(at + arrow.length).replace(new RegExp(`\\(?\\s*\\/?${EVIDENCE_REF.source}\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim());
+  let tick = false, dq = false, at = -1, len = 0;
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (ch === '`' && !dq) tick = !tick;
+    else if (ch === '"' && !tick) dq = !dq;
+    else if (!tick && !dq && (ch === '→' || (ch === '-' && c[i + 1] === '>'))) { at = i; len = ch === '→' ? 1 : 2; break; }
   }
-  return out;
+  if (at < 0) return '';
+  return c.slice(at + len).replace(new RegExp(`\\(?\\s*\\/?${EVIDENCE_REF.source}\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
 };
-// the line after the last arrow: what a cell quotes when no output is at hand to choose by
-export const quotedRedLine = (cell) => redLineCandidates(cell).at(-1) ?? '';
-// the line a cell quotes, by its output: the longest of its candidates the output holds. A shorter one
-// (an arrow in the command cut it, or one in the assertion did) counts only with 8 or more characters
-// besides spaces, so "AssertionError: 1 → 2" can't pass on the "2" alone. null: none is in the output.
+// the line a cell quotes, when its output holds the whole of it; null when it doesn't. No part of the
+// quote is dropped to make it fit: "AssertionError: 1 → 2" can't pass on the "2" alone.
 export const pickRedLine = (cell, output) => {
-  const out = redSquash(output);
-  return redLineCandidates(cell).find((q, i) => q && out.includes(redSquash(q)) && (i === 0 || q.replace(/\s/g, '').length >= 8)) ?? null;
+  const q = quotedRedLine(cell);
+  return q && redSquash(output).includes(redSquash(q)) ? q : null;
 };
 const redSquash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
@@ -1303,7 +1304,9 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       const cell = r[red] ?? '';
       const row = `row ${n + 1} (${r[0] || '?'})`;
       if (/^deferred:\s*plan task\s*\d+/i.test(cell) || !/(→|->)\s*\S/.test(cell)) return; // red-seen judges these
-      const named = cell.match(EVIDENCE_REF)?.[0]?.replace(/^(?:\.\/)+/, '');
+      let named = cell.match(EVIDENCE_REF)?.[0]?.replace(/^(?:\.\/)+/, '');
+      // ../<this ticket>/evidence/… reads from the spec's own folder: resolve it there
+      if (named?.startsWith('../') && io.dir) named = path.posix.normalize(`${io.dir}/${named}`);
       // a full path names this ticket's folder (io.dir), by its tail or whole; another's is no evidence here
       const own = named && `${io.dir}/${named.replace(/^.*?(evidence\/)/, '$1')}`;
       if (named && io.dir && named !== named.replace(/^.*?(evidence\/)/, '$1') && !(own === named || own.endsWith(`/${named}`) || named.endsWith(`/${own}`))) return bad.push(`${row} names ${named}, which isn't beside this spec (\`${io.dir}/evidence/\`)`);
