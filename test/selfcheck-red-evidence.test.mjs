@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { selfCheckEvidence, quotedRedLine, evidenceSections, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/questions.mjs';
+import { selfCheckEvidence, quotedRedLine, evidenceSections, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/reviews.mjs';
 import { SPEC, RED_1, setup } from './lib/pre-review-selfcheck.mjs';
 import { write } from './lib/kit.mjs';
 
