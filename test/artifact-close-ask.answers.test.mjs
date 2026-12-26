@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { harness, FRAMES, J } from './fixtures/artifact-viewer/harness.mjs';
+import { harness, FRAMES, J, setupWait } from './fixtures/artifact-viewer/harness.mjs';
 import { world, ASK, ASKS, REMIND, CARD, POSTS, HELD } from './lib/kit-1206-artifact-close-ask.mjs';
 import { oneWorld } from './lib/kit-1206-world.mjs';
 
@@ -46,6 +46,9 @@ test('the ask before a close (part 4 of 15: A2)', { skip: SKIP, timeout: 1500000
   // ---- A2: the words, by count and recipient ----
   await sub('A2: one note and the supervisor; two and a planner', async () => {
     const V = await visit('#library');
+    // Who a draft's notes go to is worked out from the Library's rows (avRecipient), and a dashboard whose builds take
+    // over 5 s answers from its last build, so the drafts' rows can come many seconds after the page (kit-1999)
+    await setupWait(V.p, `['ask-one', 'plan-ask'].every((at) => DATA.library?.artifacts?.some((a) => a.slug === 'two-pages' && a.at === at && a.title === 'Two pages'))`, "setup: the page's data lists two-pages at ask-one and plan-ask by its title");
     await openAt(V, 'ask-one');
     let s = await askedBy(V, 'x', 'A2 one');
     assert.equal(s.tx, "1 note on Two pages isn't handed over yet. The supervisor won't start on it until you do.", 'A2: one note, the supervisor');

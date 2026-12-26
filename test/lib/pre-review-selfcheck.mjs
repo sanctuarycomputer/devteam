@@ -1,6 +1,7 @@
 // The fixture the pre-review self-check's tests share (worker.md §4): a spec and a plan that pass every
 // check, and a threads fixture with a feature, a ticket maker, a commit onto ticket/<id>, and selfcheck.
 // kit PR #1087: split out of test/pre-review-selfcheck.test.mjs with its A8 and A10.
+import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, write, json } from './kit.mjs';
 
@@ -10,18 +11,40 @@ export const SPEC = `# Spec
 
 | claim | source |
 |---|---|
-| send logs a message | scripts/devteam.mjs:100 |
+| send logs a message | docs/devteam/scripts/devteam.mjs:1 |
 
 ## Acceptance
 
 | check | done-when | fails when | red seen |
 |---|---|---|---|
-| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 |
+| C1 | it works | the call is removed | node test/x.mjs → AssertionError: expected 1 (evidence/red-1.txt) |
 | C2 | it lasts | the write is dropped | deferred: plan task 2 |
 
 ## Refusals and edges
 
 - interrupted halfway: n/a, because it writes one line
+`;
+// the red run behind SPEC's C1 (worker.md §4): its mutation adds a file main doesn't have, so it applies
+// to any main; its output holds C1's quoted line
+export const RED_1 = `## Mutation
+
+\`\`\`diff
+--- /dev/null
++++ b/src/selfcheck-mutant.mjs
+@@ -0,0 +1 @@
++export const broken = true;
+\`\`\`
+
+## Command
+
+node test/x.mjs
+
+## Output
+
+\`\`\`
+not ok 1 - it works
+  AssertionError: expected 1
+\`\`\`
 `;
 export const PLAN = `# Plan
 
@@ -52,7 +75,9 @@ export function setup(name) {
   const commit = (id, files) => {
     const branches = F.g(['branch', '--list', `ticket/${id}`], F.old);
     F.g(branches ? ['checkout', '-q', `ticket/${id}`] : ['checkout', '-q', '-b', `ticket/${id}`, 'main'], F.old);
-    for (const [f, t] of Object.entries(files)) write(path.join(F.old, `docs/devteam/project/tickets/${id}/${f}`), t);
+    // a spec carries its red runs' evidence, as a worker commits it beside the spec (kept unless a test names its own)
+    if (files['spec.md'] !== undefined && !('evidence/red-1.txt' in files)) files = { ...files, 'evidence/red-1.txt': RED_1 };
+    for (const [f, t] of Object.entries(files)) if (t === null) fs.rmSync(path.join(F.old, `docs/devteam/project/tickets/${id}/${f}`), { force: true }); else write(path.join(F.old, `docs/devteam/project/tickets/${id}/${f}`), t);
     F.g(['add', '-A', `docs/devteam/project/tickets/${id}`], F.old);
     F.g(['commit', '-qm', `${id} records`], F.old);
     const sha = F.g(['rev-parse', 'HEAD'], F.old);

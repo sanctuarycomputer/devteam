@@ -41,7 +41,15 @@ const RF = `(() => {
   const si = window.setInterval;
   window.setInterval = function (f, ms, ...a) { return f && f === window.load && ms === 10000 ? 0 : si.call(this, f, ms, ...a); };
   const f0 = window.fetch;
-  const S = window.__rf = { refuse: {}, ok: {}, hold: null, reviewFail: null, changed: [], posts: [], opened: [], reports: [] };
+  const S = window.__rf = { refuse: {}, ok: {}, hold: null, reviewFail: null, changed: [], posts: [], opened: [], reports: [], flushers: 0, late: 0 };
+  // a data read that works, and a failure report the server takes, each send what waits in the tab
+  // (flushFailures); so does a press that worked, and reset() has waited for those. S.flushers: how many of the
+  // first two are under way, each until a turn after the page has its answer
+  const over = () => setTimeout(() => { S.flushers--; }, 0);
+  const counted = async (get) => {
+    S.flushers++;
+    try { return await get(); } catch (e) { over(); throw e; }
+  };
   window.open = (u) => { S.opened.push(String(u)); return null; };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   window.fetch = async (u, o) => {
@@ -49,7 +57,7 @@ const RF = `(() => {
     const method = String(o?.method || 'GET').toUpperCase();
     const m = /^\\/api\\/([a-z-]+)/.exec(url);
     // the page's failure reports (for the box's operator) are kept apart from the owner's posts, and reach the server
-    if (method === 'POST' && m && m[1] === 'action-failure') { S.reports.push(JSON.parse(o.body)); return f0(u, o); }
+    if (method === 'POST' && m && m[1] === 'action-failure') { S.reports.push(JSON.parse(o.body)); const r = await counted(() => f0(u, o)); over(); return r; }
     if (method === 'POST' && m) {
       S.posts.push(m[1]);
       if (S.hold) await S.hold;
@@ -57,13 +65,23 @@ const RF = `(() => {
       if (Object.hasOwn(S.ok, m[1])) return json(200, S.ok[m[1]]);
     }
     if (method === 'GET' && m && m[1] === 'review' && S.reviewFail) return json(S.reviewFail.status, { error: S.reviewFail.error });
-    const r = await f0(u, o);
-    if (method === 'GET' && url.startsWith('/api/data') && S.changed.length && r.ok) {
-      const j = await r.json();
-      for (const q of j.questions || []) if (S.changed.includes(q.id)) q.result_status = 'changed';
-      return new Response(JSON.stringify(j), { status: r.status, headers: new Headers(r.headers) });
+    if (method === 'GET' && url.startsWith('/api/data')) {
+      // S.late: this many calls from now, one read is answered 300 ms late
+      const late = S.late > 0 && --S.late === 0;
+      const r = await counted(async () => {
+        const got = await f0(u, o);
+        if (late) await new Promise((ok) => setTimeout(ok, 300));
+        if (!S.changed.length || !got.ok) return got;
+        const j = await got.json();
+        for (const q of j.questions || []) if (S.changed.includes(q.id)) q.result_status = 'changed';
+        return new Response(JSON.stringify(j), { status: got.status, headers: new Headers(got.headers) });
+      });
+      // the page takes the answer by its text(), then goes on in the same turn (boot.ts, loadNow)
+      const text = r.text.bind(r);
+      r.text = async () => { try { return await text(); } finally { over(); } };
+      return r;
     }
-    return r;
+    return f0(u, o);
   };
 })();`;
 const SHOWN = "flashState().list().map((e) => ({ key: e.key, tone: e.tone, text: e.text, detail: e.detail, at: e.at, clears: e.clears, action: e.action?.label ?? null }))";
@@ -473,16 +491,31 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     const Q = 'devteam:action-failures';
     const queued = () => p.ev(`JSON.parse(sessionStorage.getItem(${J(Q)}) || 'null')`);
     await soon('!!presence.you()?.id && !!DATA?.project', 'the page knows its project and person');
-    // A read of the page's data that works sends what waits, as it should. One still under way, or one presence
-    // asks for, could do that between two steps here: those reads are held until the end (and then go on).
-    await p.ev(`(async () => {
-      while (loading) await loading.catch(() => {});
+    // A read of the page's data that works sends what waits, as it should, and so does a report the server takes.
+    // One still under way, or a read presence asks for, could do that between two steps here: those under way are
+    // waited out, and new reads held until the end (and then go on). `loading` alone doesn't say: two forced reads
+    // behind one start together, and the first to end clears it. So on every run one of two is made late (kit-2010).
+    const under = await p.ev(`(async () => {
+      const end = Date.now() + 20000;
+      const quiet = async () => {
+        while (loading || window.__rf.flushers) {
+          if (Date.now() > end) throw new Error('after 20 s the page still has requests under way: loading ' + !!loading + ', flushers ' + window.__rf.flushers);
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      };
+      await quiet();
+      window.__rf.late = 2;
+      load(); load({ force: true }); load({ force: true });
+      await quiet();
       const f = window.fetch;
       const held = new Promise((r) => { window.__readsGo = () => { window.fetch = window.__f1 = f; r(); }; });
       window.fetch = window.__f1 = (u, o) => (String(u).startsWith('/api/data') ? held.then(() => f(u, o)) : f(u, o));
-      return true;
+      // a request that ended has been counted down by now; the late one has not
+      await new Promise((r) => setTimeout(r, 50));
+      return window.__rf.flushers;
     })()`);
     try {
+      assert.equal(under, 0, 'a request that can empty the queue is still under way');
       // the server out of reach: the report waits in the tab, the newest 20 of them
       const down = `window.__f1 ??= window.fetch; window.fetch = (u, o) => /action-failure/.test(String(u)) ? (window.__tries = (window.__tries || 0) + 1, Promise.reject(new TypeError('Failed to fetch'))) : window.__f1(u, o); window.__tries = 0;`;
       const up = `window.__f1 ??= window.fetch; window.fetch = (u, o) => { if (/action-failure/.test(String(u))) { (window.__sent ??= []).push(JSON.parse(o.body)); return Promise.resolve(new Response('{"ok":true}', { status: 200 })); } return window.__f1(u, o); }; window.__sent = [];`;
