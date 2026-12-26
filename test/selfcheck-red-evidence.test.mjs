@@ -1,0 +1,102 @@
+// The spec self-check reads the red runs and citations against files (worker.md §4): each acceptance
+// row that isn't deferred names a committed evidence file (the mutation, the command, its output), its
+// quoted line is in that output and says more than "failed", and the mutation applies to main; every
+// Today (sources) path:line is a line main has, and a backticked path:line elsewhere in the spec is one
+// Today cites. Until RED_EVIDENCE_FROM a gap warns, so drafts in flight at the release still pass. One
+// assertion per behaviour, each with its mutant named in the PR.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { selfCheckEvidence, quotedRedLine, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/questions.mjs';
+import { SPEC, RED_1, setup } from './lib/pre-review-selfcheck.mjs';
+
+const AFTER = Date.parse(`${RED_EVIDENCE_FROM}T00:00:00Z`) + 1000;
+const BEFORE = Date.parse(`${RED_EVIDENCE_FROM}T00:00:00Z`) - 1000;
+const FILES = { 'evidence/red-1.txt': RED_1 };
+const MAIN = { 'docs/devteam/scripts/devteam.mjs': 400, 'src/a.mjs': 10 };
+const io = (o = {}) => ({ read: (f) => (o.files ?? FILES)[f] ?? null, applies: () => o.applies ?? true, lineCount: (p) => (o.main ?? MAIN)[p] ?? null });
+const why = (res, check) => res.find((c) => c.check === check);
+const run = (text, o, now = AFTER) => selfCheckEvidence(text, io(o), { now });
+
+test('E1: the fixture spec, with its evidence, passes both checks', () => {
+  const res = run(SPEC);
+  assert.deepEqual(res.map((c) => [c.check, c.ok]), [['red-evidence', true], ['citations', true]], JSON.stringify(res));
+});
+
+test('E2: a red run that names no evidence file fails red-evidence', () => {
+  const r = why(run(SPEC.replace(' (evidence/red-1.txt)', '')), 'red-evidence');
+  assert.equal(r.ok, false);
+  assert.match(r.why, /row 1 \(C1\) names no evidence file/);
+});
+
+test('E3: an evidence file not committed beside the spec fails', () => {
+  const r = why(run(SPEC, { files: {} }), 'red-evidence');
+  assert.match(r.why, /evidence\/red-1\.txt isn't committed beside the spec/);
+});
+
+test('E4: evidence missing its mutation, command or output fails, naming the section', () => {
+  const r = why(run(SPEC, { files: { 'evidence/red-1.txt': RED_1.replace('## Command', '## Notes') } }), 'red-evidence');
+  assert.match(r.why, /has no ## Command/);
+});
+
+test('E5: a quoted line not in the output fails', () => {
+  const r = why(run(SPEC, { files: { 'evidence/red-1.txt': RED_1.replace('AssertionError: expected 1', 'TypeError: x is undefined') } }), 'red-evidence');
+  assert.match(r.why, /its quoted line isn't in evidence\/red-1\.txt's output/);
+});
+
+test('E6: a quoted line that only says it failed fails, whatever the output', () => {
+  for (const bare of ['fails', 'FAIL', 'error', 'not ok', '1 failing', 'exit 1', 'red']) {
+    const text = SPEC.replace('AssertionError: expected 1 (evidence', `${bare} (evidence`);
+    const r = why(run(text, { files: { 'evidence/red-1.txt': RED_1.replace('not ok 1', `${bare}\nnot ok 1`) } }), 'red-evidence');
+    assert.match(r.why ?? '', /says only that it failed/, `"${bare}"`);
+  }
+});
+
+test('E7: a mutation that does not apply to main fails; one the check cannot judge does not', () => {
+  assert.match(why(run(SPEC, { applies: false }), 'red-evidence').why, /mutation doesn't apply to main/);
+  assert.equal(why(run(SPEC, { applies: null }), 'red-evidence').ok, true);
+});
+
+test('E8: a deferred row and a row with no red run are left to red-seen', () => {
+  const text = SPEC.replace('node test/x.mjs → AssertionError: expected 1 (evidence/red-1.txt)', 'deferred: plan task 1');
+  assert.equal(why(run(text, { files: {} }), 'red-evidence').ok, true);
+});
+
+test('E9: a Today citation of a file main lacks, or past its end, fails citations', () => {
+  assert.match(why(run(SPEC, { main: { 'src/a.mjs': 10 } }), 'citations').why, /Today cites docs\/devteam\/scripts\/devteam\.mjs:1, but there's no docs\/devteam\/scripts\/devteam\.mjs at main/);
+  assert.match(why(run(SPEC.replace('devteam.mjs:1 |', 'devteam.mjs:900-905 |')), 'citations').why, /has 400 lines at main/);
+});
+
+test('E10: a backticked path:line in the body that Today does not cite fails; a host:port or a file main lacks does not', () => {
+  const text = SPEC.replace('## Refusals and edges', 'The check reads `src/a.mjs:3`.\n\n## Refusals and edges');
+  assert.match(why(run(text), 'citations').why, /`src\/a\.mjs:3` is cited in the spec but not in Today \(sources\)/);
+  const inRange = SPEC.replace('devteam.mjs:1 |', 'devteam.mjs:1-50 |').replace('## Refusals and edges', 'See `docs/devteam/scripts/devteam.mjs:20`.\n\n## Refusals and edges');
+  assert.equal(why(run(inRange), 'citations').ok, true, 'a line inside a cited range is cited');
+  const notCode = SPEC.replace('## Refusals and edges', 'It listens on `127.0.0.1:3000` and `example.com:443`, and makes `src/new.mjs:4`.\n\n## Refusals and edges');
+  assert.equal(why(run(notCode), 'citations').ok, true);
+});
+
+test('E11: before RED_EVIDENCE_FROM a gap is a warning, not a failure', () => {
+  const r = why(run(SPEC.replace(' (evidence/red-1.txt)', ''), {}, BEFORE), 'red-evidence');
+  assert.equal(r.ok, true);
+  assert.match(r.warn, new RegExp(`names no evidence file .*a warning until ${RED_EVIDENCE_FROM}, then it fails`));
+});
+
+test('E12: the quoted line is what follows the arrow, less its evidence file and quotes', () => {
+  assert.equal(quotedRedLine('npm test → `AssertionError: expected 1` (evidence/red-2.txt)'), 'AssertionError: expected 1');
+  assert.equal(quotedRedLine('npm test -> evidence/red-2.txt "x is 3"'), 'x is 3');
+});
+
+test('E13: selfcheck spec reads the committed evidence and applies the mutation to main with git', () => {
+  const { F, add, commit, sc } = setup('selfcheck-red-evidence');
+  try {
+    add('sre-01-ev');
+    commit('sre-01-ev', { 'spec.md': SPEC });
+    const ok = sc('sre-01-ev', ['spec']).out.checks;
+    assert.deepEqual(ok.filter((c) => /red-evidence|citations/.test(c.check)).map((c) => [c.check, c.ok, c.warn ?? null]), [['red-evidence', true, null], ['citations', true, null]], JSON.stringify(ok));
+    // a mutation whose context main doesn't have: git apply --check refuses it
+    commit('sre-01-ev', { 'evidence/red-1.txt': RED_1.replace('--- /dev/null\n+++ b/src/selfcheck-mutant.mjs\n@@ -0,0 +1 @@\n', '--- a/src/absent.mjs\n+++ b/src/absent.mjs\n@@ -1 +1 @@\n-export const ok = true;\n') });
+    const bad = sc('sre-01-ev', ['spec']).out.checks.find((c) => c.check === 'red-evidence');
+    assert.equal(bad.ok, Date.now() < Date.parse(`${RED_EVIDENCE_FROM}T00:00:00Z`), JSON.stringify(bad));
+    assert.match(bad.why ?? bad.warn, /mutation doesn't apply to main/);
+  } finally { F.done(); }
+});

@@ -131,6 +131,7 @@ import { remediationDenied } from './remediation.mjs';
 import { remediationDeniedWords } from './remediation.mjs';
 import { remediationOf } from './remediation.mjs';
 import { repo } from './repos.mjs';
+import { repoOfTicketId } from './repos.mjs';
 import { repoReadable } from './repos.mjs';
 import { reservedFor } from './answers.mjs';
 import { reservedWords } from './answers.mjs';
@@ -879,6 +880,81 @@ export function selfCheckDraft(stage, text) {
   add('tasks-buildable', noFiles.length ? `Task ${noFiles.join(', ')} name(s) no files (a Files: line)` : noModel.length ? `Task ${noModel.join(', ')} carry no Model: fast or strong line` : null);
   return res;
 }
+// The spec's red runs and citations, checked against files rather than read as text (worker.md §4).
+// Each acceptance row that isn't deferred names a committed evidence file, evidence/red-<row>.txt
+// beside the spec, holding the mutation (a unified diff), the command, and the output it printed; the
+// row's quoted line must be in that output, and be more than a bare "fail" or "error"; the mutation
+// must apply to main. Every path:line in Today (sources) must exist at main, and every backticked
+// path:line in the rest of the spec must be one Today cites. Nothing is run. Until RED_EVIDENCE_FROM
+// a gap is a warning, so drafts already in flight when the rule shipped still pass.
+export const RED_EVIDENCE_FROM = '2027-01-04';
+const CITE_RE = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?/g;
+const SHAPE_ONLY = /^(?:not ok|fail(?:s|ed|ing|ure)?|errors?|red|x|✗|exit(?: code)? ?\d+|\d+ (?:fail(?:s|ed|ing|ures?)?|errors?))$/i;
+export const evidenceSections = (text) => {
+  const lines = String(text ?? '').split('\n');
+  const strip = (b) => (b ? b.filter((l) => !/^\s*```/.test(l)).join('\n').trim() : null);
+  return { mutation: strip(mdSection(lines, /^##\s+Mutation\b/i)), command: strip(mdSection(lines, /^##\s+Command\b/i)), output: strip(mdSection(lines, /^##\s+Output\b/i)) };
+};
+// the line a red seen cell quotes: what follows the arrow, less the evidence file it names, quotes and backticks
+export const quotedRedLine = (cell) => {
+  const m = String(cell ?? '').match(/(?:→|->)\s*([\s\S]*)$/);
+  if (!m) return '';
+  return m[1].replace(/\(?\s*\bevidence\/[\w.-]+\.txt\b\s*\)?/g, '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
+};
+const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+// a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
+const citesIn = (s) => [...String(s ?? '').matchAll(CITE_RE)].map((m) => ({ path: m[1], from: Number(m[2]), to: Number(m[3] ?? m[2]), text: m[0] })).filter((c) => !c.path.startsWith('.') && !/^[\d.]+$/.test(c.path) && !/(^|\/)(node_modules|dist|build|tmp|coverage)\//.test(c.path));
+// io: { read(rel) → text|null (a file beside the spec in the committed draft), applies(diff) → true|false|null
+// (null: couldn't tell), lineCount(path) → number|null (null: no such file at main) }
+export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
+  const lines = String(text ?? '').split('\n');
+  const res = [];
+  const warnOnly = now < Date.parse(`${RED_EVIDENCE_FROM}T00:00:00Z`);
+  const add = (check, why) => res.push(!why ? { check, ok: true } : warnOnly ? { check, ok: true, warn: `${why} (a warning until ${RED_EVIDENCE_FROM}, then it fails)` } : { check, ok: false, why });
+  const list = (bad) => (bad.length ? bad.slice(0, 3).join('; ') + (bad.length > 3 ? `; and ${bad.length - 3} more` : '') : null);
+  const acc = mdTables(lines).find((t) => t.header.some((h) => /red seen/.test(h)));
+  if (acc) {
+    const red = acc.header.findIndex((h) => /red seen/.test(h));
+    const bad = [];
+    acc.rows.filter((r) => r.some(Boolean)).forEach((r, n) => {
+      const cell = r[red] ?? '';
+      const row = `row ${n + 1} (${r[0] || '?'})`;
+      if (/^deferred:\s*plan task\s*\d+/i.test(cell) || !/(→|->)\s*\S/.test(cell)) return; // red-seen judges these
+      const file = cell.match(/\bevidence\/[\w.-]+\.txt\b/)?.[0];
+      if (!file) return bad.push(`${row} names no evidence file (\`evidence/red-${n + 1}.txt\`: the mutation, the command, its output)`);
+      const ev = io.read(file);
+      if (ev === null || ev === undefined) return bad.push(`${row}: ${file} isn't committed beside the spec`);
+      const s = evidenceSections(ev);
+      const gap = ['mutation', 'command', 'output'].filter((k) => !s[k]);
+      if (gap.length) return bad.push(`${row}: ${file} has no ${gap.map((k) => `## ${k[0].toUpperCase()}${k.slice(1)}`).join(', ')}`);
+      const q = quotedRedLine(cell);
+      if (!q || SHAPE_ONLY.test(q.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${q}" says only that it failed; quote the assertion's own line`);
+      if (!squash(s.output).includes(squash(q))) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
+      if (io.applies(s.mutation) === false) return bad.push(`${row}: ${file}'s mutation doesn't apply to main`);
+    });
+    add('red-evidence', list(bad));
+  }
+  const today = mdSection(lines, /^##\s+Today\b/i);
+  if (today) {
+    const cited = citesIn(today.join('\n'));
+    const bad = [];
+    for (const c of cited) {
+      const n = io.lineCount(c.path);
+      if (n === undefined) continue; // no main to read: can't tell
+      if (n === null) bad.push(`Today cites ${c.text}, but there's no ${c.path} at main`);
+      else if (c.to > n || c.from < 1) bad.push(`Today cites ${c.text}, but ${c.path} has ${n} lines at main`);
+    }
+    const at = lines.findIndex((l) => /^##\s+Today\b/i.test(l.trim()));
+    const rest = lines.filter((_, i) => i < at || i > at + today.length).join('\n');
+    for (const m of rest.matchAll(/`([^`\n]+)`/g)) for (const c of citesIn(m[1])) {
+      // only a file main has: a host:port or a name that isn't a path here is no code claim
+      if (typeof io.lineCount(c.path) !== 'number') continue;
+      if (!cited.some((t) => t.path === c.path && c.from >= t.from && c.to <= t.to)) bad.push(`\`${c.text}\` is cited in the spec but not in Today (sources)`);
+    }
+    add('citations', list([...new Set(bad)]));
+  }
+  return res;
+}
 // The rules to tick at a stage: this fleet's most cited in the last 7 days, else of all time, else the kit's.
 export function selfCheckRules(stage) {
   let st = null;
@@ -1114,6 +1190,42 @@ export function selfCheckUnderLimit(stage) {
 // selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]
 // It runs in a child of its own under the time limit, in a process group of its own, so a git or a
 // read that waits for good is stopped, whole, and the worker hears why instead of going silent.
+// The reads selfCheckEvidence needs: files beside the spec on the ticket's branch, and main of the
+// repo the ticket's code is in (its component's), for the mutation and the citations. Read-only: the
+// mutation is checked against a throwaway index of main, never applied to a checkout.
+function evidenceIo(R, ref, id) {
+  const dir = draftPath(R, id, 'spec').replace(/\/spec\.md$/, '');
+  const C = repoOfTicketId(id);
+  const main = C.mainRef();
+  const cwd = C.name === 'home' ? (HOME_CWD ?? process.cwd()) : C.root;
+  // a file's lines at main: in the ticket's code repo, else home's (records cite both); null: neither has it; undefined: no main
+  const H = repo('home');
+  const memo = new Map();
+  const lineCount = (p) => {
+    if (memo.has(p)) return memo.get(p);
+    let n;
+    for (const X of C === H ? [C] : [C, H]) {
+      const m = X.mainRef();
+      if (!m) continue;
+      const t = X.git(['show', `${m}:${p}`]);
+      if (t !== null) { n = t.split('\n').length; break; }
+      n = null;
+    }
+    memo.set(p, n);
+    return n;
+  };
+  const applies = (diff) => {
+    if (!main) return null;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-selfcheck-'));
+    try {
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index'), GIT_OPTIONAL_LOCKS: '0' };
+      fs.writeFileSync(path.join(tmp, 'm.diff'), diff.endsWith('\n') ? diff : `${diff}\n`);
+      execFileSync('git', ['read-tree', main], { cwd, env, stdio: 'ignore', timeout: 60000 });
+      try { execFileSync('git', ['apply', '--check', '--cached', path.join(tmp, 'm.diff')], { cwd, env, stdio: 'ignore', timeout: 60000 }); return true; } catch { return false; }
+    } catch { return null; } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  };
+  return { read: (rel) => (ref ? R.git(['show', `${ref}:${dir}/${rel}`]) : null), applies, lineCount };
+}
 export function cmdSelfcheck() {
   const stage = positional[0];
   if (!SELFCHECK_STAGES.includes(stage)) die('usage: selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]   (worker.md §4: before a spec or plan review)');
@@ -1127,6 +1239,7 @@ export function cmdSelfcheck() {
   const draft = draftBlob(R, id, stage, ref);
   if (text === null) die(`no ${stage}.md for ${id} on ticket/${id}: commit the draft first; the self-check reads what the reviewer will`);
   const checks = selfCheckDraft(stage, text);
+  if (stage === 'spec') checks.push(...selfCheckEvidence(text, evidenceIo(R, ref, id)));
   const { from, rules } = selfCheckRules(stage);
   // ticks: "<n>: evidence" (n from the list printed) or "<rule>: evidence"
   const ticks = listFlag('tick');
@@ -1151,7 +1264,7 @@ export function cmdSelfcheck() {
   }
   if (flags.json) { json({ stage, ticket: id, sha, ok, recorded: record, checks, rules_from: from, rules: rules.map((r) => ({ ...r, ticked: ticked.get(r.rule) ?? null })), problems: tickProblems }); if (!ok) process.exitCode = 1; return; }
   const said = [`self-check of ${id}'s ${stage} at ${sha ? sha.slice(0, 12) : '?'}${ok ? ': PASS' : ': not yet'}`, '', 'checks on the draft:'];
-  for (const c of checks) said.push(`  ${c.ok ? 'ok  ' : 'FAIL'} ${c.check}${c.ok ? '' : `: ${c.why}`}`);
+  for (const c of checks) said.push(`  ${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.check}${!c.ok ? `: ${c.why}` : c.warn ? `: ${c.warn}` : ''}`);
   said.push('', `the rules ${stage} reviews here block on most (${from}); tick each with what you checked:`);
   rules.forEach((r, i) => said.push(`  ${i + 1}. [${ticked.has(r.rule) ? 'x' : ' '}] ${r.rule}${r.count ? ` ×${r.count}` : ''}: ${r.hint}`));
   for (const p of tickProblems) said.push(`  ! ${p}`);
