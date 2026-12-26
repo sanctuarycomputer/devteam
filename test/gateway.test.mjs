@@ -3283,6 +3283,11 @@ describe('C5l and C5m: a real ticket/<id> draft in Chrome', () => {
     assert.deepEqual({ requested: d.reqs.filter((x) => x.file === 'nested.html').map((x) => `${x.dest}/${x.site} ${x.status}`), rendered }, { requested: [], rendered: false });
   });
 });
+test('C5l and C5m let go of their ports: a test after them can bind the hub\'s, P, P + 1 and P + 23', async () => {
+  const held = [];
+  for (const [name, port] of [['the hub\'s', HUB], ['P', P], ['P + 1', P + 1], ['P + 23', P + 23]]) if (!(await bindable(port))) held.push(name);
+  assert.deepEqual(held, []);
+});
 test('kit-2019: freePort never gives a port twice in one file', async () => {
   const ports = [];
   for (let i = 0; i < 2000; i++) ports.push(await freePort());
@@ -3327,11 +3332,6 @@ test('kit-2019: two gateway test files at once have ranges of their own, and a r
     const held = await listenOn(http.createServer(), P + 24);
     try { await assert.rejects(listenOn(http.createServer(), P + 24), /port \d+ \(P \+ 24\) of its range \d+\.\.\d+ is taken/); } finally { await new Promise((r) => held.close(r)); }
   } finally { for (const c of kids) if (c.exitCode === null) { const gone = new Promise((r) => c.on('close', r)); c.stdin.end(); await gone; } }
-});
-test('C5l and C5m let go of their ports: a test after them can bind the hub\'s, P, P + 1 and P + 23', async () => {
-  const held = [];
-  for (const [name, port] of [['the hub\'s', HUB], ['P', P], ['P + 1', P + 1], ['P + 23', P + 23]]) if (!(await bindable(port))) held.push(name);
-  assert.deepEqual(held, []);
 });
 
 // --- project hosts: Publish, Unpublish and box.json by project name (task 4) -------------------------
