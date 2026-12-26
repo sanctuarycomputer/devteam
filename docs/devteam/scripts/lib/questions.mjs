@@ -890,20 +890,43 @@ export function selfCheckDraft(stage, text) {
 export const RED_EVIDENCE_FROM = '2027-01-04';
 const CITE_RE = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?/g;
 const SHAPE_ONLY = /^(?:not ok|fail(?:s|ed|ing|ure)?|errors?|red|x|✗|exit(?: code)? ?\d+|\d+ (?:fail(?:s|ed|ing|ures?)?|errors?))$/i;
+// An evidence file's three sections. A section starts at a column-0 "## Mutation|Command|Output" line
+// outside a code fence and runs to the next column-0 "## " line outside one, so a "# Subtest" in TAP
+// output or a "## " in a diff's context never ends it. One fence around a section's body is dropped;
+// its lines are kept as written (a diff's blank context line is " ", and git needs it).
 export const evidenceSections = (text) => {
-  const lines = String(text ?? '').split('\n');
-  const strip = (b) => (b ? b.filter((l) => !/^\s*```/.test(l)).join('\n').trim() : null);
-  return { mutation: strip(mdSection(lines, /^##\s+Mutation\b/i)), command: strip(mdSection(lines, /^##\s+Command\b/i)), output: strip(mdSection(lines, /^##\s+Output\b/i)) };
+  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
+  const got = {};
+  let at = null;
+  let fenced = false;
+  for (const l of lines) {
+    if (/^(```|~~~)/.test(l)) fenced = !fenced;
+    const h = !fenced && l.match(/^##\s+(\S.*?)\s*$/);
+    if (h) { const k = h[1].toLowerCase().match(/^(mutation|command|output)\b/)?.[1] ?? null; at = k && !(k in got) ? k : null; if (at) got[at] = []; continue; }
+    if (at) got[at].push(l);
+  }
+  const body = (b) => {
+    if (!b) return null;
+    while (b.length && b[0] === '') b.shift();
+    while (b.length && b[b.length - 1] === '') b.pop();
+    if (b.length >= 2 && /^(```|~~~)/.test(b[0]) && /^(```|~~~)\s*$/.test(b[b.length - 1])) b = b.slice(1, -1);
+    return b.join('\n').trim() ? b.join('\n') : null;
+  };
+  return { mutation: body(got.mutation), command: body(got.command), output: body(got.output) };
 };
+// a mutation of "none: <why>": the behaviour is new, and the check was seen red on main as it is
+export const noMutation = (m) => /^\s*none:\s*\S/i.test(String(m ?? ''));
 // the line a red seen cell quotes: what follows the arrow, less the evidence file it names, quotes and backticks
 export const quotedRedLine = (cell) => {
-  const m = String(cell ?? '').match(/(?:→|->)\s*([\s\S]*)$/);
+  // the arrow is →, or -> only where the cell has no → (a command may hold a -> of its own)
+  const c = String(cell ?? '');
+  const m = c.includes('→') ? c.match(/→\s*([\s\S]*)$/) : c.match(/->\s*([\s\S]*)$/);
   if (!m) return '';
   return m[1].replace(/\(?\s*\bevidence\/[\w.-]+\.txt\b\s*\)?/g, '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
 };
 const redSquash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
-const citesIn = (s) => [...String(s ?? '').matchAll(CITE_RE)].map((m) => ({ path: m[1], from: Number(m[2]), to: Number(m[3] ?? m[2]), text: m[0] })).filter((c) => !c.path.startsWith('.') && !/^[\d.]+$/.test(c.path) && !/(^|\/)(node_modules|dist|build|tmp|coverage)\//.test(c.path));
+const citesIn = (s) => [...String(s ?? '').matchAll(CITE_RE)].map((m) => ({ path: m[1], from: Number(m[2]), to: Number(m[3] ?? m[2]), text: m[0] })).map((c) => ({ ...c, path: c.path.replace(/^\.\//, '') })).filter((c) => !c.path.startsWith('../') && !/^[\d.]+$/.test(c.path) && !/(^|\/)(node_modules|dist|build|tmp|coverage)\//.test(c.path));
 // io: { read(rel) → text|null (a file beside the spec in the committed draft), applies(diff) → true|false|null
 // (null: couldn't tell), lineCount(path) → number|null (null: no such file at main) }
 export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
@@ -930,7 +953,7 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       const q = quotedRedLine(cell);
       if (!q || SHAPE_ONLY.test(q.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${q}" says only that it failed; quote the assertion's own line`);
       if (!redSquash(s.output).includes(redSquash(q))) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
-      if (io.applies(s.mutation) === false) return bad.push(`${row}: ${file}'s mutation doesn't apply to main`);
+      if (!noMutation(s.mutation) && io.applies(s.mutation) === false) return bad.push(`${row}: ${file}'s mutation doesn't apply to main`);
     });
     add('red-evidence', list(bad));
   }
@@ -1191,14 +1214,16 @@ function evidenceIo(R, ref, id) {
   const dir = draftPath(R, id, 'spec').replace(/\/spec\.md$/, '');
   const C = repoOfTicketId(id);
   const main = C.mainRef();
-  const cwd = C.name === 'home' ? (HOME_CWD ?? process.cwd()) : C.root;
+  // every git here runs at a checkout's top: from a folder below it, git apply skips a patch outside that folder and passes
+  const top = (X) => X.root ?? X.git(['rev-parse', '--show-toplevel']);
+  const cwd = top(C);
   // a file's lines at main, in the ticket's code repo, then home's (records cite both). A spec may cite
   // a path from the folder its component lives in (lib/x.rb for server/lib/x.rb): a path no file has
   // whole is matched by its end, and the longest of those files counts. null: no file; undefined: no main.
   const H = repo('home');
   const counted = new Map();
   const trees = new Map();
-  const tree = (X, m) => { if (!trees.has(X)) trees.set(X, (X.git(['ls-tree', '-r', '--name-only', m]) ?? '').split('\n').filter(Boolean)); return trees.get(X); };
+  const tree = (X, m) => { if (!trees.has(X)) trees.set(X, (X.git(['ls-tree', '-r', '--name-only', '--full-tree', m], top(X)) ?? '').split('\n').filter(Boolean)); return trees.get(X); };
   const lineCount = (p) => {
     if (counted.has(p)) return counted.get(p);
     let n;
@@ -1207,8 +1232,10 @@ function evidenceIo(R, ref, id) {
       if (!m) continue;
       n = null;
       const files = tree(X, m);
-      const hits = files.includes(p) ? [p] : files.filter((f) => f.endsWith(`/${p}`)).slice(0, 20);
-      for (const f of hits) { const t = X.git(['show', `${m}:${f}`]); if (t !== null) n = Math.max(n ?? 0, t.split('\n').length); }
+      const hits = files.includes(p) ? [p] : files.filter((f) => f.endsWith(`/${p}`));
+      // a name many files end with (index.js) says too little to judge: no finding
+      if (hits.length > 20) { n = undefined; break; }
+      for (const f of hits) { const t = X.git(['show', `${m}:${f}`], top(X)); if (t !== null) n = Math.max(n ?? 0, t.split('\n').length); }
       if (n !== null) break;
     }
     counted.set(p, n);
