@@ -7,15 +7,20 @@
 // request (thread show --shot <n>), are read with thread show, labelled as the page's. Turns
 // held for a busy session are in interactive-sessions.pointing.held.test.mjs, its input box in
 // interactive-sessions.pointing.box.test.mjs. Run with TMUX unset: the fixture has its own tmux server.
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { threadsFixture } from './lib/kit.mjs';
 import { chromePath } from './lib/chrome.mjs';
+import { warmChrome } from './lib/chrome-warm.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 import { here, J, until, editSettings, HOSTILE, spotA, spotB, spotPv, onCI, onFleet, pointingFixture } from './lib/pointing-fixture.mjs';
+
+// Chrome's cold first start on a fresh runner is paid here, not by the --shot step, which gives it 8 s with its
+// sandbox and 8 s without (lib/chrome-warm.mjs)
+before(async () => { if (chromePath) console.log(`# Chrome warm-up, ms per launch: ${(await warmChrome()).join(', ')}`); });
 
 test('IT-2: the turn\'s spot field: the owner\'s only, an artifact\'s or a preview\'s, checked as a subject is', { timeout: 120000 }, async (t) => {
   const F = threadsFixture('it2-spot-field');
