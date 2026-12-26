@@ -1270,12 +1270,7 @@ export const quotedRedLine = (cell) => {
   const c = String(cell ?? '');
   const m = c.includes('→') ? c.match(/→\s*([\s\S]*)$/) : c.match(/->\s*([\s\S]*)$/);
   if (!m) return '';
-  return m[1].replace(new RegExp(`\\(?\\s*\`?\\s*(?:~|\\.{1,2})?\\/?(?:[\\w@.~-]+\\/)*evidence\\/[\\w.-]+\\.txt\\b\\s*\`?\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
-};
-// the line a cell quotes, when its output holds the whole of it; null when it doesn't
-export const pickRedLine = (cell, output) => {
-  const q = quotedRedLine(cell);
-  return q && redSquash(output).includes(redSquash(q)) ? q : null;
+  return m[1].replace(new RegExp(`\\(?\\s*\`?\\s*(?<![\\w@.~-])(?:~|\\.{1,2})?\\/?(?:[\\w@.~-]+\\/)*evidence\\/[\\w.-]+\\.txt\\b\\s*\`?\\s*\\)?`, 'g'), '').trim().replace(/^[`"'“”]+|[`"'“”]+$/g, '').trim();
 };
 const redSquash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // a path:line or path:from-to; never an absolute path, one above the repo, a host (127.0.0.1:3000) or what a build or install makes
@@ -1311,10 +1306,9 @@ export function selfCheckEvidence(text, io, { now = Date.now() } = {}) {
       const s = evidenceSections(ev);
       const gap = ['mutation', 'command', 'output'].filter((k) => !s[k]);
       if (gap.length) return bad.push(`${row}: ${file} has no ${gap.map((k) => `## ${k[0].toUpperCase()}${k.slice(1)}`).join(', ')}`);
-      const q = pickRedLine(cell, s.output);
-      const shown = q ?? quotedRedLine(cell);
-      if (!shown || SHAPE_ONLY.test(shown.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${shown}" says only that it failed; quote the assertion's own line`);
-      if (q === null) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
+      const q = quotedRedLine(cell);
+      if (!q || SHAPE_ONLY.test(q.replace(/[.:!]+$/, '').trim())) return bad.push(`${row}: "${q}" says only that it failed; quote the assertion's own line`);
+      if (!redSquash(s.output).includes(redSquash(q))) return bad.push(`${row}: its quoted line isn't in ${file}'s output`);
       if (!noMutation(s.mutation) && io.applies(s.mutation) === false) return bad.push(`${row}: ${file}'s mutation doesn't apply to main`);
     });
     add('red-evidence', list(bad));

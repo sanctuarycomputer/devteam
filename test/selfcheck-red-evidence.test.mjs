@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { selfCheckEvidence, quotedRedLine, pickRedLine, evidenceSections, noMutation, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/reviews.mjs';
+import { selfCheckEvidence, quotedRedLine, evidenceSections, noMutation, RED_EVIDENCE_FROM } from '../docs/devteam/scripts/lib/reviews.mjs';
 import { SPEC, RED_1, setup } from './lib/pre-review-selfcheck.mjs';
 import { write } from './lib/kit.mjs';
 
@@ -244,6 +244,12 @@ test('E23: an evidence path with ./ or an absolute path to this ticket\'s folder
 test('E26: the evidence file the quote names goes whole: backticks, brackets and a ~/ or absolute path around it leave nothing behind', () => {
   for (const ref of ['(`evidence/red-1.txt`)', '(~/x/evidence/red-1.txt)', '`evidence/red-1.txt`', '(/abs/t/evidence/red-1.txt)', '(../t/evidence/red-1.txt)'])
     assert.equal(quotedRedLine(`node t → AssertionError: expected 1 ${ref}`), 'AssertionError: expected 1', ref);
+});
+
+test('E26b: a path in the assertion itself stays: only a whole evidence/ segment is cut, never one inside myevidence/ or red_evidence/', () => {
+  assert.equal(quotedRedLine('node t → expected myevidence/a.txt to exist (evidence/red-1.txt)'), 'expected myevidence/a.txt to exist');
+  assert.equal(quotedRedLine('node t → expected red_evidence/x.txt to exist (evidence/red-1.txt)'), 'expected red_evidence/x.txt to exist');
+  assert.equal(quotedRedLine('node t → expected x-evidence/x.txt and a.evidence/y.txt (evidence/red-1.txt)'), 'expected x-evidence/x.txt and a.evidence/y.txt');
 });
 
 test('E27: the evidence file is the last evidence/ segment of the path: a folder named myevidence before it is no cut', () => {

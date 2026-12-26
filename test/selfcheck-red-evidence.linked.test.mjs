@@ -37,6 +37,16 @@ test('L1: a linked ticket\'s red run is checked against its own repo\'s main, an
     homeRecords(F, id, { 'spec.md': spec('main.js:5') });
     got = check();
     assert.deepEqual([got('citations').ok, got('citations').why ?? null, got('citations').warn ?? null], [true, null, null], JSON.stringify(got('citations')));
+    // a bare name the link lacks altogether falls through to home's top-level file of that name:
+    // within its lines it passes, past them it is a gap read in home
+    write(path.join(old, 'homeonly.js'), 'one\ntwo\n');
+    F.g(['add', 'homeonly.js'], old); F.g(['commit', '-qm', 'homeonly.js'], old); F.g(['push', '-q', 'origin', 'main'], old);
+    homeRecords(F, id, { 'spec.md': spec('homeonly.js:2') });
+    got = check();
+    assert.deepEqual([got('citations').ok, got('citations').why ?? null, got('citations').warn ?? null], [true, null, null], JSON.stringify(got('citations')));
+    homeRecords(F, id, { 'spec.md': spec('homeonly.js:9') });
+    got = check();
+    assert.match(got('citations').why ?? got('citations').warn, /Today cites homeonly\.js:9, but homeonly\.js has 2 lines at main/);
     // the same mutation against a file the link's main doesn't have fails to apply
     homeRecords(F, id, { 'spec.md': spec('src/main.js:1'), 'evidence/red-1.txt': ev.replace(/src\/main\.js/g, 'src/absent.js') });
     got = check();
