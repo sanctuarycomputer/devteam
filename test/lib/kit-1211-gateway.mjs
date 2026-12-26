@@ -1,4 +1,5 @@
 // The shared setup of the gateway test files: the port range and env, the gateway, the authenticator and the helpers.
+import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -10,28 +11,38 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { ecKeys, ed25519Keys } from './jwk.mjs';
-import './kit.mjs';
+import { PORTS } from './kit.mjs';
 import { cliRead } from './cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const kit = path.resolve(here, '..', '..', 'docs', 'devteam');
-// ports of its own, apart from the blocks lib/kit.mjs hands out (20000 and up); set after its import, so these win.
-// The gateway reads the hub's port and the instance block once, at import, so the whole file shares
-// one range: the hub's port and the 25 after it, every one seen free here, never a range something on
-// the box already holds. It starts at a slot of its own process id, below the ephemeral ports.
+// The gateway reads the hub's port and the instance block once, at import, so the whole file shares one
+// range: the hub's port and the 25 after it. They are +50 to +75 of the block of 100 this process holds by
+// a lock (ports.mjs), so no other test file that runs beside it can be given them, and +0 to +25 stay
+// lib/kit.mjs's own. Set after its import, so these win.
 export const bindable = (port) => new Promise((ok) => { const v = net.createServer(); v.once('error', () => ok(false)); v.listen(port, '127.0.0.1', () => v.close(() => ok(true))); });
-async function freeRange() {
-  for (let i = 0; i < 90; i++) {
-    const base = 10000 + ((process.pid + i) % 90) * 100;
-    let all = true;
-    for (let p = base; p <= base + 25 && all; p++) all = await bindable(p);
-    if (all) return base;
+export const HUB = PORTS + 50;
+export const P = HUB + 1;
+// Two temp dirs keep two sets of locks, and any program can hold a port: a port of the range that is
+// taken is said by name, at import or at the listen that lost it.
+const taken = (port) => new Error(`${path.basename(process.argv[1] ?? 'a gateway test')}: port ${port} (${port === HUB ? "the hub's" : `P + ${port - P}`}) of its range ${HUB}..${HUB + 25} is taken: by a test run with another temp dir, another program, or a test of this file that failed before it`);
+for (let p = HUB; p <= HUB + 25; p++) if (!(await bindable(p))) throw taken(p);
+// server, listening on a port of the range; a port that is taken rejects, so the test fails there and then.
+export const listenOn = (server, port) => new Promise((ok, no) => {
+  const lost = (e) => { portLost = true; no(e.code === 'EADDRINUSE' ? taken(port) : e); };
+  server.once('error', lost);
+  server.listen(port, '127.0.0.1', () => { server.off('error', lost); ok(server); });
+});
+// A test that loses a port before its try leaves up what it had started, and a file with a server up never
+// ends: 5 s after its last test, such a file exits, red.
+let portLost = false;
+after(() => { if (portLost) setTimeout(() => process.exit(1), 5000).unref(); });
+// The same for a port an earlier test may still be letting go of: tried for up to 30 s.
+export async function listenSoon(server, port) {
+  for (let i = 0; ; i++) {
+    try { return await listenOn(server, port); } catch (e) { if (i >= 300) throw e; await new Promise((r) => setTimeout(r, 100)); }
   }
-  throw new Error('no free range of 26 ports between 10000 and 19000');
 }
-const PORTS = await freeRange();
-export const HUB = PORTS;
-export const P = PORTS + 1;
 process.env.DEVTEAM_HUB_PORT = String(HUB);
 process.env.DEVTEAM_PORT_BASE = String(P);
 process.env.DEVTEAM_HUB_RETRY_MS = '500';
@@ -78,7 +89,16 @@ export function authenticator(kind = 'es256') {
 }
 
 // --- a gateway on a localhost URL, and requests with the headers a browser would send ----------
-export const freePort = () => new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port } = v.address(); v.close(() => resolve(port)); }); });
+// A port freePort gave is closed again, so the OS may give it once more: a dev port that was the
+// gateway's terminal port too lost its preview's row (kit-2019). So no port is given twice in one file.
+const given = new Set();
+const osPort = () => new Promise((resolve, reject) => { const v = net.createServer(); v.on('error', reject); v.listen(0, '127.0.0.1', () => { const { port } = v.address(); v.close(() => resolve(port)); }); });
+export async function freePort() {
+  let port = await osPort();
+  while (given.has(port)) port = await osPort();
+  given.add(port);
+  return port;
+}
 // The box's ENV reaches every process on it, these tests included: a gateway or child that reads
 // the image's variables gets them only where a test means it to.
 const BOX_VARS = ['DEVTEAM_IMAGE_HUB', 'DEVTEAM_KIT_RELEASE', 'DEVTEAM_BOX_TOOLS'];
