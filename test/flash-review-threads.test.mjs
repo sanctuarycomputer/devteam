@@ -43,7 +43,8 @@ const RF = `(() => {
   const f0 = window.fetch;
   const S = window.__rf = { refuse: {}, ok: {}, hold: null, reviewFail: null, changed: [], posts: [], opened: [], reports: [], flushers: 0, late: 0 };
   // a data read that works, and a failure report the server takes, each send what waits in the tab
-  // (flushFailures). S.flushers: how many are under way, each until a turn after the page has its answer
+  // (flushFailures); so does a press that worked, and reset() has waited for those. S.flushers: how many of the
+  // first two are under way, each until a turn after the page has its answer
   const over = () => setTimeout(() => { S.flushers--; }, 0);
   const counted = async (get) => {
     S.flushers++;
@@ -495,10 +496,17 @@ test('flash review: the review pane and threads on a scratch dashboard', { skip:
     // waited out, and new reads held until the end (and then go on). `loading` alone doesn't say: two forced reads
     // behind one start together, and the first to end clears it. So on every run one of two is made late (kit-2010).
     const under = await p.ev(`(async () => {
-      while (loading || window.__rf.flushers) await new Promise((r) => setTimeout(r, 10));
+      const end = Date.now() + 20000;
+      const quiet = async () => {
+        while (loading || window.__rf.flushers) {
+          if (Date.now() > end) throw new Error('after 20 s the page still has requests under way: loading ' + !!loading + ', flushers ' + window.__rf.flushers);
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      };
+      await quiet();
       window.__rf.late = 2;
       load(); load({ force: true }); load({ force: true });
-      while (loading || window.__rf.flushers) await new Promise((r) => setTimeout(r, 10));
+      await quiet();
       const f = window.fetch;
       const held = new Promise((r) => { window.__readsGo = () => { window.fetch = window.__f1 = f; r(); }; });
       window.fetch = window.__f1 = (u, o) => (String(u).startsWith('/api/data') ? held.then(() => f(u, o)) : f(u, o));
