@@ -1,7 +1,7 @@
 // Sibling repos in the views: observe-metrics, gh, fleet status, the dashboard, releases, planning.
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import module from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { kit, freePort, serverUp, write, review, json, monoFixture, multiFixture } from './lib/kit.mjs';
+import { kit, freePort, serverUp, startDashboard, write, review, json, monoFixture, multiFixture } from './lib/kit.mjs';
 // kit-1958: a case that reads the app's .ts through node:module's stripTypeScriptTypes skips on Node 18 and 20,
 // which lack it, as test/apps-data-later.test.mjs does; on 22 and later a missing one fails the case
 const NO_STRIP = Number(process.versions.node.split('.')[0]) < 22 ? 'Node 18 and 20 have no node:module stripTypeScriptTypes to read the app\'s .ts with' : false;
@@ -172,7 +172,7 @@ test('the dashboard reads a sibling ticket\'s documents from its repo', { skip: 
     const spec = json(okIn(old, ['timeline', 'console-01-a', '--json'])).files.find((f) => f.title === 'spec');
     assert.equal(spec.repo, 'console');
     const port = await freePort();
-    const srv = spawn(process.execPath, [F.kitDT, 'dashboard', '--port', String(port)], { cwd: old, env: F.env({}), stdio: 'ignore' });
+    const dash = startDashboard(old, F.env({}), ['--port', String(port)]);
     try {
       await serverUp(`http://127.0.0.1:${port}/`);
       const get = async (q) => { const r = await fetch(`http://127.0.0.1:${port}/api/file?${new URLSearchParams(q)}`); return [r.status, await r.text()]; };
@@ -198,7 +198,8 @@ test('the dashboard reads a sibling ticket\'s documents from its repo', { skip: 
       assert.deepEqual([code, text], [404, 'no checkout of console here']);
       assert.deepEqual((await peek({ ref: spec.ref, repo: 'console' }))[1].history, [], 'no history, and no failure, without the checkout');
       fs.rmSync(path.join(old, 'docs/devteam/run/links.local.json'));
-    } finally { srv.kill(); }
+      // stop() waits for what the dashboard started too: its hello child can still be writing run/cache (kit-2387)
+    } finally { await dash.stop(); }
   } finally { F.done(); }
 });
 
