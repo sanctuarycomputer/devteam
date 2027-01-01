@@ -854,9 +854,10 @@ test('A17 checkouts: a landed copy that goes between the look and the read ends 
   landPlan(P);
   const W = worktree(P), file = path.join(W.landed, PLAN);
   await readSame(P, 'the first read', inMinutes(1));
-  await readSame(P, 'the worktree\'s own copy goes', { cwd: W.cwd, before: [...inMinutes(12).before, { do: 'goneOnLook', file }] });
+  // against a full fold made while the copy was there: main holds the same text
+  const [, full, , read] = await P.run([...inMinutes(12).before, 'full', { do: 'goneOnLook', file }, 'read'], { cwd: W.cwd });
+  same(read.state, full.state, 'the copy goes during the read');
   assert.ok(fs.existsSync(`${file}.gone`) && !fs.existsSync(file), 'the copy went during the read');
-});
 });
 test('A17 checkouts: (d) a worktree with a new file of later lines', async (t) => {
   const P = await started(t);
