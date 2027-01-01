@@ -115,6 +115,8 @@ const steps = {
   now(s) { const at = Date.parse(s.at); Date.now = s.at ? () => at : realNow; return {}; },
   // once the store is next opened, another process's store takes its place
   swapAfterHead(s) { counts.afterOpen = (p) => { if (!counts.isStore(p)) return; counts.afterOpen = null; fs.copyFileSync(s.from, s.from + '.now'); counts.real.rename(s.from + '.now', s.store); }; return {}; },
+  // once a file is next opened, and before it is read, another process appends to it
+  growOnOpen(s) { counts.afterOpen = (p) => { if (p !== s.file) return; counts.afterOpen = null; fs.appendFileSync(p, s.text); }; return {}; },
   // once the writer has made its temp file, another process's takes its place
   swapTemp(s) { counts.afterOpen = (p) => { if (p !== s.store + '.tmp') return; counts.afterOpen = null; fs.unlinkSync(p); fs.writeFileSync(p, 'another writer'); }; return {}; },
 };
@@ -496,10 +498,55 @@ test('A6 order and ids: a planner\'s question outside its feature', async (t) =>
 // git as the kit finds it on PATH, failing for one kind of call
 function brokenGit(P, call) {
   const dir = path.join(P.dir, `git-${call}`);
-  write(path.join(dir, 'git'), `#!/bin/sh\ncase "$1 $2" in "cat-file --${call}"|"cat-file --${call}="*) exit 1 ;; esac\nexec "${REAL_GIT}" "$@"\n`);
+  // with no text from cat-file the kit asks git show, so the one that gives none fails there too
+  const show = call === 'batch' ? '|"show "*' : '';
+  write(path.join(dir, 'git'), `#!/bin/sh\ncase "$1 $2" in "cat-file --${call}"|"cat-file --${call}="*${show}) exit 1 ;; esac\nexec "${REAL_GIT}" "$@"\n`);
   fs.chmodSync(path.join(dir, 'git'), 0o755);
   return { PATH: `${dir}${path.delimiter}${process.env.PATH}` };
 }
+const PLAN = 'plan-feat-one.jsonl';
+const planned = (when) => ({ id: id('o', 'plan-feat-one'), type: 'observation', op: 'new', at: when, by: 'plan-feat-one', kind: 'note', detail: 'planned' });
+// a clock some minutes on: no file is young then, and a young one has its text checked, which would hide a rule left out
+const inMinutes = (n) => pin(new Date(Date.now() + n * 60000).toISOString());
+// the plan's file, landed: in this checkout and on main
+function landPlan(P) {
+  write(path.join(P.landed, PLAN), line(planned(at(620))));
+  git(P.root, 'add', '-A');
+  git(P.root, 'commit', '-q', '-m', 'the plan');
+  git(P.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+}
+// main gains a later line of it by a fetch; nothing in this checkout is touched
+function mainMovesOn(P) {
+  const other = path.join(P.dir, 'other');
+  git(P.dir, 'clone', '-q', P.root, other);
+  fs.appendFileSync(path.join(other, 'docs/devteam/project/log', PLAN), line(planned(P.next())));
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'more');
+  git(P.root, 'fetch', '-q', other, 'HEAD');
+  git(P.root, 'update-ref', 'refs/remotes/origin/main', 'FETCH_HEAD');
+}
+test('A7 failed reads: main moved on, git gives no text of it, and the appends pass 256 KB', async (t) => {
+  const P = project(t);
+  landPlan(P);
+  await readSame(P, 'the first read', inMinutes(1));
+  mainMovesOn(P);
+  filler(P)(257 * 1024);
+  const was = bytesOf(P.store);
+  assert.ok(was, 'the first read leaves a store');
+  const [, r] = await P.run([...inMinutes(12).before, 'read'], { env: brokenGit(P, 'batch') });
+  assert.equal(r.counts.writes, 0, 'a read that missed main\'s text writes nothing');
+  sameStore(P, was, 'a read that missed main\'s text');
+  assert.equal((await readSame(P, 'git works again', inMinutes(13))).writes, 1, 'with git working the same read writes one');
+});
+test('A7 failed reads: a landed copy that grows after its text was read is not kept under its new id', async (t) => {
+  const P = project(t, { main: false });
+  const file = path.join(P.landed, FILE.supervisor);
+  const [, r] = await P.run([{ do: 'growOnOpen', file, text: line(obs(P.next(), 'meanwhile')) }, 'read']);
+  assert.match(fs.readFileSync(file, 'utf8'), /meanwhile/, 'the copy grew during the read');
+  assert.equal(r.counts.writes, 0, 'nothing is written');
+  sameStore(P, null, 'a copy that grew');
+  assert.equal((await readSame(P, 'the next read')).writes, 1);
+});
 for (const [what, call] of Object.entries({ 'git gives no text of main\'s copy': 'batch', 'git can\'t list main\'s files': 'batch-check' })) {
   test(`A7 failed reads: ${what}`, async (t) => {
     const P = project(t);
@@ -782,18 +829,27 @@ test('A17 checkouts: (b) a worktree with the same files', async (t) => {
 });
 test('A17 checkouts: (c) a worktree whose own landed file is ahead, with older dates', async (t) => {
   const P = project(t);
-  const plan = (when) => ({ id: id('o', 'plan-feat-one'), type: 'observation', op: 'new', at: when, by: 'plan-feat-one', kind: 'note', detail: 'planned' });
-  const f = 'plan-feat-one.jsonl';
-  write(path.join(P.landed, f), line(plan(at(620))));
-  git(P.root, 'add', '-A');
-  git(P.root, 'commit', '-q', '-m', 'the plan');
-  git(P.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  landPlan(P);
   const W = worktree(P);
-  fs.appendFileSync(path.join(W.landed, f), line(plan(at(630))));
-  // a minute on, so no file is young: one that is has its text checked, which would hide a copy left out of the comparison
-  const inMinutes = (n) => pin(new Date(Date.now() + n * 60000).toISOString());
+  fs.appendFileSync(path.join(W.landed, PLAN), line(planned(at(630))));
   await readSame(P, 'the first read', inMinutes(1));
   await both(P, W, 'its own file ahead', { loaded: false, o: inMinutes(12) });
+});
+test('A17 checkouts: main moves on by a fetch, and this checkout\'s files stay as they were', async (t) => {
+  const P = project(t);
+  landPlan(P);
+  await readSame(P, 'the first read', inMinutes(1));
+  mainMovesOn(P);
+  const c = await readSame(P, 'main moved on', inMinutes(12));
+  assert.deepEqual([c.stateLoaded, c.parsed], [true, 1], 'the state is used, and main\'s new line folded onto it');
+});
+test('A17 checkouts: a landed copy that can\'t be read ends no command', { skip: process.getuid() === 0 ? 'root reads every file' : false }, async (t) => {
+  const P = project(t);
+  landPlan(P);
+  const W = worktree(P);
+  await readSame(P, 'the first read', inMinutes(1));
+  fs.chmodSync(path.join(W.landed, PLAN), 0o000);
+  await readSame(P, 'the worktree\'s own copy can\'t be read', { cwd: W.cwd, ...inMinutes(12) });
 });
 test('A17 checkouts: (d) a worktree with a new file of later lines', async (t) => {
   const P = await started(t);

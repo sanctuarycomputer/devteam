@@ -264,7 +264,9 @@ export function continueFold(names) {
     tried.ids = ids;
     if (Object.keys(head.files).some((f) => !names.has(f))) return no('file');
     const owns = new Map();
-    const ownId = (f) => { if (!owns.has(f)) owns.set(f, isFileAt(foldLandedFile(f)) ? foldBlobId(foldLandedFile(f), sha?.length ?? 40) : '-'); return owns.get(f); };
+    // '-': none, or one that can't be read (gone meanwhile, a checkout being updated), which then counts as none
+    const idOf = (p) => { try { return isFileAt(p) ? foldBlobId(p, sha?.length ?? 40) : '-'; } catch { return '-'; } };
+    const ownId = (f) => { if (!owns.has(f)) owns.set(f, idOf(foldLandedFile(f))); return owns.get(f); };
     const mainsOwn = atMainCheckout();
     const same = (f) => {
       const e = Object.hasOwn(head.files, f) ? head.files[f] : null, s = stats.get(f);
