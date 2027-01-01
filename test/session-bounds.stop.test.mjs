@@ -297,6 +297,8 @@ test('G9 what is under a process of the job that no signal goes to, as an agent 
   m.put(20, { exec: 2, words: ['tmux'], comm: 'tmux: server' }); await m.run(l); assert.deepEqual(m.sent, []);
   // and is stopped as it is while that one runs what it ran
   const k = made(t, rows, { env: real }); await k.run(k.look()); assert.deepEqual(k.of('SIGKILL'), [22, 21]);
+  // the agent itself, which is no job, shields nothing by another name
+  const q = made(t, { ...rows, 23: { ppid: 10 } }, { env: real }), o = q.look(); q.put(10, { exec: 9, comm: 'claude: x' }); await q.run(o, { again: async () => { throw new Error('no'); } }); assert.deepEqual(q.of('SIGKILL').sort(), [21, 22, 23]);
 });
 
 test('G4 under DEVTEAM_TEST nothing outside what stands under the named process is signalled, and nothing at all with none named', { skip }, async (t) => {

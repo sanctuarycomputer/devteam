@@ -503,7 +503,22 @@ test('D6 a process that is first seen by a look during a stop, and whose parent 
     stop: { track() {}, wake() {}, run: async (look, groups, { again }) => { runs.push([...groups.values()].flat().flatMap((g) => g.pids.map((x) => x.pid)).sort()); if (runs.length === 1) await again(); return new Map(); } } });
   await until(() => runs.length > 1, 'the next stop', 5000); assert.deepEqual(runs.slice(0, 2), [[1100, 1101, 1102], [1500]]);
 });
+test('D9 orphans that a look during a stop saw as one job are one at the next look, and go before a smaller job beside them', async (t) => {
+  const runs = [], all = session(100, 'kit-1-a', [[3, 1], [2, 1]]), late = (ppid) => [1500, 1501, 1502].map((i) => p(i, ppid, 'node job.js', { env: env('kit-1-a'), sid: 1100 }));
+  watch(t, { bounds: { processes: 4 }, table: (n) => (n === 1 ? all : n === 2 ? [...all, ...late(1100)] : [all[0], ...all.slice(4), ...late(1)]),
+    stop: { track() {}, wake() {}, run: async (look, groups, { again }) => { runs.push([...groups.values()].flat().flatMap((g) => g.pids.map((x) => x.pid)).sort()); if (runs.length === 1) await again(); return new Map(); } } });
+  await until(() => runs.length > 1, 'the next stop', 5000); assert.deepEqual(runs[1], [1500, 1501, 1502]);
+});
 
+test('D10 those 5 looks start again after a stop that ended something, and are counted for each session', async (t) => {
+  const A = B.id('worker', root, 'kit-1-a'), C = B.id('worker', root, 'kit-3-c'), at = async (table, run) => {
+    const told = []; let n = 0; const w = watch(t, { bounds: { processes: 10 }, table: (i) => { n = i; return table(i); }, stop: { track() {}, wake() {}, run: async (l, groups) => new Map([...groups.keys()].filter((id) => run(id, n)).map((id) => [id, { processes: 1, bytes: 1 }])) },
+      tell: { add() {}, once: (to, key) => { if (to && !told.some((x) => x[0] === key)) told.push([key, n]); }, look: async () => {} } });
+    await w.more(12); w.stop(); return told;
+  };
+  assert.deepEqual(await at(() => session(100, 'kit-1-a', [[20, 1]]), (id, n) => n === 3), [[`${A} stuck`, 8]]);
+  assert.deepEqual(await at((i) => [...session(100, 'kit-1-a', [[20, 1]]), ...session(5000, 'kit-2-b', [[20, 1]]), ...session(9000, 'kit-3-c', i < 3 ? [] : [[20, 1]])], (id) => id !== A && id !== C), [[`${A} stuck`, 5], [`${C} stuck`, 7]]);
+});
 test('D7 a session whose jobs no stop can end is told to its supervisor after 5 looks in a row, and not before', async (t) => {
   const told = []; let n = 0;
   const w = watch(t, { bounds: { processes: 10 }, table: (i) => { n = i; return session(100, 'kit-1-a', i === 4 ? [] : [[20, 1]]); },
