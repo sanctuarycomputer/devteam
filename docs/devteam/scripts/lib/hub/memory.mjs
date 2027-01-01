@@ -1546,7 +1546,7 @@ export const boundsWatch = {
     let last = { owners: new Map(), parts: new Map() }, hour = null, peaks = new Map(), saved = -Infinity, saving = false, trimmed = null, before = null, owed = [];
     let disk = Promise.resolve(), cost = 0, minute = { from: performance.now(), sum: 0, n: 0 };
     // stops: the lines of stops; wins: Map(session id → { at, overs }), the 10 minutes from a counted one
-    let stops = [], doubt = new Set();
+    let stops = [], doubt = new Set(), lefts = new Map();
     const wins = new Map(), files = boundsTemp.start(say, { proc, temp, tmp, walk });
     const onDisk = (job) => (disk = disk.then(() => (stopped ? undefined : job())).catch((e) => say(`the watch: ${e?.message ?? String(e)}`)));
     // what else the hub does while a look waits for its reads counts too: a look never seems cheaper than it is.
@@ -1610,7 +1610,7 @@ export const boundsWatch = {
     };
     // Stops what is over, tells whose it is, and gives the lines of it. named is each session's line, with its name when that may be written.
     const act = async (got, b, t, named) => {
-      const lines = [], todo = [...got.sessions.values()].map((s) => [s, W.over(s, b, got.led)]), groups = new Map(), rootOf = (s) => [...got.owners.values()].find((e) => e.id === s.id).root, was = doubt; doubt = new Set();
+      const lines = [], todo = [...got.sessions.values()].map((s) => [s, W.over(s, b, got.led)]), groups = new Map(), rootOf = (s) => [...got.owners.values()].find((e) => e.id === s.id).root, was = doubt, had = lefts; doubt = new Set(); lefts = new Map();
       for (const [s, rows] of todo) {
         // told when it is so at two looks in a row: a process that is just ending has no command line, and is no job for a moment
         for (const o of rows) if (o.why) { const k = `${s.id} ${o.over}`; doubt.add(k); if (was.has(k)) tell.once(rootOf(s), k, boundsTell.text(named.get(s.id), o)); }
@@ -1619,7 +1619,7 @@ export const boundsWatch = {
       if (!groups.size) return lines;
       const ended = await stop.run(got, groups, { again: async () => { const l = await judge((f) => f()); if (l) last = { ...last, ...l }; return l; } });
       for (const [s, rows] of todo) {
-        const e = ended.get(s.id); if (!e && groups.has(s.id)) tell.once(undefined, `${s.id} left`, boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why: 'left' }));
+        const e = ended.get(s.id); if (!e && groups.has(s.id)) { const n = (had.get(s.id) ?? 0) + 1, say1 = (why) => boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why }); lefts.set(s.id, n); tell.once(undefined, `${s.id} left`, say1('left')); if (n >= boundsTell.STUCK) tell.once(rootOf(s), `${s.id} stuck`, say1('stuck')); }
         for (const o of e ? rows.filter((x) => x.groups.length) : []) {
           const overs = win(s.id, t), first = !overs.size; if (overs.has(o.over)) continue;
           const l = sessionBounds.line({ type: 'stop', at: new Date(t).toISOString(), session: s.id, kind: s.kind, name: s.name, over: o.over, used: o.used, bound: o.bound, ...e }, { roots });
@@ -1878,7 +1878,7 @@ export const boundsStop = {
         let lost = false; // one on a way up can't be read: an agent may stand there, so nothing is signalled
         const read = new Map(), at = (pid) => { if (!read.has(pid)) read.set(pid, stat(pid)); lost ||= !!read.get(pid)?.blind; return read.get(pid); }, other = (p, s) => s?.start === p.start && s.mark !== (look.table.get(p.pid)?.mark ?? s.mark);
         const kept = new Set(), left = new Map(list.filter((p) => other(p, at(p.pid))).map((p) => [p.pid, true]));
-        const under = (pid) => { const way = []; let is = false; for (const p of up(pid, at)) { if (left.has(p.pid)) { is = left.get(p.pid); break; } way.push(p.pid); } for (const x of way) left.set(x, is); return is; };
+        const under = (pid) => { const way = []; let is = false; for (const p of up(pid, at)) { if (left.has(p.pid)) { is = left.get(p.pid); break; } const y = look.parts.get(p.pid); if (y?.part === 'job' && other(y, p)) { is = true; break; } way.push(p.pid); } for (const x of way) left.set(x, is); return is; };
         for (const x of look.parts.values()) if (x.agent && at(x.pid)?.start === x.start) for (const p of up(x.pid, at)) kept.add(p.pid);
         return list.filter((p) => {
           const s = stat(p.pid);
@@ -1910,13 +1910,13 @@ export const boundsStop = {
 // Tells a project's supervisor what the watch stopped, or found over its bound and left alone: one line in its pane, by
 // machine tell. What waits is on disk before the first try, and is tried each minute until it is there. No path is kept.
 export const boundsTell = {
-  EVERY_MS: 60000, AGAIN_MS: 3600000, MOST: 200, BYTES: 1900,
+  EVERY_MS: 60000, AGAIN_MS: 3600000, STUCK: 5, MOST: 200, BYTES: 1900,
   id: (root) => sessionBounds.id('project', root.replace(/\/+$/, ''), ''),
   // s is a line of the session, { session, kind, name? }; o a row of boundsWatch.over; ended how many were ended; n where its stops stand
   text(s, { over, used, bound, why }, ended = null, n = null) {
     const who = `${s.kind} ${s.name ?? s.session}`, much = `${over === 'processes' ? `${used} processes` : `${boundsCommand.size(used)} of memory`}, bound ${over === 'processes' ? bound : boundsCommand.size(bound)}`;
     if (ended) return `stopped a job of ${who}: ${much} (${ended} ended). Its files are untouched. Stop ${n.count}${n.of && n.count <= n.of ? ` of ${n.of}` : ''} in 6 hours.`;
-    return `${who} is over its bound and nothing was stopped: ${much}. ${{ kind: 'A session of this kind is only reported.', agent: 'It is the agent itself, not a job of its.', unproven: 'What it runs is not known to be a job of its.', left: 'What it runs could not be stopped at this look.' }[why]}`;
+    return `${who} is over its bound and nothing was stopped: ${much}. ${{ kind: 'A session of this kind is only reported.', agent: 'It is the agent itself, not a job of its.', unproven: 'What it runs is not known to be a job of its.', left: 'What it runs could not be stopped at this look.', stuck: 'What it runs could not be stopped at 5 looks in a row.' }[why]}`;
   },
   // machine tell as the operator, with nothing of whatever session started this hub; true once it is in the pane
   send: (root, text) => new Promise((done) => {

@@ -5,7 +5,7 @@
 //   P1 to P8    the hour's peaks, their file and what goes from it
 //   K1, K2      the last look on disk
 //   L1 to L7    when it looks, and how often
-//   D1 to D5    what is to be stopped, and its lines
+//   D1 and on   what is to be stopped, its lines, and who is told
 //   T1 to T4    a table with a process id twice; an agent that isn't in the table; what the last look knew
 //   R1 to R9    how /proc is read
 //   M1          memoryBase, which owner and list ask of every process: made faster, with the same answers
@@ -495,6 +495,23 @@ test('D8 a line with dry of a hub before this one takes nothing from the first s
   const w = watch(t, { dir, bounds: { processes: 2 }, table: () => session(100, 'kit-1-a', [[5, 1]]), tell: { add: (to, text) => told.push(text), once() {}, look: async () => {} } });
   await until(() => lines(dir).length > 1, 'its line', 5000); await w.more(3);
   assert.deepEqual(lines(dir).map((l) => !!l.dry), [true, false]); assert.equal(told.length, 1); assert.match(told[0], /Stop 1 of 3 in 6 hours\.$/);
+});
+
+test('D6 a process that is first seen by a look during a stop, and whose parent has ended by the next look, is still a job then', async (t) => {
+  const runs = [], all = session(100, 'kit-1-a', [[3, 1]]), late = (ppid) => p(1500, ppid, 'node job.js', { env: env('kit-1-a'), sid: 1100 });
+  watch(t, { bounds: { processes: 1 }, table: (n) => (n === 1 ? all : n === 2 ? [...all, late(1100)] : [all[0], late(1)]),
+    stop: { track() {}, wake() {}, run: async (look, groups, { again }) => { runs.push([...groups.values()].flat().flatMap((g) => g.pids.map((x) => x.pid)).sort()); if (runs.length === 1) await again(); return new Map(); } } });
+  await until(() => runs.length > 1, 'the next stop', 5000); assert.deepEqual(runs.slice(0, 2), [[1100, 1101, 1102], [1500]]);
+});
+
+test('D7 a session whose jobs no stop can end is told to its supervisor after 5 looks in a row, and not before', async (t) => {
+  const told = []; let n = 0;
+  const w = watch(t, { bounds: { processes: 10 }, table: (i) => { n = i; return session(100, 'kit-1-a', i === 4 ? [] : [[20, 1]]); },
+    stop: { track() {}, wake() {}, run: async () => new Map() }, tell: { add() {}, once: (to, key, text) => { if (!told.some((x) => x[1] === key)) told.push([to, key, text, n]); }, look: async () => {} } });
+  // the fourth look is under the bound, so the count starts again at the fifth
+  await w.more(12); const own = told.filter((x) => x[0]); assert.equal(own.length, 1, JSON.stringify(told)); assert.deepEqual([own[0][0], own[0][3]], [root, 9]);
+  assert.match(own[0][2], /^worker kit-1-a is over its bound and nothing was stopped: 21 processes, bound 10\. What it runs could not be stopped at 5 looks in a row\.$/);
+  assert.deepEqual(told.filter((x) => !x[0]).map((x) => x[3]), [1], 'the hub\'s log says it at the first');
 });
 
 test('D3 the watch itself can\'t signal, boundsStop alone does: its code names no signal and no kill, and starts no program', () => {

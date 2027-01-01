@@ -1,7 +1,7 @@
 // Telling (kit-2207, boundsTell in lib/hub/memory.mjs): a stopped job's supervisor gets one line in its pane, kept until it is
 // delivered.
 //   T1          a real stop, machine tell and a real pane
-//   T2 to T6    when it is tried, by which hub, what is one line, and what is told once
+//   T2 and on   when it is tried, by which hub, what is one line, and what is told once
 // Port: +2, named and not listened on: the registry that machine tell reads is that port's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -7,7 +7,8 @@
 //   F1 and on   freezing: what a job starts meanwhile, a hub killed half way, a list that can't be written or read, a deep job
 //   A1, A2, O1  asking first; bounds off
 //   Z1          these tests' own guard, for when nothing is stopped
-// Real processes and this machine's /proc, but where a case says made(…): that is a /proc of its own. In this process DEVTEAM_TEST lets
+// Real processes and this machine's /proc; a case that says made(…) has a /proc of its own, and a few only ask what over or text
+// gives for a table. In this process DEVTEAM_TEST lets
 // the watch signal only what stands under it.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -290,6 +291,14 @@ test('G8 the same with the real watch, its reader and a process named tmux, and 
   w = b.watch({ bounds: { processes: 1000 }, read }); await until(() => w.lines().length, 'a stop'); await looked(w); allLive([pid, a.agent, a.pane]); assert.notEqual(proc(pid).state, 'T'); assert.deepEqual(b.jobs('job'), []);
 });
 
+test('G9 what is under a process of the job that no signal goes to, as an agent stands under it, is left once that one is a tmux', async (t) => {
+  const rows = { 10: AG, 20: { ppid: 10 }, 21: { ppid: 20, sid: 20 }, 22: { ppid: 21, sid: 20 }, 30: { ppid: 20, sid: 30, agent: true, words: ['claude'] } }, m = made(t, rows, { env: real }), l = m.look();
+  assert.deepEqual(m.all(l).get(m.id).flatMap((g) => g.pids.map((p) => p.pid)).sort(), [21, 22]);
+  m.put(20, { exec: 2, words: ['tmux'], comm: 'tmux: server' }); await m.run(l); assert.deepEqual(m.sent, []);
+  // and is stopped as it is while that one runs what it ran
+  const k = made(t, rows, { env: real }); await k.run(k.look()); assert.deepEqual(k.of('SIGKILL'), [22, 21]);
+});
+
 test('G4 under DEVTEAM_TEST nothing outside what stands under the named process is signalled, and nothing at all with none named', { skip }, async (t) => {
   const b = await bedOf(t), a = await b.session(b.project('alpha'), 'kit-1-a'), z = await b.session(b.project('beta'), 'kit-2-b');
   t.after(() => Object.assign(process.env, mine));
@@ -312,6 +321,9 @@ test('G5 this process, process 1, what has ended and what may not be signalled a
   const k = made(t, { 10: AG, 20: { ppid: 10 }, 21: { ppid: 20, sid: 20 } }, { env: real }), f = k.look(); k.put(21, { state: 'Z' }); const e = await k.run(f); assert.deepEqual([k.of('SIGKILL'), e.get(k.id).processes], [[20], 1]);
   // nor is the process that a test names, where it is in the job itself: only what stands under it is
   const n = made(t, { 10: AG, 20: { ppid: 10 }, 21: { ppid: 20, sid: 20 } }, { env: { DEVTEAM_TEST_BOUNDS_ROOT: '20' } }); await n.run(n.look()); assert.deepEqual([...new Set(n.sent.map((x) => x[0]))], [21]);
+  // and where its number is taken again by one under a process that stood under it
+  const u = made(t, { 10: AG, 20: { ppid: 10 }, 21: { ppid: 20, sid: 20 } }, { env: { DEVTEAM_TEST_BOUNDS_ROOT: '20' } }); u.s.track(u.look().procs); u.gone(20); u.put(21, { ppid: 10 }); u.put(20, { ppid: 21, start: 90, sid: 20 });
+  const v = u.look(); u.s.track(v.procs); await u.run(v); assert.deepEqual([...new Set(u.sent.map((x) => x[0]))], [21]);
 });
 
 test('G6 over another /proc than the machine\'s no process of the machine is signalled', async (t) => {
