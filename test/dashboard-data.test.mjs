@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { threadsFixture, fleetFixture, multiFixture, line, write, json, dashboardOnFreePort, PORTS, kit, freePort, serverUp, until } from './lib/kit.mjs';
+import { threadsFixture, fleetFixture, multiFixture, line, write, json, dashboardOnFreePort, startDashboard, PORTS, kit, freePort, serverUp, until } from './lib/kit.mjs';
 import { declIn, kitDecl } from './lib/kit-code.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 
@@ -866,11 +866,13 @@ test('kit-595: a dashboard stopped by SIGTERM stops its running dashboard-data b
   });
   for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_SUPERVISOR', 'DEVTEAM_HOME', 'DEVTEAM_PROJECT', 'TMUX', 'TMUX_PANE']) delete env[k];
   const port = await freePort();
-  // spawned bare, as test/multirepo-views.test.mjs spawns one, and stopped with a plain kill: no group
-  const srv = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), 'dashboard', '--port', String(port)], { cwd: F.old, env, stdio: 'ignore' });
+  // stopped below with a plain kill of its pid alone, never its group: what it leaves running is the test's
+  // to see. Its group is ended only after the asserts, by dash.stop(), which waits for it: the hello child it
+  // leaves writes run/cache a moment later, into the fixture as F.done removes it (kit-2387)
+  const dash = startDashboard(F.old, env, ['--port', String(port)]), srv = dash.p;
   const read = () => { try { return cliRead(fs.readFileSync, fs, pids, 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
   let held = [];
-  t.after(() => { for (const pid of [srv.pid, ...held]) { try { process.kill(pid, 'SIGKILL'); } catch {} } F.done(); });
+  t.after(async () => { await dash.stop(); F.done(); });
   await serverUp(`http://127.0.0.1:${port}/`);
   for (let i = 0; i < 300 && !read().length; i++) await new Promise((r) => setTimeout(r, 100));
   held = read();
