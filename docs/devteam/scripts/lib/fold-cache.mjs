@@ -181,10 +181,13 @@ function openFoldStore() {
     const state = () => {
       const from = nl + 1, want = head.bytes + 1 + FOLD_END.length;
       if (fs.fstatSync(fd).size !== from + want) return null;
-      const b = Buffer.allocUnsafe(want);
+      let b = Buffer.allocUnsafe(want);
       for (let at = 0, n; at < want; at += n) if (!(n = fs.readSync(fd, b, at, want - at, from + at))) return null;
       if (b.toString('latin1', head.bytes) !== `\n${FOLD_END}`) return null;
-      try { return foldStateFrom(JSON.parse(b.toString('utf8', 0, head.bytes))); } catch { return null; }
+      // the bytes go before the parse, which needs as much again: with both held it peaked above the whole fold
+      const text = b.toString('utf8', 0, head.bytes);
+      b = null;
+      try { return foldStateFrom(JSON.parse(text)); } catch { return null; }
     };
     return { head, state, close };
   } catch { close(); return null; }
@@ -345,7 +348,9 @@ function keptFold({ why, head, sha, ids, stats, folded, sums, info, lines, whole
   if (files.some((f) => !sums.get(f)) || files.reduce((n, f) => n + sums.get(f).n, 0) > FOLD_MAX_BYTES * 3 / 4) return false;
   const now = Date.now();
   if (lines.some((l) => l.type === 'goal' && Date.parse(l.at) > now)) return false;
-  // a landed copy that changed while it was read: its id and its text may not be the same file's
+  const entry = (f) => { const { l, d, y } = stats.get(f), { n, h, c } = sums.get(f); return { l, d, own: ownId(f), main: ids?.get(foldLogPath(f))?.oid ?? '-', n, h, c, y }; };
+  const entries = Object.fromEntries(files.map((f) => [f, entry(f)]));
+  // a landed copy that changed while it was read, or before its id was made just now: the two may not be the same file's
   if (files.some((f) => statsOf(f).d !== stats.get(f).d)) return false;
   let owner;
   try { owner = ownerOnlyText(); } catch { return false; }
@@ -357,8 +362,7 @@ function keptFold({ why, head, sha, ids, stats, folded, sums, info, lines, whole
   holdLines.forEach((h, i) => foldMarks(h, ['h', i], marks));
   const ranks = [...keep.ranks].filter(([id, r]) => !rankedAsMade(objects.get(id), r));
   const others = { ranks, marks, aliases: [...keep.aliases], plannerAsks: [...(before?.plannerAsks ?? []), ...lines.filter(isPlannerAsk)], named: [...named], ignoredNew: ignored.slice(0, keep.ignoredNew), ignoredSet: ignored.slice(keep.ignoredNew), holdLines, span, files: [...info], hello: helloPicks([...(before?.hello ?? []), ...lines]) };
-  const entry = (f) => { const { l, d, y } = stats.get(f), { n, h, c } = sums.get(f); return { l, d, own: ownId(f), main: ids?.get(foldLogPath(f))?.oid ?? '-', n, h, c, y }; };
-  return writeFoldStore({ v: 1, kit: threadLinesKitKey(), owner, files: Object.fromEntries(files.map((f) => [f, entry(f)])), last: span.last, at: now }, [...objects.values()], others);
+  return writeFoldStore({ v: 1, kit: threadLinesKitKey(), owner, files: entries, last: span.last, at: now }, [...objects.values()], others);
 }
 // One writer at a time: the temp file has one name, made only where there is none. In parts, so the whole state is never
 // held as text beside itself; the head's place for its length is filled once that is known.
