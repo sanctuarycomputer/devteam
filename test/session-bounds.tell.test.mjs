@@ -80,6 +80,11 @@ test('T5 one project that can\'t be told holds up no other, and one that isn\'t 
   s.add(A.root, stop(1)); const first = s.look([A]); await s.look([A]); assert.equal(tries, 1); end(true); await first; await s.look([A]); assert.equal(tries, 1);
 });
 
+test('T7 200 wait at most, and the oldest go first', () => {
+  const file = fileOf(), w = teller(file, { open: () => false }); for (let i = 1; i <= 203; i++) w.add(A.root, `${stop(1)} number ${i}`);
+  const { waiting } = JSON.parse(fs.readFileSync(file, 'utf8')); assert.equal(waiting.length, 200); assert.match(waiting[0].text, / number 4$/); assert.match(waiting.at(-1).text, / number 203$/);
+});
+
 test('T6 a damaged list starts afresh, one that can\'t be written is said and still told, and no path is in it', async () => {
   for (const bad of ['', '{"v":1,"wai', 'null', '{"v":1,"waiting":[null,{"to":3}],"over":7}']) { const f = fileOf(); write(f, bad); const w = teller(f); w.add(A.root, stop(1)); await w.look([A]); assert.equal(w.got.length, 1, bad); }
   // what is whole in it is kept

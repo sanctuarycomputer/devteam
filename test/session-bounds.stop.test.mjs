@@ -1,13 +1,13 @@
 // Stopping (kit-2207, boundsStop and boundsWatch.over in lib/hub/memory.mjs): the job that puts a session over its bound is
 // ended, and nothing else is.
-//   S1 to S7    a runaway by processes and by memory, one of orphans, one under `timeout`, and what is beside it
-//   K1 to K5    who is only reported, who has twice the bound, and a check
-//   G1 to G6    what is asked right before a signal
-//   N1          what counts as one stop
-//   F1 to F5    freezing: what a job starts meanwhile, a hub killed half way, a disk that is full, one that is slow to freeze
-//   A1, O1      asking first; bounds off
+//   S1 and on   a runaway by processes and by memory, one of orphans, one under `timeout`, and what is beside it
+//   K1 and on   who is only reported, who has twice the bound, a check, and what is told when nothing could be stopped
+//   G1 and on   what is asked right before a signal
+//   N1 and on   what counts as one stop, and how it is told
+//   F1 and on   freezing: what a job starts meanwhile, a hub killed half way, a list that can't be written or read, a deep job
+//   A1, A2, O1  asking first; bounds off
 //   Z1          these tests' own guard, for when nothing is stopped
-// Real processes and this machine's /proc, but for G and F, which make a /proc of their own. In this process DEVTEAM_TEST lets
+// Real processes and this machine's /proc, but where a case says made(…): that is a /proc of its own. In this process DEVTEAM_TEST lets
 // the watch signal only what stands under it.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -304,10 +304,14 @@ test('G4 under DEVTEAM_TEST nothing outside what stands under the named process 
   assert.deepEqual([b.jobs('none').length, b.jobs('out').length, v.lines()], [40, 40, []]);
 });
 
-test('G5 this process, process 1 and what may not be signalled are left, and the last is said once', async (t) => {
+test('G5 this process, process 1, what has ended and what may not be signalled are left, and the last is said once', async (t) => {
   const no = Object.assign(new Error('no'), { code: 'EPERM' }), asked = [], m = made(t, { 10: AG, 20: { ppid: 10 }, [process.pid]: { ppid: 20, sid: 20, start: 40 } }, { env: real, kill: (pid) => { asked.push(pid); throw no; } }), l = m.look();
   const r = await m.run(l);
   assert.deepEqual([...new Set(asked)], [20]); assert.equal(r.size, 0); assert.ok(m.said.length); assert.match(m.said[0], /could not be signalled: EPERM$/);
+  // one that has ended since the look, and that its parent hasn't waited for, was not ended by the stop
+  const k = made(t, { 10: AG, 20: { ppid: 10 }, 21: { ppid: 20, sid: 20 } }, { env: real }), f = k.look(); k.put(21, { state: 'Z' }); const e = await k.run(f); assert.deepEqual([k.of('SIGKILL'), e.get(k.id).processes], [[20], 1]);
+  // nor is the process that a test names, where it is in the job itself: only what stands under it is
+  const n = made(t, { 10: AG, 20: { ppid: 10 }, 21: { ppid: 20, sid: 20 } }, { env: { DEVTEAM_TEST_BOUNDS_ROOT: '20' } }); await n.run(n.look()); assert.deepEqual([...new Set(n.sent.map((x) => x[0]))], [21]);
 });
 
 test('G6 over another /proc than the machine\'s no process of the machine is signalled', async (t) => {

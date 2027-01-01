@@ -489,6 +489,14 @@ test('D4 with no bounds file the memory bound goes by the machine\'s limit', asy
   await until(() => lines(small.dir).length, 'over the least one'); assert.equal(lines(small.dir)[0].bound, 4 * 2 ** 30);
 });
 
+test('D8 a line with dry of a hub before this one takes nothing from the first stop after it, in the same 10 minutes too', async (t) => {
+  const dir = folder('machine'), old = { v: 1, type: 'stop', at: new Date(T0 - 5 * 60000).toISOString(), session: B.id('worker', root, 'kit-1-a'), kind: 'worker', project: 'alpha', name: 'kit-1-a', over: 'processes', used: 9, bound: 2, processes: 5, bytes: 1, dry: true }, told = [];
+  fs.writeFileSync(path.join(dir, 'bounds.jsonl'), `${JSON.stringify(old)}\n`);
+  const w = watch(t, { dir, bounds: { processes: 2 }, table: () => session(100, 'kit-1-a', [[5, 1]]), tell: { add: (to, text) => told.push(text), once() {}, look: async () => {} } });
+  await until(() => lines(dir).length > 1, 'its line', 5000); await w.more(3);
+  assert.deepEqual(lines(dir).map((l) => !!l.dry), [true, false]); assert.equal(told.length, 1); assert.match(told[0], /Stop 1 of 3 in 6 hours\.$/);
+});
+
 test('D3 the watch itself can\'t signal, boundsStop alone does: its code names no signal and no kill, and starts no program', () => {
   const code = Object.values(W()).filter((f) => typeof f === 'function').map(String).join('\n');
   assert.ok(code.length > 5000);
