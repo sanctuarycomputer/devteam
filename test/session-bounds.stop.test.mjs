@@ -284,8 +284,10 @@ test('G7 one that is a tmux by now is left also when each look during the stop r
 });
 
 test('G8 the same with the real watch, its reader and a process named tmux, and one process id twice in the looks during the stop', { skip }, async (t) => {
-  const b = await bedOf(t), a = await b.session(b.project('alpha'), 'kit-1-a'), go = path.join(b.dir, 'go'), tm = path.join(b.dir, 'tmux'); fs.copyFileSync(fs.realpathSync('/bin/sleep'), tm); fs.chmodSync(tm, 0o755);
-  await a.start('job', ['/bin/sh', '-c', 'sh -c \'while [ ! -e "$0" ]; do sleep 0.02; done; DT_JOB=tm exec "$1" 302\' "$0" "$1" & for i in $(seq 40); do sleep 300 & done; wait', go, tm]); await until(() => b.jobs('job').length > 41, 'it runs');
+  const b = await bedOf(t), a = await b.session(b.project('alpha'), 'kit-1-a'), go = path.join(b.dir, 'go'), tm = path.join(b.dir, 'tmux');
+  // a script named tmux that waits by itself: a copy of sleep ends at once under another name where the coreutils are one program
+  fs.writeFileSync(tm, '#!/bin/bash\nread -t 302 <> "$0.fifo"\n', { mode: 0o755 });
+  await a.start('job', ['/bin/sh', '-c', 'mkfifo "$1.fifo"; sh -c \'while [ ! -e "$0" ]; do sleep 0.02; done; DT_JOB=tm exec "$1"\' "$0" "$1" & for i in $(seq 40); do sleep 300 & done; wait', go, tm]); await until(() => b.jobs('job').length > 41, 'it runs');
   const of = W.reader('/proc'); let n = 0, w = null, pid = 0;
   const read = Object.assign(async (s) => { const all = await of(s); if (++n === 3) { w.bounds({ processes: 30 }); fs.writeFileSync(go, ''); pid = await until(() => b.jobs('tm')[0], 'a tmux by now'); } return n > 3 && n < 12 ? [...all, all[0]] : all; }, { used: of.used, end: of.end });
   w = b.watch({ bounds: { processes: 1000 }, read }); await until(() => w.lines().length, 'a stop'); await looked(w); allLive([pid, a.agent, a.pane]); assert.notEqual(proc(pid).state, 'T'); assert.deepEqual(b.jobs('job'), []);
