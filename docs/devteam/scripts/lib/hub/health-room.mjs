@@ -37,7 +37,7 @@ import { boxStatusLine } from './operator.mjs';
 import { capacityOf } from '../accounts.mjs';
 import { claimRotation } from '../accounts.mjs';
 import { clientActiveOn } from '../accounts.mjs';
-import { cswapAccounts } from '../accounts.mjs';
+import { cswapForDecisions } from '../cswap-list.mjs';
 import { die } from '../base.mjs';
 import { draining } from '../fleet.mjs';
 import { dropLiftedParkRulings } from '../accounts.mjs';
@@ -923,7 +923,8 @@ export function cmdAccountsTick() {
       switched = r.switched.length > 0;
       state.exhausted = r.exhausted;
     }
-    const rows = cswapAccounts(bin);
+    // what restarts, relaunches and wakes are decided on below: never a shared list near a limit
+    const rows = cswapForDecisions(bin);
     if (rows) {
       state.needs_login = rows.filter((a) => a.usageStatus === 'relogin_required').map((a) => String(a.alias ?? a.email ?? a.number));
       state.capacity = capacityOf(rows);

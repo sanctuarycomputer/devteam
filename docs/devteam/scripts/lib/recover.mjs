@@ -29,7 +29,7 @@ import { here } from './state.mjs';
 import { hostCheck } from './host.mjs';
 import { init } from './state.mjs';
 import { isSupervisorProcess } from './accounts.mjs';
-import { limitState } from './accounts.mjs';
+import { limitState } from './cswap-list.mjs';
 import { listFlag } from './state.mjs';
 import { loadSettings } from './settings.mjs';
 import { logWriter } from './log.mjs';

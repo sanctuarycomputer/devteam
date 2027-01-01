@@ -93,7 +93,8 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
       assert.equal(holds.length, 1, `the turn written by hand, ${id}, is the only line with its id: ${holds.join(' | ')}`);
       return id;
     };
-    const handTurn = (thread, text, ago) => onlyLine(F.hand('supervisor', { id: handId(), type: 'turn', thread, text }, ago));
+    // all in one file, named here: by their dates they could fall in two months' parts, and the edits below need them together
+    const handTurn = (thread, text, ago) => onlyLine(F.hand('supervisor', { id: handId(), type: 'turn', thread, text }, ago, `supervisor-${month}.jsonl`));
     same(['thread', 'show', B, '--json']);
     const kept = handTurn(B, 'written by hand after the parse was kept', 5000);
     const seen = JSON.parse(same(['thread', 'show', B, '--json']).stdout).turns;
@@ -158,11 +159,14 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
     const before = F.snapLog();
     const turnOf = (out) => out.split('\n')[0];
     const reply = (script) => { const r = run(script, ['thread', 'reply', A, 'EU first, old prices kept.', '--refs', `question:${q}`], SUP); assert.equal(r.status, 0, r.stderr); return { err: r.stderr, out: turnOf(r.stdout) }; };
+    // the last line written since `before`, in whichever month's part the kit put it
+    const wrote = () => fs.readdirSync(F.logDir).filter((f) => f.startsWith('supervisor-')).sort().flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f)).subarray(before.get(f)?.length ?? 0).toString('utf8').split('\n').filter(Boolean)).pop();
     const a = reply(FULL);
-    const logA = cliRead(fs.readFileSync, fs, path.join(F.logDir, `supervisor-${month}.jsonl`), 'utf8').trim().split('\n').pop();
+    const logA = wrote();
+    assert.equal(JSON.parse(logA).text, 'EU first, old prices kept.', 'the line read is the reply');
     F.restoreLog(before);
     const b = reply(DT);
-    const logB = cliRead(fs.readFileSync, fs, path.join(F.logDir, `supervisor-${month}.jsonl`), 'utf8').trim().split('\n').pop();
+    const logB = wrote();
     assert.equal(b.err, a.err);
     const strip = (l) => { const o = JSON.parse(l); delete o.id; delete o.at; return o; };
     assert.deepEqual(strip(logB), strip(logA));

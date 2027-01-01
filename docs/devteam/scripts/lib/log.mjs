@@ -476,16 +476,22 @@ export const UPKEEP_MOVE_SKEW_MS = 10 * 60000;
 // `set` changes fields, but a field keeps the rank of whoever last set it (the creator's rank at
 // creation), and a lower-ranked writer can't change it: the owner's answer beats a later default.
 // The three state rules a schema can't express are here too (see the schema's description).
-export function fold(all) {
+// from: go on from a state an earlier fold of this log kept (kit-2384, fold-cache.mjs), with all the lines appended since.
+// It may be changed. Its caller sees to it that no line of all is a goal's, earlier than a kept one, or a new line of an id
+// the kept lines name; such a log is folded whole. keep, in what it gives: what a later fold needs to go on from this one.
+export function fold(all, from = null) {
   const lines = [...all].sort((a, b) => a.at.localeCompare(b.at) || a.__file.localeCompare(b.__file) || a.__line - b.__line);
-  const objects = new Map();
-  const ignored = [];
+  const objects = from?.objects ?? new Map();
+  const ranks = from?.ranks ?? new Map();
+  // the objects this fold made or changed, when it goes on from others
+  const changedHere = new Set();
+  const ignored = from?.ignoredNew ?? [];
   const goalApprovals = new Set();
   const orderPlans = new Map();
   // when each order answer was applied: its first act (approved_by), made in the pass above
   const orderApplied = new Map();
   let orderAppliedRead = false;
-  const aliases = new Map();
+  const aliases = from?.aliases ?? new Map();
   // planner-asks-1: a planner's question id written twice is left out whole, every line of it, whatever
   // times or files the lines give, while no one but the planner has written to it: no line chosen by
   // order can be the words the owner saw, so none is shown, answered or defaulted (log-check fails
@@ -543,6 +549,7 @@ export function fold(all) {
     }
     const rank = RANK[writerClass(by)];
     objects.set(l.id, { ...body, created_at: at, created_by: by, updates: [], __rank: Object.fromEntries(Object.keys(body).map((k) => [k, rank])) });
+    if (from) changedHere.add(objects.get(l.id));
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
     // a planner's question kept over a second line (keptOf): an answer that carries no hash can't show which it was to
@@ -566,7 +573,7 @@ export function fold(all) {
   // the move starts come from the fleet hold lines the fold accepted so far (holdWith), never from a
   // line it set aside: an ignored line (on Upkeep, on a goal it may not change, on an unknown id)
   // neither ends a move nor starts one, so no hand line moves a bound
-  const holdLines = [];
+  const holdLines = from?.holdLines ?? [];
   let moveStartMemo = null, moveStartLen = -1;
   // (the live start, as fleetOp's plan and fleet status read it: moveChainStart is the same over these lines)
   const moveMemo = () => { if (moveStartLen !== holdLines.length) { moveStartMemo = moveStartsOf(holdLines); moveStartLen = holdLines.length; } return moveStartMemo; };
@@ -648,6 +655,8 @@ export function fold(all) {
       ? `a move holds Upkeep only with the rest of the fleet, and ${outside.length} goal(s) are not on it (${outside.slice(0, 3).map((g) => g.id).join(', ')}: running, or held by another op): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)`
       : `a move holds Upkeep only while the fleet is being moved, and ${op} has stood ${Math.floor(hours)} hours (upkeep-move-stale): Upkeep runs again (the owner's 2026-11-30 ruling)` });
   };
+  const ignoredNew = ignored.length;
+  if (from) for (const i of from.ignoredSet) ignored.push(i);
   for (let l of lines) {
     if (l.op !== 'set') continue;
     // a part of the owner's words changes nothing itself: the line that names it does
@@ -662,6 +671,7 @@ export function fold(all) {
       ignored.push({ line: l, why: 'set on an unknown id' });
       continue;
     }
+    if (from && !changedHere.has(obj)) { changedHere.add(obj); obj.__rank = ranks.get(obj.id) ?? {}; }
     if (obj.type !== l.type) {
       ignored.push({ line: l, why: `set says ${l.type} but ${l.id} is a ${obj.type}` });
       continue;
@@ -806,15 +816,20 @@ export function fold(all) {
     // a goal met or abandoned holds no fleet op any more (moveStartsOf), and one brought back does again
     if (obj.type === 'goal' && 'status' in changed) holdLines.push({ op: 'set', type: 'goal', id: obj.id, __id: obj.id, at: l.at, __status: changed.status, ...(obj.kind === 'upkeep' ? { __upkeep: true } : {}) });
   }
+  const heldBefore = upObj?.hold;
   upkeepMoveCheck(null, null);
-  for (const o of objects.values()) {
+  // that check reads the clock: a move it let go, or one that still holds, can read otherwise later with no line added
+  const clock = !!upObj?.hold?.move || upObj?.hold !== heldBefore;
+  for (const o of from ? changedHere : objects.values()) {
+    ranks.set(o.id, o.__rank);
     delete o.__rank;
     delete o.__holdLine;
     delete o.__prevHold;
     if (o.__holdBy !== undefined) { o.hold_by = o.__holdBy; delete o.__holdBy; }
   }
   // the log's first and newest line, from the sort above: when it began and when it last moved
-  return { objects, ignored, holdLines, span: { first: lines[0]?.at ?? null, last: lines.at(-1)?.at ?? null } };
+  const span = { first: from?.span.first ?? lines[0]?.at ?? null, last: lines.at(-1)?.at ?? from?.span.last ?? null };
+  return { objects, ignored, holdLines, span, keep: { ranks, ignoredNew, aliases, twice: askedTwice.size + keptOf.size > 0, clock } };
 }
 // One reading of "this hold is on the move op": the op with move, held (drain or park, or a pause marked
 // on Upkeep), and no undo mark. The fold (Upkeep's check), moveStartsOf (the chain state) and fleet

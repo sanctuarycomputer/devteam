@@ -199,7 +199,9 @@ test('C4: no other line changes: the log only grows, by the releases, their acts
 
 test('C5: no read writes: ready, status, waits, moves and metrics leave the log\'s bytes as they were', () => {
   assert.deepEqual(reads, before0, 'the log after the reads');
-  for (const id of RELEASED) assert.ok(before0[Object.keys(before0).find((f) => f.startsWith('supervisor-'))].includes(`"id":"${id}"`), `${id} was held before the tick`);
+  // the setup's lines can lie in two months' parts (one is dated a minute back), so every supervisor part is read
+  const sup = Object.entries(before0).filter(([f]) => f.startsWith('supervisor-')).map(([, text]) => text).join('');
+  for (const id of RELEASED) assert.ok(sup.includes(`"id":"${id}"`), `${id} was held before the tick`);
 });
 
 test('C6: clear-wait has plain words and is the kit\'s own constitutional class', () => {

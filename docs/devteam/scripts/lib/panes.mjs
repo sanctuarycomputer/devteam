@@ -607,12 +607,15 @@ export const typedTurnId = (line) => /^\[devteam thread \S+ turn (u-[a-z0-9-]+)/
 export const lastTypedTurn = (key) => { try { return typedTurnId(readJson(sentFile(key)).text); } catch { return null; } };
 // A line seen gone from a session's box was taken: marked, not dropped (lastTypedMs reads it), so the same
 // words there later (a prompt recalled with Up) are someone's, never the kit's lost line.
-function markTaken(key, rec) {
+const markTaken = (key, rec) => markSent(key, rec, 'taken');
+// A mark on a sent record, under a claim, and only while it is still the record that was read: a newer
+// delivery (recordSent writes a whole new record, with no marks) is never marked.
+function markSent(key, rec, mark) {
   const file = sentFile(key);
   dropDeadClaims(file);
   const claimed = `${file}.claim-${process.pid}`;
   try { fs.renameSync(file, claimed); } catch { return; }
-  try { const now = readJson(claimed); if (now.text === rec.text && now.at === rec.at) writeJson(claimed, { ...now, taken: nowIso() }); } catch {}
+  try { const now = readJson(claimed); if (now.text === rec.text && now.at === rec.at) writeJson(claimed, { ...now, [mark]: nowIso() }); } catch {}
   try { fs.linkSync(claimed, file); } catch {} // never over a newer delivery's record
   try { fs.unlinkSync(claimed); } catch {}
 }
@@ -642,19 +645,26 @@ export function deliveryNamed(text) {
 export const UNSENT_MS = 5 * 60000;
 // Lines the kit typed that are still in an agent's input box, LOST_ENTER_SECONDS after the rescue pressed
 // Enter for them or UNSENT_MS after they were typed: [{ name, what, min, pressed }], for the
-// delivery-unsent finding. Only looks; a pane is read only for a record that old.
+// delivery-unsent finding. A pane is read only for a record that old. A record whose window tmux says is
+// gone (or its whole session) is marked gone and never looked at again: a line can't be unsent in a window
+// that isn't there, and a new delivery to a window of that name writes a new record without the mark.
+// Windows missing from the cached pane table ask tmux again once per session per pass (freshOnce), so
+// old records of windows long closed cost no tmux call each.
 export function unsentDeliveries(now = Date.now()) {
   let names = [];
   try { names = fs.readdirSync(path.join(runDir, 'sent')).filter((n) => n.endsWith('.json')); } catch {}
   const found = [];
+  const freshOnce = new Set();
   for (const n of names) {
     try {
       const rec = readJson(path.join(runDir, 'sent', n));
-      if (rec.taken) continue;
+      if (rec.taken || rec.gone) continue;
       const pressed = Number(rec.tries) >= 1;
       if (!(now - Date.parse(rec.at) >= (pressed ? LOST_ENTER_SECONDS * 1000 : UNSENT_MS))) continue;
       const key = decodeURIComponent(n.slice(0, -'.json'.length));
-      const { target } = resolvePane(key);
+      const pane = resolvePane(key, { freshOnce });
+      if (pane.gone) { markSent(key, rec, 'gone'); continue; }
+      const { target } = pane;
       if (!target || !['kit', 'words'].includes(lineIn(target, rec))) continue;
       found.push({ name: key.slice(key.indexOf(':') + 1), what: deliveryNamed(rec.text), min: Math.max(0, Math.floor((now - Date.parse(rec.typed_at ?? rec.at)) / 60000)), pressed });
     } catch {}
