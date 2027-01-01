@@ -688,9 +688,28 @@ test('A15 lines agree: a file rewritten after the fold stops the command', async
   assert.match(lines.stopped ?? 'it went on', /supervisor-2026-12\.jsonl/);
 });
 
+// appends observations of this many bytes in all
+const filler = (P) => (bytes) => { for (let left = bytes; left > 0;) { const o = obs(P.next(), ''), n = Math.min(left, left - 1000 < 400 ? left : 1000); o.detail = 'x'.repeat(n - Buffer.byteLength(line(o))); P.put(o); left -= n; } };
+test('A16 writes: who set each field, and the ids named before they existed, last from one store to the next', async (t) => {
+  const P = project(t), q = id('q', 'supervisor');
+  const title = (by, x) => P.put({ id: 'feat-one', type: 'feature', op: 'set', at: P.next(), by, ...(by === 'owner' ? { channel: 'dashboard' } : {}), title: x });
+  title('owner', 'The owner\'s');
+  P.put(goalSet(P.next(), G1, { priority: 3, approved: q }));
+  assert.equal((await readSame(P, 'the first read')).writes, 1);
+  // a supervisor's title doesn't replace the owner's: only the kept ranks say the owner set it
+  title('supervisor', 'Mine');
+  assert.equal((await readSame(P, 'a lower rank\'s title')).stateLoaded, true);
+  filler(P)(257 * 1024);
+  assert.equal((await readSame(P, 'past 256 KB')).writes, 1);
+  title('supervisor', 'Mine again');
+  assert.equal((await readSame(P, 'a lower rank\'s title on the second store')).stateLoaded, true);
+  P.put(ask(P.next(), { id: q, kind: 'owner-decision', class: 'goal-change', change: { order: [G1, G2] } }));
+  // ruled out only once the state is loaded, so what shows it is every line parsed
+  assert.ok((await readSame(P, 'the question named in the first store')).parsed > 400, 'every line is folded again');
+});
 test('A16 writes: appends are kept with the state once they pass 256 KB', async (t) => {
   const P = await started(t);
-  const fill = (bytes) => { for (let left = bytes; left > 0;) { const o = obs(P.next(), ''), n = Math.min(left, left - 1000 < 400 ? left : 1000); o.detail = 'x'.repeat(n - Buffer.byteLength(line(o))); P.put(o); left -= n; } };
+  const fill = filler(P);
   fill(255 * 1024);
   assert.equal((await readSame(P, '255 KB of appends')).writes, 0);
   fill(2 * 1024);
