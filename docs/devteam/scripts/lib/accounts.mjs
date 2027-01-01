@@ -128,6 +128,7 @@ import { withSupervisorPolicy } from './responder.mjs';
 import { workerState } from './graph.mjs';
 import { worktreeRepo } from './pr-checks.mjs';
 import { writeJson } from './base.mjs';
+import { writeJsonAtomic } from './probes.mjs';
 /* imports end */
 export const ACCOUNTS_FRESH_MS = 10 * 60000;
 // A session that keeps stopping is left alone and reported (restart_gave_up): at most one restart
@@ -176,7 +177,13 @@ export function findCswap() {
   }
   return null;
 }
-export const runCswap = (bin, args) => spawnSync(bin, args, { cwd: os.homedir(), encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+// Any cswap run but a list can change the accounts (auto, switch, a move between tools), so it drops
+// the machine's shared list (cswapListFile) once it ends, whether it worked or not.
+export function runCswap(bin, args) {
+  const r = spawnSync(bin, args, { cwd: os.homedir(), encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (args[0] !== 'list') dropCswapList();
+  return r;
+}
 // One pass of cswap's own engine. It exits 2 (nothing to do) and 3 (no viable account) as a matter
 // of course, so what it said is read whatever the exit code.
 export function rotateAccounts(bin) {
@@ -227,9 +234,39 @@ export function renewRotation() {
     });
   } catch { return false; }
 }
+// cswap list is the machine's answer, the same for every project, yet each project's minute tick asked
+// it (a Python process) for itself. One list is shared by every dashboard on the machine for
+// CSWAP_LIST_MS, in the home directory as the rotation claim is, named for the hub port so a fixture
+// has its own; a failed list is shared for CSWAP_LIST_FAILED_MS only. A list started before the last
+// cswap run that could change the accounts (dropCswapList) is never shared, so a switch is seen at
+// once, as before. DEVTEAM_CSWAP_LIST_MS is for tests only, not a setting.
+export const CSWAP_LIST_MS = ((n) => (process.env.DEVTEAM_CSWAP_LIST_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 50000))(Number(process.env.DEVTEAM_CSWAP_LIST_MS));
+export const CSWAP_LIST_FAILED_MS = 10000;
+export const cswapListFile = () => path.join(os.homedir(), '.devteam', `cswap-list-${HUB_PORT}.json`);
+const readCswapList = (file) => { try { return JSON.parse(readText(file)); } catch { return null; } };
+export function dropCswapList() {
+  const file = cswapListFile();
+  // a stamp, not a delete: a list still running when the accounts changed is then not kept
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); withLock(file, () => writeJsonAtomic(file, { dropped: Date.now() })); } catch {}
+}
 export function cswapAccounts(bin) {
+  const file = cswapListFile();
+  const c = readCswapList(file);
+  const age = Date.now() - (c?.at ?? NaN);
+  if (c?.bin === bin && age >= 0 && age < (c.accounts ? CSWAP_LIST_MS : Math.min(CSWAP_LIST_MS, CSWAP_LIST_FAILED_MS))) return c.accounts;
+  const began = Date.now();
   const r = runCswap(bin, ['list', '--json']);
-  try { const a = JSON.parse(r.stdout).accounts; return Array.isArray(a) ? a : null; } catch { return null; }
+  let accounts = null;
+  try { const a = JSON.parse(r.stdout).accounts; accounts = Array.isArray(a) ? a : null; } catch {}
+  // a failed write is swallowed: the file is a cache, and never the reason a tick fails
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    withLock(file, () => {
+      const now = readCswapList(file);
+      if (!(now?.dropped >= began) && !(now?.at > began)) writeJsonAtomic(file, { at: began, bin, accounts });
+    });
+  } catch {}
+  return accounts;
 }
 export const mainWindows = (a) => [a?.usage?.fiveHour, a?.usage?.sevenDay].filter(Boolean);
 // Room to work: its usage reads ok, both windows it has are measured and under 100, and no per-model

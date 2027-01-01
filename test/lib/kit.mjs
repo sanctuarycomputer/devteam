@@ -32,6 +32,9 @@ for (const k of Object.keys(process.env)) if ((/^DEVTEAM_/.test(k) && !HARNESS_E
 process.env.DEVTEAM_BOX = 'off';
 // A test never rotates the machine's real Claude accounts: a test that wants cswap sets a stand-in.
 process.env.DEVTEAM_CSWAP = 'off';
+// A stand-in cswap's list changes between a test's ticks without a switch, as time changes the real one's:
+// each tick asks it afresh. test/accounts-tick-cost.test.mjs tests the machine's shared list itself.
+process.env.DEVTEAM_CSWAP_LIST_MS = '0';
 // A fixture's stand-in supervisor runs under whatever agent runs the tests; it isn't that agent.
 process.env.DEVTEAM_SUPERVISOR_UP = 'off';
 // The kit won't start a session while the machine's memory is over its ceiling: a test reads a
