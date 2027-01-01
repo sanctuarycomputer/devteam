@@ -59,9 +59,9 @@ const under = (r, title) => { const i = r.lines.indexOf(title); assert.ok(i >= 0
 
 test('V1 each bound is shown, with whether it is the default', () => {
   const m = machine({ 'bounds.json': JSON.stringify({ v: 1, processes: 900, tmp: 256 * MB }) });
-  assert.deepEqual(under(ok(run(m, [])), 'what one session may use:'), ['processes 900 (set here; the default is 600)', 'memory 16 GB (the default)', 'temp 10 GB (the default)', 'tmp 256 MB (set here; the default is 512 MB)']);
+  assert.deepEqual(under(ok(run(m, [])), 'what one session may use:'), ['processes 900 (set here; the default is 800)', 'memory 16 GB (the default)', 'temp 10 GB (the default)', 'tmp 256 MB (set here; the default is 512 MB)']);
   const j = JSON.parse(ok(run(m, ['--json'])).out);
-  assert.deepEqual([j.bounds, j.set, j.defaults.processes], [{ processes: 900, memory: 16 * GB, temp: 10 * GB, tmp: 256 * MB }, ['processes', 'tmp'], 600]);
+  assert.deepEqual([j.bounds, j.set, j.defaults.processes], [{ processes: 900, memory: 16 * GB, temp: 10 * GB, tmp: 256 * MB }, ['processes', 'tmp'], 800]);
   assert.deepEqual(JSON.parse(ok(run(m, ['tmp=default', '--json'])).out).set, ['processes'], 'a change gives the same with --json');
 });
 
@@ -108,12 +108,12 @@ test('N1 each bound that is set is in force at the watch\'s next look, with no r
   const row = (pid, at) => ({ pid, ppid: 1, sid: pid, start: at, words: ['node', 'job.js'], env: { HOME: ROOT, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: entry, memory: 20 * MB });
   const table = [row(c.pid, start), ...Array.from({ length: 39 }, (_, i) => row(5000000 + i, 1))];
   let looks = 0;
-  const w = memory.boundsWatch.start(() => {}, async () => roots, { dir: m.dir, now: () => clock.t, every: 20, temp, tmp, machine: () => ({ max: 96 * GB }), read: async () => { looks++; return structuredClone(table); } });
+  const w = memory.boundsWatch.start(() => {}, async () => roots, { dir: m.dir, now: () => clock.t, every: 20, temp, tmp, stop: { track() {}, wake() {}, run: async () => new Map() }, tell: { add() {}, once() {}, look: async () => {} }, machine: () => ({ max: 96 * GB }), read: async () => { looks++; return structuredClone(table); } });
   t.after(() => w.stop());
   // the session's share of the bound it is nearest to, in the first look on disk that began after now
   const share = async () => { const n = looks; await until(() => looks > n, 'a look'); clock.t += 11 * MIN; const from = clock.t; return (await until(() => { const l = JSON.parse(text(path.join(m.dir, 'bounds-look.json')) ?? 'null'); return Date.parse(l?.at) >= from && l; }, 'a look on disk')).sessions[0].share; };
   await until(async () => { clock.t += 11 * MIN; const s = JSON.parse(text(path.join(m.dir, 'bounds-look.json')) ?? 'null')?.sessions[0]; return s?.temp >= 30 * MB && s?.tmp >= 30 * MB; }, 'its files to be counted');
-  const rest = 40 / 600;
+  const rest = Math.max(40 / 800, 30 / 512); // its 40 processes, or its 30 MB of tmp
   assert.ok(Math.abs(await share() - rest) < 0.001, 'with the defaults');
   for (const [words, want] of [['processes=20', 2], ['memory=400MB', 2], ['temp=10MB', 3], ['tmp=10MB', 3]]) {
     ok(run(m, [words]));
@@ -200,7 +200,7 @@ test('E3 where no hub has run a change is refused and makes no folder, and a rea
   const m = machine(); fs.rmdirSync(m.dir);
   const r = run(m, ['processes=700']);
   assert.equal(r.code, 1); assert.match(r.err, /the hub on \d+ makes it.*nothing was changed/); assert.ok(!fs.existsSync(m.dir));
-  assert.match(ok(run(m, [])).out, /processes 600 \(the default\)/); assert.ok(!fs.existsSync(m.dir));
+  assert.match(ok(run(m, [])).out, /processes 800 \(the default\)/); assert.ok(!fs.existsSync(m.dir));
 });
 test('E4 changes at the same moment are all kept', async () => {
   C();

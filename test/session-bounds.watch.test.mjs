@@ -1,10 +1,11 @@
 // The watch (kit-2205, boundsWatch in lib/hub/memory.mjs): the machine's hub counts each session's processes and private
-// memory every 2 seconds, keeps each one's peak of the hour and says what would have been stopped. It stops nothing.
+// memory every 2 seconds, keeps each one's peak of the hour and has what is over its bound stopped. How that is done is in
+// session-bounds.stop.test.mjs: nothing is signalled here, as DEVTEAM_TEST is set, or a stand-in is asked to stop.
 //   W1 to W3    a real hub over this machine's /proc, with projects and processes of the test's own
-//   P1 to P7    the hour's peaks, their file and what goes from it
+//   P1 to P8    the hour's peaks, their file and what goes from it
 //   K1, K2      the last look on disk
 //   L1 to L7    when it looks, and how often
-//   D1 to D5    what would have been stopped
+//   D1 and on   what is to be stopped, its lines, and who is told
 //   T1 to T4    a table with a process id twice; an agent that isn't in the table; what the last look knew
 //   R1 to R9    how /proc is read
 //   M1          memoryBase, which owner and list ask of every process: made faster, with the same answers
@@ -23,6 +24,7 @@ import { agentRecord } from '../docs/devteam/scripts/lib/sessions.mjs';
 const { sessionBounds: B } = memory;
 const W = () => { assert.ok(memory.boundsWatch, 'lib/hub/memory.mjs has no boundsWatch'); return memory.boundsWatch; };
 const PROC = fs.existsSync('/proc/self/stat');
+process.env.DEVTEAM_TEST = '1';
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-watch-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 let made = 0;
@@ -52,7 +54,9 @@ const watch = (t, { table = () => [], clock = { t: T0 }, dir = folder('machine')
   const said = [], looks = [];
   if (bounds) fs.writeFileSync(path.join(dir, 'bounds.json'), JSON.stringify({ v: 1, ...bounds }));
   const read = async () => { looks.push(performance.now()); return structuredClone(await table(looks.length)); };
-  const w = W().start((m) => { if (!said.includes(m)) said.push(m); }, scan, { dir, now: () => clock.t, read, every: 20, temp: path.join(scratch, 'no-temp'), tmp: path.join(scratch, 'no-tmp'), ...more });
+  // the stand-in ends all that it is given
+  const stop = { track() {}, wake() {}, run: async (look, groups) => new Map([...groups].map(([id, gs]) => [id, { processes: gs.reduce((n, g) => n + g.processes, 0), bytes: gs.reduce((n, g) => n + g.memory, 0) }])) }, tell = { add() {}, once() {}, look: async () => {} };
+  const w = W().start((m) => { if (!said.includes(m)) said.push(m); }, scan, { stop, tell, dir, now: () => clock.t, read, every: 20, temp: path.join(scratch, 'no-temp'), tmp: path.join(scratch, 'no-tmp'), ...more });
   t.after(() => w.stop());
   const more1 = async (n = 2) => { const at = looks.length; await until(() => looks.length >= at + n, `${n} looks more`); };
   return { dir, clock, said, looks, more: more1, stop: w.stop };
@@ -78,7 +82,7 @@ const hub = async (t, { home = folder('home'), port, projects = [], proc = '/pro
   const reg = path.join(home, '.devteam', `repos-${port}`), dir = path.join(home, '.devteam', `machine-${port}`);
   fs.mkdirSync(reg, { recursive: true }); fs.mkdirSync(dir, { recursive: true });
   projects.forEach((r, i) => fs.writeFileSync(path.join(reg, `r${i}.json`), JSON.stringify({ root: r, at: new Date().toISOString() })));
-  const e = clean({ HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_MEMORY_RECORD: 'on', DEVTEAM_BOX_HEALTH: 'off', DEVTEAM_HUB_RETRY_MS: '300', DEVTEAM_PROC: proc });
+  const e = clean({ HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_MEMORY_RECORD: 'on', DEVTEAM_BOX_HEALTH: 'off', DEVTEAM_TEST: '1', DEVTEAM_HUB_RETRY_MS: '300', DEVTEAM_PROC: proc });
   const h = start(t, [path.join(kit, 'scripts', 'devteam.mjs'), 'hub'], { cwd: home, env: e });
   if (listens) await until(async () => (await answers(port)) || h.c.exitCode !== null, `the hub on ${port}`);
   assert.equal(h.c.exitCode, null, h.out());
@@ -105,7 +109,7 @@ const says = (pid) => {
 };
 const near = (got, want, what) => assert.ok(Math.abs(got - want) <= 0.1 * want, `${what}: ${got} is within 10% of ${want}`);
 
-test('W1 a real hub counts the sessions of two projects as /proc does, writes what would have been stopped, and signals nothing', { skip: PROC ? false : 'needs /proc' }, async (t) => {
+test('W1 a real hub counts the sessions of two projects as /proc does, and in a test that names no process it signals nothing', { skip: PROC ? false : 'needs /proc' }, async (t) => {
   W();
   const a = folder('one'), b = folder('two');
   const big = await agent(t, a, 'kit-1-big', 5, 40), small = await agent(t, b, 'kit-2-small', 1, 60);
@@ -115,19 +119,17 @@ test('W1 a real hub counts the sessions of two projects as /proc does, writes wh
   fs.writeFileSync(path.join(dir, 'bounds.json'), JSON.stringify({ v: 1, processes: 2, memory: 50 * MB }));
   const h = await hub(t, { home, port: PORTS + 2, projects: [a, b] });
   const of = (name) => lookOf(dir)?.sessions.find((s) => s.name === name);
-  await until(() => of('kit-1-big') && of('kit-2-small') && lines(dir).length >= 3, 'both sessions in the last look, and their lines');
+  await until(() => of('kit-1-big') && of('kit-2-small'), 'both sessions in the last look');
   for (const [x, name, project] of [[big, 'kit-1-big', path.basename(a)], [small, 'kit-2-small', path.basename(b)]]) {
     const [n, bytes] = says(x.c.pid), s = of(name);
     assert.deepEqual([s.kind, s.project], ['worker', project]);
     near(s.processes, n, `${name}, processes`); near(s.memory, bytes, `${name}, memory`);
   }
-  const dry = lines(dir).filter((l) => l.type === 'stop' && l.name === 'kit-1-big');
-  assert.deepEqual(dry.map((l) => [l.over, l.dry, l.bound]).sort(), [['memory', true, 50 * MB], ['processes', true, 2]]);
   // looks later all of it runs, and nothing was sent a signal that it could have outlived either
   const at = lookOf(dir).at;
   await until(() => lookOf(dir).at !== at, 'a later look');
   assert.deepEqual([says(big.c.pid)[0], says(small.c.pid)[0]], [6, 2], 'every process is still there');
-  assert.equal(lines(dir).filter((l) => l.type === 'stop' && l.name === 'kit-1-big').length, 2, 'one line a bound in 10 minutes');
+  assert.deepEqual(lines(dir).filter((l) => l.type === 'stop'), [], 'no line of a stop that ended nothing');
   // a second hub on this machine finds the port taken: it answers nothing and watches nothing
   // (its /proc isn't there, which a watch says at its first look)
   const second = await hub(t, { home, port: PORTS + 2, projects: [a, b], proc: path.join(scratch, 'nowhere'), listens: false }), none = () => second.out().includes('no process can be read here');
@@ -210,7 +212,7 @@ test('P2 a hub that starts again goes on with the hour, or writes the one that e
   one.stop(); await wait(100);
   const two = watch(t, { dir, table: () => session(100, 'kit-1-a') });
   await until(() => lookOf(dir).before, 'the look from before the restart');
-  assert.deepEqual(lookOf(dir).before, { at: '2026-12-31T10:20:00.000Z', sessions: [{ session: B.id('worker', root, 'kit-1-a'), share: 10 / 600 }] });
+  assert.deepEqual(lookOf(dir).before, { at: '2026-12-31T10:20:00.000Z', sessions: [{ session: B.id('worker', root, 'kit-1-a'), share: 10 / 800 }] });
   await two.more();
   two.clock.t += HOUR; await two.more(3);
   await until(() => lines(dir).length, 'the hour\'s line');
@@ -291,6 +293,12 @@ test('P5 a file that can\'t be written is said once, and the looks go on', async
   assert.equal(w.said.length, n, w.said.join('\n'));
 });
 
+test('P8 a stop that breaks off is said, and the peaks of the hour that ended are written all the same', async (t) => {
+  const w = watch(t, { bounds: { processes: 3 }, table: () => session(100, 'kit-1-a', [[4, 1]]), stop: { track() {}, wake() {}, run: async () => { throw new Error('off'); } } });
+  await w.more(3); w.clock.t += HOUR; await w.more(3);
+  await until(() => lines(w.dir).length, 'the hour that ended'); assert.deepEqual(lines(w.dir).map((l) => [l.type, l.processes]), [['peak', 5]]); assert.deepEqual(w.said, ['the watch: a stop broke off: Error']);
+});
+
 test('P6 an hour whose lines could not be written is written when they can be, once', async (t) => {
   const dir = folder('machine'), file = path.join(dir, 'bounds.jsonl');
   // a folder in its place: no append can work
@@ -319,7 +327,7 @@ test('K1 the last look on disk is never over 10 seconds old, and has every sessi
     assert.ok(gaps.length >= 5 && Math.max(...gaps) <= 7000, `at ${step / 1000} s a look: ${gaps.join(' ')}`);
     const l = lookOf(dir);
     assert.deepEqual(l.sessions.map(({ kind, project, name, processes, memory: m, unproven }) => [kind, project, name, processes, m, unproven]), [['worker', 'alpha', 'kit-1-a', 3, 11 * MB, { processes: 0, memory: 0 }], ['worker', 'alpha', 'kit-2-b', 1, MB, { processes: 0, memory: 0 }]]);
-    assert.equal(l.sessions[0].share, 3 / 600);
+    assert.equal(l.sessions[0].share, 3 / 800);
   }
 });
 
@@ -428,27 +436,27 @@ test('L7 what the reader holds open is let go when the watch stops, at once or a
   answer([p(5, 1, 'bash')]); await until(() => ended === 2, 'after it');
 });
 
-test('D1 a session far over every bound is written as one that would have been stopped, once in 10 minutes', async (t) => {
+test('D1 of a session far over every bound the largest jobs are stopped, with one line a bound in 10 minutes', async (t) => {
   const jobs = [[3, 10], [30, 1], [2, 400]];
   const w = watch(t, { bounds: { processes: 10, memory: 100 * MB }, table: () => [...session(100, 'kit-1-a', jobs), ...session(200, 'kit-2-b', [[9, 1]])] });
   await until(() => lines(w.dir).length, 'its lines'); await w.more(3);
-  const stop = (more) => ({ v: 1, type: 'stop', at: new Date(T0).toISOString(), session: B.id('worker', root, 'kit-1-a'), kind: 'worker', project: 'alpha', name: 'kit-1-a', ...more, dry: true });
+  const stop = (more) => ({ v: 1, type: 'stop', at: new Date(T0).toISOString(), session: B.id('worker', root, 'kit-1-a'), kind: 'worker', project: 'alpha', name: 'kit-1-a', ...more, processes: 32, bytes: 830 * MB });
   // the largest job by what is over, until it is under: 36 processes, the agent among them, less 30; 861 MB less 800
-  assert.deepEqual(lines(w.dir), [stop({ over: 'processes', used: 36, bound: 10, processes: 30, bytes: 30 * MB }), stop({ over: 'memory', used: 861 * MB, bound: 100 * MB, processes: 2, bytes: 800 * MB })]);
-  assert.equal(B.held({ id: B.id('worker', root, 'kit-1-a'), kind: 'worker' }, { stops: lines(w.dir), now: T0 }).count, 0, 'it counts for no hold');
+  assert.deepEqual(lines(w.dir), [stop({ over: 'processes', used: 36, bound: 10 }), stop({ over: 'memory', used: 861 * MB, bound: 100 * MB })]);
+  assert.equal(B.held({ id: B.id('worker', root, 'kit-1-a'), kind: 'worker' }, { stops: lines(w.dir), now: T0 }).count, 1, 'both are one stop');
   w.clock.t += 9.9 * 60000; await w.more(3); assert.equal(lines(w.dir).length, 2);
   w.clock.t += 0.2 * 60000; await w.more(3);
   await until(() => lines(w.dir).length === 4, 'again after 10 minutes');
 });
 
-test('D5 a hub that starts again says no stop twice in its 10 minutes', async (t) => {
+test('D5 a hub that starts again writes no stop twice in its 10 minutes', async (t) => {
   const dir = folder('machine'), bounds = { processes: 2 }, table = () => session(100, 'kit-1-a', [[5, 1]]), stops = () => lines(dir).filter((l) => l.type === 'stop').length;
   const one = watch(t, { dir, bounds, table }); await until(() => stops() === 1, 'the first'); one.stop(); await wait(100);
   const two = watch(t, { dir, bounds, table }); two.clock.t += 9 * 60000; await two.more(4); assert.equal(stops(), 1);
   two.clock.t += 2 * 60000; await until(() => stops() === 2, 'one more, 11 minutes after the first');
 });
 
-test('D2 what nobody may stop is counted and not written so: an agent itself, what is unproven, an owner\'s, a supervisor\'s up to twice; nothing with the bounds off', async (t) => {
+test('D2 what nobody may stop is counted and not stopped: an agent itself, what is unproven, an owner\'s, a supervisor\'s up to twice; nothing with the bounds off', async (t) => {
   const table = () => [
     ...session(100, 'kit-1-a').map((x) => ({ ...x, memory: 900 * MB })),
     // no agent given: all of it is unproven
@@ -481,7 +489,47 @@ test('D4 with no bounds file the memory bound goes by the machine\'s limit', asy
   await until(() => lines(small.dir).length, 'over the least one'); assert.equal(lines(small.dir)[0].bound, 4 * 2 ** 30);
 });
 
-test('D3 nothing in the watch can signal: its code names no signal and no kill, and starts no program', () => {
+test('D8 a line with dry of a hub before this one takes nothing from the first stop after it, in the same 10 minutes too', async (t) => {
+  const dir = folder('machine'), old = { v: 1, type: 'stop', at: new Date(T0 - 5 * 60000).toISOString(), session: B.id('worker', root, 'kit-1-a'), kind: 'worker', project: 'alpha', name: 'kit-1-a', over: 'processes', used: 9, bound: 2, processes: 5, bytes: 1, dry: true }, told = [];
+  fs.writeFileSync(path.join(dir, 'bounds.jsonl'), `${JSON.stringify(old)}\n`);
+  const w = watch(t, { dir, bounds: { processes: 2 }, table: () => session(100, 'kit-1-a', [[5, 1]]), tell: { add: (to, text) => told.push(text), once() {}, look: async () => {} } });
+  await until(() => lines(dir).length > 1, 'its line', 5000); await w.more(3);
+  assert.deepEqual(lines(dir).map((l) => !!l.dry), [true, false]); assert.equal(told.length, 1); assert.match(told[0], /Stop 1 of 3 in 6 hours\.$/);
+});
+
+test('D6 a process that is first seen by a look during a stop, and whose parent has ended by the next look, is still a job then', async (t) => {
+  const runs = [], all = session(100, 'kit-1-a', [[3, 1]]), late = (ppid) => p(1500, ppid, 'node job.js', { env: env('kit-1-a'), sid: 1100 });
+  watch(t, { bounds: { processes: 1 }, table: (n) => (n === 1 ? all : n === 2 ? [...all, late(1100)] : [all[0], late(1)]),
+    stop: { track() {}, wake() {}, run: async (look, groups, { again }) => { runs.push([...groups.values()].flat().flatMap((g) => g.pids.map((x) => x.pid)).sort()); if (runs.length === 1) await again(); return new Map(); } } });
+  await until(() => runs.length > 1, 'the next stop', 5000); assert.deepEqual(runs.slice(0, 2), [[1100, 1101, 1102], [1500]]);
+});
+test('D9 orphans that a look during a stop saw as one job are one at the next look, and go before a smaller job beside them', async (t) => {
+  const runs = [], all = session(100, 'kit-1-a', [[3, 1], [2, 1]]), late = (ppid) => [1500, 1501, 1502].map((i) => p(i, ppid, 'node job.js', { env: env('kit-1-a'), sid: 1100 }));
+  watch(t, { bounds: { processes: 4 }, table: (n) => (n === 1 ? all : n === 2 ? [...all, ...late(1100)] : [all[0], ...all.slice(4), ...late(1)]),
+    stop: { track() {}, wake() {}, run: async (look, groups, { again }) => { runs.push([...groups.values()].flat().flatMap((g) => g.pids.map((x) => x.pid)).sort()); if (runs.length === 1) await again(); return new Map(); } } });
+  await until(() => runs.length > 1, 'the next stop', 5000); assert.deepEqual(runs[1], [1500, 1501, 1502]);
+});
+
+test('D10 the looks in a row at which no stop could end the jobs of a session are counted anew after a stop that ended something, and for each session', async (t) => {
+  const A = B.id('worker', root, 'kit-1-a'), C = B.id('worker', root, 'kit-3-c'), at = async (table, run) => {
+    const told = []; let n = 0; const w = watch(t, { bounds: { processes: 10 }, table: (i) => { n = i; return table(i); }, stop: { track() {}, wake() {}, run: async (l, groups) => new Map([...groups.keys()].filter((id) => run(id, n)).map((id) => [id, { processes: 1, bytes: 1 }])) },
+      tell: { add() {}, once: (to, key) => { if (to && !told.some((x) => x[0] === key)) told.push([key, n]); }, look: async () => {} } });
+    await w.more(12); w.stop(); return told;
+  };
+  assert.deepEqual(await at(() => session(100, 'kit-1-a', [[20, 1]]), (id, n) => n === 3), [[`${A} stuck`, 8]]);
+  assert.deepEqual(await at((i) => [...session(100, 'kit-1-a', [[20, 1]]), ...session(5000, 'kit-2-b', [[20, 1]]), ...session(9000, 'kit-3-c', i < 3 ? [] : [[20, 1]])], (id) => id !== A && id !== C), [[`${A} stuck`, 5], [`${C} stuck`, 7]]);
+});
+test('D7 a session whose jobs no stop can end is told to its supervisor after 5 looks in a row, and not before', async (t) => {
+  const told = []; let n = 0;
+  const w = watch(t, { bounds: { processes: 10 }, table: (i) => { n = i; return session(100, 'kit-1-a', i === 4 ? [] : [[20, 1]]); },
+    stop: { track() {}, wake() {}, run: async () => new Map() }, tell: { add() {}, once: (to, key, text) => { if (!told.some((x) => x[1] === key)) told.push([to, key, text, n]); }, look: async () => {} } });
+  // the fourth look is under the bound, so the count starts again at the fifth
+  await w.more(12); const own = told.filter((x) => x[0]); assert.equal(own.length, 1, JSON.stringify(told)); assert.deepEqual([own[0][0], own[0][3]], [root, 9]);
+  assert.match(own[0][2], /^worker kit-1-a is over its bound and nothing was stopped: 21 processes, bound 10\. What it runs could not be stopped at 5 looks in a row\.$/);
+  assert.deepEqual(told.filter((x) => !x[0]).map((x) => x[3]), [1], 'the hub\'s log says it at the first');
+});
+
+test('D3 the watch itself can\'t signal, boundsStop alone does: its code names no signal and no kill, and starts no program', () => {
   const code = Object.values(W()).filter((f) => typeof f === 'function').map(String).join('\n');
   assert.ok(code.length > 5000);
   assert.doesNotMatch(code, /\bkill|SIG[A-Z]{3}|\bspawn|\bfork\b|\bexec(File|Sync)|process\[/);
@@ -578,7 +626,8 @@ test('R1 every stat is read before any command line or environment, and each row
   for (let i = 100; i < 350; i++) f.put(i);
   const rows = by(await W().reader(f.dir, { io: f.io })());
   assert.equal(rows.size, 253);
-  assert.deepEqual(rows.get(10), { pid: 10, ppid: 1, sid: 10, start: 10, words: ['tmux', 'new'], env: { TICKET: 'kit-1', HOME: '/r' }, cwd: '/r/x', memory: 200 * 4096 });
+  const { mark, ...ten } = rows.get(10); assert.match(mark, /a\) b \(c$/, 'the mark that its command line was read under');
+  assert.deepEqual(ten, { pid: 10, ppid: 1, sid: 10, start: 10, words: ['tmux', 'new'], env: { TICKET: 'kit-1', HOME: '/r' }, cwd: '/r/x', memory: 200 * 4096 });
   assert.deepEqual([rows.get(12).words, rows.get(12).memory, rows.get(12).ppid], [null, 0, 10], 'one that has ended is there, and holds nothing');
   const last = f.log.findLastIndex((x) => x.endsWith('/stat')), first = f.log.findIndex((x) => /\/(cmdline|environ)$/.test(x));
   assert.ok(last < first, `the last stat is read ${last}., the first command line ${first}.`);
