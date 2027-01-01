@@ -107,14 +107,21 @@ function refused(words, extra, ...more) {
 before(() => {
   fs.mkdirSync(base, { recursive: true });
   kit = bareProject(base, 'project');
-  const f = path.join(kit, 'docs/devteam/scripts/lib/accounts.mjs');
-  let text = fs.readFileSync(f, 'utf8');
-  // the 45 seconds a tool gets too, so a case can see one stopped
-  for (const [from, to] of [["encoding: 'utf8', timeout: 45000", "encoding: 'utf8', timeout: Number(process.env.TOOL_GETS_MS ?? 45000)"], ["const ACCEPTED = [];", "const ACCEPTED = ['9.9.9'];"], ["'/opt/claude-swap/bin/cswap'", JSON.stringify(TOOL['claude-swap'])], ["'/opt/ccswap/bin/ccswap'", JSON.stringify(TOOL.ccswap)], ["const LAUNCHER = '/usr/local/bin/cswap'", `const LAUNCHER = ${JSON.stringify(LAUNCHER)}`]]) {
-    assert.equal(text.split(from).length, 2, `the kit says ${from} once`);
-    text = text.replace(from, () => to);
+  // the 45 seconds a tool gets too, so a case can see one stopped (runCswap, in cswap-list.mjs); the
+  // move's own tools and launcher, in accounts.mjs
+  const edits = {
+    'cswap-list.mjs': [["encoding: 'utf8', timeout: 45000", "encoding: 'utf8', timeout: Number(process.env.TOOL_GETS_MS ?? 45000)"]],
+    'accounts.mjs': [["const ACCEPTED = [];", "const ACCEPTED = ['9.9.9'];"], ["'/opt/claude-swap/bin/cswap'", JSON.stringify(TOOL['claude-swap'])], ["'/opt/ccswap/bin/ccswap'", JSON.stringify(TOOL.ccswap)], ["const LAUNCHER = '/usr/local/bin/cswap'", `const LAUNCHER = ${JSON.stringify(LAUNCHER)}`]],
+  };
+  for (const [name, pairs] of Object.entries(edits)) {
+    const f = path.join(kit, 'docs/devteam/scripts/lib', name);
+    let text = fs.readFileSync(f, 'utf8');
+    for (const [from, to] of pairs) {
+      assert.equal(text.split(from).length, 2, `${name} says ${from} once`);
+      text = text.replace(from, () => to);
+    }
+    fs.writeFileSync(f, text);
   }
-  fs.writeFileSync(f, text);
   write(at('clock.mjs'), PRELOAD);
   for (const [tool, file] of Object.entries(TOOL)) { write(file, STANDIN(tool)); fs.chmodSync(file, 0o755); }
   const df = fs.readFileSync(path.join(here, '../cloud/Dockerfile'), 'utf8').split('\n');

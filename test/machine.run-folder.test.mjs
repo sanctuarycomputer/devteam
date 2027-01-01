@@ -22,7 +22,7 @@ test('importing the test helper leaves no session\'s DEVTEAM_* or tmux in the en
   assert.equal(r.status, 0, r.stderr);
   const said = r.stdout.trim().split('\n');
   const names = JSON.parse(said.at(-2));
-  assert.deepEqual(names.filter((k) => !HARNESS_ENV.test(k)), ['DEVTEAM_BOX', 'DEVTEAM_CSWAP', 'DEVTEAM_HUB_PORT', 'DEVTEAM_MEMORY_RECORD', 'DEVTEAM_PORT_BASE', 'DEVTEAM_SUPERVISOR_UP', 'TMUX_TMPDIR']);
+  assert.deepEqual(names.filter((k) => !HARNESS_ENV.test(k)), ['DEVTEAM_BOX', 'DEVTEAM_CSWAP', 'DEVTEAM_CSWAP_LIST_MS', 'DEVTEAM_HUB_PORT', 'DEVTEAM_MEMORY_RECORD', 'DEVTEAM_PORT_BASE', 'DEVTEAM_SUPERVISOR_UP', 'TMUX_TMPDIR']);
   // the hub's memory recorder is off in every kit a test starts, through a helper or not (kit-591)
   assert.equal(said.at(-1), 'off', 'DEVTEAM_MEMORY_RECORD is off');
   for (const k of ['DEVTEAM_FORK', 'DEVTEAM_TEST_KEEP', 'DEVTEAM_CGROUP', 'DEVTEAM_MEMINFO']) assert.ok(names.includes(k), `${k} survives: the harness reads it`);
