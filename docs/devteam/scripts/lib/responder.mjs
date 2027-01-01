@@ -1448,10 +1448,19 @@ export function threadSessionsTick(now = Date.now()) {
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: its thread is closed and ${why}`, refs: [t], reversible: true }, 'supervisor');
     done.push(`removed ${name}'s worktree`);
   }
-  // a remembered gone-check whose worktree went some other way is dropped
-  let memos = [];
-  try { memos = fs.readdirSync(sessionGoneDir()); } catch {}
-  for (const m of memos) if (SESSION_WRITER.test(m) && !fs.existsSync(threadSessionWorktree(m.slice('session-'.length)))) fs.rmSync(path.join(sessionGoneDir(), m), { force: true });
+  // a remembered gone-check whose worktree went some other way is dropped, and so is a write that
+  // stopped half way (writeJsonAtomic's <name>.<pid>.tmp) once it is a minute old
+  for (const merged of [false, true]) {
+    const dir = sessionGoneDir(merged);
+    let memos = [];
+    try { memos = fs.readdirSync(dir); } catch {}
+    for (const m of memos) {
+      const f = path.join(dir, m);
+      try {
+        if (/\.\d+\.tmp$/.test(m) ? now - fs.statSync(f).mtimeMs > 60000 : SESSION_WRITER.test(m) && !fs.existsSync(threadSessionWorktree(m.slice('session-'.length)))) fs.rmSync(f, { force: true });
+      } catch {}
+    }
+  }
   return done;
 }
 // The session worktrees on disk (.worktrees/session-<t>), by name.
@@ -1469,14 +1478,16 @@ export function threadSessionWorktrees() {
 export const SESSION_DISPOSABLE = ['node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', 'target', 'dist', 'build', '.next', '.turbo', '.cache', '.parcel-cache', 'coverage', '.gradle', 'vendor/bundle'];
 // The tick asks this of every asleep or closed session's worktree each minute, and one that fails stays
 // failed until something in it changes: each check is a network ls-remote and two status walks. So a
-// failure past the cheap HEAD checks is remembered (run/session-gone/session-<t>) with what it was
+// failure past the cheap HEAD checks is remembered (run/session-gone/<asleep|closed>/session-<t>) with what it was
 // judged on, its mark (sessionGoneMark), and the same question is not asked again while the mark is
 // the same, for up to SESSION_GONE_RECHECK_MS. A git that could not answer (origin not reached, a
 // status that failed) is never remembered. It only ever skips a check that would have kept the
 // worktree: a removal still needs every check above, run afresh.
 export const SESSION_GONE_RECHECK_MS = 3600000;
-export const sessionGoneDir = () => path.join(runDir, 'session-gone');
-export const sessionGoneFile = (t) => path.join(sessionGoneDir(), `session-${t}`);
+// One file a question: the asleep bound's (its branch on origin as here) and a closed thread's (merged)
+// are asked of the same worktree in one tick, and each keeps its own answer.
+export const sessionGoneDir = (merged) => path.join(runDir, 'session-gone', merged ? 'closed' : 'asleep');
+export const sessionGoneFile = (t, merged) => path.join(sessionGoneDir(merged), `session-${t}`);
 // What a gone-check read: HEAD as it is, the branch origin had as last fetched or pushed from here,
 // the worktree's index and top folder (a commit, a stage, a file made or removed there), the kit's
 // own files, and which question it was (merged or not). null when any of it can't be read.
@@ -1496,7 +1507,7 @@ export function sessionWorktreeGone(t, wt, { merged = false } = {}) {
   if (on.status !== 0 || on.out !== `session/${t}`) return { ok: false, why: on.status !== 0 ? 'its HEAD is detached' : `its HEAD is on ${on.out}` };
   const kit = [...(R.settings.worktree_files ?? []), ...(Array.isArray(R.settings.worktree_copy) ? R.settings.worktree_copy.map((e) => e?.path) : []), ...SESSION_DISPOSABLE]
     .filter((x) => typeof x === 'string' && x).map((x) => path.normalize(x).replace(/\/+$/, ''));
-  const memo = sessionGoneFile(t);
+  const memo = sessionGoneFile(t, merged);
   const mark = sessionGoneMark(t, wt, head.out, kit, merged);
   let was = null;
   try { was = JSON.parse(readText(memo)); } catch {}

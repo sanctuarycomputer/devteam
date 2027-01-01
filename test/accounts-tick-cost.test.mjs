@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fleetFixture, write } from './lib/kit.mjs';
+import { fleetFixture, hasTmux, until, write } from './lib/kit.mjs';
 import { cliRead } from './lib/cli-source.mjs';
 import { kitProbe } from './lib/kit-code.mjs';
 
@@ -31,14 +31,17 @@ test('a failed gone-check is not asked again until HEAD or the pushed branch cha
     const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
     const bin = path.join(F.base, 'gitlog-bin');
     const log = path.join(F.base, 'git.log');
-    write(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`);
+    // with TOUCH set, a file is made in the worktree as ls-remote runs: a change in the middle of a check
+    write(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nif [ "$1" = ls-remote ] && [ -n "$TOUCH" ]; then : > "$TOUCH"; fi\nexec ${JSON.stringify(realGit)} "$@"\n`);
     fs.chmodSync(path.join(bin, 'git'), 0o755);
     const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
     const lsRemotes = () => read(log).split('\n').filter((l) => l.startsWith('ls-remote ')).length;
     const statuses = () => read(log).split('\n').filter((l) => l.startsWith('status ')).length;
-    const probe = kitProbe(path.join(F.old, 'docs/devteam'), 'gone-probe.mjs', { names: ['out', 'sessionWorktreeGone'], body: 'const r = [];\nfor (let i = 0; i < Number(process.env.N); i++) r.push(sessionWorktreeGone(process.env.T, process.env.WT));\nout(JSON.stringify(r));' });
-    const gone = (n = 1) => runProbe(F, probe, { ...env, N: String(n), T, WT: wt });
-    const memo = path.join(F.old, 'docs/devteam/run/session-gone', `session-${T}`);
+    const probe = kitProbe(path.join(F.old, 'docs/devteam'), 'gone-probe.mjs', { names: ['out', 'sessionWorktreeGone'], body: 'const r = [];\nfor (const m of JSON.parse(process.env.ASKS)) r.push(sessionWorktreeGone(process.env.T, process.env.WT, { merged: m }));\nout(JSON.stringify(r));' });
+    const gone = (n = 1, more = {}) => runProbe(F, probe, { ...env, ASKS: JSON.stringify(Array(n).fill(false)), T, WT: wt, ...more });
+    const asks = (merged, more = {}) => runProbe(F, probe, { ...env, ASKS: JSON.stringify(merged), T, WT: wt, ...more });
+    const memo = path.join(F.old, 'docs/devteam/run/session-gone/asleep', `session-${T}`);
+    const closedMemo = path.join(F.old, 'docs/devteam/run/session-gone/closed', `session-${T}`);
 
     // never pushed: it fails once on origin's answer, and the next asks remember it, without a network call
     let r = gone(3);
@@ -72,12 +75,36 @@ test('a failed gone-check is not asked again until HEAD or the pushed branch cha
     assert.equal(lsRemotes(), 4);
     assert.equal(statuses(), walks + 1);
 
+    // the asleep bound's question and a closed thread's are each remembered on their own: asked in turn,
+    // neither drives the other to ask origin again
+    r = asks([true, false, true, false, true]);
+    assert.ok(r.every((x) => !x.ok && x.why === 'it has uncommitted work'), JSON.stringify(r));
+    assert.deepEqual(r.map((x) => !!x.remembered), [false, true, true, true, true]);
+    assert.equal(lsRemotes(), 5);
+    assert.ok(fs.existsSync(closedMemo) && fs.existsSync(memo), 'one memo a question');
+
+    // origin out of reach is no answer: never remembered, asked again next time
+    const url = F.g(['remote', 'get-url', 'origin'], F.old);
+    F.g(['remote', 'set-url', 'origin', path.join(F.base, 'no-such-origin.git')], F.old);
+    fs.rmSync(memo);
+    r = gone(2);
+    assert.deepEqual(r.map((x) => [x.ok, !!x.remembered]), [[false, false], [false, false]]);
+    assert.equal(lsRemotes(), 7);
+    assert.ok(!fs.existsSync(memo), 'not remembered');
+    F.g(['remote', 'set-url', 'origin', url], F.old);
+
+    // a file made in the worktree while the check runs: that failure is not remembered either
+    r = gone(1, { TOUCH: path.join(wt, 'made-meanwhile.txt') });
+    assert.equal(r[0].ok, false);
+    assert.equal(lsRemotes(), 8);
+    assert.ok(!fs.existsSync(memo), 'a change during the check: not remembered');
+    fs.rmSync(path.join(wt, 'made-meanwhile.txt'));
+
     // the draft gone (a file removed at its top folder): checked afresh, every check run, and removed
     fs.rmSync(path.join(wt, 'draft.txt'));
     r = gone();
     assert.equal(r[0].ok, true, JSON.stringify(r));
-    assert.equal(lsRemotes(), 5);
-    assert.equal(statuses(), walks + 3);
+    assert.equal(lsRemotes(), 9);
     assert.ok(!fs.existsSync(wt), 'removed');
     assert.ok(!fs.existsSync(memo), 'its memo went with it');
   } finally { F.done(); }
@@ -90,7 +117,8 @@ test('two callers within the TTL run cswap list once; a failure is kept briefly,
     const calls = path.join(F.base, 'cswap-calls');
     const answer = path.join(F.base, 'cswap-answer');
     fs.writeFileSync(answer, JSON.stringify({ accounts: [{ number: 1, email: 'a@example.com', active: true }] }));
-    write(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\ncat ${JSON.stringify(answer)}\n`);
+    // with DROP_DURING set, a list meets a switch made elsewhere while it runs: the stamp a drop writes
+    write(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nif [ "$1" = list ] && [ -n "$DROP_DURING" ]; then printf '{"dropped":%s}' "$(${JSON.stringify(process.execPath)} -p 'Date.now()')" > "$DROP_DURING"; fi\ncat ${JSON.stringify(answer)}\n`);
     fs.chmodSync(bin, 0o755);
     // the shared list as a machine has it (test/lib/kit.mjs turns it off for every other test)
     const env = { DEVTEAM_CSWAP: bin, DEVTEAM_CSWAP_LIST_MS: '' };
@@ -119,16 +147,59 @@ test('two callers within the TTL run cswap list once; a failure is kept briefly,
     assert.equal(accounts()[0].email, 'b@example.com');
     assert.equal(lists(), 3);
 
+    // a list begun before a drop is not kept: the accounts may have changed under it
+    fs.writeFileSync(file, JSON.stringify({ dropped: Date.now() }));
+    runProbe(F, probe, { ...env, DROP_DURING: file });
+    assert.equal(lists(), 4);
+    assert.equal(JSON.parse(read(file)).at, undefined, 'the stamp stands, no list');
+    accounts();
+    assert.equal(lists(), 5, 'so the next caller asks');
+
     // a failed list is shared for seconds only
     fs.writeFileSync(file, JSON.stringify({ dropped: Date.now() }));
     fs.writeFileSync(answer, 'not json');
     assert.equal(accounts(), null);
     assert.equal(accounts(), null);
-    assert.equal(lists(), 4);
+    assert.equal(lists(), 6);
     const f = JSON.parse(read(file));
     fs.writeFileSync(file, JSON.stringify({ ...f, at: Date.now() - 11000 }));
     fs.writeFileSync(answer, JSON.stringify({ accounts: [{ number: 2, email: 'b@example.com', active: true }] }));
     assert.equal(accounts()[0].email, 'b@example.com');
-    assert.equal(lists(), 5);
+    assert.equal(lists(), 7);
+  } finally { F.done(); }
+});
+
+// Usage climbs with no cswap run: a shared list from a tick ago can read 99% of an account now at 100%.
+// What restarts a session decides on a list read afresh whenever the shared one is near a limit or a
+// pane here is stopped at one; far from every limit, with nothing stopped, the shared list serves.
+test('with the shared list on, a session stopped at a limit is not restarted onto an account that reached 100% since the last list', { skip: !hasTmux }, async () => {
+  const { fixture, FULL, HOME, MENU, ROOM } = await import('./lib/accounts-fixture.mjs');
+  const F = fixture('tick-cost-fresh');
+  try {
+    const shared = { DEVTEAM_CSWAP_LIST_MS: '' };
+    const tick = () => { const r = F.run(['accounts-tick'], shared); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+    const lists = () => F.called().filter((c) => c.startsWith('list')).length;
+    const listFile = () => { const d = path.join(HOME, '.devteam'); return path.join(d, fs.readdirSync(d).find((f) => /^cswap-list-\d+\.json$/.test(f))); };
+    const aged = (ms) => { const f = listFile(); const c = JSON.parse(read(f)); fs.writeFileSync(f, JSON.stringify({ ...c, at: Date.now() - ms })); };
+    // far from every limit, nothing stopped: two ticks, one list
+    tick();
+    tick();
+    assert.equal(lists(), 1);
+    // a minute on, the account near its limit: listed again, and that 99% is what is shared
+    const near = structuredClone(ROOM);
+    near.accounts[0].usage.fiveHour.pct = 99;
+    F.set(near);
+    aged(60000);
+    tick();
+    assert.equal(lists(), 2);
+    // a session stops at its limit, the account now full; the shared 99% is 10 s old, well inside its TTL
+    const a = F.planner('menu', MENU);
+    await until(() => a.shows().includes('Esc to cancel'), 'the menu on screen');
+    F.set(FULL);
+    aged(10000);
+    tick();
+    assert.equal(lists(), 3, 'asked afresh, not the shared 99%');
+    assert.deepEqual(F.relaunched(), [], 'not restarted onto the full account');
+    assert.equal(F.state().active_no_room, true);
   } finally { F.done(); }
 });

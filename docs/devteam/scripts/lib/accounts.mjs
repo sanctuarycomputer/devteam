@@ -236,12 +236,19 @@ export function renewRotation() {
 }
 // cswap list is the machine's answer, the same for every project, yet each project's minute tick asked
 // it (a Python process) for itself. One list is shared by every dashboard on the machine for
-// cswapListMs() (50 s), in the home directory as the rotation claim is, named for the hub port so a fixture
-// has its own; a failed list is shared for CSWAP_LIST_FAILED_MS only. A list started before the last
-// cswap run that could change the accounts (dropCswapList) is never shared, so a switch is seen at
-// once, as before. DEVTEAM_CSWAP_LIST_MS is for tests only, not a setting.
+// cswapListMs() (50 s), in the home directory as the rotation claim is; a failed list is shared for
+// CSWAP_LIST_FAILED_MS only. A list started before the last cswap run that could change the accounts
+// (dropCswapList) is never kept, so a switch the kit makes is seen at once, as before. A change made
+// outside the kit (a cswap switch, add or login by hand) shows in what it reports up to that long
+// late. Usage climbs with no cswap run at all, so what starts a session again never rests on a shared
+// list: it asks with maxAgeMs CSWAP_DECIDE_MS (cswapForDecisions). DEVTEAM_CSWAP_LIST_MS is for tests
+// only, not a setting.
+// Named for the hub port as the rotation claim is: a box has one hub, on one port, and its dashboards
+// share it, so that is the machine's one list; a test fixture's own port keeps its stand-in cswap's
+// answer out of the real one's.
 export const cswapListMs = () => { const v = process.env.DEVTEAM_CSWAP_LIST_MS, n = Number(v); return v?.trim() && Number.isFinite(n) && n >= 0 ? n : 50000; };
 export const CSWAP_LIST_FAILED_MS = 10000;
+export const CSWAP_DECIDE_MS = 5000;
 export const cswapListFile = () => path.join(os.homedir(), '.devteam', `cswap-list-${HUB_PORT}.json`);
 const readCswapList = (file) => { try { return JSON.parse(readText(file)); } catch { return null; } };
 export function dropCswapList() {
@@ -249,11 +256,11 @@ export function dropCswapList() {
   // a stamp, not a delete: a list still running when the accounts changed is then not kept
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); withLock(file, () => writeJsonAtomic(file, { dropped: Date.now() })); } catch {}
 }
-export function cswapAccounts(bin) {
+export function cswapAccounts(bin, { maxAgeMs = cswapListMs() } = {}) {
   const file = cswapListFile();
   const c = readCswapList(file);
   const age = Date.now() - (c?.at ?? NaN);
-  if (c?.bin === bin && age >= 0 && age < (c.accounts ? cswapListMs() : Math.min(cswapListMs(), CSWAP_LIST_FAILED_MS))) return c.accounts;
+  if (c?.bin === bin && age >= 0 && age < (c.accounts ? maxAgeMs : Math.min(maxAgeMs, CSWAP_LIST_FAILED_MS))) return c.accounts;
   const began = Date.now();
   const r = runCswap(bin, ['list', '--json']);
   let accounts = null;
@@ -267,6 +274,25 @@ export function cswapAccounts(bin) {
     });
   } catch {}
   return accounts;
+}
+// Whether a shared list may be what a restart, relaunch or wake is decided on: its active account is
+// read (usage ok) and far from every limit it has (each window under CSWAP_NEAR_PCT), and no pane
+// here is stopped at a limit (the supervisor's, by its transcript or its pane, or one of ours). Else
+// the list is asked afresh (CSWAP_DECIDE_MS): 99% a minute ago can be 100% now.
+export const CSWAP_NEAR_PCT = 90;
+export function listFarFromLimits(rows) {
+  const a = rows?.find((x) => x.active);
+  if (!a || a.usageStatus !== 'ok') return false;
+  const w = [...mainWindows(a), ...(Array.isArray(a.usage?.scoped) ? a.usage.scoped : [])];
+  return w.length > 0 && w.every((x) => typeof x?.pct === 'number' && x.pct < CSWAP_NEAR_PCT);
+}
+export function someStoppedAtLimit() {
+  const panes = [supervisorTarget(), ...ourWindows(tmuxSession()).map((w) => tmuxTarget(w.name))];
+  return panes.some((t) => { const { target, problem } = resolvePane(t); return !problem && !!target && limitStop(paneBottom(target)).limit; }) || !!supervisorLimit();
+}
+export function cswapForDecisions(bin) {
+  const rows = cswapAccounts(bin);
+  return rows && listFarFromLimits(rows) && !someStoppedAtLimit() ? rows : cswapAccounts(bin, { maxAgeMs: CSWAP_DECIDE_MS });
 }
 export const mainWindows = (a) => [a?.usage?.fiveHour, a?.usage?.sevenDay].filter(Boolean);
 // Room to work: its usage reads ok, both windows it has are measured and under 100, and no per-model
@@ -413,7 +439,8 @@ export function limitState(target) {
   if (!st.limit) return 'none';
   if (!paneStoppedAtLimit(target)) return 'unsafe';
   const bin = findCswap();
-  const rows = bin ? cswapAccounts(bin) : null;
+  // a pane stopped at a limit: never a shared list (cswapForDecisions)
+  const rows = bin ? cswapAccounts(bin, { maxAgeMs: CSWAP_DECIDE_MS }) : null;
   if (!rows) return 'unknown';
   const active = rows.find((a) => a.active);
   if (active && accountHasRoom(active)) return 'room';
@@ -1850,7 +1877,7 @@ export function accountsMove(to, { approved = null } = {}) {
   let written = false;
   const write = (text, at) => {
     const t = `${word}.${process.pid}`;
-    try { fs.writeFileSync(t, text); if (at) fs.utimesSync(t, at.atimeMs / 1000, at.mtimeMs / 1000); fs.renameSync(t, word); written = true; } catch (e) { try { fs.rmSync(t, { force: true }); } catch {} throw e; }
+    try { fs.writeFileSync(t, text); if (at) fs.utimesSync(t, at.atimeMs / 1000, at.mtimeMs / 1000); fs.renameSync(t, word); written = true; dropCswapList(); } catch (e) { try { fs.rmSync(t, { force: true }); } catch {} throw e; }
   };
   // still ours, and still moving, before every call: a claim lasts 54 s, a call at most 45
   const hold = () => { if (!renewRotation()) stop('another dashboard took the account rotation'); write('moving\n'); };
@@ -1979,6 +2006,8 @@ export function accountsMove(to, { approved = null } = {}) {
       else if (set) fs.rmSync(aside, { force: true });
     } catch (e) { lost = `the stored readings couldn't be put back (${e.code}); they are in ${aside}`; }
     try { if (written && !done) { if (before) write(before.text, before.at); else fs.rmSync(word, { force: true }); } } catch (e) { lost = [lost, `${word} couldn't be put back (${e.code}): it says moving, and the launcher runs claude-swap once that is five minutes old`].filter(Boolean).join('; '); }
+    // the launcher runs another tool now, or the one before again: the shared list was another's
+    dropCswapList();
     setDieThrows(false);
     for (const s of signals) process.off(s, held);
   }
