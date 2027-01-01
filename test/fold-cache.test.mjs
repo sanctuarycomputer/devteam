@@ -593,6 +593,38 @@ test('A9 kit key: the same on Node 18', { skip: process.env.DEVTEAM_TEST_NODE18 
   assert.equal(there[1], here[1]);
 });
 
+test('A9 kit key: a module replaced while a command joins the kit: what it keeps is not taken for the new code\'s', async (t) => {
+  for (const nth of [1, 2]) {
+    const P = project(t), log = path.join(P.root, 'docs/devteam/scripts/lib/log.mjs'), hook = path.join(base, `replace-${nth}.mjs`);
+    // the module changes just after its nth read, as a pull that lands while the command starts would change it
+    write(hook, `
+import fs from 'node:fs';
+const real = fs.readFileSync;
+let reads = 0;
+fs.readFileSync = (p, ...more) => {
+  const b = real(p, ...more);
+  if (String(p) === ${JSON.stringify(log)} && ++reads === ${nth}) fs.writeFileSync(p, real(p, 'utf8') + '// changed\\n');
+  return b;
+};
+`);
+    const r = await P.command(['messages'], { imports: [hook] });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.readFileSync(log, 'utf8').endsWith('// changed\n'), 'the module was replaced');
+    assert.ok(fs.existsSync(P.store), 'the command kept a store');
+    await startsOver(P, `the new code, replaced after read ${nth}`);
+  }
+});
+test('A9 kit key: a module nobody can read is left out, and the kit still starts from its one file', { skip: process.getuid() === 0 ? 'root reads every file' : false }, async (t) => {
+  const P = project(t), locked = path.join(P.root, 'docs/devteam/scripts/lib/nobody-reads.mjs');
+  write(locked, '// imported by nothing\n');
+  fs.chmodSync(locked, 0o000);
+  const r = await P.command(['hello', '--no-kit']);
+  assert.equal(r.status, 0);
+  assert.doesNotMatch(r.stderr, /one-file start failed/);
+  const [{ code }] = await P.run(['codeKey']);
+  assert.equal(noteOf(P)[1], code);
+});
+
 test('A10 hello: after an append it parses the new line alone, and says what a full fold\'s hello says', async (t) => {
   const P = project(t);
   const o = { env: { DEVTEAM_TEST_FREEZE_AT: at(LAST + 60) }, imports: [new URL('./lib/freeze-clock.mjs', import.meta.url).href] };

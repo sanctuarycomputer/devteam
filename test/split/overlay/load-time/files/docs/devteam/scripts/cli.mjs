@@ -540,14 +540,16 @@ function oneFile() {
   const racy = !held || now.newest >= held.mtimeNs;
   const held3 = noted && noted[1] === now.sig && !racy;
   let j = null, code = held3 ? noted[2] : null, key = held3 ? noted[3] : null;
-  // as kitCodeBytes (lib/log-sync.mjs) reads lib/: each module's path and bytes, by name
+  // as kitCodeBytes (lib/log-sync.mjs) reads lib/: each module's path and bytes, by name; one that can't be read is left out
   const codeNow = () => {
     const h = createHash('sha256');
     const walk = (dir, rel) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      let es;
+      try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of es.sort((a, b) => (a.name < b.name ? -1 : 1))) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue;
         if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}${e.name}/`);
-        else if (e.isFile() && e.name.endsWith('.mjs')) h.update(`${rel}${e.name}\0`).update(fs.readFileSync(path.join(dir, e.name))).update('\0');
+        else if (e.isFile() && e.name.endsWith('.mjs')) { let b; try { b = fs.readFileSync(path.join(dir, e.name)); } catch { continue; } h.update(`${rel}${e.name}\0`).update(b).update('\0'); }
       }
     };
     walk(path.join(scripts, 'lib'), '');
@@ -560,11 +562,20 @@ function oneFile() {
     const t = tempName(folder, path.basename(note));
     let dated = null;
     try { fs.writeFileSync(t, '', { flag: 'wx', mode: 0o600 }); dated = fs.statSync(t, { bigint: true }).mtimeNs; } catch {}
-    try { j = joinModules(scripts); code = codeNow(); } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
+    // the code is read before the join and after it: the same, and it is what the join read. A module replaced between the
+    // two (a pull) leaves this start running code it can't name, so what it keeps gets a key no other start makes, and no note
+    let changed = false;
+    try {
+      const was = codeNow();
+      j = joinModules(scripts);
+      code = codeNow();
+      changed = code !== was;
+      if (changed) code = createHash('sha256').update(`${was} ${code} `).update(randomBytes(16)).digest('hex');
+    } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
     if (j.refused) { try { fs.unlinkSync(t); } catch {} return false; }
     key = j.key;
     try {
-      if (dated === null) throw new Error('no temp note');
+      if (dated === null || changed) throw new Error('no note');
       const at = Number(dated / 1000n - 1n) / 1e6;
       fs.writeFileSync(t, `${now.sig} ${code} ${key}\n`); fs.utimesSync(t, at, at); fs.renameSync(t, note);
     } catch { try { fs.unlinkSync(t); } catch {} }
