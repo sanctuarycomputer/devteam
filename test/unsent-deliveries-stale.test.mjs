@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { bareProject, json, write } from './lib/kit.mjs';
+import { bareProject, hasTmux, json, write } from './lib/kit.mjs';
 
 const CHILD = `const lib = process.argv[2] + '/docs/devteam/scripts/lib';
 const st = await import(lib + '/state.mjs');
@@ -26,7 +26,9 @@ const NEW_TEXT = 'a new line typed into a window opened again under an old name'
 // A stand-in tmux, its state in state.json: sessions (name -> window names, index = place), screens
 // (target -> lines), mode (underscore: a list printed with "_" for its separators; noserver; connect),
 // race (session -> a record written into run/sent as its list is asked, a delivery landing meanwhile).
-// "=name" matches exactly, a bare name by prefix, as tmux does. Every call is logged.
+// Targets as tmux 3.3a reads them: "name:" a session, "=name:" exactly, else by prefix, and one not there
+// is "can't find session"; with no colon a window first, then a session by prefix, and "can't find
+// window". Every call is logged.
 const TMUX = (dir) => `#!/usr/bin/env node
 const fs = require('node:fs');
 const dir = ${JSON.stringify(dir)};
@@ -35,14 +37,20 @@ const argv = process.argv.slice(2).filter((a) => a !== '-u');
 fs.appendFileSync(dir + '/tmux.log', argv.join(' ') + '\\n');
 const opt = (f) => { const i = argv.indexOf(f); return i === -1 ? null : argv[i + 1]; };
 const fail = (msg, code = 1) => { process.stderr.write(msg + '\\n'); process.exit(code); };
-const session = (t) => { const s = t.replace(/:.*$/, ''); return s.startsWith('=') ? (s.slice(1) in st.sessions ? s.slice(1) : null) : Object.keys(st.sessions).find((n) => n.startsWith(s)) ?? null; };
+const byName = (s, exact) => (s in st.sessions ? s : exact ? null : Object.keys(st.sessions).find((n) => n.startsWith(s)) ?? null);
+const session = (t) => {
+  const colon = t.endsWith(':');
+  const s = (colon ? t.slice(0, -1) : t).replace(/^=/, '');
+  const found = byName(s, colon && t.startsWith('='));
+  return found ? { found } : { error: (colon ? "can't find session: " : "can't find window: ") + s };
+};
 if (argv[0] === 'list-panes') {
   if (st.mode === 'noserver') fail('no server running on /tmp/tmux-1000/default');
   if (st.mode === 'connect') fail('error connecting to /tmp/tmux-1000/default (Permission denied)');
   const t = opt('-t');
-  if (t.replace(/^=/, '') === 'devteam-mute') fail('server exited unexpectedly', 2);
-  const s = session(t);
-  if (!s) fail("can't find session: " + t.replace(/^=/, ''));
+  if (t.replace(/^=/, '').replace(/:$/, '') === 'devteam-mute') fail('server exited unexpectedly', 2);
+  const { found: s, error } = session(t);
+  if (!s) fail(error);
   const race = st.race?.[s];
   if (race) { fs.writeFileSync(race.file, JSON.stringify(race.rec)); delete st.race[s]; fs.writeFileSync(dir + '/state.json', JSON.stringify(st)); }
   const rows = st.sessions[s].map((name, index) => {
@@ -58,9 +66,15 @@ if (argv[0] === 'display-message') { process.stdout.write(opt('-t') + '\\n'); pr
 process.exit(1);
 `;
 
-function project(t) {
+// real: tmux itself, its server on a socket of the test's own (a short path: a socket's is at most 107 bytes)
+function project(t, { real = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-unsent-stale-'));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // a private dt-tmux-* directory of its own, as the kit's tmux shim wants (test/lib/kit.mjs)
+  const sock = real ? fs.mkdtempSync(path.join(os.tmpdir(), 'dt-tmux-unsent-')) : null;
+  const { TMUX: _t, TMUX_PANE: _p, ...env } = process.env;
+  const tenv = { ...env, HOME: base, ...(real ? { TMUX_TMPDIR: sock } : { PATH: `${path.join(base, 'bin')}${path.delimiter}${process.env.PATH}` }) };
+  const tmux = (...args) => spawnSync('tmux', args, { env: tenv, encoding: 'utf8' });
+  t.after(() => { if (real) { tmux('kill-server'); fs.rmSync(sock, { recursive: true, force: true }); } fs.rmSync(base, { recursive: true, force: true }); });
   const root = bareProject(base, 'stale');
   const log = path.join(base, 'tmux.log');
   write(path.join(base, 'bin', 'tmux'), TMUX(base));
@@ -71,6 +85,8 @@ function project(t) {
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const state = { sessions: { 'devteam-live': ['live'] }, screens: { 'devteam-live:0': box(LIVE_TEXT) }, mode: null, race: {} };
   return {
+    base,
+    tmux,
     file,
     state,
     sent: (key, rec) => write(file(key), JSON.stringify(rec)),
@@ -80,7 +96,7 @@ function project(t) {
     pass: () => {
       fs.writeFileSync(path.join(base, 'state.json'), JSON.stringify(state));
       fs.rmSync(log, { force: true });
-      const r = spawnSync(process.execPath, [path.join(base, 'child.mjs'), root], { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME: base, PATH: `${path.join(base, 'bin')}${path.delimiter}${process.env.PATH}` } });
+      const r = spawnSync(process.execPath, [path.join(base, 'child.mjs'), root], { cwd: root, encoding: 'utf8', timeout: 120000, env: tenv });
       assert.equal(r.status, 0, `${r.error ?? ''}${r.stderr}`);
       const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
       return { found: json(r.stdout.trim().split('\n').at(-1)), lists: calls.filter((c) => c.startsWith('list-panes')) };
@@ -108,11 +124,12 @@ test('stale delivery records: one fresh pane table per session per pass, marked 
   assert.deepEqual(first.found.map((f) => f.name), ['live'], 'the live window\'s unsent line is raised');
   assert.equal(first.found[0].pressed, false);
   assert.ok(first.found[0].min >= 9, `its age: ${first.found[0].min} min`);
-  // per session at most the cached ask and one fresh one, however many of its windows are gone (was one per record)
-  const per = (s) => first.lists.filter((c) => c.includes(`=${s} `)).length;
-  assert.ok(per('devteam-live') <= 2, `devteam-live: ${per('devteam-live')} list-panes for 31 records`);
-  assert.ok(per('devteam-closed') <= 2, `devteam-closed: ${per('devteam-closed')} list-panes for 10 records`);
-  assert.ok(first.lists.every((c) => / -t =devteam-/.test(c)), `every list names its session exactly: ${first.lists.join(' | ')}`);
+  // per session the cached ask and one fresh one, however many of its windows are gone (was one per
+  // record); one more each time a slow pass outlives the table's 5 s cache
+  const per = (s) => first.lists.filter((c) => c.includes(`=${s}: `)).length;
+  assert.ok(per('devteam-live') <= 4, `devteam-live: ${per('devteam-live')} list-panes for 31 records`);
+  assert.ok(per('devteam-closed') <= 4, `devteam-closed: ${per('devteam-closed')} list-panes for 10 records`);
+  assert.ok(first.lists.every((c) => / -t =devteam-[a-z-]+: /.test(c)), `every list names its session exactly: ${first.lists.join(' | ')}`);
   for (let i = 0; i < 30; i++) assert.ok(P.read(`devteam-live:old-${i}`).gone, `old-${i} marked gone`);
   for (let i = 0; i < 10; i++) assert.ok(P.read(`devteam-closed:w-${i}`).gone, `closed w-${i} marked gone`);
   assert.ok(P.read('devteam-stacks:w').gone, 'devteam-stacks is gone, whatever devteam-stacksbot has');
@@ -124,7 +141,7 @@ test('stale delivery records: one fresh pane table per session per pass, marked 
   const second = P.pass();
   assert.deepEqual(second.found.map((f) => f.name), ['live'], 'still raised while the line is in the box');
   assert.ok(!second.lists.some((c) => c.includes('devteam-closed')), `a gone record costs no tmux call: ${second.lists.join(' | ')}`);
-  assert.ok(second.lists.filter((c) => c.includes('=devteam-live ')).length <= 1, `only the live window's lookup: ${second.lists.join(' | ')}`);
+  assert.ok(second.lists.filter((c) => c.includes('=devteam-live: ')).length <= 2, `only the live window's lookup: ${second.lists.join(' | ')}`);
 
   // the window opened again under a marked name, and a line typed into it that was never sent: raised
   P.state.sessions['devteam-live'] = ['live', 'old-0'];
@@ -151,4 +168,24 @@ test('a list tmux printed with "_" for its separators, no server, or a socket it
   P.state.mode = null;
   assert.deepEqual(P.pass().found.map((f) => f.name), ['live']);
   assert.deepEqual(marked(), ['devteam-live:old-0', 'devteam-live:old-1', 'devteam-live:old-2', 'devteam-closed:w']);
+});
+
+test('real tmux: a session named as the start of another, a closed one and a closed window are gone; the live line is raised', { skip: hasTmux ? false : 'needs tmux' }, (t) => {
+  const P = project(t, { real: true });
+  // the live window draws an input box holding the kit's line, then runs no shell (a shell is no agent)
+  const screen = path.join(P.base, 'screen.txt');
+  fs.writeFileSync(screen, `${box(LIVE_TEXT).join('\n')}\n`);
+  const up = (...a) => { const r = P.tmux(...a); assert.equal(r.status, 0, `tmux ${a.join(' ')}: ${r.stderr}`); };
+  up('new-session', '-d', '-s', 'devteam-live', '-n', 'live', '-x', '120', '-y', '30', `cat '${screen}'; exec sleep 600`);
+  up('new-session', '-d', '-s', 'devteam-stacksbot', '-n', 'w', 'exec sleep 600');
+  P.sent('devteam-live:live', { text: LIVE_TEXT, at: P.ago(10) });
+  P.sent('devteam-live:closed', { text: 'closed window', at: P.ago(60 * 24) });
+  P.sent('devteam-stacks:w', { text: 'stacks line', at: P.ago(60 * 24) });
+  P.sent('devteam-closed:w', { text: 'closed session', at: P.ago(60 * 24) });
+  const seen = () => P.tmux('capture-pane', '-p', '-t', '=devteam-live:live').stdout.includes(LIVE_TEXT) && P.tmux('display-message', '-p', '-t', '=devteam-live:live', '#{pane_current_command}').stdout.trim() === 'sleep';
+  for (let i = 0; i < 200 && !seen(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  assert.ok(seen(), 'the live window shows its box');
+  assert.deepEqual(P.pass().found.map((f) => f.name), ['live'], 'the live line is raised');
+  assert.deepEqual(['devteam-live:closed', 'devteam-stacks:w', 'devteam-closed:w'].filter((k) => !P.read(k).gone), [], 'each record of a window not there is marked gone');
+  assert.equal(P.read('devteam-live:live').gone, undefined, 'the live record is not');
 });

@@ -401,7 +401,9 @@ export function paneTable(session, { fresh = false } = {}) {
   // null rows: no such session (tmux said so), or unknown (it did not answer, or said what this can't
   // read), which the cache keeps apart. listed: rows tmux's server gave and every one read; missing:
   // the server itself answered it has no such session (not "no server", nor a socket it can't reach)
-  const asked = tmuxAsk(['list-panes', '-s', '-t', `=${session.replace(/^=/, '')}`, '-F', PANE_TABLE_FORMAT]); // exact: devteam-x is never devteam-xy
+  // "=name:" is the session named exactly (devteam-x is never devteam-xy), and one that isn't there says
+  // "can't find session"; tmux reads "=name" with no colon as a window first, then by prefix
+  const asked = tmuxAsk(['list-panes', '-s', '-t', `=${session.replace(/^=/, '')}:`, '-F', PANE_TABLE_FORMAT]);
   const lines = asked.ok ? asked.out.split('\n').filter(Boolean) : [];
   const parsed = lines.map((l) => PANE_TABLE_ROW.exec(l));
   const listed = asked.ok && lines.length > 0 && parsed.every(Boolean);
