@@ -370,6 +370,8 @@ function writeFoldStore(head, objects, others) {
   const file = foldStoreFile(), temp = `${file}.tmp`;
   let fd = null, ino = null;
   const mine = () => { try { return fs.lstatSync(temp, { bigint: true }).ino === ino; } catch { return false; } };
+  // by writeSync, not writeFileSync: a test that has the disk refuse a log line knows it by its text, which is in here too
+  const write = (text) => { const b = Buffer.from(text); for (let at = 0; at < b.length;) at += fs.writeSync(fd, b, at); return b.length; };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     try { fd = fs.openSync(temp, 'wx', 0o600); } catch (e) {
@@ -379,15 +381,15 @@ function writeFoldStore(head, objects, others) {
     }
     ino = fs.fstatSync(fd, { bigint: true }).ino;
     const room = 12, open = `${JSON.stringify(head).slice(0, -1)},"bytes":`;
-    fs.writeFileSync(fd, `${open}${' '.repeat(room)}}\n`);
+    write(`${open}${' '.repeat(room)}}\n`);
     let bytes = 0;
-    const put = (text) => { bytes += Buffer.byteLength(text); if (bytes > FOLD_MAX_BYTES) throw new Error('the state is too long to keep'); fs.writeFileSync(fd, text); };
+    const put = (text) => { bytes += write(text); if (bytes > FOLD_MAX_BYTES) throw new Error('the state is too long to keep'); };
     put('{"objects":[');
     for (let i = 0; i < objects.length; i += 2000) put(`${i ? ',' : ''}${JSON.stringify(objects.slice(i, i + 2000)).slice(1, -1)}`);
     put(']');
     for (const [k, v] of Object.entries(others)) put(`,${JSON.stringify(k)}:${JSON.stringify(v)}`);
     put('}');
-    fs.writeFileSync(fd, `\n${FOLD_END}`);
+    write(`\n${FOLD_END}`);
     fs.writeSync(fd, String(bytes).padEnd(room), Buffer.byteLength(open));
     if (!mine()) return false;
     fs.renameSync(temp, file);
