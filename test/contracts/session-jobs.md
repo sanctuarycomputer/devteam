@@ -8,7 +8,7 @@ It lists only what is proven to be a job. All else is counted, and left alone. S
 
 ## 1. Versioning
 
-`v: 1`. A new field keeps it. Another meaning of one that is here, or a new way for §5, is `session-jobs@2`. It takes `from`, `led`, `run` and `own` of an entry of `session-bounds@1`, which keeps those for its own next look: who changes them there checks this too.
+`v: 1`, and this document is its version 1.1: since then §4 asks a stopper for `/proc/<pid>/stat` again where it asked for the command line, and W7 says what that misses. What `list` gives is as it was, and a stopper that does as 1.0 said still does enough. A new field keeps `v`. Another meaning of one that is here, or a new way for §5, is `session-jobs@2`. It takes `from`, `led`, `run` and `own` of an entry of `session-bounds@1`, which keeps those for its own next look: who changes them there checks this too.
 
 ## 2. `list`
 
@@ -49,7 +49,7 @@ A job's `pids` are a process with part `job` whose parent isn't in a job of that
 
 ## 4. For whoever stops one
 
-- Right before the first signal, read each process's start time and command line again. Leave out one whose start time is another, and one that is a tmux, a database or a devteam server by now, with all that is under it.
+- Right before the first signal, read each process's `/proc/<pid>/stat` again, and hold its start time and its name against those that its command line was read under; where the kernel says that its stack, arguments and environment begin is there too, and changes with every exec. Leave out one whose start time is another. Where anything else of these is, it may be a tmux, a database or a devteam server by now: leave it out with all that is under it, until a look has read its command line. The command line itself isn't read again: that read can hang. A process that only writes over its own arguments, with no exec and no other name, isn't seen by this (W7).
 - **Then, also right before the first signal, read the way up from each given agent again, parent by parent, and leave out every process that a given agent stands under.** A look can have missed that (W8).
 - **What is unproven never gets a job stopped.** Take it off the session's total before holding that against a bound: it may be another session's, and stopping the job wouldn't end it.
 - Give all the agents at every look, also those of other sessions.
@@ -73,7 +73,7 @@ Where a process is wrongly taken for a job, all that stands under it is too, by 
 | W4 | an agent, of this session or another, and so all its work | it isn't given; a given agent, a job or a check started it, with no tmux, database or server between. Given later, it is put right itself, and what it had started only as said above |
 | W5 | the session's agent | it isn't given; a launcher that started it is given in its place |
 | W6 | a program that serves other sessions, and what it starts | it isn't known as a tmux, a database or a devteam server by its name; an agent, a job or a check started it |
-| W7 | a tmux, a database or a server | it became one after its command line was read in this look; the stopper doesn't read it again (§4). At the next look it is spared |
+| W7 | a tmux, a database or a server | it became one after its command line was read in this look; the stopper doesn't ask for it again (§4), or it became one only by writing over its own arguments, with no exec and no other name. It is spared at the first look that has its command line anew, which for the second a look that keeps what it read may never have |
 | W8 | what a given agent stands under | it is a job itself; the agent, or a process between it and the agent, is missing from this look; no look of this hub had the whole way up, or two in a row have since missed the agent and all under it that a look could link to it, or the id of the missing one, or of one that stood between, is another process's by now |
 | W9 | any process | it has the process id of a job that has ended and the same start time, to a hundredth of a second |
 | W10 | what a tmux, a database or a server just started, for as long as it lives | the table breaks the order of §2: the parent's command line was read before it became one, and the child's row after; no later look has both in one session (`id`), with the parent's command line read |

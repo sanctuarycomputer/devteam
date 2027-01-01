@@ -88,7 +88,7 @@ Every key but `v` may be left out. Each number is a whole number above 0.
 
 | Bound | Default | 96 GB, 1 TB volume | 8 GB, 200 GB volume |
 |---|---|---|---|
-| `processes` | 600 | 600 | 600 |
+| `processes` | 800 | 800 | 800 |
 | `memory` | a sixth of the limit, at least 4 GB; 4 GB when unknown | 16 GB | 4 GB |
 | `temp` | 10 GB | 10 GB | 10 GB |
 | `tmp` | 512 MB | 512 MB | 512 MB |
