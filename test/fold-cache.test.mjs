@@ -95,6 +95,15 @@ const steps = {
     try { const r = fresh(); return { state: shown(r), lines: dump(r.lines), counts: counts.get() }; }
     finally { if (role === undefined) delete process.env.DEVTEAM_ROLE; else process.env.DEVTEAM_ROLE = role; if (had) counts.real.rename(aside, s.store); }
   },
+  // the whole log in two halves, the last n lines folded onto the rest's state, beside one fold of every line
+  fold(s) {
+    const lines = () => fs.readdirSync(s.dir).sort().flatMap((f) => log.parseLines(fs.readFileSync(path.join(s.dir, f), 'utf8'), f, { validate: false }).lines)
+      .sort((a, b) => a.at.localeCompare(b.at) || a.__file.localeCompare(b.__file) || a.__line - b.__line);
+    const a = log.fold(lines().slice(0, -s.last), null), k = a.keep ?? {};
+    const from = { objects: a.objects, ignoredNew: a.ignored.slice(0, k.ignoredNew), ignoredSet: a.ignored.slice(k.ignoredNew), holdLines: a.holdLines, span: a.span, ranks: k.ranks, aliases: k.aliases };
+    const on = log.fold(lines().slice(-s.last), from), full = log.fold(lines());
+    return { kept: k.clock, on: dump(on), full: dump(full), clock: [on.keep?.clock, full.keep?.clock] };
+  },
   async codeKey() { return { code: (await lib('fold-cache.mjs')).codeKey() }; },
   append(s) { fs.mkdirSync(path.dirname(s.file), { recursive: true }); fs.appendFileSync(s.file, s.text); return {}; },
   write(s) { fs.writeFileSync(s.file, s.text); return {}; },
@@ -279,6 +288,22 @@ test('the comparison sees what JSON leaves out', () => {
   const undef = a(); delete undef.u.k;
   const order = a(); order.u = { z: 2, k: undefined };
   for (const [what, v] of Object.entries({ hidden, undef, order })) assert.notEqual(dump(v), dump(a()), what);
+});
+
+test('fold goes on from a kept state, as one fold of every line', async (t) => {
+  const P = project(t);
+  const feature = (by, title) => P.put({ id: 'feat-one', type: 'feature', op: 'set', at: P.next(), by, ...(by === 'owner' ? { channel: 'dashboard' } : {}), title });
+  feature('owner', 'The owner\'s title');
+  const twice = P.put(obs(P.next(), 'once'));
+  // the last 50: a new line set aside, a set line set aside by a kept rank, and a set on a kept object among them
+  P.put({ ...twice, at: P.next(), detail: 'the same id again' });
+  feature('supervisor', 'overridden');
+  P.put({ id: Q1, type: 'question', op: 'set', at: P.next(), by: 'supervisor', stake: 3 });
+  for (let i = 0; i < 47; i++) P.put(obs(P.next(), `more ${i}`));
+  const [r] = await P.run([{ do: 'fold', dir: P.live, last: 50 }]);
+  for (const why of ['duplicate id', 'overridden by a higher-ranked writer']) assert.ok(r.full.includes(why), `the log has a line set aside: ${why}`);
+  same(r.on, r.full, 'folded in two halves');
+  assert.deepEqual([r.kept, ...r.clock], [false, false, false], 'nothing in this log depends on the clock');
 });
 
 for (const [what, o] of Object.entries({ 'a remote': {}, 'no remote': { remote: false }, 'no main': { remote: false, main: false } })) {
