@@ -212,7 +212,7 @@ test('P2 a hub that starts again goes on with the hour, or writes the one that e
   one.stop(); await wait(100);
   const two = watch(t, { dir, table: () => session(100, 'kit-1-a') });
   await until(() => lookOf(dir).before, 'the look from before the restart');
-  assert.deepEqual(lookOf(dir).before, { at: '2026-12-31T10:20:00.000Z', sessions: [{ session: B.id('worker', root, 'kit-1-a'), share: 10 / 600 }] });
+  assert.deepEqual(lookOf(dir).before, { at: '2026-12-31T10:20:00.000Z', sessions: [{ session: B.id('worker', root, 'kit-1-a'), share: 10 / 800 }] });
   await two.more();
   two.clock.t += HOUR; await two.more(3);
   await until(() => lines(dir).length, 'the hour\'s line');
@@ -327,7 +327,7 @@ test('K1 the last look on disk is never over 10 seconds old, and has every sessi
     assert.ok(gaps.length >= 5 && Math.max(...gaps) <= 7000, `at ${step / 1000} s a look: ${gaps.join(' ')}`);
     const l = lookOf(dir);
     assert.deepEqual(l.sessions.map(({ kind, project, name, processes, memory: m, unproven }) => [kind, project, name, processes, m, unproven]), [['worker', 'alpha', 'kit-1-a', 3, 11 * MB, { processes: 0, memory: 0 }], ['worker', 'alpha', 'kit-2-b', 1, MB, { processes: 0, memory: 0 }]]);
-    assert.equal(l.sessions[0].share, 3 / 600);
+    assert.equal(l.sessions[0].share, 3 / 800);
   }
 });
 
@@ -510,7 +510,7 @@ test('D9 orphans that a look during a stop saw as one job are one at the next lo
   await until(() => runs.length > 1, 'the next stop', 5000); assert.deepEqual(runs[1], [1500, 1501, 1502]);
 });
 
-test('D10 those 5 looks start again after a stop that ended something, and are counted for each session', async (t) => {
+test('D10 the looks in a row at which no stop could end the jobs of a session are counted anew after a stop that ended something, and for each session', async (t) => {
   const A = B.id('worker', root, 'kit-1-a'), C = B.id('worker', root, 'kit-3-c'), at = async (table, run) => {
     const told = []; let n = 0; const w = watch(t, { bounds: { processes: 10 }, table: (i) => { n = i; return table(i); }, stop: { track() {}, wake() {}, run: async (l, groups) => new Map([...groups.keys()].filter((id) => run(id, n)).map((id) => [id, { processes: 1, bytes: 1 }])) },
       tell: { add() {}, once: (to, key) => { if (to && !told.some((x) => x[0] === key)) told.push([key, n]); }, look: async () => {} } });

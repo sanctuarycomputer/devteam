@@ -992,7 +992,7 @@ export const sessionBounds = {
   bounds(text, { memory = null, volume = null, tmpLimit = null } = {}) {
     const G = MEMORY_GIB, some = (v) => isBytes(v) && v > 0;
     const b = {
-      off: false, processes: 600, memory: some(memory) ? Math.max(4 * G, Math.floor(memory / 6)) : 4 * G, temp: 10 * G, tmp: G / 2,
+      off: false, processes: 800, memory: some(memory) ? Math.max(4 * G, Math.floor(memory / 6)) : 4 * G, temp: 10 * G, tmp: G / 2,
       marks: { tmp: some(tmpLimit) ? G : null, volume: some(volume) ? Math.min(50 * G, Math.floor(volume / 10)) : null, memory: some(memory) ? Math.floor(memory * 0.85) : null },
       set: [], problem: null,
     };
