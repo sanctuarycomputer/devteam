@@ -166,7 +166,7 @@ const LAST = 720 + 400; // the minute of the kept part's last line
 // The kept part: everything JSON or a careless rule could lose is in it.
 function keptLines() {
   const op = id('a', 'supervisor'), alone = id('a', 'supervisor');
-  const s = (o) => ({ by: 'supervisor', ...o });
+  const s = (o) => ({ ...o, by: 'supervisor' });
   return [
     s({ id: UP, type: 'goal', op: 'new', at: at(1), title: 'Upkeep', kind: 'upkeep' }),
     s({ id: G1, type: 'goal', op: 'new', at: at(1, 1), title: 'One' }),
@@ -233,7 +233,6 @@ function project(t, { remote = true, main = true } = {}) {
     file: (o) => path.join(P.live, FILE[o.by] ?? `${o.by}.jsonl`),
     put: (o, { file } = {}) => { fs.appendFileSync(file ?? P.file(o), line(o)); return o; },
     env: (more = {}) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DEVTEAM_|TMUX|XDG_|NODE_OPTIONS|NODE_TEST)/.test(k))), HOME: P.home, DEVTEAM_HUB_PORT: '4999', ...more }),
-    total: () => { let n = 0; for (const f of fs.readdirSync(P.live)) n += fs.readFileSync(path.join(P.live, f), 'utf8').split('\n').filter((l) => l.startsWith('{"v":1,"id"')).length; return n; },
     run: async (steps, { env = {}, cwd = root, node = process.execPath } = {}) => {
       const k = `${path.join(dir, 'run')}-${++P.runs}`;
       write(`${k}.json`, JSON.stringify(steps.map((s) => ({ store: P.store, ...(typeof s === 'string' ? { do: s } : s) }))));
@@ -294,6 +293,25 @@ test('the comparison sees what JSON leaves out', () => {
   const undef = a(); delete undef.u.k;
   const order = a(); order.u = { z: 2, k: undefined };
   for (const [what, v] of Object.entries({ hidden, undef, order })) assert.notEqual(dump(v), dump(a()), what);
+});
+
+test('the counters see a store opened, its head read, its state read, and one renamed into place', async () => {
+  const dir = path.join(base, 'counted/run/cache'), store = path.join(dir, 'fold-state.json'), out = path.join(base, 'counted/out.json');
+  write(store, `{"head":1}\n${'x'.repeat(400 * 1024)}\nend\n`);
+  write(path.join(base, 'counted/go.mjs'), `
+import fs from 'node:fs';
+const [store, out] = process.argv.slice(2), c = globalThis.__counts, seen = {};
+const look = (k, go) => { c.reset(); go(); const { opens, writes, stateLoaded } = c.get(); seen[k] = [opens, writes, stateLoaded]; };
+const open = (n) => { const fd = fs.openSync(store, 'r'), b = Buffer.alloc(65536); for (let i = 0; i < n; i++) fs.readSync(fd, b, 0, b.length, null); fs.closeSync(fd); };
+look('head', () => open(1));
+look('state', () => open(7));
+look('whole', () => fs.readFileSync(store));
+look('renamed', () => { fs.copyFileSync(store, store + '.tmp'); fs.renameSync(store + '.tmp', store); });
+fs.writeFileSync(out, JSON.stringify(seen));
+`);
+  const r = await start(process.execPath, ['--import', countsFile, path.join(base, 'counted/go.mjs'), store, out], { cwd: base, env: process.env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { head: [1, 0, false], state: [1, 0, true], whole: [1, 0, true], renamed: [0, 1, false] });
 });
 
 test('fold goes on from a kept state, as one fold of every line', async (t) => {
@@ -489,8 +507,11 @@ for (const [what, call] of Object.entries({ 'git gives no text of main\'s copy':
     const landed = path.join(P.landed, FILE.supervisor), ls = fs.readFileSync(landed, 'utf8').split('\n');
     fs.writeFileSync(landed, `${ls.slice(0, -2).join('\n')}\n`);
     await readSame(P, 'the first read');
-    P.put(goalSet(P.next(), G1, { title: 'Renamed again' }));
     const was = bytesOf(P.store), env = brokenGit(P, call);
+    // with nothing appended no other rule keeps the state from being used: only that git can't say what main has
+    if (call === 'batch-check') await startsOver(P, `${what}, nothing appended`, { env });
+    sameStore(P, was, `${what}, nothing appended`);
+    P.put(goalSet(P.next(), G1, { title: 'Renamed again' }));
     await startsOver(P, what, { env });
     sameStore(P, was, what);
     fs.rmSync(P.store, { force: true });
@@ -564,9 +585,12 @@ test('A9 kit key: the same on Node 18', { skip: process.env.DEVTEAM_TEST_NODE18 
   const P = project(t);
   await P.command(['hello', '--no-kit']);
   const here = noteOf(P);
-  await P.command(['hello', '--no-kit'], { node: process.env.DEVTEAM_TEST_NODE18 });
+  const r = await P.command(['hello', '--no-kit'], { node: process.env.DEVTEAM_TEST_NODE18 });
+  assert.equal(r.status, 0, r.stderr);
+  const there = noteOf(P);
   assert.equal(here.length, 3);
-  assert.equal(noteOf(P)[1], here[1]);
+  assert.notEqual(there[2], here[2], 'Node 18 made the note again');
+  assert.equal(there[1], here[1]);
 });
 
 test('A10 hello: after an append it parses the new line alone, and says what a full fold\'s hello says', async (t) => {
@@ -715,8 +739,10 @@ test('A17 checkouts: (c) a worktree whose own landed file is ahead, with older d
   git(P.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   const W = worktree(P);
   fs.appendFileSync(path.join(W.landed, f), line(plan(at(630))));
-  await readSame(P, 'the first read');
-  await both(P, W, 'its own file ahead', { loaded: false, o: pin(new Date(Date.now() + 11 * 60000).toISOString()) });
+  // a minute on, so no file is young: one that is has its text checked, which would hide a copy left out of the comparison
+  const inMinutes = (n) => pin(new Date(Date.now() + n * 60000).toISOString());
+  await readSame(P, 'the first read', inMinutes(1));
+  await both(P, W, 'its own file ahead', { loaded: false, o: inMinutes(12) });
 });
 test('A17 checkouts: (d) a worktree with a new file of later lines', async (t) => {
   const P = await started(t);
