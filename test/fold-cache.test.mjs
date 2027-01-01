@@ -42,10 +42,14 @@ export const counts = { real, isStore, afterOpen: null,
 globalThis.__counts = counts;
 const parse = JSON.parse;
 JSON.parse = function (text, ...rest) { if (typeof text === 'string' && text.startsWith('{"v":1,"id"')) c.parsed++; return parse(text, ...rest); };
-const headOf = (p) => { try { return real.file(p).indexOf(10) + 1; } catch { return 0; } };
+// Node's readFileSync opens its file through fs.openSync, so these calls are made with the counting off
+let off = false;
+const plainFile = (...a) => { const was = off; off = true; try { return real.file(...a); } finally { off = was; } };
+const headOf = (p) => { try { return plainFile(p).indexOf(10) + 1; } catch { return 0; } };
 fs.openSync = function (p, ...rest) {
   const fd = real.open(p, ...rest);
   fds.delete(fd);
+  if (off) return fd;
   if (isStore(p)) { c.opens++; c.head = headOf(p); fds.set(fd, p); }
   counts.afterOpen?.(p, fd);
   return fd;
@@ -53,7 +57,8 @@ fs.openSync = function (p, ...rest) {
 fs.closeSync = function (fd) { fds.delete(fd); return real.close(fd); };
 fs.readSync = function (fd, ...rest) { const n = real.read(fd, ...rest); if (fds.has(fd)) c.bytes += n; return n; };
 fs.readFileSync = function (p, ...rest) {
-  const b = real.file(p, ...rest);
+  const b = plainFile(p, ...rest);
+  if (off) return b;
   if (isStore(p)) { c.opens++; c.head = headOf(p); }
   if (isStore(p) || fds.has(p)) c.bytes += b.length;
   if (typeof p === 'string' && /\\/docs\\/devteam\\/scripts\\/lib\\/.*\\.mjs$/.test(p)) c.lib.push(p.split('/scripts/')[1]);
@@ -78,7 +83,7 @@ const state = await lib('state.mjs');
 await state.init();
 const sync = await lib('log-sync.mjs'), panes = await lib('panes.mjs'), log = await lib('log.mjs');
 const setMain = [state, sync, panes, log].map((m) => m.setMainRefCache).find(Boolean);
-state.setDieThrows?.(true);
+(await lib('base.mjs')).setDieThrows(true);
 ${dump.toString()}
 const PARTS = ['objects', 'ignored', 'holdLines', 'errors', 'unknown', 'tails', 'span', 'byType'];
 const shown = (r) => dump(Object.fromEntries(PARTS.map((k) => [k, r[k]])));
@@ -276,6 +281,7 @@ async function started(t, o) {
     shownOnce = true;
   }
   P.first = await readSame(P, 'the first read');
+  assert.ok(fs.existsSync(P.store), 'the first read leaves a store');
   return P;
 }
 
@@ -328,7 +334,7 @@ for (const [what, o] of Object.entries({ 'a remote': {}, 'no remote': { remote: 
 // A read that had to start over: the full fold's state, and the kept state never loaded.
 async function startsOver(P, what, o) {
   const c = await readSame(P, what, o);
-  assert.equal(c.stateLoaded, false, `${what}: the kept state is not loaded`);
+  assert.equal(c.stateLoaded, false, `${what}: the kept state is not loaded (${JSON.stringify(c)})`);
   return c;
 }
 const pin = (when) => ({ before: [{ do: 'now', at: when }] });
