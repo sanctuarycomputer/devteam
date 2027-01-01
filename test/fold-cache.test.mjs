@@ -115,6 +115,12 @@ const steps = {
   now(s) { const at = Date.parse(s.at); Date.now = s.at ? () => at : realNow; return {}; },
   // once the store is next opened, another process's store takes its place
   swapAfterHead(s) { counts.afterOpen = (p) => { if (!counts.isStore(p)) return; counts.afterOpen = null; fs.copyFileSync(s.from, s.from + '.now'); counts.real.rename(s.from + '.now', s.store); }; return {}; },
+  // once a file was looked at (is it a file?), it is gone before it is opened, as in a checkout being updated
+  goneOnLook(s) {
+    const stat = fs.statSync;
+    fs.statSync = (p, o) => { const r = stat(p, o); if (p === s.file && !o?.bigint) { fs.statSync = stat; counts.real.rename(p, p + '.gone'); } return r; };
+    return {};
+  },
   // once a file is next opened, and before it is read, another process appends to it
   growOnOpen(s) { counts.afterOpen = (p) => { if (p !== s.file) return; counts.afterOpen = null; fs.appendFileSync(p, s.text); }; return {}; },
   // once the writer has made its temp file, another process's takes its place
@@ -843,13 +849,14 @@ test('A17 checkouts: main moves on by a fetch, and this checkout\'s files stay a
   const c = await readSame(P, 'main moved on', inMinutes(12));
   assert.deepEqual([c.stateLoaded, c.parsed], [true, 1], 'the state is used, and main\'s new line folded onto it');
 });
-test('A17 checkouts: a landed copy that can\'t be read ends no command', { skip: process.getuid() === 0 ? 'root reads every file' : false }, async (t) => {
+test('A17 checkouts: a landed copy that goes between the look and the read ends no command', async (t) => {
   const P = project(t);
   landPlan(P);
-  const W = worktree(P);
+  const W = worktree(P), file = path.join(W.landed, PLAN);
   await readSame(P, 'the first read', inMinutes(1));
-  fs.chmodSync(path.join(W.landed, PLAN), 0o000);
-  await readSame(P, 'the worktree\'s own copy can\'t be read', { cwd: W.cwd, ...inMinutes(12) });
+  await readSame(P, 'the worktree\'s own copy goes', { cwd: W.cwd, before: [...inMinutes(12).before, { do: 'goneOnLook', file }] });
+  assert.ok(fs.existsSync(`${file}.gone`) && !fs.existsSync(file), 'the copy went during the read');
+});
 });
 test('A17 checkouts: (d) a worktree with a new file of later lines', async (t) => {
   const P = await started(t);
