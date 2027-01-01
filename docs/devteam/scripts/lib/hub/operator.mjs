@@ -522,7 +522,7 @@ export const operatorLocked = (fn) => { fs.mkdirSync(operatorDir(), { recursive:
 export function tmuxAsk(args) {
   const r = spawnSync('tmux', args, { encoding: 'utf8', timeout: TMUX_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.status === 0) return { ok: true, out: r.stdout };
-  return { ok: false, none: r.status === 1 && /can't find (session|window|pane)|no server running|error connecting to|no sessions/i.test(r.stderr ?? '') };
+  return { ok: false, none: r.status === 1 && /can't find (session|window|pane)|no server running|error connecting to|no sessions/i.test(r.stderr ?? ''), err: String(r.stderr ?? '').trim().slice(0, 400) };
 }
 // A pane as the operator's commands read one: its id first and bars between, never a tab, which tmux
 // prints as "_" under a C locale (a line then names no pane, and a start would see no operator and

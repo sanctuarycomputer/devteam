@@ -391,20 +391,30 @@ export const SHELLS = new Set(['bash', 'zsh', 'sh', 'fish', 'dash', 'ksh', 'tcsh
 // seconds: a busy tmux server answers each call slowly (seconds, with many agents' panes), and a
 // dashboard refresh asked it two calls per window.
 export const paneTables = new Map();
+// Printable separators, the window's name last (it may hold one): tmux prints a tab as "_" under a C
+// locale with no $TMUX, and a table split on tabs then read every window as missing.
+const PANE_TABLE_FORMAT = '#{window_index}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{window_name}';
+const PANE_TABLE_ROW = /^(\d+)\|([01])\|([01]?)\|([^|]*)\|(.*)$/;
 export function paneTable(session, { fresh = false } = {}) {
   const hit = paneTables.get(session);
   if (hit && !fresh && Date.now() - hit.at < 5000) return hit.rows;
-  // null rows: no such session (tmux said so), or unknown (it did not answer), which the cache keeps apart
-  const asked = tmuxAsk(['list-panes', '-s', '-t', session, '-F', '#{window_index}\t#{window_name}\t#{pane_active}\t#{pane_dead}\t#{pane_current_command}']);
-  const listed = asked.ok ? asked.out.trim() : null;
-  const rows = listed === null ? null : listed.split('\n').filter(Boolean).map((l) => l.split('\t')).filter((r) => r[2] === '1').map(([index, name, , dead, cmd]) => ({ index, name, dead, cmd: cmd ?? '' }));
-  paneTables.set(session, { at: Date.now(), rows, unknown: !asked.ok && !asked.none });
+  // null rows: no such session (tmux said so), or unknown (it did not answer, or said what this can't
+  // read), which the cache keeps apart. listed: rows tmux's server gave and every one read; missing:
+  // the server itself answered it has no such session (not "no server", nor a socket it can't reach)
+  const asked = tmuxAsk(['list-panes', '-s', '-t', `=${session.replace(/^=/, '')}`, '-F', PANE_TABLE_FORMAT]); // exact: devteam-x is never devteam-xy
+  const lines = asked.ok ? asked.out.split('\n').filter(Boolean) : [];
+  const parsed = lines.map((l) => PANE_TABLE_ROW.exec(l));
+  const listed = asked.ok && lines.length > 0 && parsed.every(Boolean);
+  const rows = !listed ? null : parsed.filter((m) => m[2] === '1').map(([, index, , dead, cmd, name]) => ({ index, name, dead, cmd }));
+  const missing = !asked.ok && !!asked.none && /can't find session/i.test(asked.err ?? '');
+  paneTables.set(session, { at: Date.now(), rows, listed, missing, unknown: asked.ok ? !listed : !asked.none });
   return rows;
 }
 // freshOnce: a Set a caller that resolves many windows in one pass keeps (unsentDeliveries): a window
 // missing from the cached table asks tmux again at most once per session in that pass, so a pass over
-// windows long gone costs one list of each session's panes, never one per window. gone: tmux answered
-// and the window (or its whole session) is not there, never when it did not answer.
+// windows long gone costs one list of each session's panes, never one per window. gone: only when the
+// session's server answered, after a fresh ask, with a list read whole that lacks the window, or with
+// "can't find session"; never for no server, a socket it can't reach, no answer or one it can't read.
 export function resolvePane(target, { freshOnce = null } = {}) {
   if (!target) return { problem: 'the supervisor has not run inside tmux yet (no pane recorded); it reads messages on its tick' };
   let exact = target;
@@ -419,8 +429,9 @@ export function resolvePane(target, { freshOnce = null } = {}) {
     if (!row && !freshOnce?.has(session)) { freshOnce?.add(session); rows = paneTable(session, { fresh: true }); row = find(rows); }
     // unknown only when the list failed or timed out, which says nothing about the window; tmux saying
     // there is no such session (or no server) is an answer: the session is gone
-    if (rows === null) return { problem: `no tmux session "${session}"`, ...(paneTables.get(session)?.unknown ? { unknown: true } : { gone: true }) };
-    if (!row) return { problem: `no tmux window "${win}" in session "${session}"`, gone: true };
+    const table = paneTables.get(session);
+    if (rows === null) return { problem: `no tmux session "${session}"`, ...(table?.unknown ? { unknown: true } : table?.missing ? { gone: true } : {}) };
+    if (!row) return { problem: `no tmux window "${win}" in session "${session}"`, ...(table?.listed ? { gone: true } : {}) };
     exact = `${session}:${row.index}`;
     ({ dead, cmd } = row);
   } else {
