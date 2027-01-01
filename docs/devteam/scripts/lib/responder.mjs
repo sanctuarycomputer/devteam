@@ -1448,6 +1448,19 @@ export function threadSessionsTick(now = Date.now()) {
     appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: its thread is closed and ${why}`, refs: [t], reversible: true }, 'supervisor');
     done.push(`removed ${name}'s worktree`);
   }
+  // a remembered gone-check whose worktree went some other way is dropped, and so is a write that
+  // stopped half way (writeJsonAtomic's <name>.<pid>.tmp) once it is a minute old
+  for (const merged of [false, true]) {
+    const dir = sessionGoneDir(merged);
+    let memos = [];
+    try { memos = fs.readdirSync(dir); } catch {}
+    for (const m of memos) {
+      const f = path.join(dir, m);
+      try {
+        if (/\.\d+\.tmp$/.test(m) ? now - fs.statSync(f).mtimeMs > 60000 : SESSION_WRITER.test(m) && !fs.existsSync(threadSessionWorktree(m.slice('session-'.length)))) fs.rmSync(f, { force: true });
+      } catch {}
+    }
+  }
   return done;
 }
 // The session worktrees on disk (.worktrees/session-<t>), by name.
@@ -1463,24 +1476,63 @@ export function threadSessionWorktrees() {
 // what the kit puts there (worktree_files, worktree_copy) and common dependency and build folders.
 // { ok, head } once removed, else { ok: false, why }.
 export const SESSION_DISPOSABLE = ['node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', 'target', 'dist', 'build', '.next', '.turbo', '.cache', '.parcel-cache', 'coverage', '.gradle', 'vendor/bundle'];
+// The tick asks this of every asleep or closed session's worktree each minute, and one that fails stays
+// failed until something in it changes: each check is a network ls-remote and two status walks. So a
+// failure past the cheap HEAD checks is remembered (run/session-gone/<asleep|closed>/session-<t>) with what it was
+// judged on, its mark (sessionGoneMark), and the same question is not asked again while the mark is
+// the same, for up to SESSION_GONE_RECHECK_MS. A git that could not answer (origin not reached, a
+// status that failed) is never remembered. It only ever skips a check that would have kept the
+// worktree: a removal still needs every check above, run afresh.
+export const SESSION_GONE_RECHECK_MS = 3600000;
+// One file a question: the asleep bound's (its branch on origin as here) and a closed thread's (merged)
+// are asked of the same worktree in one tick, and each keeps its own answer.
+export const sessionGoneDir = (merged) => path.join(runDir, 'session-gone', merged ? 'closed' : 'asleep');
+export const sessionGoneFile = (t, merged) => path.join(sessionGoneDir(merged), `session-${t}`);
+// What a gone-check read: HEAD as it is, the branch origin had as last fetched or pushed from here,
+// the worktree's index and top folder (a commit, a stage, a file made or removed there), the kit's
+// own files, and which question it was (merged or not). null when any of it can't be read.
+export function sessionGoneMark(t, wt, head, kit, merged) {
+  try {
+    const dotGit = fs.readFileSync(path.join(wt, '.git'), 'utf8');
+    const gitDir = path.resolve(wt, /^gitdir: (.+)$/m.exec(dotGit)[1].trim());
+    const origin = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/session/${t}`]) ?? '';
+    return JSON.stringify([head, origin, fs.statSync(path.join(gitDir, 'index')).mtimeMs, fs.statSync(wt).mtimeMs, kit, merged]);
+  } catch { return null; }
+}
 export function sessionWorktreeGone(t, wt, { merged = false } = {}) {
   const R = repo('home');
   const head = gitRun(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt);
   if (head.status !== 0) return { ok: false, why: 'its HEAD cannot be read' };
   const on = gitRun(['symbolic-ref', '--quiet', '--short', 'HEAD'], wt);
   if (on.status !== 0 || on.out !== `session/${t}`) return { ok: false, why: on.status !== 0 ? 'its HEAD is detached' : `its HEAD is on ${on.out}` };
-  const there = (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0];
-  if (merged ? there && there !== head.out : there !== head.out) return { ok: false, why: 'its branch is not on origin as its worktree has it' };
-  const dirty = gitRun(['status', '--porcelain', '--untracked-files=all'], wt);
-  if (dirty.status !== 0 || dirty.out.trim()) return { ok: false, why: 'it has uncommitted work' };
   const kit = [...(R.settings.worktree_files ?? []), ...(Array.isArray(R.settings.worktree_copy) ? R.settings.worktree_copy.map((e) => e?.path) : []), ...SESSION_DISPOSABLE]
     .filter((x) => typeof x === 'string' && x).map((x) => path.normalize(x).replace(/\/+$/, ''));
+  const memo = sessionGoneFile(t, merged);
+  const mark = sessionGoneMark(t, wt, head.out, kit, merged);
+  let was = null;
+  try { was = JSON.parse(readText(memo)); } catch {}
+  const age = Date.now() - (was?.at ?? NaN);
+  if (mark && was?.mark === mark && age >= 0 && age < SESSION_GONE_RECHECK_MS) return { ok: false, why: was.why, remembered: true };
+  const failed = (why) => {
+    // kept only when nothing it reads changed while it ran; a failed write is swallowed (a cache)
+    try { if (mark && sessionGoneMark(t, wt, head.out, kit, merged) === mark) writeJsonAtomic(memo, { at: Date.now(), mark, why }); } catch {}
+    return { ok: false, why };
+  };
+  const listed = git(['ls-remote', 'origin', `refs/heads/session/${t}`]);
+  // origin not reached (null) is no answer to remember: the next tick asks again
+  if (listed === null) return { ok: false, why: 'its branch is not on origin as its worktree has it' };
+  const there = listed.split(/\s+/)[0];
+  if (merged ? there && there !== head.out : there !== head.out) return failed('its branch is not on origin as its worktree has it');
+  const dirty = gitRun(['status', '--porcelain', '--untracked-files=all'], wt);
+  if (dirty.status !== 0) return { ok: false, why: 'it has uncommitted work' };
+  if (dirty.out.trim()) return failed('it has uncommitted work');
   const ign = gitRun(['status', '--porcelain', '--ignored=matching', '--untracked-files=normal'], wt);
   if (ign.status !== 0) return { ok: false, why: 'its ignored files cannot be read' };
   const kept = ign.out.split('\n').filter((l) => l.startsWith('!! ')).map((l) => path.normalize(l.slice(3).replace(/^"|"$/g, '')).replace(/\/+$/, ''))
     .filter((f) => !kit.some((k) => f === k || f.startsWith(`${k}/`) || f.split('/').includes(k)));
-  if (kept.length) return { ok: false, why: `it has ignored work (${kept.slice(0, 3).join(', ')})` };
+  if (kept.length) return failed(`it has ignored work (${kept.slice(0, 3).join(', ')})`);
   if (gitRun(['worktree', 'remove', '--force', wt], R.root).status !== 0) return { ok: false, why: 'git would not remove it' };
+  fs.rmSync(memo, { force: true });
   return { ok: true, head: head.out };
 }
 // Why a closed thread's session is done with its worktree, or null: its PR merged (a merge-session act

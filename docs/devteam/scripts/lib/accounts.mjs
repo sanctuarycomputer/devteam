@@ -27,6 +27,7 @@ import { correctionOf } from './log-sync.mjs';
 import { currentCause } from './holds.mjs';
 import { die } from './base.mjs';
 import { draining } from './fleet.mjs';
+import { dropCswapList } from './cswap-list.mjs';
 import { dropHeld } from './panes.mjs';
 import { dropLogCache } from './log-sync.mjs';
 import { endSession } from './sessions.mjs';
@@ -94,6 +95,7 @@ import { repoOfTicketLink } from './repos.mjs';
 import { repoReadable } from './repos.mjs';
 import { report } from './log-rules.mjs';
 import { resolvePane } from './sessions.mjs';
+import { runCswap } from './cswap-list.mjs';
 import { runDir } from './state.mjs';
 import { sendLine } from './sessions.mjs';
 import { sentFile } from './panes.mjs';
@@ -176,7 +178,6 @@ export function findCswap() {
   }
   return null;
 }
-export const runCswap = (bin, args) => spawnSync(bin, args, { cwd: os.homedir(), encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 // One pass of cswap's own engine. It exits 2 (nothing to do) and 3 (no viable account) as a matter
 // of course, so what it said is read whatever the exit code.
 export function rotateAccounts(bin) {
@@ -226,10 +227,6 @@ export function renewRotation() {
       return true;
     });
   } catch { return false; }
-}
-export function cswapAccounts(bin) {
-  const r = runCswap(bin, ['list', '--json']);
-  try { const a = JSON.parse(r.stdout).accounts; return Array.isArray(a) ? a : null; } catch { return null; }
 }
 export const mainWindows = (a) => [a?.usage?.fiveHour, a?.usage?.sevenDay].filter(Boolean);
 // Room to work: its usage reads ok, both windows it has are measured and under 100, and no per-model
@@ -365,23 +362,6 @@ export function paneBottom(target) {
   let text = '';
   try { text = execFileSync('tmux', ['capture-pane', '-p', '-t', target], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TMUX_TIMEOUT_MS }); } catch {}
   return text.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-15);
-}
-// Whether a pane (the box's operator, which no project's dashboard looks after) is stopped at a usage
-// limit, and whether there is room to start it again: none (not stopped at a limit), unsafe (stopped,
-// but a person, a draft or another prompt is there: left alone), room (the machine's active cswap
-// account has room: relaunch it on the same conversation), no-room (every account is at its limit),
-// or unknown (no cswap, or its accounts can't be read). The box's minute loop acts on it.
-export function limitState(target) {
-  const st = limitStop(paneBottom(target));
-  if (!st.limit) return 'none';
-  if (!paneStoppedAtLimit(target)) return 'unsafe';
-  const bin = findCswap();
-  const rows = bin ? cswapAccounts(bin) : null;
-  if (!rows) return 'unknown';
-  const active = rows.find((a) => a.active);
-  if (active && accountHasRoom(active)) return 'room';
-  const usable = rows.filter((a) => !a.disabled);
-  return usable.length && usable.every(accountKnownFull) ? 'no-room' : 'unknown';
 }
 // A window that is one pane, stopped at a limit with nothing else going on: the tick asks before it
 // starts a relaunch, and makeSession again right before it replaces the process (worktree_setup may
@@ -1813,7 +1793,7 @@ export function accountsMove(to, { approved = null } = {}) {
   let written = false;
   const write = (text, at) => {
     const t = `${word}.${process.pid}`;
-    try { fs.writeFileSync(t, text); if (at) fs.utimesSync(t, at.atimeMs / 1000, at.mtimeMs / 1000); fs.renameSync(t, word); written = true; } catch (e) { try { fs.rmSync(t, { force: true }); } catch {} throw e; }
+    try { fs.writeFileSync(t, text); if (at) fs.utimesSync(t, at.atimeMs / 1000, at.mtimeMs / 1000); fs.renameSync(t, word); written = true; dropCswapList(); } catch (e) { try { fs.rmSync(t, { force: true }); } catch {} throw e; }
   };
   // still ours, and still moving, before every call: a claim lasts 54 s, a call at most 45
   const hold = () => { if (!renewRotation()) stop('another dashboard took the account rotation'); write('moving\n'); };
@@ -1942,6 +1922,8 @@ export function accountsMove(to, { approved = null } = {}) {
       else if (set) fs.rmSync(aside, { force: true });
     } catch (e) { lost = `the stored readings couldn't be put back (${e.code}); they are in ${aside}`; }
     try { if (written && !done) { if (before) write(before.text, before.at); else fs.rmSync(word, { force: true }); } } catch (e) { lost = [lost, `${word} couldn't be put back (${e.code}): it says moving, and the launcher runs claude-swap once that is five minutes old`].filter(Boolean).join('; '); }
+    // the launcher runs another tool now, or the one before again: the shared list was another's
+    dropCswapList();
     setDieThrows(false);
     for (const s of signals) process.off(s, held);
   }
