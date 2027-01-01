@@ -1,6 +1,6 @@
 // The spec sections worker.md §4 asks every author for, from kit-330's Proposals 1–3: a
 // `## Today (sources)` table, a `red seen` cell per acceptance check (re-run by the spec reviewer,
-// quality.md §3 Scoped), and `## Refusals and edges` in every spec; and the worker prompt names all
+// quality.md §3, Re-runs a red check), and `## Refusals and edges` in every spec; and the worker prompt names all
 // three. One test per check, so each red is that check's own assertion.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ const worker4 = () => section(read('process/worker.md'), '## 4. ');
 const specRow = () => lineOf(worker4(), '| spec |');
 const checksBullet = () => lineOf(worker4(), '- **Every done-when is shown by acceptance checks');
 const sourcesBullet = () => lineOf(worker4(), '- **Every claim about existing code or a tool cites its source');
-const scoped = () => lineOf(section(read('governance/quality.md'), '## 3. '), '- **Scoped.**');
+const redCheck = () => lineOf(section(read('governance/quality.md'), '## 3. '), '- **Re-runs a red check (spec reviewer).**');
 
 test('A1: worker.md §4 asks every spec for a Today (sources) table, and the sources bullet points at it', () => {
   assert.match(specRow(), /`## Today \(sources\)` table: each claim about today's code or tools with its `file:line`, or the command run and the line it printed/, specRow());
@@ -55,7 +55,8 @@ test('A2: worker.md §4 gives the acceptance table a red seen cell per check, de
 });
 
 test('A3: quality.md §3 has the spec reviewer re-run a red seen cell and treat an empty one as weak-check', () => {
-  assert.match(scoped(), /The spec reviewer re-runs at least one `red seen` cell and sees its line fail; an empty cell \(not `deferred: plan task N`\) is a `weak-check` finding/, scoped());
+  assert.match(redCheck(), /Re-run at least one `red seen` cell and see its line fail\./, redCheck());
+  assert.match(redCheck(), /An empty cell \(not `deferred: plan task N`\) is a `weak-check` finding/, redCheck());
 });
 
 test('A4: worker.md §4 asks every spec for Refusals and edges; a non-contract spec answers the four questions', () => {
@@ -94,8 +95,8 @@ test('A9: worker.md §4 asks each plan TL;DR bullet to cite its task, and qualit
   const sev = /Among citation problems, only a citation naming a task that doesn't do what the bullet says, or a claimed step no task does, is the §6 finding and blocks; a missing citation, or one in another form \(`\(T3\)`, several tasks, a citation on a nested bullet\), is Minor/;
   assert.match(b, sev, b);
   assert.match(b, /the final review, opening the PR, cleanup or scratch teardown/, b);
-  const q = lineOf(section(read('governance/quality.md'), '## 6. '), '**A TL;DR first.**');
-  assert.match(q, /the reviewer checks the citations\. /, q);
-  assert.match(q, sev, q);
-  assert.match(q, /is Minor in the review, and a plan drafted before this rule isn't marked down there for lacking them/, q);
+  const q = section(read('governance/quality.md'), '## 6. ');
+  assert.match(q, /the reviewer checks the citations\./, q);
+  assert.match(q, /Only the first row blocks:\n\n[^\n]*\n[^\n]*\n\| a citation naming a task that doesn't do what the bullet says, or a claimed step no task does \| the §6 finding, and blocks \|\n\| a missing citation, or one in another form \(`\(T3\)`, several tasks, a citation on a nested bullet\) \| Minor \|/, q);
+  assert.match(q, /\*\*In the review,\*\* a plan drafted before the citation rule isn't marked down for lacking citations/, q);
 });

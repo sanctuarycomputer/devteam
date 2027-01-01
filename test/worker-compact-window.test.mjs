@@ -59,7 +59,8 @@ test('worker_compact_window is the owner\'s, and documented where settings and s
   assert.match(bullet, /A ticket's arm comes from its id, the same at every start and resume, so a ticket's window changes only if the owner changes the setting mid-ticket/);
   assert.doesNotMatch(bullet, /second `governance-edit` answer|first start recorded|placed by its id/);
   const quality = cliRead(fs.readFileSync, fs, path.join(kit, 'governance', 'quality.md'), 'utf8');
-  assert.match(quality, /`worker_compact_window`[^\n]*\(`governance-edit`; a `worker_compact_window` trial is asked as one `governance-edit` question that names both its chores \(`--approves chore-<start>,chore-<end>`\)[^\n]*the end chore lands under that same answer, never a second question/);
+  assert.match(quality, /\n\| `governance-edit` \|[^\n]*`worker_compact_window`/);
+  assert.match(quality, /\*\*Trialling `worker_compact_window`\*\*\n\nA trial is asked as one `governance-edit` question\. The question:\n\n- names both its chores \(`--approves chore-<start>,chore-<end>`\)\n[^\n]*\n\nThe end chore lands under that same answer, never a second question/);
 });
 
 // A launch, end to end: a stand-in agent records the window it was started with. The tmux server
