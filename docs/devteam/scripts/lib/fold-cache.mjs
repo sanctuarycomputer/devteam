@@ -324,8 +324,10 @@ export const foldSum = (text) => { const b = Buffer.from(text ?? ''); return end
 // Writes the store → true when it did. folded: fold's answer, before plannerQuestionsOutside takes objects from it. sums and
 // info: each file's text and its errors, lines set aside and first and last time. lines: the ones folded now; before: the
 // kept state they were folded onto. Nothing is kept of a log whose fold can change with no line added (a move on Upkeep, a
-// goal's line ahead of the clock, a planner's question written twice), nor of a read that missed main's text.
-export function keepFold({ why, head, sha, ids, stats, folded, sums, info, lines, whole, ownId, before = null }) {
+// goal's line ahead of the clock, a planner's question written twice), nor of a read that missed main's text. Nothing here
+// ends the command: its fold is whole without the store.
+export function keepFold(o) { try { return keptFold(o); } catch { return false; } }
+function keptFold({ why, head, sha, ids, stats, folded, sums, info, lines, whole, ownId, before = null }) {
   const { objects, ignored, holdLines, span, keep } = folded;
   if (!whole || (sha && !ids) || !mayKeepFold({ why, head }) || keep.clock || keep.twice || span.last === null) return false;
   const files = [...stats.keys()];
