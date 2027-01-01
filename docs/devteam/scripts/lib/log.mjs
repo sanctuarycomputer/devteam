@@ -484,7 +484,7 @@ export function fold(all, from = null) {
   const objects = from?.objects ?? new Map();
   const ranks = from?.ranks ?? new Map();
   // the objects this fold made or changed, when it goes on from others
-  const reached = new Set();
+  const changedHere = new Set();
   const ignored = from?.ignoredNew ?? [];
   const goalApprovals = new Set();
   const orderPlans = new Map();
@@ -549,7 +549,7 @@ export function fold(all, from = null) {
     }
     const rank = RANK[writerClass(by)];
     objects.set(l.id, { ...body, created_at: at, created_by: by, updates: [], __rank: Object.fromEntries(Object.keys(body).map((k) => [k, rank])) });
-    if (from) reached.add(objects.get(l.id));
+    if (from) changedHere.add(objects.get(l.id));
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
     // a planner's question kept over a second line (keptOf): an answer that carries no hash can't show which it was to
@@ -671,7 +671,7 @@ export function fold(all, from = null) {
       ignored.push({ line: l, why: 'set on an unknown id' });
       continue;
     }
-    if (from && !reached.has(obj)) { reached.add(obj); obj.__rank = ranks.get(obj.id) ?? {}; }
+    if (from && !changedHere.has(obj)) { changedHere.add(obj); obj.__rank = ranks.get(obj.id) ?? {}; }
     if (obj.type !== l.type) {
       ignored.push({ line: l, why: `set says ${l.type} but ${l.id} is a ${obj.type}` });
       continue;
@@ -820,7 +820,7 @@ export function fold(all, from = null) {
   upkeepMoveCheck(null, null);
   // that check reads the clock: a move it let go, or one that still holds, can read otherwise later with no line added
   const clock = !!upObj?.hold?.move || upObj?.hold !== heldBefore;
-  for (const o of from ? reached : objects.values()) {
+  for (const o of from ? changedHere : objects.values()) {
     ranks.set(o.id, o.__rank);
     delete o.__rank;
     delete o.__holdLine;
