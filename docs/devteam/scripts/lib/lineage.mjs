@@ -193,32 +193,25 @@ function helloLog() {
   };
   const file = path.join(runDir, 'cache', 'hello-log.json');
   const [key, kit] = [logKey(), threadLinesKitKey()]; // before the fold: a line written during it is the next hello's to read
+  // the log this hello works over, from what is kept: the same from a fold made now as from the file
+  const take = (j) => {
+    const objects = new Map(j.objects.map((o) => [o.id, o]));
+    // the fold's own mark on a question asked twice, which JSON leaves out
+    for (const id of j.twice) Object.defineProperty(objects.get(id), '__duplicate', { value: true });
+    const byType = new Map([...whole, ...Object.keys(part)].map((t) => [t, []]));
+    for (const o of j.objects) byType.get(o.type).push(o);
+    setLogCache({ lines: j.lines, objects, byType });
+  };
   try {
     const j = readJson(file);
     const age = Date.now() - j.at;
     if (j.v === 1 && j.kit === kit && j.key === key && age >= 0 && age < 5 * 60000 && Array.isArray(j.lines)) {
-      const objects = new Map(j.objects.map((o) => [o.id, o]));
-      // the fold's own mark on a question asked twice, which JSON leaves out
-      for (const id of j.twice) Object.defineProperty(objects.get(id), '__duplicate', { value: true });
-      const byType = new Map([...whole, ...Object.keys(part)].map((t) => [t, []]));
-      for (const o of j.objects) byType.get(o.type).push(o);
-      setLogCache({ lines: j.lines, objects, byType });
+      take(j);
       return;
     }
   } catch {}
-  const { lines, objects } = readLog();
-  if (process.env.DEVTEAM_ROLE === 'operator') return;
-  // the lines helloPulse and movesCacheNow go by: the first, each writer's newest and newest phase, and the
-  // newest that says something moved
-  const picks = new Map();
-  const pick = (k, l, better) => { if (!picks.has(k) || better(l, picks.get(k))) picks.set(k, l); };
-  const later = (a, b) => a.at >= b.at;
-  for (const l of lines) {
-    if (l.by !== 'owner') pick('first', l, (a, b) => a.at < b.at);
-    pick(`by ${l.by}`, l, later);
-    if (l.type === 'phase') pick(`phase ${l.by}`, l, later);
-    if (l.by === 'owner' || !((l.type === 'observation' && l.kind !== 'reading') || l.type === 'spend' || (l.type === 'phase' && l.from === l.to))) pick('moved', l, later);
-  }
+  // the lines helloPulse and movesCacheNow go by (helloPicks), which the kept fold holds: no raw line is parsed for them
+  const { helloLines, objects } = readLog();
   // the first phase (when work began), and each writer's newest (lastPhaseOf)
   const byWriter = new Map();
   for (const o of objects.values()) if (o.type === 'phase') {
@@ -227,8 +220,11 @@ function helloLog() {
   }
   const phases = new Set(byWriter.values());
   const kept = [...objects.values()].map((o) => (whole.includes(o.type) ? o : part[o.type]?.(o))).filter(Boolean);
+  const j = { v: 1, kit, key, at: Date.now(), twice: kept.filter((o) => o.__duplicate).map((o) => o.id), lines: helloLines.map(({ type, at, by, kind, from, to }) => ({ type, at, by, kind, from, to })), objects: kept };
+  take(j);
+  if (process.env.DEVTEAM_ROLE === 'operator') return;
   try {
-    writeJsonAtomic(file, { v: 1, kit, key, at: Date.now(), twice: kept.filter((o) => o.__duplicate).map((o) => o.id), lines: [...new Set(picks.values())].map(({ type, at, by, kind, from, to }) => ({ type, at, by, kind, from, to })), objects: kept });
+    writeJsonAtomic(file, j);
   } catch { try { fs.rmSync(`${file}.${process.pid}.tmp`, { force: true }); } catch {} }
 }
 export function cmdHello() {

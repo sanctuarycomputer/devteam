@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DRAIN_RETIRED } from './log.mjs';
 import { ENVELOPE } from './log.mjs';
-import { FULL_SHA } from './base.mjs';
 import { HOME_CWD } from './base.mjs';
 import { KIT_ID } from './ask.mjs';
 import { KIT_WORDS } from './ask.mjs';
@@ -29,11 +28,14 @@ import { atCommit } from './base.mjs';
 import { atKey } from './base.mjs';
 import { blobsById } from './base.mjs';
 import { boundTo } from './answers.mjs';
+import { byTypeOf } from './fold-cache.mjs';
 import { canonical } from './settings.mjs';
 import { capBytes300 } from './observe.mjs';
 import { checkLine } from './log.mjs';
+import { codeKey } from './fold-cache.mjs';
 import { command } from './state.mjs';
 import { commonDir } from './state.mjs';
+import { continueFold } from './fold-cache.mjs';
 import { copyGrant } from './secrets.mjs';
 import { decideAndAppend } from './engine/guard.mjs';
 import { detailCloseAt } from './decide.mjs';
@@ -44,13 +46,14 @@ import { encodedBytes } from './threads.mjs';
 import { envGrant } from './dashboard/data.mjs';
 import { envPerson } from './dashboard/data.mjs';
 import { escapeRe } from './box-pins.mjs';
-import { execFileSync } from 'node:child_process';
 import { features } from './graph.mjs';
 import { fingerprint } from './artifacts.mjs';
 import { firstLine } from './reviews.mjs';
 import { flagStr } from './state.mjs';
 import { flags } from './state.mjs';
 import { fold } from './log.mjs';
+import { foldBlobId } from './fold-cache.mjs';
+import { foldSum } from './fold-cache.mjs';
 import { git } from './base.mjs';
 import { gitCommonDirOf } from './base.mjs';
 import { gitReadCache } from './base.mjs';
@@ -60,19 +63,23 @@ import { gitTimed } from './base.mjs';
 import { gitTreeIds } from './base.mjs';
 import { goalOrderText } from './decide.mjs';
 import { guardedWrite } from './engine/guard.mjs';
-import { here } from './state.mjs';
+import { helloPicks } from './fold-cache.mjs';
 import { hours } from './base.mjs';
 import { inResponderWorktree } from './responder.mjs';
 import { isDetailQ } from './decide.mjs';
 import { isObj } from './canvas-command.mjs';
 import { isPlanFile } from './log.mjs';
+import { keepFold } from './fold-cache.mjs';
+import { lateValue } from './fold-cache.mjs';
 import { linkChangedCache } from './check-ticket.mjs';
 import { liveLogDir } from './log.mjs';
 import { loadSettings } from './settings.mjs';
 import { logFileFor } from './log.mjs';
 import { logWriter } from './log.mjs';
+import { mainLogIds } from './fold-cache.mjs';
 import { mainRef } from './log.mjs';
 import { mainSha } from './log.mjs';
+import { mayKeepFold } from './fold-cache.mjs';
 import { memo } from './graph.mjs';
 import { mergeShaCache } from './repos.mjs';
 import { nearlySameQuestion } from './ask.mjs';
@@ -655,7 +662,7 @@ export function kitCodeBytes(dir) {
   walk('');
   return Buffer.concat(out);
 }
-export const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([kitCodeBytes(here), Buffer.from(JSON.stringify(SCHEMA))])));
+export const threadLinesKitKey = () => (threadLinesKit ??= sha256(`${codeKey()}\0${JSON.stringify(SCHEMA)}`));
 // A kept entry as threadParsed writes one for file f: its keys, its parse (each line a log line of
 // f's, each error and set-aside a string) and, where it may grow, the size, hash and newline count
 export const keptEntry = (e, f) => isObj(e) && typeof e.d === 'string' && typeof e.l === 'string'
@@ -754,6 +761,9 @@ export function foldLog(skip = null) {
   // each file's first and last line's at: a writer appends in time order, so when it began and last
   // moved (log-unsynced reads these, not every line)
   const tails = new Map();
+  // the state an earlier command folded, with only the lines appended since folded onto it (fold-cache.mjs); else why not
+  const again = skip ? null : continueFold(names);
+  if (again?.log) return again.log;
   const kept = skip ? threadParsed(names, skip) : null;
   // Main's copy of a file is read only where the checkout's differs (kit-1383): each checkout copy hashed
   // here as git stores a blob, against main's blob id (one cat-file --batch-check, kept for the process by
@@ -766,6 +776,11 @@ export function foldLog(skip = null) {
   const atMain = new Map();
   let read = [];
   let ids = null;
+  const local = new Map();
+  // what the store needs of each file, when this fold may be kept: its text's length and hash, and what it gave
+  const sums = again && mayKeepFold(again) ? new Map() : null;
+  const info = new Map();
+  let whole = true;
   // tests only (DEVTEAM_TEST_FOLD_BLOBS, below): the read blobs' ids, the prefetch's git calls, files parsed
   const trace = process.env.DEVTEAM_TEST_FOLD_BLOBS ? { oids: [], calls: 0, late: 0, parsed: [] } : null;
   if (sha) {
@@ -773,45 +788,13 @@ export function foldLog(skip = null) {
     const asked = [...names].filter((f) => !/[\n\r]/.test(f));
     // the checkout copies' blob ids, taken before main's are asked: a copy that changes after this is
     // caught when durableText reads it, which hashes it again
-    const local = new Map();
     const chunk = Buffer.allocUnsafe(1 << 16);
-    const blobId = (p, len) => {
-      const fd = fs.openSync(p, 'r');
-      try {
-        const h = crypto.createHash(len === 64 ? 'sha256' : 'sha1').update(`blob ${fs.fstatSync(fd).size}\0`);
-        for (let n; (n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0;) h.update(chunk.subarray(0, n));
-        return h.digest('hex');
-      } finally { fs.closeSync(fd); }
-    };
-    for (const f of asked) { const p = file(f); if (p) try { local.set(f, blobId(p, sha.length)); } catch {} }
-    const seen = (foldLog.mainIds ??= new Map());
-    const key = `${gitCommonDirOf()}\0${sha}`;
-    let known = seen.get(key);
-    // a file read at this main since (a write's showAt between two folds, a thread fold's prefetch) is known
-    // without asking git: null, main has none; a blob, its id (main's fold found these in atCommit too)
-    for (const f of asked) {
-      const k = atKey(sha, rel(f));
-      if (known?.has(rel(f)) || !atCommit.has(k)) continue;
-      if (!known) seen.set(key, (known = new Map()));
-      const o = atCommit.get(k);
-      known.set(rel(f), o ? { oid: o.oid, type: 'blob' } : null);
-    }
-    const need = asked.filter((f) => !known?.has(rel(f)));
-    if (need.length) {
-      let text = null;
-      try { text = gitTimed(() => execFileSync('git', ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { cwd: HOME_CWD, input: `${need.map((f) => `${sha}:${rel(f)}`).join('\n')}\n`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })); } catch {}
-      // a whole answer: one line per file asked, each ended by a newline; anything else marks nothing
-      const got = text?.endsWith('\n') ? text.slice(0, -1).split('\n') : null;
-      if (got && got.length === need.length) {
-        if (!known) seen.set(key, (known = new Map()));
-        need.forEach((f, i) => { const [oid, type] = got[i].split(' '); known.set(rel(f), FULL_SHA.test(oid ?? '') && type ? { oid, type } : null); });
-      }
-    }
-    if (known && asked.every((f) => known.has(rel(f)))) {
-      ids = new Map();
+    for (const f of asked) { const p = file(f); if (p) try { local.set(f, foldBlobId(p, sha.length, chunk)); } catch {} }
+    const known = mainLogIds(sha, names);
+    if (known) {
+      ids = known;
       for (const f of asked) {
         const e = known.get(rel(f));
-        ids.set(rel(f), e);
         if (!e || e.type !== 'blob') atMain.set(f, null);
         else if (local.get(f) === e.oid) atMain.set(f, e.oid);
       }
@@ -824,10 +807,13 @@ export function foldLog(skip = null) {
   durableText.atMain = atMain;
   try {
     for (const f of [...names].sort()) {
-      const r = kept ? kept[f] : parseLines(logFileText(f), f, { validate: false, skip });
-      if (sha) { const k = atKey(sha, rel(f)); const o = atCommit.get(k); atCommit.delete(k); if (o) blobsById.delete(`${gitCommonDirOf()}\0${o.oid}`); }
+      const text = kept ? null : logFileText(f);
+      const r = kept ? kept[f] : parseLines(text, f, { validate: false, skip });
+      if (sums) sums.set(f, foldSum(text));
+      if (sha) { const k = atKey(sha, rel(f)); const o = atCommit.get(k); if (!o && read.includes(f)) whole = false; atCommit.delete(k); if (o) blobsById.delete(`${gitCommonDirOf()}\0${o.oid}`); }
       if (sha && trace) { trace.parsed.push(f); trace.late += trace.parsed.filter((x) => read.includes(x) && atCommit.has(atKey(sha, rel(x)))).length; }
       if (r.lines.length) tails.set(f, { first: r.lines[0].at, last: r.lines.at(-1).at });
+      if (sums) info.set(f, { errors: r.errors, unknown: r.unknown, tail: tails.get(f) ?? null });
       // one at a time: a list spread into a call is its arguments, and a long file has more than Node takes
       for (const l of r.lines) lines.push(l);
       for (const e of r.errors) errors.push(e);
@@ -838,13 +824,19 @@ export function foldLog(skip = null) {
   // {"pid","read","calls","late","held"}: the files whose main blob it asked git for, the git calls that took, how
   // many times a read blob was still held after its file was parsed, and how many log blobs it holds after the loop
   if (sha && trace) try { fs.appendFileSync(process.env.DEVTEAM_TEST_FOLD_BLOBS, `${JSON.stringify({ pid: process.pid, read, calls: trace.calls, late: trace.late, held: [...atCommit.keys()].filter((k) => k.startsWith(atKey(sha, rel('')))).length + trace.oids.filter((id) => blobsById.has(`${gitCommonDirOf()}\0${id}`)).length })}\n`); } catch {}
-  const { objects, ignored, holdLines, span } = fold(lines);
+  const folded = fold(lines);
+  const { objects, ignored, holdLines, span } = folded;
+  if (sums) {
+    const ownId = (f) => { const p = path.join(durableLogDir(), f); try { return local.get(f) ?? foldBlobId(p, sha?.length ?? 40); } catch { return '-'; } };
+    keepFold({ ...again, ids, folded, sums, info, lines, whole, ownId });
+  }
   // a thread fold (skip) leaves out the tickets and goals a planner's question is judged against
   if (!skip) plannerQuestionsOutside(lines, objects, ignored);
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
-  const byType = new Map();
-  for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
-  return { lines, objects, errors, ignored, unknown, byType, tails, span, holdLines };
+  const byType = byTypeOf(objects);
+  const log = { lines, objects, errors, ignored, unknown, byType, tails, span, holdLines };
+  lateValue(log, 'helloLines', () => helloPicks(lines));
+  return log;
 }
 // The log's lines that hold mark (text as appendLog writes it, `"type":"problem"`), parsed, with no fold
 // and no other line parsed, for a command that asks one thing of a long log (kit-1385). Every file a fold
