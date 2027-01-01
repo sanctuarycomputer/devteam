@@ -236,11 +236,11 @@ export function renewRotation() {
 }
 // cswap list is the machine's answer, the same for every project, yet each project's minute tick asked
 // it (a Python process) for itself. One list is shared by every dashboard on the machine for
-// CSWAP_LIST_MS, in the home directory as the rotation claim is, named for the hub port so a fixture
+// cswapListMs() (50 s), in the home directory as the rotation claim is, named for the hub port so a fixture
 // has its own; a failed list is shared for CSWAP_LIST_FAILED_MS only. A list started before the last
 // cswap run that could change the accounts (dropCswapList) is never shared, so a switch is seen at
 // once, as before. DEVTEAM_CSWAP_LIST_MS is for tests only, not a setting.
-export const CSWAP_LIST_MS = ((n) => (process.env.DEVTEAM_CSWAP_LIST_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 50000))(Number(process.env.DEVTEAM_CSWAP_LIST_MS));
+export const cswapListMs = () => { const v = process.env.DEVTEAM_CSWAP_LIST_MS, n = Number(v); return v?.trim() && Number.isFinite(n) && n >= 0 ? n : 50000; };
 export const CSWAP_LIST_FAILED_MS = 10000;
 export const cswapListFile = () => path.join(os.homedir(), '.devteam', `cswap-list-${HUB_PORT}.json`);
 const readCswapList = (file) => { try { return JSON.parse(readText(file)); } catch { return null; } };
@@ -253,7 +253,7 @@ export function cswapAccounts(bin) {
   const file = cswapListFile();
   const c = readCswapList(file);
   const age = Date.now() - (c?.at ?? NaN);
-  if (c?.bin === bin && age >= 0 && age < (c.accounts ? CSWAP_LIST_MS : Math.min(CSWAP_LIST_MS, CSWAP_LIST_FAILED_MS))) return c.accounts;
+  if (c?.bin === bin && age >= 0 && age < (c.accounts ? cswapListMs() : Math.min(cswapListMs(), CSWAP_LIST_FAILED_MS))) return c.accounts;
   const began = Date.now();
   const r = runCswap(bin, ['list', '--json']);
   let accounts = null;
