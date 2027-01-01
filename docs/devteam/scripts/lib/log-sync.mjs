@@ -32,6 +32,7 @@ import { byTypeOf } from './fold-cache.mjs';
 import { canonical } from './settings.mjs';
 import { capBytes300 } from './observe.mjs';
 import { checkLine } from './log.mjs';
+import { codeKey } from './fold-cache.mjs';
 import { command } from './state.mjs';
 import { commonDir } from './state.mjs';
 import { continueFold } from './fold-cache.mjs';
@@ -63,7 +64,6 @@ import { gitTreeIds } from './base.mjs';
 import { goalOrderText } from './decide.mjs';
 import { guardedWrite } from './engine/guard.mjs';
 import { helloPicks } from './fold-cache.mjs';
-import { here } from './state.mjs';
 import { hours } from './base.mjs';
 import { inResponderWorktree } from './responder.mjs';
 import { isDetailQ } from './decide.mjs';
@@ -662,7 +662,7 @@ export function kitCodeBytes(dir) {
   walk('');
   return Buffer.concat(out);
 }
-export const threadLinesKitKey = () => (threadLinesKit ??= sha256(Buffer.concat([kitCodeBytes(here), Buffer.from(JSON.stringify(SCHEMA))])));
+export const threadLinesKitKey = () => (threadLinesKit ??= sha256(`${codeKey()}\0${JSON.stringify(SCHEMA)}`));
 // A kept entry as threadParsed writes one for file f: its keys, its parse (each line a log line of
 // f's, each error and set-aside a string) and, where it may grow, the size, hash and newline count
 export const keptEntry = (e, f) => isObj(e) && typeof e.d === 'string' && typeof e.l === 'string'

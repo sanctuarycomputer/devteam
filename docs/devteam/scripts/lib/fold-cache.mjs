@@ -18,8 +18,10 @@ import { firstLine } from './reviews.mjs';
 import { fold } from './log.mjs';
 import { gitCommonDirOf } from './base.mjs';
 import { gitTimed } from './base.mjs';
+import { here } from './state.mjs';
 import { isObj } from './canvas-command.mjs';
 import { isPlanFile } from './log.mjs';
+import { kitCodeBytes } from './log-sync.mjs';
 import { ladder } from './links.mjs';
 import { liveLogDir } from './log.mjs';
 import { logFileText } from './log-sync.mjs';
@@ -71,6 +73,15 @@ const foldLandedFile = (f) => path.join(durableLogDir(), f);
 const isFileAt = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const endsWhole = (b) => b.length === 0 || b[b.length - 1] === 10;
 const newlinesIn = (b) => { let n = 0; for (let i = b.indexOf(10); i >= 0; i = b.indexOf(10, i + 1)) n++; return n; };
+
+// The kit's code as one hash, which everything kept between commands is keyed by. cli.mjs reads it from the note it keeps per
+// install, made again only when a module changes; a kit started without that (its modules loaded one by one) makes the same.
+export function codeKey() {
+  const noted = globalThis[Symbol.for('devteam.code')];
+  if (typeof noted === 'string' && /^[0-9a-f]{64}$/.test(noted)) return noted;
+  const lib = path.join(here, 'lib');
+  return sha256(kitCodeBytes(fs.existsSync(lib) ? lib : here));
+}
 
 // A file's id as git stores it, read a piece at a time
 export function foldBlobId(p, shaLength, chunk = Buffer.allocUnsafe(1 << 16)) {

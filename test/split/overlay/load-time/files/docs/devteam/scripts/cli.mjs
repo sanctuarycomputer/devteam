@@ -524,6 +524,8 @@ function ownNote(p) {
 // the joined file to import → { file, folder, key } or { refused, folder?, key? }. The kit's note (kit-<16 hex of its
 // scripts path>) holds what modulesNow gave when its key was last joined; while that holds, the key is the note's and
 // no module is read. Otherwise the modules are joined (the key is their content), and the note rewritten.
+// Between the two the note holds the kit's code as one hash, the same on every Node, for what is kept by it between
+// commands (lib/fold-cache.mjs's codeKey, which makes the same one where no note gave it): made with the note alone.
 function oneFile() {
   const scripts = path.dirname(self);
   const f = ownCacheFolder(['devteam', 'one']);
@@ -532,11 +534,25 @@ function oneFile() {
   const note = path.join(folder, `kit-${createHash('sha256').update(fs.realpathSync.native(scripts)).digest('hex').slice(0, 16)}`);
   const now = modulesNow(scripts), held = ownNote(note);
   if (held?.refused) return { ...held, folder };
-  const noted = (held?.text ?? '').match(/^([0-9a-f]{64}) ([0-9a-f]{64})\n$/);
+  const noted = (held?.text ?? '').match(/^([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})\n$/);
   // racy (git's rule): a module changed in the tick the note was written, or after, may not show in its stat, so
   // the note holds only when it is newer than every module's change (its ctime)
   const racy = !held || now.newest >= held.mtimeNs;
-  let j = null, key = noted && noted[1] === now.sig && !racy ? noted[2] : null;
+  const held3 = noted && noted[1] === now.sig && !racy;
+  let j = null, code = held3 ? noted[2] : null, key = held3 ? noted[3] : null;
+  // as kitCodeBytes (lib/log-sync.mjs) reads lib/: each module's path and bytes, by name
+  const codeNow = () => {
+    const h = createHash('sha256');
+    const walk = (dir, rel) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+        if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}${e.name}/`);
+        else if (e.isFile() && e.name.endsWith('.mjs')) h.update(`${rel}${e.name}\0`).update(fs.readFileSync(path.join(dir, e.name))).update('\0');
+      }
+    };
+    walk(path.join(scripts, 'lib'), '');
+    return h.digest('hex');
+  };
   // the note is dated by the kernel, as git's index is: by its temp file's mtime, made after the modules' stat and
   // before the join reads them (less a microsecond, so rounding never dates it later). An edit after that read lands
   // in that tick or later, so its ctime is at or after the note's date, and the note is racy, on a coarse clock too.
@@ -544,18 +560,19 @@ function oneFile() {
     const t = tempName(folder, path.basename(note));
     let dated = null;
     try { fs.writeFileSync(t, '', { flag: 'wx', mode: 0o600 }); dated = fs.statSync(t, { bigint: true }).mtimeNs; } catch {}
-    try { j = joinModules(scripts); } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
+    try { j = joinModules(scripts); code = codeNow(); } catch (e) { try { fs.unlinkSync(t); } catch {} throw e; }
     if (j.refused) { try { fs.unlinkSync(t); } catch {} return false; }
     key = j.key;
     try {
       if (dated === null) throw new Error('no temp note');
       const at = Number(dated / 1000n - 1n) / 1e6;
-      fs.writeFileSync(t, `${now.sig} ${key}\n`); fs.utimesSync(t, at, at); fs.renameSync(t, note);
+      fs.writeFileSync(t, `${now.sig} ${code} ${key}\n`); fs.utimesSync(t, at, at); fs.renameSync(t, note);
     } catch { try { fs.unlinkSync(t); } catch {} }
     return true;
   };
   if (!key && !join()) return { ...j, folder };
   const file = () => path.join(folder, `${key}.mjs`);
+  const use = () => { globalThis[Symbol.for('devteam.code')] = code; return { file: file(), folder, key }; };
   let st = null;
   try { st = fs.lstatSync(file()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   if (!st && !j) { // the note's key has no file (trimmed): join, which may give another key
@@ -577,10 +594,10 @@ function oneFile() {
     // a use moves the time once it is over an hour old: the trim keeps the ONE_KEEP used last, to the hour, and starts
     // within the hour write nothing here
     if (Date.now() - st.mtimeMs > 3600000) { try { fs.utimesSync(file(), new Date(), new Date()); } catch {} }
-    return { file: file(), folder, key };
+    return use();
   }
   write(folder, file(), j);
-  return { file: file(), folder, key };
+  return use();
 }
 // a temp file's path: its pid and random bytes, so one a crash left (a container starts each CLI at one pid) is never
 // this start's (kit-1967); the trim takes it after a day
