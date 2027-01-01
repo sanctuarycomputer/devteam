@@ -108,7 +108,7 @@ test('N1 each bound that is set is in force at the watch\'s next look, with no r
   const row = (pid, at) => ({ pid, ppid: 1, sid: pid, start: at, words: ['node', 'job.js'], env: { HOME: ROOT, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: entry, memory: 20 * MB });
   const table = [row(c.pid, start), ...Array.from({ length: 39 }, (_, i) => row(5000000 + i, 1))];
   let looks = 0;
-  const w = memory.boundsWatch.start(() => {}, async () => roots, { dir: m.dir, now: () => clock.t, every: 20, temp, tmp, machine: () => ({ max: 96 * GB }), read: async () => { looks++; return structuredClone(table); } });
+  const w = memory.boundsWatch.start(() => {}, async () => roots, { dir: m.dir, now: () => clock.t, every: 20, temp, tmp, stop: { track() {}, wake() {}, run: async () => new Map() }, tell: { add() {}, once() {}, look: async () => {} }, machine: () => ({ max: 96 * GB }), read: async () => { looks++; return structuredClone(table); } });
   t.after(() => w.stop());
   // the session's share of the bound it is nearest to, in the first look on disk that began after now
   const share = async () => { const n = looks; await until(() => looks > n, 'a look'); clock.t += 11 * MIN; const from = clock.t; return (await until(() => { const l = JSON.parse(text(path.join(m.dir, 'bounds-look.json')) ?? 'null'); return Date.parse(l?.at) >= from && l; }, 'a look on disk')).sessions[0].share; };

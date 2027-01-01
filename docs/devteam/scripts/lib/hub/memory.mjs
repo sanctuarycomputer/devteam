@@ -4,12 +4,14 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { COMMANDS } from '../state.mjs';
+import { ENTRY } from '../state.mjs';
 import { HUB_PORT } from '../dashboard/data.mjs';
 import { agentRecord } from '../sessions.mjs';
 import { argv } from '../state.mjs';
 import { boxHealthIo } from './health.mjs';
 import { boxHealthIoFull } from './health.mjs';
 import { die } from '../base.mjs';
+import { execFile } from 'node:child_process';
 import { flags } from '../state.mjs';
 import { gb } from './operator.mjs';
 import { machineMemory } from './operator.mjs';
@@ -1352,10 +1354,10 @@ export const boundsTemp = {
   },
 };
 // The watch: every 2 seconds the machine's hub counts each session's processes, private memory and temp files (session-bounds@1,
-// session-jobs@1, boundsTemp), keeps each one's peak of the hour, and says what would have been stopped. It stops nothing.
+// session-jobs@1, boundsTemp), keeps each one's peak of the hour, and stops the job that puts one over its bound (boundsStop, boundsTell).
 // Beside memory.jsonl it writes, and nothing else does:
 //   bounds.jsonl      session-bounds@1's lines: at each hour's end a `peak` a session, its `at` the hour's start; and a
-//                     `stop` with `dry` for a session over its bound, at most one per bound in 10 minutes. 30 days, but
+//                     `stop` for a job that was stopped, at most one per bound in 10 minutes. 30 days, but
 //                     for a held session's.
 //   bounds-look.json  the last look, at most 10 seconds old, replaced whole: { v: 1, at, every (ms between looks), off?,
 //                     sessions: [{ session, kind, project?, name?, processes, memory, unproven: { processes, memory },
@@ -1363,6 +1365,7 @@ export const boundsTemp = {
 //                     nothing is known; unmeasured names those that are only a lower bound, and under their bound. share is the most it used of one of its bounds, 1 being all of it. hour and
 //                     peaks are the running hour's, so a hub that starts again goes on with them. before is the last
 //                     look of the hub before this one, { at, sessions: [{ session, share }] }.
+//   bounds-frozen.json and bounds-tell.json: what boundsStop has frozen just now, and what boundsTell has still to tell.
 // Names of projects and sessions, counts and sizes: no command line, environment or path is written or logged.
 export const boundsWatch = {
   EVERY_MS: 2000, SLOW_EVERY_MS: 5000, SLOW_MS: 50, PACE_MS: 60000, ROOTS_MS: 60000, SAVED_MS: 10000, LINES_MS: 30 * 86400000,
@@ -1372,7 +1375,7 @@ export const boundsWatch = {
     const end = text?.lastIndexOf(')') ?? -1;
     if (end < 0) return null;
     const f = text.slice(end + 2).split(' ');
-    return { pid, ppid: Number(f[1]), sid: Number(f[3]), start: Number(f[19]), pages: Number(f[21]), used: Number(f[11]) + Number(f[12]), ended: f[0] === 'Z' || f[0] === 'X', mark: `${f[19]} ${f[25]} ${f[45]} ${f[47]} ${text.slice(0, end)}` };
+    return { pid, ppid: Number(f[1]), sid: Number(f[3]), start: Number(f[19]), pages: Number(f[21]), used: Number(f[11]) + Number(f[12]), ended: f[0] === 'Z' || f[0] === 'X', halted: f[0] === 'T', mark: `${f[19]} ${f[25]} ${f[45]} ${f[47]} ${text.slice(0, end)}` };
   },
   // Gives read(), a table of processes as sessionBounds.owner and sessionJobs.list take it, or null where there is no
   // /proc. Every stat is read first and only then a command line or an environment, as session-jobs@1 asks. What a
@@ -1475,7 +1478,7 @@ export const boundsWatch = {
       let late;
       await spent(() => Promise.race([Promise.all([reads(), reads()]), new Promise((r) => { late = setTimeout(r, W.READ_MS); })]));
       clearTimeout(late);
-      return procs.map(({ pid, ppid, sid, start }) => { const { words, env, cwd, memory } = next.get(pid); return { pid, ppid, sid, start, words, env, cwd, memory }; });
+      return procs.map(({ pid, ppid, sid, start }) => { const { mark, words, env, cwd, memory } = next.get(pid); return { pid, ppid, sid, start, mark, words, env, cwd, memory }; });
     };
     read.used = (pid) => known.get(pid)?.row.used;
     read.end = () => { for (const n of [...open.keys()]) drop(n); };
@@ -1505,18 +1508,18 @@ export const boundsWatch = {
     }
     return { given, missing };
   },
-  // What would have been stopped of session s under bounds b: [{ over, used, bound, processes, bytes }]. What is unproven
-  // is taken off first (session-jobs@1, 4), and with no job there is nothing to stop.
-  over(s, b) {
-    const { stopAt } = sessionBounds.kinds.find((k) => k.kind === s.kind);
-    if (stopAt === null || b.off) return [];
+  // What session s is over of bounds b: [{ over, used, bound, groups, why }]. groups are the jobs to stop, the largest first
+  // until it is under, or all of a check. What is unproven is taken off first (session-jobs@1, 4). why is there when
+  // no job is to be stopped. Where the agent is over by itself its jobs are held against the bound without it. led is boundsStop.led's.
+  over(s, b, led) {
+    const { job, stopAt } = sessionBounds.kinds.find((k) => k.kind === s.kind);
+    if (b.off || (s.processes <= b.processes && s.memory <= b.memory)) return [];
+    const groups = job ? boundsStop.groups(s, led) : [];
+    const taken = new Set(); // what the one bound takes, the other has no need to make up for
     return ['processes', 'memory'].flatMap((over) => {
-      const used = s[over] - s.unproven[over], bound = b[over];
-      if (used <= stopAt * bound) return [];
-      const row = { over, used, bound, processes: 0, bytes: 0 };
-      let left = used;
-      for (const j of [...s.jobs].sort((x, y) => y[over] - x[over])) { if (left <= bound) break; left -= j[over]; row.processes += j.processes; row.bytes += j.memory; }
-      return row.processes ? [row] : [];
+      const jobs = groups.reduce((n, g) => n + g[over], 0), own = s[over] - s.unproven[over] - jobs, bound = b[over], most = (stopAt ?? 1) * bound, used = own > most ? jobs : own + jobs;
+      if (used > most) for (const g of groups.sort((x, y) => y[over] - x[over])) if (g[over] && (job === 'whole' || used - [...taken].reduce((n, x) => n + x[over], 0) > (own > bound && own <= most ? most : bound))) taken.add(g);
+      return used > most && taken.size ? [{ over, used, bound, groups: [...taken] }] : s[over] > most ? [{ over, used: s[over], bound, groups: [], why: !job ? 'kind' : own > most ? 'agent' : 'unproven' }] : [];
     });
   },
   // bounds.jsonl's text without what is over 30 days old, but for a session's that is held. Bounds turned off hold no one
@@ -1536,13 +1539,15 @@ export const boundsWatch = {
   // Starts it: { stop }, which is for good. say logs a line once. One look at a time, each a pace after the last one began,
   // or at once when that took longer; what is written never holds up a look. A minute of looks that take over 50 ms of
   // processor time on average makes the pace 5 seconds, and one that doesn't makes it 2 again.
-  start(say, scan, { proc = process.env.DEVTEAM_PROC ?? '/proc', dir = path.dirname(memoryFile()), now = Date.now, read = boundsWatch.reader(proc), every = boundsWatch.EVERY_MS, slowEvery = boundsWatch.SLOW_EVERY_MS, machine = machineMemory, paceMs = boundsWatch.PACE_MS, temp, tmp, walk } = {}) {
+  start(say, scan, { proc = process.env.DEVTEAM_PROC ?? '/proc', dir = path.dirname(memoryFile()), now = Date.now, read = boundsWatch.reader(proc), every = boundsWatch.EVERY_MS, slowEvery = boundsWatch.SLOW_EVERY_MS, machine = machineMemory, paceMs = boundsWatch.PACE_MS, temp, tmp, walk, stop = boundsStop.start(say, { proc, file: path.join(dir, 'bounds-frozen.json') }), tell = boundsTell.start(say, { file: path.join(dir, 'bounds-tell.json') }) } = {}) {
     const W = boundsWatch, file = path.join(dir, 'bounds.jsonl'), lookFile = path.join(dir, 'bounds-look.json');
     const hourOf = (t) => `${new Date(t).toISOString().slice(0, 13)}:00:00Z`;
     let stopped = false, looking = false, timer = null, pace = every, told = false, roots = [], limit = null, rootsAt = -Infinity, asking = null;
     let last = { owners: new Map(), parts: new Map() }, hour = null, peaks = new Map(), saved = -Infinity, saving = false, trimmed = null, before = null, owed = [];
     let disk = Promise.resolve(), cost = 0, minute = { from: performance.now(), sum: 0, n: 0 };
-    const dry = new Map(), files = boundsTemp.start(say, { proc, temp, tmp, walk });
+    // stops: the lines of stops; wins: Map(session id → { at, overs }), the 10 minutes from a counted one
+    let stops = [], doubt = new Set();
+    const wins = new Map(), files = boundsTemp.start(say, { proc, temp, tmp, walk });
     const onDisk = (job) => (disk = disk.then(() => (stopped ? undefined : job())).catch((e) => say(`the watch: ${e?.message ?? String(e)}`)));
     // what else the hub does while a look waits for its reads counts too: a look never seems cheaper than it is.
     // A walk's thread has its own time, which holds up nothing: that is taken off.
@@ -1552,6 +1557,7 @@ export const boundsWatch = {
       try { r = f(); } finally { if (typeof r?.then !== 'function') add(); }
       return typeof r?.then === 'function' ? r.finally(add) : r;
     };
+    const win = (id, t) => { if (!(Math.abs(t - wins.get(id)?.at) < sessionBounds.ONE_STOP_MS)) wins.set(id, { at: t, overs: new Set() }); return wins.get(id).overs; };
     const text = async (f) => { try { return await fs.promises.readFile(f, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
     // lines that could not be written are tried again at the next look, the last 10,000 of them
     const append = (lines) => {
@@ -1565,12 +1571,13 @@ export const boundsWatch = {
       roots = (await memoryRoots(scanned)).roots;
       limit = machine()?.max ?? null;
     };
-    // what a hub before this one said would have been stopped, not to say it again in the same 10 minutes; and the hour it
-    // was in: gone on with, or written if it is over and that hub didn't
+    // what a hub before this one stopped, for what belongs to the same 10 minutes and for the count; and the hour it was in:
+    // gone on with, or written if it is over and that hub didn't
     const resume = async () => {
       // a file that can't be read is said, and costs neither the hour nor the look
       const written = await text(file).catch((e) => { say(`the watch: ${e?.message ?? String(e)}`); return undefined; }), lines = sessionBounds.read(written ?? null).lines;
-      for (const l of lines) if (l.type === 'stop' && l.dry) dry.set(`${l.session} ${l.over}`, Date.parse(l.at));
+      stops = lines.filter((l) => l.type === 'stop' && l.over && !l.dry);
+      for (const l of stops) win(l.session, Date.parse(l.at)).add(l.over);
       let o = null;
       try { o = JSON.parse(await text(lookFile)); } catch {}
       if (!memoryIsMap(o) || o.v !== 1 || !memoryAtOk(o.hour) || !Array.isArray(o.peaks)) return;
@@ -1583,7 +1590,7 @@ export const boundsWatch = {
       if (left.length) append(left);
     };
     // sessions of one whole look, or null: a table with a process id twice says nothing, its owners neither
-    const judge = async () => {
+    const judge = async (spent) => {
       for (let n = 0; n < 2; n++) {
         const procs = await read(spent);
         if (!procs) return null;
@@ -1592,12 +1599,36 @@ export const boundsWatch = {
           if (missing && !n) return null;
           try {
             const owners = sessionBounds.owner(procs, { roots, before: last.owners, agents: given });
-            return { procs, owners, ...sessionJobs.list(procs, owners, { before: last.parts }) };
+            stop.track(procs);
+            const l = sessionJobs.list(procs, owners, { before: last.parts });
+            return { procs, owners, table: new Map(procs.map((p) => [p.pid, p])), led: boundsStop.led(procs, l, last.led), ...l };
           } catch (e) { if (n) say(`the watch: a look is left out: ${e.message}`); return null; }
         });
         if (got) return got;
       }
       return undefined;
+    };
+    // Stops what is over, tells whose it is, and gives the lines of it. named is each session's line, with its name when that may be written.
+    const act = async (got, b, t, named) => {
+      const lines = [], todo = [...got.sessions.values()].map((s) => [s, W.over(s, b, got.led)]), groups = new Map(), rootOf = (s) => [...got.owners.values()].find((e) => e.id === s.id).root, was = doubt; doubt = new Set();
+      for (const [s, rows] of todo) {
+        // told when it is so at two looks in a row: a process that is just ending has no command line, and is no job for a moment
+        for (const o of rows) if (o.why) { const k = `${s.id} ${o.over}`; doubt.add(k); if (was.has(k)) tell.once(rootOf(s), k, boundsTell.text(named.get(s.id), o)); }
+        if (rows.some((o) => o.groups.length)) groups.set(s.id, [...new Set(rows.flatMap((o) => o.groups))]);
+      }
+      if (!groups.size) return lines;
+      const ended = await stop.run(got, groups, { again: async () => { const l = await judge((f) => f()); if (l) last = { ...last, ...l }; return l; } });
+      for (const [s, rows] of todo) {
+        const e = ended.get(s.id); if (!e && groups.has(s.id)) tell.once(undefined, `${s.id} left`, boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why: 'left' }));
+        for (const o of e ? rows.filter((x) => x.groups.length) : []) {
+          const overs = win(s.id, t), first = !overs.size; if (overs.has(o.over)) continue;
+          const l = sessionBounds.line({ type: 'stop', at: new Date(t).toISOString(), session: s.id, kind: s.kind, name: s.name, over: o.over, used: o.used, bound: o.bound, ...e }, { roots });
+          overs.add(o.over); lines.push(l); stops = [...stops.filter((x) => Math.abs(t - Date.parse(x.at)) <= 2 * sessionBounds.WITHIN_MS), l];
+          const n = sessionBounds.held(s, { stops, now: t }), may = sessionBounds.kinds.find((k) => k.kind === s.kind).held;
+          if (first) tell.add(rootOf(s), boundsTell.text(l, o, e.processes, { count: n.count, of: may ? n.of : null }));
+        }
+      }
+      return lines;
     };
     const look = async (t) => {
       if (performance.now() - rootsAt >= W.ROOTS_MS && !asking) { rootsAt = performance.now(); asking = know().catch((e) => say(`the watch: ${e?.message ?? String(e)}`)).finally(() => { asking = null; }); }
@@ -1608,13 +1639,14 @@ export const boundsWatch = {
         if (!known) say('the watch: the projects are not known yet, so no session of theirs is counted until they are');
       }
       cost = 0;
-      const got = await judge();
+      stop.wake();
+      const got = await judge(spent);
       if (stopped || got === undefined) return;
       // one listing that failed (no file handle left) is no machine without /proc, also when it is the first
       if (got === null && (last.at || fs.existsSync(path.join(proc, 'self')))) return say('the watch: the processes could not be read at one look');
       if (got === null) { say('the watch: no process can be read here (no /proc), so no session is counted and no bound is enforced'); stopped = true; return; }
       const gap = Math.max(0, t - (last.at ?? t));
-      last = { owners: got.owners, parts: got.parts, at: t };
+      last = { owners: got.owners, parts: got.parts, led: got.led, at: t };
       const b = sessionBounds.bounds(await text(path.join(dir, 'bounds.json')).catch(() => ''), { memory: limit });
       if (stopped) return;
       const held = spent(() => { try { return files.look(got.procs, got.owners, got.sessions, roots, read.used); } catch (e) { say(`the watch: the temp files are left out of a look: ${e?.code ?? e?.name ?? 'Error'}`); return new Map(); } });
@@ -1628,16 +1660,12 @@ export const boundsWatch = {
         p.processes = Math.max(p.processes, s.processes); p.memory = Math.max(p.memory, s.memory);
         const { part = [], ...disk } = held.get(s.id) ?? {}, unmeasured = part.filter((k) => disk[k] <= b[k]);
         for (const [k, v] of Object.entries(disk)) p[k] = Math.max(p[k] ?? 0, v);
-        for (const o of W.over(s, b)) {
-          const key = `${s.id} ${o.over}`;
-          if (Math.abs(t - (dry.get(key) ?? -Infinity)) < sessionBounds.ONE_STOP_MS) continue;
-          dry.set(key, t);
-          lines.push(sessionBounds.line({ type: 'stop', at: iso, session: s.id, kind: s.kind, name: s.name, ...o, dry: true }, { roots }));
-        }
         const { session, kind, project, name } = p;
         return { session, kind, project, name, processes: s.processes, memory: s.memory, unproven: s.unproven, ...disk, ...(unmeasured.length ? { unmeasured } : {}), share: Math.max(s.processes / b.processes, s.memory / b.memory, ...Object.entries(disk).map(([k, v]) => v / b[k])) };
       }));
-      for (const [k, x] of dry) if (Math.abs(t - x) >= sessionBounds.ONE_STOP_MS) dry.delete(k);
+      for (const [k, x] of wins) if (Math.abs(t - x.at) >= sessionBounds.ONE_STOP_MS) wins.delete(k);
+      lines.push(...await act(got, b, t, new Map([...got.sessions.keys()].map((id) => [id, peaks.get(id)]))).catch((e) => { say(`the watch: a stop broke off: ${e?.code ?? e?.name}`); return []; }));
+      tell.look(roots).catch((e) => say(`the watch: ${e?.code ?? e?.name}`));
       if (lines.length || owed.length) append(lines);
       if (trimmed === null || t - trimmed >= MEMORY_DAY) trim(t);
       // kept on disk when the next look, 3 seconds late, would be too late for it
@@ -1789,6 +1817,133 @@ export const boundsCommand = {
     if (flags.json) return out(JSON.stringify(v, null, 2));
     if (words.length) out('changed; the watch goes by it from its next look');
     out(C.lines(v, now).join('\n'));
+  },
+};
+// What stops a job for the watch: freezes it from its top down, looks again for what it started meanwhile, and only then
+// ends it. Which processes are a job is session-jobs@1's word alone, asked anew at every pass.
+export const boundsStop = {
+  PASSES: 5, ASK_MS: 2000,
+  key: (p) => `${p.pid} ${p.start}`,
+  // Which job each process was in when it was first in one: Map(key → the key of that job's first process). before is what
+  // this gave at the look before; a process that is still there keeps its own, but for a job in which an agent stands by now.
+  led(procs, { sessions, parts }, before = new Map()) {
+    const off = new Set(), met = new Set(); for (let x of parts.values()) if (x.agent) for (; x && !met.has(x); x = parts.get(x.up?.pid)) { met.add(x); off.add(before.get(boundsStop.key(x))); }
+    const at = new Map(procs.map((p) => boundsStop.key(p)).filter((k) => before.has(k) && !off.has(before.get(k))).map((k) => [k, before.get(k)]));
+    for (const { pids } of [...sessions.values()].flatMap((s) => s.jobs)) { const keys = pids.map(boundsStop.key), one = at.get(keys.find((k) => at.has(k))) ?? keys[0]; for (const k of keys) if (!at.has(k)) at.set(k, one); }
+    return at;
+  },
+  // The jobs of a session as whoever stops them takes them: those that were one job at an earlier look still are. So what a
+  // job left behind when a part of it ended goes with it, and counts with it. [{ pids, processes, memory, leads }], a parent before its children.
+  groups(s, led) {
+    const at = new Map(), all = new Set();
+    for (const j of s.jobs) {
+      const g = { pids: j.pids, processes: j.processes, memory: j.memory, leads: new Set(j.pids.map((p) => led.get(boundsStop.key(p)))) };
+      for (const o of new Set([...g.leads].map((l) => at.get(l)).filter(Boolean))) { // each group that has a label of this one's
+        g.pids = [...o.pids, ...g.pids]; g.processes += o.processes; g.memory += o.memory; g.leads = new Set([...o.leads, ...g.leads]); all.delete(o);
+      }
+      all.add(g); for (const l of g.leads) at.set(l, g);
+    }
+    return [...all];
+  },
+  // { track, wake, run }. file holds what is frozen, written before it is; it is there only while something may be.
+  // In a test (DEVTEAM_TEST, or a root is named) only what stands under process DEVTEAM_TEST_BOUNDS_ROOT is signalled, or stood
+  // there at an earlier look (track): with no root, nothing. Over another /proc than the machine's only the kill that is given is used.
+  start(say, { proc = '/proc', file, kill = proc === '/proc' ? (pid, sig) => process.kill(pid, sig) : () => { throw Object.assign(new Error('not here'), { code: 'ESRCH' }); }, env = process.env, askMs = boundsStop.ASK_MS } = {}) {
+    const S = boundsStop, { key } = S, root = Number(env.DEVTEAM_TEST_BOUNDS_ROOT) || null, testing = !!(env.DEVTEAM_TEST || env.DEVTEAM_TEST_BOUNDS_ROOT); let seen = new Map(), unread = false;
+    // null for one that has gone; { blind } where that can't be told (no file handle left), which has no start time and so gets no signal
+    const stat = (pid) => { try { return boundsWatch.stat(pid, fs.readFileSync(`${proc}/${pid}/stat`, 'utf8')); } catch (e) { return ['ENOENT', 'ESRCH'].includes(e.code) ? null : { blind: e.code ?? e.name }; } };
+    const up = function* (pid, at = stat) { const met = new Set(); for (let p = at(pid); p && p.pid > 1 && !met.has(p.pid); p = at(p.ppid)) { met.add(p.pid); yield p; } };
+    const may = (pid, at) => { if (pid <= 1 || pid === process.pid) return false; if (testing) for (const p of up(pid, at)) if (p.ppid === root || seen.get(p.pid) === p.start) return pid !== root; return !testing; };
+    const signal = (pid, sig) => { try { kill(pid, sig); return true; } catch (e) { if (e.code !== 'ESRCH') say(`the watch: a process of a job could not be signalled: ${e.code ?? e.name}`); return false; } };
+    const track = (procs) => {
+      const now = new Map(); if (testing) for (const p of [...procs].sort((a, b) => a.start - b.start || a.pid - b.pid)) if (p.ppid === root || now.get(p.ppid) <= p.start || seen.get(p.pid) === p.start) now.set(p.pid, p.start);
+      seen = now;
+    };
+    const cont = (p) => { const s = stat(p.pid); if (s?.start === p.start && may(p.pid)) signal(p.pid, 'SIGCONT'); return s?.blind; }; // also takes back a SIGSTOP still to come
+    const deaf = (why) => { if (why && !unread) say(`the watch: what is frozen can't be read, and is tried again at each look: ${why}`); unread = !!why; };
+    const free = (list) => { deaf(list.map(cont).find(Boolean)); if (!unread) try { fs.unlinkSync(file); } catch {} };
+    const wake = () => { // at each look: what a hub that was killed in the middle of a stop had frozen
+      let text, list = []; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return deaf(e.code === 'ENOENT' ? null : e.code ?? e.name); }
+      try { list = sessionBounds.list(JSON.parse(text).frozen).filter((p) => Number.isSafeInteger(p.pid)); } catch {} free(list);
+    };
+    // Stops groups, Map(session id → [group]), of look, which is judge's; again() gives the next. In its table each has the mark that
+    // its command line was read under. ask: they get a SIGTERM first, and askMs to end by themselves. Gives Map(session id → { processes, bytes }), what was ended.
+    const run = async (look, groups, { again, ask = false }) => {
+      const held = new Map(), leads = new Map([...groups].map(([id, gs]) => [id, new Set(gs.flatMap((g) => [...g.leads]))])), ended = new Map(), counted = new Set();
+      let next = [...groups].flatMap(([id, gs]) => gs.flatMap((g) => g.pids.map((p) => ({ ...p, id })))), noted = !unread, settled = false;
+      // Right before a signal: the way up from each agent, and each one's start time. One with another mark than its command
+      // line was read under may be a tmux by now: it is left to the next pass, with all under it. Each is read once for the ways
+      // up, or a deep job would cost its depth squared, and once more right before its signal.
+      const send = (list, sig) => {
+        let lost = false; // one on a way up can't be read: an agent may stand there, so nothing is signalled
+        const read = new Map(), at = (pid) => { if (!read.has(pid)) read.set(pid, stat(pid)); lost ||= !!read.get(pid)?.blind; return read.get(pid); }, other = (p, s) => s?.start === p.start && s.mark !== (look.table.get(p.pid)?.mark ?? s.mark);
+        const kept = new Set(), left = new Map(list.filter((p) => other(p, at(p.pid))).map((p) => [p.pid, true]));
+        const under = (pid) => { const way = []; let is = false; for (const p of up(pid, at)) { if (left.has(p.pid)) { is = left.get(p.pid); break; } way.push(p.pid); } for (const x of way) left.set(x, is); return is; };
+        for (const x of look.parts.values()) if (x.agent && at(x.pid)?.start === x.start) for (const p of up(x.pid, at)) kept.add(p.pid);
+        return list.filter((p) => {
+          const s = stat(p.pid);
+          return s?.start === p.start && !s.ended && !other(p, s) && !kept.has(p.pid) && !under(p.pid) && !lost && may(p.pid, at) && signal(p.pid, sig);
+        });
+      };
+      const count = (list, at = look) => { for (const p of list) if (!counted.has(key(p))) { const e = ended.get(p.id) ?? { processes: 0, bytes: 0 }; counted.add(key(p)); ended.set(p.id, { processes: e.processes + 1, bytes: e.bytes + (at.table.get(p.pid)?.memory ?? 0) }); } };
+      const theirs = () => [...leads].flatMap(([id, own]) => { const s = look.sessions.get(id); return s ? S.groups(s, look.led).filter((g) => [...g.leads].some((x) => own.has(x))).flatMap((g) => g.pids.map((p) => ({ ...p, id }))) : []; });
+      const relook = async () => { const l = await again().catch((e) => { say(`the watch: a look during a stop failed: ${e?.code ?? e?.name}`); }); look = l || look; return !!l; };
+      const note = () => { try { fs.writeFileSync(`${file}.tmp`, JSON.stringify({ v: 1, frozen: [...held.values(), ...next].map(({ pid, start }) => ({ pid, start })) })); fs.renameSync(`${file}.tmp`, file); return true; } catch (e) { say(`the watch: what is frozen can't be written down, so a job is ended without: ${e.code ?? e.name}`); return false; } };
+      try {
+        if (ask) { const asked = send(next, 'SIGTERM'), was = look; await new Promise((r) => setTimeout(r, askMs)); count(asked.filter((p) => { const s = stat(p.pid); return !s || s.ended || (s.start && s.start !== p.start); }), was); await relook(); next = theirs(); }
+        for (let pass = 1; next.length || !settled; pass++) {
+          noted &&= note();
+          for (const p of send(next, noted ? 'SIGSTOP' : 'SIGKILL')) { if (noted) held.set(key(p), p); else count([p]); }
+          if (pass >= S.PASSES) break;
+          const read = await relook(); next = theirs().filter((p) => !held.has(key(p)));
+          // a child between its fork and its exec is in no job yet, and a process that waits for a disk isn't frozen yet
+          settled = read && !look.procs.some((p) => !p.words?.length && !counted.has(key(p)) && held.has(`${p.ppid} ${look.table.get(p.ppid)?.start}`) && stat(p.pid)?.ended === false) && [...held.values()].every((p) => { const s = stat(p.pid); return !s || s.ended || s.halted || (s.start && s.start !== p.start); });
+        }
+        // from the bottom up: the end of a parent makes the kernel wake a frozen process group that is left without one
+        count(send(theirs().filter((p) => held.has(key(p))).reverse(), 'SIGKILL'));
+      } finally { if (held.size || !unread) free([...held].filter(([k]) => !counted.has(k)).map(([, p]) => p)); }
+      return ended;
+    };
+    return { track, wake, run };
+  },
+};
+// Tells a project's supervisor what the watch stopped, or found over its bound and left alone: one line in its pane, by
+// machine tell. What waits is on disk before the first try, and is tried each minute until it is there. No path is kept.
+export const boundsTell = {
+  EVERY_MS: 60000, AGAIN_MS: 3600000, MOST: 200, BYTES: 1900,
+  id: (root) => sessionBounds.id('project', root.replace(/\/+$/, ''), ''),
+  // s is a line of the session, { session, kind, name? }; o a row of boundsWatch.over; ended how many were ended; n where its stops stand
+  text(s, { over, used, bound, why }, ended = null, n = null) {
+    const who = `${s.kind} ${s.name ?? s.session}`, much = `${over === 'processes' ? `${used} processes` : `${boundsCommand.size(used)} of memory`}, bound ${over === 'processes' ? bound : boundsCommand.size(bound)}`;
+    if (ended) return `stopped a job of ${who}: ${much} (${ended} ended). Its files are untouched. Stop ${n.count}${n.of && n.count <= n.of ? ` of ${n.of}` : ''} in 6 hours.`;
+    return `${who} is over its bound and nothing was stopped: ${much}. ${{ kind: 'A session of this kind is only reported.', agent: 'It is the agent itself, not a job of its.', unproven: 'What it runs is not known to be a job of its.', left: 'What it runs could not be stopped at this look.' }[why]}`;
+  },
+  // machine tell as the operator, with nothing of whatever session started this hub; true once it is in the pane
+  send: (root, text) => new Promise((done) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DEVTEAM_(HOME|RUN|PROJECT|TICKET|FEATURE|THREAD|RECURRING|OWN_KIT)|TMUX_PANE)$/.test(k)));
+    execFile(process.execPath, [ENTRY, 'machine', 'tell', '--', path.basename(root), text], { cwd: os.homedir(), env: { ...env, DEVTEAM_ROLE: 'operator' }, timeout: 60000, killSignal: 'SIGKILL' }, (e) => done(!e));
+  }),
+  // { add(root, text), once(root, key, text), look(roots) }. once tells it once, and again only when key was not reported for an hour.
+  start(say, { file, send = boundsTell.send, clock = () => performance.now() } = {}) {
+    const T = boundsTell;
+    let waiting = [], over = new Map(), sending = false, tried = -Infinity;
+    try { const o = JSON.parse(fs.readFileSync(file, 'utf8')); waiting = sessionBounds.list(o.waiting).filter((w) => typeof w.to === 'string' && typeof w.text === 'string'); over = new Map((Array.isArray(o.over) ? o.over : []).map((k) => [String(k), clock()])); } catch {}
+    const save = () => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(`${file}.tmp`, JSON.stringify({ v: 1, waiting, over: [...over.keys()] })); fs.renameSync(`${file}.tmp`, file); } catch (e) { say(`the watch: what is to be told can't be written down: ${e.code ?? e.name}`); } };
+    const add = (root, text) => { if (!root) return say(`the watch: ${text}`); waiting = [...waiting, { to: T.id(root), text }].slice(-T.MOST); save(); };
+    const once = (root, key, text) => { const isNew = !over.has(key); over.set(key, clock()); if (isNew) add(root, text); };
+    const look = async (roots) => {
+      for (const [k, t] of over) if (clock() - t >= T.AGAIN_MS) { over.delete(k); save(); }
+      if (sending || !waiting.length || clock() - tried < T.EVERY_MS) return;
+      sending = true; tried = clock();
+      try {
+        for (const { root } of roots) {
+          const now = [];
+          for (const w of waiting.filter((x) => x.to === T.id(root))) { if (now.length && Buffer.byteLength([...now, w].map((x) => x.text).join(' ')) > T.BYTES) break; now.push(w); }
+          if (now.length && await send(root, `The machine's hub: ${now.map((w) => w.text).join(' ')}`)) { waiting = waiting.filter((w) => !now.includes(w)); save(); }
+        }
+      } finally { sending = false; }
+    };
+    return { add, once, look };
   },
 };
 /* box-memory end */
