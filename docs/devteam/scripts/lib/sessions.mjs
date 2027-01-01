@@ -401,7 +401,11 @@ export function paneTable(session, { fresh = false } = {}) {
   paneTables.set(session, { at: Date.now(), rows, unknown: !asked.ok && !asked.none });
   return rows;
 }
-export function resolvePane(target) {
+// freshOnce: a Set a caller that resolves many windows in one pass keeps (unsentDeliveries): a window
+// missing from the cached table asks tmux again at most once per session in that pass, so a pass over
+// windows long gone costs one list of each session's panes, never one per window. gone: tmux answered
+// and the window (or its whole session) is not there, never when it did not answer.
+export function resolvePane(target, { freshOnce = null } = {}) {
   if (!target) return { problem: 'the supervisor has not run inside tmux yet (no pane recorded); it reads messages on its tick' };
   let exact = target;
   let dead;
@@ -412,11 +416,11 @@ export function resolvePane(target) {
     const find = (rows) => rows?.find((r) => r.name === win || r.index === win);
     let rows = paneTable(session);
     let row = find(rows);
-    if (!row) { rows = paneTable(session, { fresh: true }); row = find(rows); }
+    if (!row && !freshOnce?.has(session)) { freshOnce?.add(session); rows = paneTable(session, { fresh: true }); row = find(rows); }
     // unknown only when the list failed or timed out, which says nothing about the window; tmux saying
     // there is no such session (or no server) is an answer: the session is gone
-    if (rows === null) return { problem: `no tmux session "${session}"`, ...(paneTables.get(session)?.unknown ? { unknown: true } : {}) };
-    if (!row) return { problem: `no tmux window "${win}" in session "${session}"` };
+    if (rows === null) return { problem: `no tmux session "${session}"`, ...(paneTables.get(session)?.unknown ? { unknown: true } : { gone: true }) };
+    if (!row) return { problem: `no tmux window "${win}" in session "${session}"`, gone: true };
     exact = `${session}:${row.index}`;
     ({ dead, cmd } = row);
   } else {
