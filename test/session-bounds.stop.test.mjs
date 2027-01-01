@@ -43,7 +43,8 @@ test('S1 a job that keeps forking past a bound of 30 is gone within 3 looks with
   assert.ok(w.looks - at <= 3, `${w.looks - at} looks`);
   await looked(w, 1); assert.deepEqual(b.jobs('runaway'), [], 'nothing of it is left');
   allLive(beside, 'what is beside it lives');
-  const [l] = w.lines();
+  // a line is on disk a moment after the stop, and a stop that took longer than a look is followed by the next at once
+  await until(() => w.lines().length, 'its line'); const [l] = w.lines();
   assert.deepEqual([w.lines().length, l.session, l.name, l.over, l.bound, l.dry], [1, a.id(), 'kit-1-a', 'processes', 30, undefined]);
   assert.ok(l.used > 30 && l.processes >= l.used - 1, JSON.stringify(l));
   assert.equal(fs.existsSync(path.join(w.machine, 'bounds-frozen.json')), false);
@@ -311,7 +312,7 @@ test('G4 under DEVTEAM_TEST nothing outside what stands under the named process 
   const w = b.watch({ bounds: { processes: 30 } });
   await until(() => !b.jobs('in').length, 'the one under it is stopped'); await looked(w, 4);
   assert.equal(b.jobs('out').length, 40); allLive([a.pane, a.agent, z.pane, z.agent]);
-  assert.deepEqual(w.lines().map((l) => l.name), ['kit-1-a'], 'a stop that ended nothing is none');
+  await until(() => w.lines().length, 'its line'); assert.deepEqual(w.lines().map((l) => l.name), ['kit-1-a'], 'a stop that ended nothing is none');
   w.stop(); delete process.env.DEVTEAM_TEST_BOUNDS_ROOT;
   await a.start('none', FEW(40)); const v = b.watch({ machine: path.join(b.dir, 'm2'), bounds: { processes: 30 } }); await looked(v, 5);
   assert.deepEqual([b.jobs('none').length, b.jobs('out').length, v.lines()], [40, 40, []]);
