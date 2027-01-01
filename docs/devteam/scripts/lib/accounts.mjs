@@ -256,12 +256,14 @@ export function dropCswapList() {
   // a stamp, not a delete: a list still running when the accounts changed is then not kept
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); withLock(file, () => writeJsonAtomic(file, { dropped: Date.now() })); } catch {}
 }
-export function cswapAccounts(bin, { maxAgeMs = cswapListMs() } = {}) {
+// info, when given, is told whether this call ran cswap itself (info.ran)
+export function cswapAccounts(bin, { maxAgeMs = cswapListMs(), info = null } = {}) {
   const file = cswapListFile();
   const c = readCswapList(file);
   const age = Date.now() - (c?.at ?? NaN);
   if (c?.bin === bin && age >= 0 && age < (c.accounts ? maxAgeMs : Math.min(maxAgeMs, CSWAP_LIST_FAILED_MS))) return c.accounts;
   const began = Date.now();
+  if (info) info.ran = true;
   const r = runCswap(bin, ['list', '--json']);
   let accounts = null;
   try { const a = JSON.parse(r.stdout).accounts; accounts = Array.isArray(a) ? a : null; } catch {}
@@ -290,9 +292,14 @@ export function someStoppedAtLimit() {
   const panes = [supervisorTarget(), ...ourWindows(tmuxSession()).map((w) => tmuxTarget(w.name))];
   return panes.some((t) => { const { target, problem } = resolvePane(t); return !problem && !!target && limitStop(paneBottom(target)).limit; }) || !!supervisorLimit();
 }
+// A list this call ran itself is as fresh as any: never asked twice in a tick (a slow cswap, twice,
+// could take the tick past its SIGKILL). The shorter of the two ages: a test's 0 is never a cache.
+export const decideMs = () => Math.min(cswapListMs(), CSWAP_DECIDE_MS);
 export function cswapForDecisions(bin) {
-  const rows = cswapAccounts(bin);
-  return rows && listFarFromLimits(rows) && !someStoppedAtLimit() ? rows : cswapAccounts(bin, { maxAgeMs: CSWAP_DECIDE_MS });
+  const info = {};
+  const rows = cswapAccounts(bin, { info });
+  if (info.ran) return rows;
+  return rows && listFarFromLimits(rows) && !someStoppedAtLimit() ? rows : cswapAccounts(bin, { maxAgeMs: decideMs() });
 }
 export const mainWindows = (a) => [a?.usage?.fiveHour, a?.usage?.sevenDay].filter(Boolean);
 // Room to work: its usage reads ok, both windows it has are measured and under 100, and no per-model
@@ -440,7 +447,7 @@ export function limitState(target) {
   if (!paneStoppedAtLimit(target)) return 'unsafe';
   const bin = findCswap();
   // a pane stopped at a limit: never a shared list (cswapForDecisions)
-  const rows = bin ? cswapAccounts(bin, { maxAgeMs: CSWAP_DECIDE_MS }) : null;
+  const rows = bin ? cswapAccounts(bin, { maxAgeMs: decideMs() }) : null;
   if (!rows) return 'unknown';
   const active = rows.find((a) => a.active);
   if (active && accountHasRoom(active)) return 'room';
