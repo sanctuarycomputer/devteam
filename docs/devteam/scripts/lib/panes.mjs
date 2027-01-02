@@ -47,6 +47,7 @@ import { features } from './graph.mjs';
 import { findCycle } from './graph.mjs';
 import { flags } from './state.mjs';
 import { gb } from './hub/operator.mjs';
+import { generatedFileProblems } from './graph.mjs';
 import { generatedRegionProblems } from './graph.mjs';
 import { git } from './base.mjs';
 import { gitTooOld } from './reviews.mjs';
@@ -1720,6 +1721,9 @@ export function cmdValidate() {
     // kit-889: generated_regions, top level and each repo link's own (D4 and merge read main's)
     errors.push(...generatedRegionProblems(s.generated_regions));
     for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'repo') errors.push(...generatedRegionProblems(l.generated_regions, `links.${id}.generated_regions`));
+    // kit-2126: generated_files, the same two places
+    errors.push(...generatedFileProblems(s.generated_files));
+    for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'repo') errors.push(...generatedFileProblems(l.generated_files, `links.${id}.generated_files`));
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.

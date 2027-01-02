@@ -32,6 +32,8 @@ import { factSet } from './base.mjs';
 import { factsRepo } from './repos.mjs';
 import { features } from './graph.mjs';
 import { gateEnv } from './check-ticket.mjs';
+import { generatedFileProblems } from './graph.mjs';
+import { generatedFilesFor } from './graph.mjs';
 import { generatedRegionProblems } from './graph.mjs';
 import { generatedRegionsFor } from './graph.mjs';
 import { gentleArgv } from './check-ticket.mjs';
@@ -45,6 +47,7 @@ import { isActive } from './graph.mjs';
 import { isHandoffFile } from './fleet.mjs';
 import { isObj } from './canvas-command.mjs';
 import { json } from './base.mjs';
+import { judgedNamesOf } from './graph.mjs';
 import { landedSha } from './graph.mjs';
 import { landingTree } from './check-ticket.mjs';
 import { leafWords } from './graph.mjs';
@@ -130,6 +133,8 @@ function reviewDate(text) {
   return Number.isFinite(ms) && ms <= Date.now() + 5 * 60000 ? ms : null;
 }
 
+// the category words a Finding opens with (quality.md §3)
+export const REVIEW_CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
 // A record is <stage>-<pass>[<track>].md with "- Reviewer: <name>" and a last line
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
@@ -159,8 +164,7 @@ export function parseReview(file, text) {
   let inTable = false;
   let findingsTable = false;
   // the category word a Finding opens with (quality.md §3), markup stripped; any other word is none
-  const CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
-  const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return CATEGORIES.includes(w) ? w : 'none'; };
+  const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return REVIEW_CATEGORIES.includes(w) ? w : 'none'; };
   for (const row of text.split('\n')) {
     if (!row.trim().startsWith('|')) { inTable = false; continue; }
     const cells = tableCells(row);
@@ -328,7 +332,7 @@ export function reviewStats(since = 0) {
     if (r.pass !== 1 || r.variant || !r.verdict) continue;
     const checkable = SELFCHECK_STAGES.includes(r.stage);
     const splitOf = () => ({ self_checked: { first_passes: 0, rejected: 0 }, unchecked: { first_passes: 0, rejected: 0 } });
-    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {}, ...(checkable ? splitOf() : {}) }, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) };
+    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) }, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) };
     if (r.date === null) byStage[r.stage].undated++;
     if (since && (r.date === null || r.date < since)) continue;
     // a ticket's first pass at spec or plan, by whether its draft passed selfcheck first (worker.md §4)
@@ -340,6 +344,7 @@ export function reviewStats(since = 0) {
       l.first_passes++; if (r.verdict === 'CHANGES') l.rejected++;
       tally(l);
       for (const f of r.findings) if (blocking(f.severity) && f.rule) { const k = ruleKey(f.rule); l.rules[k] = (l.rules[k] ?? 0) + 1; }
+      for (const f of r.findings) if (blocking(f.severity)) { const k = f.category ?? 'none'; l.categories[k] = (l.categories[k] ?? 0) + 1; }
     }
     byStage[r.stage].first_passes++;
     if (r.verdict === 'CHANGES') byStage[r.stage].rejected++;
@@ -355,6 +360,9 @@ export function reviewStats(since = 0) {
     for (const o of [s, s.last_7d]) for (const k of ['self_checked', 'unchecked']) if (o[k]) o[k].rejection_rate = o[k].first_passes ? +(o[k].rejected / o[k].first_passes).toFixed(2) : null;
     s.last_7d.top_blocking_rules = Object.entries(s.last_7d.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
     delete s.last_7d.rules;
+    // every category of the week, not the top five: selfcheck counts the categorised ones against its floor
+    s.last_7d.top_blocking_categories = Object.entries(s.last_7d.categories).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([category, count]) => ({ category, count }));
+    delete s.last_7d.categories;
     s.top_blocking_rules = Object.entries(s.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
     s.top_blocking_categories = Object.entries(s.categories).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([category, count]) => ({ category, count }));
     delete s.rules;
@@ -961,19 +969,26 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
     const mineOwn = (f) => !!own && f.startsWith(own);
     // A whole entry (no #part) covers a file as before; a file is also inside touches when an entry
     // names a part of it, and then only the parts named may change.
-    const entries = t.touches ?? [];
-    const whole = (f) => entries.some((g) => !touchPart(g) && pathMatches(g, f));
-    const partsNamed = (f) => entries.filter((g) => touchPart(g) && trimSlash(touchPath(g)) === f && !hasWild(touchPath(g))).map(touchPart);
+    // kit-2126: a file in generated_files (main's) is covered only by an entry that names its exact path
+    // and was judged since it was written; a folder, a glob or an unjudged name doesn't cover it.
+    const toolWritten = new Set(changed.filter((f) => !mineOwn(f) && generatedFilesFor(R.name, f).length));
+    const entriesAt = (f) => (toolWritten.has(f) ? judgedNamesOf(t, f) : t.touches ?? []);
+    const whole = (f) => entriesAt(f).some((g) => !touchPart(g) && pathMatches(g, f));
+    const partsNamed = (f) => entriesAt(f).filter((g) => touchPart(g) && trimSlash(touchPath(g)) === f && !hasWild(touchPath(g))).map(touchPart);
     const show = (at, f) => R.git(['cat-file', 'blob', `${at}:${f}`]);
     // kit-889: a file whose only change is in its generated regions (generated_regions, main's) is
     // a tool's: neither outside touches nor off the ticket's line
     const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
-    const outside = changed.filter((f) => !mineOwn(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
+    const unjudged = [...toolWritten].filter((f) => !whole(f) && !partsNamed(f).length);
+    const outside = changed.filter((f) => !mineOwn(f) && !unjudged.includes(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
+    const naming = (f) => (t.touches ?? []).filter((g) => touchPath(g) === f && !entriesAt(f).includes(g));
     for (const f of changed) {
       if (mineOwn(f) || whole(f) || !partsNamed(f).length) continue;
       const gap = partsChanged(show(base, f), show(sha, f), f, partsNamed(f), generatedRegionsFor(R.name, f));
-      if (gap.length) fails.push(`changes parts of ${f} the ticket doesn't name: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region); a part not named is a design-change to the supervisor (worker.md §3)`);
+      const wait = naming(f); // entries of a tool's file nobody has judged
+      if (gap.length) fails.push(`changes parts of ${f} ${wait.length ? 'that no judged entry of the ticket names' : 'the ticket doesn\'t name'}: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region)${wait.length ? `; a tool writes this file, so an entry counts once it is judged: ask the supervisor to park the ticket and judge the one that covers the change (not judged: ${wait.join(', ')}; ticket judge ${id} "<entry>" --why "…"); if that was done since the log last landed, land the log first (log-sync, then merge --chore log) and check again` : ''}; a part not named is a design-change to the supervisor (worker.md §3)`);
     }
+    for (const f of unjudged) fails.push(`changes ${f}, a file a tool writes (generated_files: ${generatedFilesFor(R.name, f)[0].by}): ${naming(f).length ? 'the ticket names it, but nobody has judged that' : 'its touches don\'t name that exact path'}; drop the change, or ask the supervisor to park the ticket, name the file in touches and judge that (ticket judge ${id} "${naming(f)[0] ?? f}" --why "…"); if that was done since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
     if (outside.length) fails.push(`changes files outside touches: ${outside.slice(0, 10).join(', ')}${outside.length > 10 ? ` (+${outside.length - 10} more)` : ''}; if the supervisor widened touches with ticket set since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
     // Component lines: a changed file is also inside the ticket's component's line or
     // a touches_components member's; the kit's own line is closed but for the ticket's own folder.
@@ -1002,7 +1017,7 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
-      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !genOnly.has(f) && !inLine(f));
+      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !unjudged.includes(f) && !genOnly.has(f) && !inLine(f));
       if (off.length) {
         // each file with whose line it is in, and the fixes that fit
         const where = (f) => { const o = ownerOf.get(f); return o[0] === 'devteam' ? "the kit's own line" : o.length ? `${o.join(' and ')}'s line` : 'no line'; };
@@ -1017,6 +1032,9 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
         fails.push(`${OFF_LINE} ${names.join(', ')}: ${off.slice(0, 10).map((f) => `${f} (${where(f)})`).join(', ')}${off.length > 10 ? ` (+${off.length - 10} more)` : ''}; ${fixes.join(', ')}`);
       }
     }
+    // kit-2126: a malformed generated_files on main counts as none above, so it refuses here
+    const held = R.name === 'home' ? committedComponents() : committedComponents()?.links?.[R.name];
+    fails.push(...generatedFileProblems(held?.generated_files, R.name === 'home' ? undefined : `links.${R.name}.generated_files`));
     // kit-889: the generated regions' checks, on the merge result (never on a forge's CI, which has
     // no landing to judge); a malformed value refuses, as its D4 and gate fail closed
     if (!forge) {

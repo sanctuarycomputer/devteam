@@ -311,7 +311,8 @@ exit 0
             "first_passes": 0,
             "rejected": 0,
             "rejection_rate": null,
-            "top_blocking_rules": []
+            "top_blocking_rules": [],
+            "top_blocking_categories": []
           },
           "rejection_rate": 0,
           "top_blocking_rules": [],
@@ -3048,6 +3049,17 @@ exit 0
       "group": "Merging and checks",
       "name": "Generated regions",
       "description": "regions a tool writes (a module's imports): never a D4 overlap or an unnamed change; merge runs each one's check on the merge result",
+      "shown": "count",
+      "value": 0,
+      "set": false,
+      "default": 0,
+      "owner_only": "gate-change"
+    },
+    {
+      "key": "generated_files",
+      "group": "Merging and checks",
+      "name": "Files a tool writes",
+      "description": "claiming their folder doesn't cover them or make tickets wait; only a ticket that names one exactly, and was checked for it, may change it",
       "shown": "count",
       "value": 0,
       "set": false,
