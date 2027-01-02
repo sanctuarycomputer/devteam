@@ -19,13 +19,19 @@ const HELP = `usage: node test/timings-refresh.mjs [--last n | --runs id,id,…]
   --last n         how many test.yml runs on main to take, 1 to 20 (9 when not given), beside the latest release check
   --runs id,id,…   exactly these runs, one of them a release check; the file's "source" has the line that makes it again
 
+It reads about 270 logs, one a second at most, so it takes five minutes or so and about 1,100 of the 5,000 calls an hour
+GitHub gives a login. Don't run it again and again: \`git restore test/timings.json\` undoes it.
+
 When a refresh is due: a run on main prints "STALE TIME", or its "unweighed on Node" line names a file.
 Who does it: a chore ticket whose touches name test/timings.json exactly (not through a folder or a glob) runs this in
 a checkout of main and commits the file. Between refreshes, a ticket whose own test now takes longer may raise that
 file's numbers the same way: its touches name test/timings.json exactly, and the time is one its own CI run printed.
 A refresh replaces such a number, so run it once main has a green run with that ticket in it.
 `;
-const LAST = 9, LOOK = 50, AT_ONCE = 6;
+const LAST = 9, LOOK = 50;
+// gh asks GitHub four times for each log, and everyone on the machine shares its 5,000 an hour: logs are read one at a
+// time, each started PACE ms or more after the one before.
+const PACE = Number(process.env.DEVTEAM_TIMINGS_PACE_MS ?? 1000);
 // A push's run of test.yml, and the release check test-stress.yml makes when it is dispatched so. gate: the job that is
 // green only when the others were and together ran every test file once; its log says how many files that is.
 const KINDS = {
@@ -38,6 +44,19 @@ const say = (s) => process.stdout.write(`${s}\n`);
 const exec = promisify(execFile);
 const gh = async (...args) => (await exec('gh', args, { maxBuffer: 1 << 28, timeout: 120000, env: { ...process.env, GH_PROMPT_DISABLED: '1' } })).stdout;
 const firstLine = (e) => String(e.stderr || e.message).trim().split('\n')[0];
+const limited = (e) => /rate limit/i.test(String(e.stderr));
+let started = 0;
+async function logText(id) {
+  const args = ['run', 'view', '--job', id, '--log'];
+  for (let again = true; ; again = false) {
+    await new Promise((done) => setTimeout(done, started + PACE - Date.now()));
+    started = Date.now();
+    try { return await gh(...args); } catch (e) {
+      if (limited(e)) throw new Refused(`GitHub takes no more calls for now: ${firstLine(e)}`);
+      if (!again) throw e;
+    }
+  }
+}
 const ask = async (...args) => { try { return JSON.parse(await gh(...args)); } catch (e) { throw new Refused(`gh ${args.slice(0, 3).join(' ')} failed: ${firstLine(e)}`); } };
 
 // Why a run can't be used, by what GitHub says of it; null when it can.
@@ -88,8 +107,11 @@ async function timesOf(run, kind) {
   const times = {};
   let bad = null;
   const logOf = async (id, name) => {
-    const args = ['run', 'view', '--job', id, '--log'];
-    try { return await gh(...args).catch(() => gh(...args)); } catch (e) { bad ??= `incomplete: no log of ${name} (${firstLine(e)})`; return null; }
+    try { return await logText(id); } catch (e) {
+      if (e instanceof Refused) throw e;
+      bad ??= `incomplete: no log of ${name} (${firstLine(e)})`;
+      return null;
+    }
   };
   const read = async (job) => {
     const log = await logOf(job.id, job.name);
@@ -99,10 +121,8 @@ async function timesOf(run, kind) {
     const major = (times[job.major] ??= {});
     for (const [f, s] of got.rows) major[f] = Math.max(major[f] ?? 0, s);
   };
-  // gh keeps one archive a run: the first log fills it alone, or the others race to write it
   const covered = (await logOf(gate, kind.gate) ?? '').split('\n').map((l) => COVERED.exec(textOf(l))).filter(Boolean);
-  const left = [...jobs];
-  await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (left.length && !bad) await read(left.shift()); }));
+  for (const job of jobs) if (!bad) await read(job);
   // a log cut before a later summary looks whole, and a job can be missing: each major's files are as many as CI counted
   for (const m of new Set([...Object.keys(times), ...covered.map((c) => c[1])])) {
     const have = Object.keys(times[m] ?? {}).length, want = covered.find((c) => c[1] === m)?.[2] ?? 'an unknown number';
