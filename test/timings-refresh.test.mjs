@@ -69,7 +69,7 @@ function checkout(t, names, old) {
   const limit = () => fs.writeFileSync(path.join(bin, 'limit'), '');
   let pace = { DEVTEAM_TIMINGS_PACE_MS: '0' };
   const run = (...args) => spawnSync(process.execPath, [at('test/timings-refresh.mjs'), ...args], { cwd: dir, encoding: 'utf8', timeout: 60000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...pace } });
-  const ok = (...args) => { const r = run(...args); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout.split('\n'); };
+  const ok = (...args) => { const r = run(...args); assert.deepEqual([r.status, r.stderr], [0, ''], r.stdout + r.stderr); return r.stdout.split('\n'); };
   return { add, run, ok, at, limit, ownPace: () => { pace = {}; }, text: () => fs.readFileSync(at('test/timings.json'), 'utf8'), json: () => JSON.parse(fs.readFileSync(at('test/timings.json'), 'utf8')), calls: () => fs.readFileSync(path.join(bin, 'calls'), 'utf8').trim().split('\n') };
 }
 // A green main run with a and b in two rest shards and c in the chain; a green release check on 18 and 22.
@@ -188,18 +188,18 @@ test('R6 a rate limit stops it at once: no other run is tried, and nothing is wr
   c.limit();
   const r = c.run('--last', '1');
   assert.deepEqual([r.status, c.text()], [1, before], r.stdout + r.stderr);
-  assert.match(r.stderr, /GitHub takes no more calls for now: HTTP 403: API rate limit exceeded/);
+  assert.match(r.stderr, /^timings-refresh\.mjs: GitHub takes no more calls for now: HTTP 403: API rate limit exceeded[^\n]*\n$/, 'that line and no other');
   assert.equal(c.calls().filter((l) => l.includes('--log')).length, 1, 'one log asked for, once');
 });
 
 test('R8 logs are read one at a time, a second apart', (t) => {
   const c = checkout(t, ['a', 'b', 'c'], null);
-  c.add('test.yml', 101, main(10, 20, 1)); c.add('test-stress.yml', 90, release);
+  c.add('test.yml', 101, main(10, 20, 1), { logs: { '24, chain': { once: true } } }); c.add('test-stress.yml', 90, release);
   c.ownPace();
   const from = Date.now();
   c.ok('--last', '1');
-  assert.equal(c.calls().filter((l) => l.includes('--log')).length, 7);
-  assert.ok(Date.now() - from >= 6000, 'seven logs, six waits of a second: a slow machine only makes it longer');
+  assert.equal(c.calls().filter((l) => l.includes('--log')).length, 8);
+  assert.ok(Date.now() - from >= 7000, 'seven logs, one of them asked for twice: seven waits of a second; a slow machine only makes it longer');
 });
 
 test('R6 a timings.json it can\'t read counts as none: every time is a new one', (t) => {

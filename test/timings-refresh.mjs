@@ -49,7 +49,7 @@ let started = 0;
 async function logText(id) {
   const args = ['run', 'view', '--job', id, '--log'];
   for (let again = true; ; again = false) {
-    await new Promise((done) => setTimeout(done, started + PACE - Date.now()));
+    await new Promise((done) => setTimeout(done, Math.max(0, started + PACE - Date.now())));
     started = Date.now();
     try { return await gh(...args); } catch (e) {
       if (limited(e)) throw new Refused(`GitHub takes no more calls for now: ${firstLine(e)}`);
