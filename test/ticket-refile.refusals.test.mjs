@@ -256,6 +256,16 @@ test('R16 an owner\'s hold is left only with their yes, into another hold too; a
   log([...BASE, fleet('slow'), fleet('run')]);
   ok(['fleet', 'drain', '--move', '--reason', 'to another machine']);
   need(refile('ch-02-mate', 'fpay', 'FB-S1'), /finv's work is draining and fpay's is draining, so this move needs the owner's yes/);
+  // the owner drained the fleet: a feature with no goal is under that too
+  const none = [feature('fnone', 'No goal', [], ['FN-S1']), ticket('ch-51-none', 'fnone', [], { kind: 'spike', notes: 'to learn' })];
+  log([...BASE, ...none]);
+  ok(['fleet', 'drain', '--reason', 'later', '--owner'], {});
+  need(refile('ch-51-none', 'chores'), /fnone's work is draining and chores's is running, so this move needs the owner's yes/);
+  // and once the owner's park over the supervisor's drain is undone, the drain is the supervisor's again
+  log([...BASE, mine]);
+  ok(['fleet', 'park', '--reason', 'later', '--owner'], {});
+  ok(['fleet', 'unpark', '--owner'], {});
+  ok(refile('ch-02-mate', 'fpay', 'FB-S1'));
   // a goal held in the line that made it: the fleet parked and unparked doesn't make that the supervisor's
   log([...BASE, goal('born', 6, 'Held from the start', 7, { hold: { mode: 'drain', reason: 'later' } }), feature('fborn', 'Born held', [G.born], ['FN-S1']), ticket('ch-61-born', 'fborn', ['FN-S1']), ticket('ch-62-born', 'fborn', ['FN-S1'])]);
   ok(['fleet', 'park', '--reason', 'a pause']);
@@ -311,6 +321,17 @@ test('R10 --keep says it fits and carries the decision over; a move ends it; tic
   // a no to taking it away is none to keeping it, though that question names the feature it is in, as the printed one does
   log([...BASE, ...about(60, 'ch-48-has'), ...asked(80, { ticket: 'ch-48-has', question: 'May the spike move to One page checkout? It is in Invoices.' }, 'No'), ticket('ch-48-has', 'finv', ['FA-S1'])]);
   ok(['ticket', 'refile', 'ch-48-has', '--keep', '--why', 'it fits', '--decision', Q(60)]);
+  // but only a plain no to a question that says where it would go: not other words, an open question, or a no to staying under a wrong --scope
+  const away = { ticket: 'ch-48-has', question: 'May the spike move to One page checkout? It is in Invoices.' };
+  for (const [later, words] of [
+    [asked(80, away, 'Yes, move it there'), 'was answered "Yes, move it there"'],
+    [asked(80, { ...away, recommendation: 'Move it' }, 'Move it'), 'was answered "Move it"'],
+    [asked(80, away, null), 'asks the owner again'],
+    [asked(80, { ...away, question: 'Should the spike stay in Invoices?' }, 'No'), 'was answered "No"'],
+  ]) {
+    log([...BASE, ...about(60, 'ch-48-has'), ...later, ticket('ch-48-has', 'finv', ['FA-S1'])]);
+    refused(['ticket', 'refile', 'ch-48-has', '--keep', '--why', 'it fits', '--decision', Q(60)], new RegExp(`after it, ${Q(80)} ${words}, so it no longer decides where ch-48-has belongs`));
+  }
   // a planner's --decision is for a filing: an incident's fix stays the supervisor's
   const d = idAt('d', 65, 'supervisor');
   log([...BASE, ...asked(60, { class: 'incident-fix', scope: undefined, ticket: undefined, question: 'May the outage be fixed?' }), [65, 'supervisor', { type: 'decision', id: d, class: 'incident-fix', what: 'fix the incident', refs: ['ch-40-fix'], reversible: true, authority: 'answer', approved_by: Q(60) }]]);

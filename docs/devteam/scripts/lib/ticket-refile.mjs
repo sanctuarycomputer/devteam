@@ -144,19 +144,25 @@ const scopeFeature = (v) => {
 };
 const tellsOf = (v, f) => [f, featureTitle(f)].some((w) => namedIn(`${v.question}\n${v.context}`, w));
 // Whether a question is surely about another move of its ticket. A scope typed wrong must not hide a no to this one, so it isn't
-// when its words tell of this destination (unless the ticket is there already: every question about it may), nor when the scope is the feature the ticket is in now and it was asked since the ticket came there.
+// when its words tell of this destination, nor when the scope is the feature the ticket is in now and it was asked since the ticket came there.
 const askedElsewhere = (v, t, to) => {
   const id = scopeFeature(v);
-  return !!id && id !== to && (to === t.feature || !tellsOf(v, to)) && !(id === t.feature && v.asked_at > lastSet(t, 'feature'));
+  return !!id && id !== to && !tellsOf(v, to) && !(id === t.feature && v.asked_at > lastSet(t, 'feature'));
 };
 // The owner's questions about where ticket t belongs, open or answered, in the order of their last word; of two at the same
 // instant the one that is no yes comes last.
 const saidLastAt = (v) => v.answered_at ?? v.asked_at;
 const heardAs = (v) => (v.status === 'open' ? 'asks the owner again' : `was answered "${String(v.answer).slice(0, 80)}"`);
 const askedAbout = (t) => logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status)).sort((a, b) => saidLastAt(a).localeCompare(saidLastAt(b)) || plainYes(b) - plainYes(a));
+// The owner's plain no to taking a ticket from where it is, asked with the feature it would go to in its words as in its scope:
+// for a yes to keep it there, that is the same answer, though every such question names the feature it is in.
+const noToLeaving = (v, t, to) => {
+  const id = scopeFeature(v);
+  return to === t.feature && !!id && id !== to && v.status === 'answered' && String(v.label ?? v.answer).trim().toLowerCase() === 'no' && [id, featureTitle(id)].some((w) => namedIn(v.question, w));
+};
 // What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a no to another move.
 // So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
-const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to))).at(-1);
+const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to) || noToLeaving(v, t, to))).at(-1);
 // Why question qid is not the owner's yes to this move, or null. open: it waits for an
 // answer that would do. again: why they may be asked once more.
 function notTheYes(qid, t, to) {
