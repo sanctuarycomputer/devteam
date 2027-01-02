@@ -130,6 +130,8 @@ function reviewDate(text) {
   return Number.isFinite(ms) && ms <= Date.now() + 5 * 60000 ? ms : null;
 }
 
+// the category words a Finding opens with (quality.md §3)
+export const REVIEW_CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
 // A record is <stage>-<pass>[<track>].md with "- Reviewer: <name>" and a last line
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
@@ -159,8 +161,7 @@ export function parseReview(file, text) {
   let inTable = false;
   let findingsTable = false;
   // the category word a Finding opens with (quality.md §3), markup stripped; any other word is none
-  const CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
-  const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return CATEGORIES.includes(w) ? w : 'none'; };
+  const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return REVIEW_CATEGORIES.includes(w) ? w : 'none'; };
   for (const row of text.split('\n')) {
     if (!row.trim().startsWith('|')) { inTable = false; continue; }
     const cells = tableCells(row);
@@ -328,7 +329,7 @@ export function reviewStats(since = 0) {
     if (r.pass !== 1 || r.variant || !r.verdict) continue;
     const checkable = SELFCHECK_STAGES.includes(r.stage);
     const splitOf = () => ({ self_checked: { first_passes: 0, rejected: 0 }, unchecked: { first_passes: 0, rejected: 0 } });
-    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {}, ...(checkable ? splitOf() : {}) }, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) };
+    byStage[r.stage] ??= { first_passes: 0, rejected: 0, undated: 0, last_7d: { first_passes: 0, rejected: 0, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) }, rules: {}, categories: {}, ...(checkable ? splitOf() : {}) };
     if (r.date === null) byStage[r.stage].undated++;
     if (since && (r.date === null || r.date < since)) continue;
     // a ticket's first pass at spec or plan, by whether its draft passed selfcheck first (worker.md §4)
@@ -340,6 +341,7 @@ export function reviewStats(since = 0) {
       l.first_passes++; if (r.verdict === 'CHANGES') l.rejected++;
       tally(l);
       for (const f of r.findings) if (blocking(f.severity) && f.rule) { const k = ruleKey(f.rule); l.rules[k] = (l.rules[k] ?? 0) + 1; }
+      for (const f of r.findings) if (blocking(f.severity)) { const k = f.category ?? 'none'; l.categories[k] = (l.categories[k] ?? 0) + 1; }
     }
     byStage[r.stage].first_passes++;
     if (r.verdict === 'CHANGES') byStage[r.stage].rejected++;
@@ -355,6 +357,9 @@ export function reviewStats(since = 0) {
     for (const o of [s, s.last_7d]) for (const k of ['self_checked', 'unchecked']) if (o[k]) o[k].rejection_rate = o[k].first_passes ? +(o[k].rejected / o[k].first_passes).toFixed(2) : null;
     s.last_7d.top_blocking_rules = Object.entries(s.last_7d.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
     delete s.last_7d.rules;
+    // every category of the week, not the top five: selfcheck counts the categorised ones against its floor
+    s.last_7d.top_blocking_categories = Object.entries(s.last_7d.categories).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([category, count]) => ({ category, count }));
+    delete s.last_7d.categories;
     s.top_blocking_rules = Object.entries(s.rules).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([rule, count]) => ({ rule, count }));
     s.top_blocking_categories = Object.entries(s.categories).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([category, count]) => ({ category, count }));
     delete s.rules;
