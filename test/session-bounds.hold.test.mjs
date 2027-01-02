@@ -151,11 +151,11 @@ test('E3 the agent is asked to end, and killed when it has not after the wait; o
     u.gone(10); u.put(10, { ppid: 9, ...back }); u.s.wake(); u.s.wake(); assert.deepEqual(toAgent(u), then, `the next looks: ${JSON.stringify(back)}`);
     await wait(80); u.s.wake(); assert.deepEqual(toAgent(u), then.length ? ['SIGTERM', 'SIGKILL'] : [], 'killed only once its own wait is over');
   }
-  // cleared before it could be asked: left alone. Cleared after it was asked: it still ends
-  for (const [asked, sigs] of [[false, []], [true, ['SIGTERM', 'SIGKILL', 'SIGKILL']]]) {
+  // cleared before it could be asked: left alone. Cleared after it was asked: it still ends. Another's clear, or one from before the stop, spares none
+  for (const [asked, sigs, whose, after = 1000] of [[false, []], [true, ['SIGTERM', 'SIGKILL', 'SIGKILL']], [false, ['SIGTERM'], 'bbbbbbbb'], [false, ['SIGTERM'], undefined, -1000]]) {
     const u = made(t, { onKill: (pid, sig) => { if (pid === 20 && sig === 'SIGKILL' && !asked) u.blind(10); return pid === 10; } }); await u.run();
-    fs.writeFileSync(path.join(u.dir, 'bounds-starts.json'), JSON.stringify({ v: 1, clears: [{ at: iso(u.now + 1000), session: u.id }] }));
-    if (!asked) { u.gone(10); u.put(10, { ppid: 9 }); } u.s.wake(); assert.deepEqual(toAgent(u), sigs, `cleared, asked before: ${asked}`);
+    fs.writeFileSync(path.join(u.dir, 'bounds-starts.json'), JSON.stringify({ v: 1, clears: [{ at: iso(u.now + after), session: whose ?? u.id }] }));
+    if (!asked) { u.gone(10); u.put(10, { ppid: 9 }); } u.s.wake(); assert.deepEqual(toAgent(u), sigs, `cleared, asked before: ${asked}, ${whose ?? 'its own'}, ${after}`);
   }
   // not asked yet, and who is held can't be read by then, or bounds are off: it waits, and is asked once they are as they were
   for (const [f, bad, good] of [['bounds-starts.json', '{"v":1,"cle', '{"v":1}'], ['bounds.json', '{"v":1,"off":true}', '{"v":1}']]) {
