@@ -170,7 +170,7 @@ import { runPath } from './state.mjs';
 import { sayRefusal } from './engine/guard.mjs';
 import { seedWorktree } from './check-ticket.mjs';
 import { sendParkRulings } from './holds.mjs';
-import { sessionBounds } from './hub/memory.mjs';
+import { sessionBounds } from './hub/bounds.mjs';
 import { sessionEndedAt } from './sessions.mjs';
 import { sessionGoals } from './holds.mjs';
 import { sessionMarkerPrefix } from './sessions.mjs';

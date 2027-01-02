@@ -1,4 +1,4 @@
-// The watch (kit-2205, boundsWatch in lib/hub/memory.mjs): the machine's hub counts each session's processes and private
+// The watch (kit-2205, boundsWatch in lib/hub/bounds.mjs): the machine's hub counts each session's processes and private
 // memory every 2 seconds, keeps each one's peak of the hour and has what is over its bound stopped. How that is done is in
 // session-bounds.stop.test.mjs: nothing is signalled here, as DEVTEAM_TEST is set, or a stand-in is asked to stop.
 //   W1 to W3    a real hub over this machine's /proc, with projects and processes of the test's own
@@ -18,11 +18,12 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { PORTS, kit } from './lib/kit.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
 import { agentRecord } from '../docs/devteam/scripts/lib/sessions.mjs';
 
-const { sessionBounds: B } = memory;
-const W = () => { assert.ok(memory.boundsWatch, 'lib/hub/memory.mjs has no boundsWatch'); return memory.boundsWatch; };
+const { sessionBounds: B } = boundsFile;
+const W = () => { assert.ok(boundsFile.boundsWatch, 'lib/hub/bounds.mjs has no boundsWatch'); return boundsFile.boundsWatch; };
 const PROC = fs.existsSync('/proc/self/stat');
 process.env.DEVTEAM_TEST = '1';
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-watch-'));
@@ -155,9 +156,9 @@ test('W2 with no /proc the hub says once that nothing is enforced here, and runs
 
 test('W3 the recorder starts one watch when the hub listens, and its stop is the watch\'s', async (t) => {
   const had = { ...process.env }, real = W().start, calls = [];
-  t.after(() => { memory.boundsWatch.start = real; process.env = had; });
+  t.after(() => { boundsFile.boundsWatch.start = real; process.env = had; });
   process.env.DEVTEAM_MEMORY_RECORD = 'on'; process.env.DEVTEAM_PROC = path.join(scratch, 'nowhere'); process.env.HOME = folder('home');
-  memory.boundsWatch.start = (say, scan) => { calls.push('start'); assert.equal(typeof say, 'function'); assert.equal(typeof scan, 'function'); return { stop: () => calls.push('stop') }; };
+  boundsFile.boundsWatch.start = (say, scan) => { calls.push('start'); assert.equal(typeof say, 'function'); assert.equal(typeof scan, 'function'); return { stop: () => calls.push('stop') }; };
   const made = memory.memoryRecorder(() => {}, async () => []);
   assert.deepEqual(calls, [], 'a hub that has no port yet, as a second one, never watches');
   made.start(); made.start();
@@ -314,11 +315,11 @@ test('P6 an hour whose lines could not be written is written when they can be, o
 test('K1 the last look on disk is never over 10 seconds old, and has every session\'s totals', async (t) => {
   // the clock runs with the looks: 2 seconds, 5 seconds, or 4 that a slow look took. It is some 200 times too fast for a
   // disk, so a look here waits for the write before it
-  const real = W().replace; t.after(() => { memory.boundsWatch.replace = real; });
+  const real = W().replace; t.after(() => { boundsFile.boundsWatch.replace = real; });
   for (const step of [2000, 5000, 4000]) {
     const clock = { t: T0 }, dir = folder('machine'), at = [];
     let writing = null;
-    memory.boundsWatch.replace = (f, body) => { const done = real(f, body); if (f.startsWith(dir)) { at.push(Date.parse(JSON.parse(body).at)); writing = done; } return done; };
+    boundsFile.boundsWatch.replace = (f, body) => { const done = real(f, body); if (f.startsWith(dir)) { at.push(Date.parse(JSON.parse(body).at)); writing = done; } return done; };
     const w = watch(t, { dir, clock, table: async (n) => { clock.t = T0 + n * step; if (n > 1) { await until(() => !!writing, 'the first write'); await writing; } await wait(5); return [...session(100, 'kit-1-a', [[2, 5]]), ...session(200, 'kit-2-b')]; } });
     await until(() => w.looks.length > 25, 'looks');
     w.stop(); await wait(100);
@@ -335,7 +336,7 @@ test('K2 killed at any moment, the hub leaves a last look that is whole', async 
   W();
   const dir = folder('machine'), file = path.join(dir, 'bounds-look.json');
   // a watch that does little but write it, with 3,000 sessions, so that most kills fall into a write
-  const src = `const M = await import(${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/memory.mjs', import.meta.url).href)}); const W = M.boundsWatch; W.SAVED_MS = 0;
+  const src = `const M = await import(${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/bounds.mjs', import.meta.url).href)}); const W = M.boundsWatch; W.SAVED_MS = 0;
 const procs = Array.from({ length: 3000 }, (_, i) => ({ pid: i + 10, ppid: 1, sid: 1, start: 5, words: ['node'], env: { ROLE: 'worker', TICKET: 'kit-' + i, HOME: '/r' }, cwd: '/r', memory: 1 }));
 W.start(console.log, async () => [{ root: '/r', name: 'r' }], { dir: ${JSON.stringify(dir)}, every: 0, read: async () => procs });
 // the watch holds no process open; a hub's own server does
@@ -394,7 +395,7 @@ test('L3 a minute of looks over 50 ms of processor time makes it look every 5 se
 test('L4 a new project is known within a minute, and a scan that hangs holds up no later look', async (t) => {
   let scans = 0;
   const other = folder('beta');
-  const was = W().ROOTS_MS; W().ROOTS_MS = 100; t.after(() => { memory.boundsWatch.ROOTS_MS = was; });
+  const was = W().ROOTS_MS; W().ROOTS_MS = 100; t.after(() => { boundsFile.boundsWatch.ROOTS_MS = was; });
   const w = watch(t, { scan: () => (++scans === 1 ? Promise.resolve(roots) : scans === 2 ? Promise.resolve([...roots, { root: other, name: 'beta' }]) : new Promise(() => {})), table: () => [p(100, 1, 'claude', { env: { ...env('kit-9-z'), HOME: other }, cwd: other })] });
   await w.more(); w.clock.t += HOUR; await w.more(3);
   await until(() => scans >= 3, 'a scan that hangs'); await w.more(3);
@@ -415,7 +416,7 @@ test('L5 one listing of the processes that fails is said once and ends nothing',
 
 test('L6 a first scan that never answers is said after 5 seconds, and the looks begin', async (t) => {
   let answer = null;
-  const was = W().FIRST_MS; assert.equal(was, 5000); W().FIRST_MS = 200; t.after(() => { memory.boundsWatch.FIRST_MS = was; });
+  const was = W().FIRST_MS; assert.equal(was, 5000); W().FIRST_MS = 200; t.after(() => { boundsFile.boundsWatch.FIRST_MS = was; });
   const w = watch(t, { scan: () => new Promise((r) => { answer = r; }), table: () => session(100, 'kit-1-a') });
   await until(() => lookOf(w.dir), 'a look');
   assert.deepEqual(w.said, ['the watch: the projects are not known yet, so no session of theirs is counted until they are']);
@@ -738,7 +739,7 @@ test('R7 a stat stays open between looks and is closed when its process is gone 
   const r = by(await again()).get(11); assert.deepEqual([r.start, r.words], [700, ['bash']]);
   again.end(); read.end(); assert.equal(f.kept(), 0);
   const most = W().HELD; assert.equal(most, 4000);
-  try { memory.boundsWatch.HELD = 3; const few = W().reader(f.dir, { io: f.io }); assert.equal((await few()).length, 9); assert.equal(f.kept(), 3); few.end(); } finally { memory.boundsWatch.HELD = most; }
+  try { boundsFile.boundsWatch.HELD = 3; const few = W().reader(f.dir, { io: f.io }); assert.equal((await few()).length, 9); assert.equal(f.kept(), 3); few.end(); } finally { boundsFile.boundsWatch.HELD = most; }
 });
 
 test('R8 a file that another reader of the hub has out keeps no other from being read', async () => {

@@ -1,4 +1,4 @@
-// machine memory --bounds (kit-2206, boundsCommand in lib/hub/memory.mjs): what one session may use on this machine, what
+// machine memory --bounds (kit-2206, boundsCommand in lib/hub/bounds.mjs): what one session may use on this machine, what
 // the watch wrote beside it, and the one way to change it.
 //   V1 to V4    what it shows
 //   N1, N2      a change is in force at the watch's next look; off
@@ -13,10 +13,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PORTS, kit } from './lib/kit.mjs';
-import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
-const { sessionBounds: B } = memory;
-const C = () => { assert.ok(memory.boundsCommand, 'lib/hub/memory.mjs has no boundsCommand'); return memory.boundsCommand; };
+const { sessionBounds: B } = boundsFile;
+const C = () => { assert.ok(boundsFile.boundsCommand, 'lib/hub/bounds.mjs has no boundsCommand'); return boundsFile.boundsCommand; };
 const PROC = fs.existsSync('/proc/self/stat');
 const PORT = PORTS + 2, MB = 2 ** 20, GB = 2 ** 30, MIN = 60000, HOUR = 60 * MIN;
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bc-')));
@@ -108,7 +108,7 @@ test('N1 each bound that is set is in force at the watch\'s next look, with no r
   const row = (pid, at) => ({ pid, ppid: 1, sid: pid, start: at, words: ['node', 'job.js'], env: { HOME: ROOT, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: entry, memory: 20 * MB });
   const table = [row(c.pid, start), ...Array.from({ length: 39 }, (_, i) => row(5000000 + i, 1))];
   let looks = 0;
-  const w = memory.boundsWatch.start(() => {}, async () => roots, { dir: m.dir, now: () => clock.t, every: 20, temp, tmp, stop: { track() {}, wake() {}, run: async () => new Map() }, tell: { add() {}, once() {}, look: async () => {} }, machine: () => ({ max: 96 * GB }), read: async () => { looks++; return structuredClone(table); } });
+  const w = boundsFile.boundsWatch.start(() => {}, async () => roots, { dir: m.dir, now: () => clock.t, every: 20, temp, tmp, stop: { track() {}, wake() {}, run: async () => new Map() }, tell: { add() {}, once() {}, look: async () => {} }, machine: () => ({ max: 96 * GB }), read: async () => { looks++; return structuredClone(table); } });
   t.after(() => w.stop());
   // the session's share of the bound it is nearest to, in the first look on disk that began after now
   const share = async () => { const n = looks; await until(() => looks > n, 'a look'); clock.t += 11 * MIN; const from = clock.t; return (await until(() => { const l = JSON.parse(text(path.join(m.dir, 'bounds-look.json')) ?? 'null'); return Date.parse(l?.at) >= from && l; }, 'a look on disk')).sessions[0].share; };

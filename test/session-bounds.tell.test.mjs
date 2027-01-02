@@ -1,4 +1,4 @@
-// Telling (kit-2207, boundsTell in lib/hub/memory.mjs): a stopped job's supervisor gets one line in its pane, kept until it is
+// Telling (kit-2207, boundsTell in lib/hub/bounds.mjs): a stopped job's supervisor gets one line in its pane, kept until it is
 // delivered.
 //   T1          a real stop, machine tell and a real pane
 //   T2 and on   when it is tried, by which hub, what is one line, and what is told once
@@ -9,10 +9,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PORTS, hasTmux, write } from './lib/kit.mjs';
 import { agent, baseEnv, box, home, prompt, repo, shown, tmp } from './lib/machine-fixture.mjs';
-import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 import { FEW, bed, until } from './fixtures/session-bounds/case-processes.mjs';
 
-const T = () => { assert.ok(memory.boundsTell, 'lib/hub/memory.mjs has no boundsTell'); return memory.boundsTell; };
+const T = () => { assert.ok(boundsFile.boundsTell, 'lib/hub/bounds.mjs has no boundsTell'); return boundsFile.boundsTell; };
 const HOUR = 3600000, MIN = 60000;
 const A = { root: '/p/alpha', name: 'alpha' }, Z = { root: '/p/beta', name: 'beta' };
 let n = 0;

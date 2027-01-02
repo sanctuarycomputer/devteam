@@ -1,4 +1,4 @@
-// session-jobs@1 (test/contracts/session-jobs.md): the document and the code (sessionJobs, in lib/hub/memory.mjs) say the
+// session-jobs@1 (test/contracts/session-jobs.md): the document and the code (sessionJobs, in lib/hub/bounds.mjs) say the
 // same. The tables of processes are made up but in R1 and R2, which start their own; nothing else is signalled.
 //   J1 to J19  what is a job, and what never is
 //   W          the ways to a wrong stop that the document names
@@ -14,10 +14,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasTmux, until } from './lib/kit.mjs';
-import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const part = () => { assert.ok(memory.sessionJobs?.list, 'lib/hub/memory.mjs has no sessionJobs.list'); return { ...memory.sessionBounds, ...memory.sessionJobs }; };
+const part = () => { assert.ok(boundsFile.sessionJobs?.list, 'lib/hub/bounds.mjs has no sessionJobs.list'); return { ...boundsFile.sessionBounds, ...boundsFile.sessionJobs }; };
 const A = '/code/alpha', C = '/code/gamma';
 const roots = [{ root: A, name: 'alpha' }, { root: C, name: 'gamma' }];
 const MB = 2 ** 20;
@@ -859,7 +859,7 @@ test('P1 the jobs of 1,000 processes take under 10 ms beside the owners', () => 
 
 test('D the document\'s fields, parts and programs are the code\'s', () => {
   const B = part(), { sessions, parts } = look(B, [...top, e(30, 21, 'bash x.sh'), DB(30), e(40, 1, 'node t.mjs')]), s = only(sessions, 'kit-1-a'), says = (x) => assert.ok(doc().includes(x), x);
-  says(`\`v: ${memory.sessionJobs.v}\``);
+  says(`\`v: ${boundsFile.sessionJobs.v}\``);
   says(`one of the programs that take no orphans over: ${B.parents.map((n) => `\`${n}\``).join(', ')}.`);
   says(`\`{ ${Object.keys(s).slice(0, -2).join(', ')} }\`, and two more:`);
   assert.deepEqual(Object.keys(s).slice(-2), ['unproven', 'jobs']);

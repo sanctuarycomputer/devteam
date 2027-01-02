@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { hasTmux, sessionOf, threadsFixture, write } from './lib/kit.mjs';
 import { cliRead } from './lib/cli-source.mjs';
-import { sessionBounds } from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import { sessionBounds } from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
 const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 const rows = (f) => (fs.existsSync(f) ? read(f).split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);

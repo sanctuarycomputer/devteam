@@ -1,4 +1,4 @@
-// session-bounds@1 (test/contracts/session-bounds.md): the document, the code (sessionBounds, in lib/hub/memory.mjs) and
+// session-bounds@1 (test/contracts/session-bounds.md): the document, the code (sessionBounds, in lib/hub/bounds.mjs) and
 // the measure say the same. Every table of processes here is made up; nothing is read from /proc and nothing is signalled.
 //   O1 to O18 whose process it is
 //   S1        a session's totals
@@ -16,10 +16,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const part = (...names) => { for (const n of names) assert.ok(memory.sessionBounds?.[n], `lib/hub/memory.mjs has no sessionBounds.${n}`); return memory.sessionBounds; };
+const part = (...names) => { for (const n of names) assert.ok(boundsFile.sessionBounds?.[n], `lib/hub/bounds.mjs has no sessionBounds.${n}`); return boundsFile.sessionBounds; };
 const A = '/code/alpha', C = '/code/gamma';
 const roots = [{ root: A, name: 'alpha' }, { root: C, name: 'gamma' }];
 const MB = 2 ** 20, GB = 2 ** 30;

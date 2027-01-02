@@ -130,7 +130,7 @@ import { runPath } from './state.mjs';
 import { salienceSettings } from './sensors.mjs';
 import { sameDraft } from './questions.mjs';
 import { selfCheckGap } from './questions.mjs';
-import { sessionBounds } from './hub/memory.mjs';
+import { sessionBounds } from './hub/bounds.mjs';
 import { sessionLineTaken } from './panes.mjs';
 import { sessionPrompt } from './responder.mjs';
 import { sessionThreadOf } from './log.mjs';

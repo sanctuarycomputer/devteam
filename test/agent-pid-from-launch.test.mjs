@@ -13,7 +13,7 @@ import { hasTmux, until, write } from './lib/kit.mjs';
 import { CLAUDE_RESUME, fixture, OFF, STUB_SHELL } from './lib/recovery-fixture.mjs';
 import * as sessions from '../docs/devteam/scripts/lib/sessions.mjs';
 import { HARNESSES } from '../docs/devteam/scripts/lib/harness.mjs';
-import { sessionBounds } from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import { sessionBounds } from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
 const agentRecord = { live: (run, procs = table()) => { assert.ok(sessions.agentRecord, 'lib/sessions.mjs has no agentRecord'); return sessions.agentRecord.live(run, procs); } };
 
