@@ -152,6 +152,89 @@ test('F2 a folder or glob claim makes no ticket wait over a file a tool writes; 
   } finally { O.done(); }
 });
 
+test('F3 check-ticket lets only a ticket that names the exact path, judged since, change a file a tool writes', () => {
+  const F = repos('kit2126-gate');
+  try {
+    const T = 'api/times.json', NEW = { [T]: '{ "a": 2 }\n' };
+    const mk = (id, touches, files = NEW, co = F.old, br = 'main') => { F.ticket(id, { touches }); return head(F, id, co, br, files); };
+    const folder = mk('api-01-folder', ['api/'], { ...NEW, 'api/app.js': 'app 2\n' });
+    const glob = mk('api-02-glob', ['api/*.json']);
+    const named = mk('api-03-named', [T]);
+    const beside = mk('api-04-beside', ['api/app.js']);
+    const gen = mk('api-05-gen', ['api/gen/'], { 'api/gen/three.sql': 'three\n' });
+    const con = mk('console-01-folder', ['src/'], { 'src/times.json': '{ "a": 2 }\n' }, F.console, 'trunk');
+    for (const [id, sha] of [['api-01-folder', folder], ['api-02-glob', glob], ['api-03-named', named], ['api-05-gen', gen], ['console-01-folder', con]]) assert.equal(gate(F, id, sha), '', `no setting: ${id} may change it, as today`);
+    assert.match(gate(F, 'api-04-beside', beside), /changes files outside touches: api\/times\.json/);
+    settle(F, (j) => { j.generated_files = HOME_GF; j.links.console.generated_files = CONSOLE_GF; });
+    const tool = (f, by, why) => new RegExp(`changes ${f.replace(/\./g, '\\.')}, a file a tool writes \\(generated_files: ${by}\\): ${why}`);
+    const one = gate(F, 'api-01-folder', folder);
+    assert.match(one, tool(T, 'the test run', "its touches don't name that exact path"), 'through a folder');
+    assert.doesNotMatch(one, /app\.js|outside touches/, 'its other file is its own, and the refusal is said once');
+    assert.match(gate(F, 'api-02-glob', glob), tool(T, 'the test run', "its touches don't name that exact path"), 'through a glob');
+    assert.match(gate(F, 'api-03-named', named), tool(T, 'the test run', 'the ticket names it, but nobody has judged that'), 'named, not judged');
+    assert.match(gate(F, 'api-04-beside', beside), tool(T, 'the test run', "its touches don't name that exact path"), 'not in touches at all');
+    assert.match(gate(F, 'api-05-gen', gen), tool('api/gen/three.sql', 'the schema dump', "its touches don't name that exact path"), 'a new file in a generated folder');
+    assert.match(gate(F, 'console-01-folder', con), tool('src/times.json', 'the console test run', "its touches don't name that exact path"), 'a linked repo, its own entry');
+    // a ticket that names a part is told to have that entry judged, and that it is parked first
+    const part = mk('api-06-part', [`${T}#+x`]);
+    assert.match(gate(F, 'api-06-part', part), /ask the supervisor to park the ticket, .*ticket judge api-06-part "api\/times\.json#\+x" --why/, 'the advice names the entry as written');
+    // a judgement on the folder is none on the file
+    judge(F, 'api-01-folder', 'api/');
+    assert.match(gate(F, 'api-01-folder', folder), tool(T, 'the test run', "its touches don't name that exact path"), 'a judged folder');
+    judge(F, 'api-03-named', T);
+    assert.equal(gate(F, 'api-03-named', named), '', 'named and judged: allowed');
+    // taken out of touches and put back: the judgement was for the entry as it was
+    for (const touches of [['api/app.js'], [T]]) F.okIn(F.old, ['ticket', 'set', 'api-03-named', '--json', JSON.stringify({ touches })], SUP);
+    assert.match(gate(F, 'api-03-named', named), tool(T, 'the test run', 'the ticket names it, but nobody has judged that'), 'judged before it was written again');
+  } finally { F.done(); }
+});
+
+test('F4 the gate reads main\'s value, not a branch\'s or the working tree\'s; a malformed one refuses there and in validate', () => {
+  const F = repos('kit2126-main');
+  try {
+    const S = 'docs/devteam/project/settings.md', T = 'api/times.json';
+    settle(F, (j) => { j.generated_files = HOME_GF; });
+    F.ticket('api-01-own', { touches: ['api/', S] });
+    // the branch drops the setting itself: main's still holds it to the rule
+    const w = path.join(F.base, 'wt-own');
+    F.g(['worktree', 'add', '-q', '-b', 'ticket/api-01-own', w, 'origin/main'], F.old);
+    editSettings(w, (j) => { delete j.generated_files; });
+    write(path.join(w, T), '{ "a": 2 }\n');
+    F.g(['add', '-A'], w); F.g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'own'], w);
+    const sha = F.g(['rev-parse', 'HEAD'], w);
+    assert.match(gate(F, 'api-01-own', sha), /changes api\/times\.json, a file a tool writes/, 'the branch\'s own value changes nothing');
+    F.edit((j) => { delete j.generated_files; });
+    assert.match(gate(F, 'api-01-own', sha), /changes api\/times\.json, a file a tool writes/, 'nor does the working tree\'s');
+    F.g(['checkout', '-q', '--', S], F.old);
+    // and on a forge's CI, which runs check-pr
+    const ci = () => said(F.runIn(F.old, ['check-pr', '--head-ref', 'ticket/api-01-own', '--sha', sha], SUP));
+    assert.match(ci(), /changes api\/times\.json, a file a tool writes/, 'check-pr holds it to the rule too');
+    // malformed on main
+    settle(F, (j) => { j.generated_files = [HOME_GF[0], { glob: '', by: 'two\nlines', extra: 1 }, 'api/x']; j.links.console.generated_files = 'src/**'; });
+    const g = gate(F, 'api-01-own', sha);
+    assert.doesNotMatch(g, /a file a tool writes/, 'it counts as none');
+    assert.match(g, /settings\.generated_files\[1\]: glob is a non-empty path glob/, 'and the gate refuses, saying why');
+    assert.doesNotMatch(g, /links\.console/, 'home\'s ticket is refused for home\'s value');
+    assert.match(ci(), /settings\.generated_files\[1\]: glob is a non-empty path glob/, 'a forge\'s CI refuses it too');
+    F.ticket('console-01-any', { touches: ['src/app.js'] });
+    assert.match(gate(F, 'console-01-any', head(F, 'console-01-any', F.console, 'trunk', { 'src/app.js': 'app 2\n' })), /links\.console\.generated_files: a list of \{ "glob", "by" \}/, 'console\'s for console\'s');
+    const r = F.runIn(F.old, ['validate'], SUP), v = said(r);
+    assert.notEqual(r.status, 0);
+    assert.match(v, /settings\.generated_files\[2\]: an object/, 'validate says what is wrong with home\'s');
+    assert.match(v, /links\.console\.generated_files: a list/, 'and with the link\'s');
+    for (const re of [/settings\.generated_files\[1\]: glob is a non-empty path glob/, /settings\.generated_files\[1\]: by says what writes it/, /settings\.generated_files\[1\]: "extra" is not a field \(glob, by\)/, /settings\.generated_files\[2\]: an object \{ "glob", "by" \}/, /links\.console\.generated_files: a list of \{ "glob", "by" \}/]) assert.match(v, re);
+    assert.doesNotMatch(v, /generated_files\[0\]|links\.companion\.generated_files/);
+    // braces the matcher throws on or misreads
+    F.ticket('api-02-too', { touches: ['api/'] });
+    for (const glob of ['api/{*.json,*.txt}', 'api/{a?,b}', 'api/{a,b', 'api/a,b}', 'api/{a,{b,c}}']) {
+      settle(F, (j) => { j.generated_files = [{ glob, by: 'a tool' }]; delete j.links.console.generated_files; });
+      const why = /settings\.generated_files\[0\]: glob's braces hold plain names only/;
+      assert.match(gate(F, 'api-01-own', sha), why, `braces: the gate still answers, and refuses ${glob}`);
+      assert.match(said(F.runIn(F.old, ['validate'], SUP)), why, `braces: so does validate for ${glob}`);
+    }
+  } finally { F.done(); }
+});
+
 test('F5 it is a setting in plain words, unset by default, the owner\'s gate-change', () => {
   const F = multiFixture('kit2126-setting');
   try {

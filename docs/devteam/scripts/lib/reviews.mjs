@@ -32,6 +32,8 @@ import { factSet } from './base.mjs';
 import { factsRepo } from './repos.mjs';
 import { features } from './graph.mjs';
 import { gateEnv } from './check-ticket.mjs';
+import { generatedFileProblems } from './graph.mjs';
+import { generatedFilesFor } from './graph.mjs';
 import { generatedRegionProblems } from './graph.mjs';
 import { generatedRegionsFor } from './graph.mjs';
 import { gentleArgv } from './check-ticket.mjs';
@@ -45,6 +47,7 @@ import { isActive } from './graph.mjs';
 import { isHandoffFile } from './fleet.mjs';
 import { isObj } from './canvas-command.mjs';
 import { json } from './base.mjs';
+import { judgedNamesOf } from './graph.mjs';
 import { landedSha } from './graph.mjs';
 import { landingTree } from './check-ticket.mjs';
 import { leafWords } from './graph.mjs';
@@ -966,19 +969,25 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
     const mineOwn = (f) => !!own && f.startsWith(own);
     // A whole entry (no #part) covers a file as before; a file is also inside touches when an entry
     // names a part of it, and then only the parts named may change.
-    const entries = t.touches ?? [];
-    const whole = (f) => entries.some((g) => !touchPart(g) && pathMatches(g, f));
-    const partsNamed = (f) => entries.filter((g) => touchPart(g) && trimSlash(touchPath(g)) === f && !hasWild(touchPath(g))).map(touchPart);
+    // kit-2126: a file in generated_files (main's) is covered only by an entry that names its exact path
+    // and was judged since it was written; a folder, a glob or an unjudged name doesn't cover it.
+    const toolWritten = new Set(changed.filter((f) => !mineOwn(f) && generatedFilesFor(R.name, f).length));
+    const entriesAt = (f) => (toolWritten.has(f) ? judgedNamesOf(t, f) : t.touches ?? []);
+    const whole = (f) => entriesAt(f).some((g) => !touchPart(g) && pathMatches(g, f));
+    const partsNamed = (f) => entriesAt(f).filter((g) => touchPart(g) && trimSlash(touchPath(g)) === f && !hasWild(touchPath(g))).map(touchPart);
     const show = (at, f) => R.git(['cat-file', 'blob', `${at}:${f}`]);
     // kit-889: a file whose only change is in its generated regions (generated_regions, main's) is
     // a tool's: neither outside touches nor off the ticket's line
-    const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
-    const outside = changed.filter((f) => !mineOwn(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
+    const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || toolWritten.has(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
+    const unjudged = [...toolWritten].filter((f) => !whole(f) && !partsNamed(f).length);
+    const outside = changed.filter((f) => !mineOwn(f) && !unjudged.includes(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
     for (const f of changed) {
       if (mineOwn(f) || whole(f) || !partsNamed(f).length) continue;
       const gap = partsChanged(show(base, f), show(sha, f), f, partsNamed(f), generatedRegionsFor(R.name, f));
       if (gap.length) fails.push(`changes parts of ${f} the ticket doesn't name: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region); a part not named is a design-change to the supervisor (worker.md §3)`);
     }
+    const naming = (f) => (t.touches ?? []).find((g) => touchPath(g) === f);
+    for (const f of unjudged) fails.push(`changes ${f}, a file a tool writes (generated_files: ${generatedFilesFor(R.name, f)[0].by}): ${naming(f) ? 'the ticket names it, but nobody has judged that' : 'its touches don\'t name that exact path'}; drop the change, or ask the supervisor to park the ticket, name the file in touches and judge that (ticket judge ${id} "${naming(f) ?? f}" --why "…"); if that was done since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
     if (outside.length) fails.push(`changes files outside touches: ${outside.slice(0, 10).join(', ')}${outside.length > 10 ? ` (+${outside.length - 10} more)` : ''}; if the supervisor widened touches with ticket set since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
     // Component lines: a changed file is also inside the ticket's component's line or
     // a touches_components member's; the kit's own line is closed but for the ticket's own folder.
@@ -1007,7 +1016,7 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
-      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !genOnly.has(f) && !inLine(f));
+      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !unjudged.includes(f) && !genOnly.has(f) && !inLine(f));
       if (off.length) {
         // each file with whose line it is in, and the fixes that fit
         const where = (f) => { const o = ownerOf.get(f); return o[0] === 'devteam' ? "the kit's own line" : o.length ? `${o.join(' and ')}'s line` : 'no line'; };
@@ -1022,6 +1031,9 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
         fails.push(`${OFF_LINE} ${names.join(', ')}: ${off.slice(0, 10).map((f) => `${f} (${where(f)})`).join(', ')}${off.length > 10 ? ` (+${off.length - 10} more)` : ''}; ${fixes.join(', ')}`);
       }
     }
+    // kit-2126: a malformed generated_files on main counts as none above, so it refuses here
+    const held = R.name === 'home' ? committedComponents() : committedComponents()?.links?.[R.name];
+    fails.push(...generatedFileProblems(held?.generated_files, R.name === 'home' ? undefined : `links.${R.name}.generated_files`));
     // kit-889: the generated regions' checks, on the merge result (never on a forge's CI, which has
     // no landing to judge); a malformed value refuses, as its D4 and gate fail closed
     if (!forge) {
