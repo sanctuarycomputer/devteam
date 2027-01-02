@@ -1,7 +1,7 @@
 // Stopping for temp files (kit-2209, over in boundsTemp.start and the watch in lib/hub/bounds.mjs): the job that puts a session over its
 // bound on temp files, or on its share of /tmp, is ended, its files stay, and no job pays for what another one left.
 //   J1 to J19   real jobs, the real watch and real signals: who is stopped, and who runs to the end
-//   U1 to U33   what each of the conditions asks, on real files with a look at a time
+//   U1 to U34   what each of the conditions asks, on real files with a look at a time
 //   L1, L2, D1  what is told, and the default
 // /tmp is a stand-in, a folder of the test's own. In this process DEVTEAM_TEST lets the watch signal only what stands under it.
 import { test, before, after } from 'node:test';
@@ -348,6 +348,13 @@ test('U33 a job of a check is not held for what a second wrote in its file by ch
   const x = one(t, { kind: 'check' }), a = await hand(t), b = await hand(t), c = await hand(t), f = path.join(x.tmp, 'f'), g = path.join(x.tmp, 'g'), far = path.join(folder('o'), 'far'); x.job('a', a); x.job('b', b); x.job('c', c); x.look();
   await a.tell('write', f, 20); await c.tell('write', g, 20); await b.tell('write', g, 2); x.look(); x.stopped('tmp'); await a.tell('write', far, 60); await b.tell('write', `${far}2`, 60); fs.appendFileSync(f, Buffer.alloc(60 * MB, 1)); await c.tell('write', g, 60); x.look();
   await b.end(); await c.end(); x.jobs.delete('b'); x.jobs.delete('c'); x.look(); x.look(); assert.deepEqual(who(x.over({ tmp: 50 * MB })), [['tmp', [], 'old']]);
+});
+test('U34 what the jobs of a check put there is added up, and that of a worker\'s jobs is not', { skip }, async (t) => {
+  const part = T.PART; T.PART = 0.8; t.after(() => { T.PART = part; });
+  for (const kind of ['check', 'worker']) {
+    const x = one(t, { kind }), a = await hand(t), b = await hand(t); x.job('a', a); x.job('b', b); x.look(); await a.tell('write', path.join(x.tmp, 'a'), 50); x.look(); await b.tell('write', path.join(x.tmp, 'b'), 20); x.look(); x.look();
+    assert.deepEqual(who(x.over({ tmp: 50 * MB })), [kind === 'check' ? ['tmp', [[a.pid, b.pid]], undefined] : ['tmp', [], 'old']], kind);
+  }
 });
 test('U20 when as many files are followed as may be, one that a walk has as it is makes room, and of two the one that less was put in', { skip }, async (t) => {
   const most = T.FILES, part = T.PART; T.FILES = 3; T.PART = 0.8; t.after(() => { T.FILES = most; T.PART = part; });
