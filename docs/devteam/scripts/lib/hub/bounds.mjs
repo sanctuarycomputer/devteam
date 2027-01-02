@@ -472,7 +472,7 @@ export const boundsTemp = {
   start(say, { proc = '/proc', temp = os.tmpdir(), tmp = '/tmp', walk = boundsTemp.walk, clock = () => performance.now(), wall = Date.now } = {}) {
     const T = boundsTemp, real = (p) => { try { return fs.realpathSync(p); } catch { return p.replace(/\/+$/, ''); } };
     const dt = `${real(temp)}/dt`, top = real(tmp), wrote = new Map(), files = new Map(), jobs = new Map(), seen = new Map();
-    let claims = new Map(), walking = null, free = -Infinity, touched = -Infinity, looks = 0, past = 0, stopped = false, apart = [], labels = new Map(), mates = new Set(), ran = new Set(), now = new Map(), newest = 0, at = null, did = new Map();
+    let claims = new Map(), walking = null, free = -Infinity, touched = -Infinity, looks = 0, past = 0, stopped = false, apart = [], labels = new Map(), ran = new Set(), now = new Map(), newest = 0, at = null, did = new Map();
     // Who put what in a large file is never read, only bounded. What one grows by between two looks is a job's that was seen to have it open, no
     // more than that job wrote in that time, and less all that others of its session wrote in it, wherever that was. What those wrote beyond the growth is
     // taken off what the job had before: the count of a child that ended comes to its parent a look late at times. did is what each wrote since the last
@@ -480,9 +480,7 @@ export const boundsTemp = {
     // another session, put is what each job put in it, stood what that was a look ago, came what each was given at the look before, and real its bytes without what was only set aside. What only a walk finds, as many small files, is nobody's. at: the last look's time.
     const kind = { temp: 'disk', tmp: 'disk' }, label = (p) => labels.get(`${p.pid} ${p.start}`) ?? `${p.pid} ${p.start}`;
     const count = (id, by, all, disk) => { if (!did.has(id)) did.set(id, new Map()); const m = did.get(id), x = m.get(by); m.set(by, { all: (x?.all ?? 0) + all, disk: (x?.disk ?? 0) + disk }); };
-    // Of what another job of the same check wrote, only what files grew by that it has open and this one hasn't is no other's.
-    const apartOf = (id, by, x, place, grown) => (mates.has(x) && mates.has(by) ? [...grown].reduce((n, [f, more]) => n + (f.id === id && f.place === place && more > 0 && f.by.has(x) && !f.by.has(by) ? more : 0), 0) : 0);
-    const share = (id, by, more, place, grown) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else others += Math.max(0, w[kind[place]] - apartOf(id, by, x, place, grown)); return Math.min(own, more - others); };
+    const share = (id, by, more, place) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else others += w[kind[place]]; return Math.min(own, more - others); };
     const real1 = (s) => Math.min(s.size, s.blocks * 512);
     // What the files of one place grew by is each job's as one sum, so that what others wrote is taken off once, not once for each file;
     // and first from what came at the look before. grown is Map(file → bytes, below 0 when it got smaller).
@@ -492,7 +490,7 @@ export const boundsTemp = {
       for (const [k, its] of all) {
         const by = k.split(' ').slice(2).join(' '), { id, place } = its[0], got = (f) => f.put.get(by) ?? 0, ups = its.filter((f) => grown.get(f) > 0 && !f.by.has('?'));
         for (const f of its) if (grown.get(f) < 0) f.put.set(by, Math.max(0, got(f) + grown.get(f)));
-        let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place, grown);
+        let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place);
         for (const f of x > 0 ? ups : []) { const n = Math.min(x, grown.get(f)); f.put.set(by, got(f) + n); x -= n; }
         const late = (f) => f.came.get(by) ?? 0;
         if (x < 0) for (const f of its.sort((a, b) => late(b) - late(a))) { const n = Math.min(-x, got(f)); f.put.set(by, got(f) - n); x += n; }
@@ -636,10 +634,8 @@ export const boundsTemp = {
     const stoppedAt = (id, place) => { for (const f of files.values()) if (f.id === id && f.place === place) { f.put.clear(); f.stood.clear(); } };
     const look = (procs, owners, sessions, roots, used, led = new Map()) => {
       const sums = new Map(), out = new Map(), more = [], t = clock(), began = wall();
-      labels = led; did = new Map(); mates = new Set(); kind.temp = inMemory(dt) ? 'all' : 'disk'; kind.tmp = inMemory(top) ? 'all' : 'disk';
+      labels = led; did = new Map(); kind.temp = inMemory(dt) ? 'all' : 'disk'; kind.tmp = inMemory(top) ? 'all' : 'disk';
       looks++; touch();
-      // the jobs of a check are one job, so what one of them wrote isn't taken off what another put in files that the first doesn't have open
-      for (const p of procs) { const e = owners.get(p.pid), by = labels.get(`${p.pid} ${p.start}`); if (by && e?.start === p.start && sessionBounds.kinds.find((x) => x.kind === e.kind)?.job === 'whole') mates.add(by); }
       apart = [dt, ...roots.map((r) => r.root)];
       for (const id of sessions.keys()) seen.set(id, t);
       for (const id of seen.keys()) if (!alive(id)) { seen.delete(id); for (const w of wrote.values()) if (w.other === id) Object.assign(w, { used: null, bytes: 0, need: T.SEEN, other: null }); }
