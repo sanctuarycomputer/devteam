@@ -158,14 +158,14 @@ const askedElsewhere = (v, t, to) => {
   const id = scopeFeature(v);
   return !!id && id !== to && !tellsOf(v, to) && !(id === t.feature && v.asked_at > lastSet(t, 'feature'));
 };
-// The owner's questions about where ticket t belongs, open or answered, in the order of their last word; of two at the same
-// instant the one that is no yes comes last.
 // An answer recorded from a thread was said when the owner wrote that turn, not when it was recorded.
 const saidLastAt = (v) => (v.turn && logGet(v.turn)?.created_at) || (v.answered_at ?? v.asked_at);
-// Whether v was said after a yes, or may have been. A yes from chat has no time but the one it was recorded at: it was given by
-// then, so whatever was said since it was asked may be later, and so may what was recorded after it.
-const saidSince = (v, yes) => (yes.channel === 'chat' ? saidLastAt(v) >= yes.asked_at || (v.answered_at ?? '') >= yes.answered_at : saidLastAt(v) >= saidLastAt(yes));
+// Whether v was said after a yes, or may have been. A yes from chat has no time but the one it was recorded at, and
+// may have been given as soon as it was asked, so whatever was recorded since then may be later.
+const saidSince = (v, yes) => (yes.channel === 'chat' ? (v.answered_at ?? v.asked_at) >= yes.asked_at : saidLastAt(v) >= saidLastAt(yes));
 const heardAs = (v) => (v.status === 'open' ? 'asks the owner again' : `was answered ${answerGiven(v)}`);
+// The owner's questions about where ticket t belongs, open or answered, in the order of their last word; of two at the same
+// instant the one that is no yes comes last.
 const askedAbout = (t) => logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status)).sort((a, b) => saidLastAt(a).localeCompare(saidLastAt(b)) || plainYes(b) - plainYes(a));
 // Whether a question asks to take a ticket from where it is, with the feature it would go to in its words as in its scope: for a
 // yes to keep it there, a no to that is the same answer, though every such question names the feature it is in.
@@ -174,12 +174,13 @@ const asksToLeave = (v, t, to) => {
   return to === t.feature && !!id && id !== to && [id, featureTitle(id)].some((w) => namedIn(v.question, w));
 };
 // The owner's plain no to another move, which says nothing against this one: the word alone, in the answer and in
-// their own words where it was recorded from them, with no rule and no file, since any of those may say more. Any other word of theirs about another move does: a
-// yes takes the ticket there, words of their own may, and a question still open may yet.
+// their own words where it was recorded from them, with no rule and no file, since any of those may say more. Any other word of
+// theirs about another move does: a yes takes the ticket there, words of their own may, and a question still open may yet.
 const plainNo = (v) => v.status === 'answered' && !v.standing_rule && !v.files?.length && [v.answer, ownWords(v) ?? v.answer].every((x) => asOneWord(x) === 'no');
 const noElsewhere = (v, t, to) => plainNo(v) && (askedElsewhere(v, t, to) || asksToLeave(v, t, to));
-// What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a plain no to another move.
-// The same is this move's scope and words that tell of it, as for the yes itself. So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
+// What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a plain no to another
+// move. The same is this move's scope and words that tell of it, as for the yes itself. So a yes to keep it where it is, or to
+// take it elsewhere, ends it as a no does, and a question still open does until it is answered.
 const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidSince(v, yes) && !(plainYes(v) ? v.scope === `feature:${to}` && tellsOf(v, to) : noElsewhere(v, t, to))).at(-1);
 // Why question qid is not the owner's yes to this move, or null. open: it waits for an
 // answer that would do. again: why they may be asked once more.

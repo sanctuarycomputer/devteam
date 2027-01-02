@@ -150,7 +150,7 @@ test('R17 an answer the supervisor recorded counts by the owner\'s own words, an
   // a yes written before they said it stays, and recorded after that
   log([...BASE, ...asked(200, {}, null), ...asked(205, stay, null), turn(210, 'Yes'), set(220, 'owner', { type: 'question', id: Q(205), answer: 'Yes' }), recorded(200, 230, 'Yes', 'Yes', from(210))]);
   refused(yes, new RegExp(`after ${Q(200)}, ${Q(205)} was answered "Yes"\\. Their answer stands`));
-  // a yes from chat has no time but the one it was recorded at, so whatever they said since it was asked, or that was recorded after it, ends it
+  // a yes from chat has no time but the one it was recorded at, so whatever was recorded since it was asked ends it
   const wait = 'Wait, leave the points ticket parked where it is', stands = new RegExp(`after ${Q(200)}, ${Q(235)} was answered "(Yes|No)", in their words "${wait}"\\. Their answer stands`);
   for (const [o, answer] of [[stay, 'Yes'], [{}, 'No']]) for (const wrote of [195, 220]) {
     log([...BASE, turn(wrote, wait), ...asked(200, {}, null), recorded(200, 230, 'Yes', 'yes, move it'), ...asked(235, o, null), recorded(235, 236, answer, wait, from(wrote))]);
@@ -159,6 +159,8 @@ test('R17 an answer the supervisor recorded counts by the owner\'s own words, an
   }
   log([...BASE, ...asked(200, {}, null), ...asked(205, stay), recorded(200, 230, 'Yes', 'yes, move it')]);
   refused(yes, new RegExp(`after ${Q(200)}, ${Q(205)} was answered "Yes"\\. Their answer stands`));
+  log([...BASE, turn(195, wait), ...asked(200, {}, null), ...asked(205, stay, null), recorded(205, 220, 'Yes', wait, from(195)), recorded(200, 230, 'Yes', 'yes, move it')]);
+  refused(yes, new RegExp(`after ${Q(200)}, ${Q(205)} was answered "Yes", in their words "${wait}"`));
   log([...BASE, ...asked(190, {}, 'No'), ...asked(200, {}, null), recorded(200, 230, 'Yes', 'yes, move it')]);
   ok(yes);
   // what they gave beside a no is more than a no: a rule, a file, or the rest of the turn it was taken from
