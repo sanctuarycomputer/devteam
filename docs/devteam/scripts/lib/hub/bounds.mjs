@@ -464,7 +464,7 @@ export const boundsTemp = {
     }));
     return { done, stop() { ended = true; thread?.terminate(); }, used() { try { if (tid) last = Number(fs.readFileSync(`/proc/self/task/${tid}/schedstat`, 'utf8').split(' ')[0]) / 1e6; } catch {} return last; } };
   },
-  // { look, over, stopped, stop, walked }. walked() is the processor time all walks have taken, in ms, which is no part of a look's.
+  // { look, over, stopped, stop, walked, known }. known() is how many jobs are kept for the files that are followed. walked() is the processor time all walks have taken, in ms, which is no part of a look's.
   // look(procs, owners, sessions, roots, used) gives Map(session id → { temp, tmp, part }): bytes, absent while nothing is
   // known, and in part those that are only a lower bound. used(pid) is the reader's: while that is what it
   // was when it was last asked, it can't have written, nor got the count of a child. Without it all are asked.
@@ -472,7 +472,7 @@ export const boundsTemp = {
   start(say, { proc = '/proc', temp = os.tmpdir(), tmp = '/tmp', walk = boundsTemp.walk, clock = () => performance.now(), wall = Date.now } = {}) {
     const T = boundsTemp, real = (p) => { try { return fs.realpathSync(p); } catch { return p.replace(/\/+$/, ''); } };
     const dt = `${real(temp)}/dt`, top = real(tmp), wrote = new Map(), files = new Map(), jobs = new Map(), seen = new Map();
-    let claims = new Map(), walking = null, free = -Infinity, touched = -Infinity, looks = 0, past = 0, stopped = false, apart = [], labels = new Map(), now = new Map(), newest = 0, at = null, did = new Map();
+    let claims = new Map(), walking = null, free = -Infinity, touched = -Infinity, looks = 0, past = 0, stopped = false, apart = [], labels = new Map(), mates = new Set(), ran = new Set(), now = new Map(), newest = 0, at = null, did = new Map();
     // Who put what in a large file is never read, only bounded. What one grows by between two looks is a job's that was seen to have it open, no
     // more than that job wrote in that time, and less all that others of its session wrote in it, wherever that was. What those wrote beyond the growth is
     // taken off what the job had before: the count of a child that ended comes to its parent a look late at times. did is what each wrote since the last
@@ -480,19 +480,19 @@ export const boundsTemp = {
     // another session, put is what each job put in it, stood what that was a look ago, and real its bytes without what was only set aside. What only a walk finds, as many small files, is nobody's. at: the last look's time.
     const kind = { temp: 'disk', tmp: 'disk' }, label = (p) => labels.get(`${p.pid} ${p.start}`) ?? `${p.pid} ${p.start}`;
     const count = (id, by, all, disk) => { if (!did.has(id)) did.set(id, new Map()); const m = did.get(id), x = m.get(by); m.set(by, { all: (x?.all ?? 0) + all, disk: (x?.disk ?? 0) + disk }); };
-    const share = (id, by, more, place) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else others += w[kind[place]]; return Math.min(own, more - others); };
+    const share = (id, by, more, place) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else if (!(mates.has(x) && mates.has(by))) others += w[kind[place]]; return Math.min(own, more - others); };
     const real1 = (s) => Math.min(s.size, s.blocks * 512);
     // What the files of one place grew by is each job's as one sum, so that what others wrote is taken off once, not once for each file;
-    // and first from what came last. grown is Map(file → bytes, below 0 when it got smaller).
+    // and first from what came at the look before. grown is Map(file → bytes, below 0 when it got smaller).
     const credit = (grown) => {
       const all = new Map();
-      for (const f of grown.keys()) { f.stood = f.put; f.put = new Map(f.put); for (const by of f.by) if (by !== '?') { const k = `${f.id} ${f.place} ${by}`; all.set(k, [...(all.get(k) ?? []), f]); } }
+      for (const f of grown.keys()) { f.came = new Map([...f.put].map(([by, n]) => [by, n - (f.stood.get(by) ?? 0)])); f.stood = f.put; f.put = new Map(f.put); for (const by of f.by) if (by !== '?') { const k = `${f.id} ${f.place} ${by}`; all.set(k, [...(all.get(k) ?? []), f]); } }
       for (const [k, its] of all) {
         const by = k.split(' ').slice(2).join(' '), { id, place } = its[0], got = (f) => f.put.get(by) ?? 0, ups = its.filter((f) => grown.get(f) > 0 && !f.by.has('?'));
         for (const f of its) if (grown.get(f) < 0) f.put.set(by, Math.max(0, got(f) + grown.get(f)));
         let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place);
         for (const f of x > 0 ? ups : []) { const n = Math.min(x, grown.get(f)); f.put.set(by, got(f) + n); x -= n; }
-        const late = (f) => got(f) - (f.stood.get(by) ?? 0);
+        const late = (f) => f.came.get(by) ?? 0;
         if (x < 0) for (const f of its.sort((a, b) => late(b) - late(a))) { const n = Math.min(-x, got(f)); f.put.set(by, got(f) - n); x += n; }
       }
     };
@@ -623,7 +623,7 @@ export const boundsTemp = {
         if (!may) return [{ ...row, why: 'kind' }];
         let groups = boundsStop.groups(s, led);
         if (may === 'whole' && groups.length) groups = [{ pids: groups.flatMap((g) => g.pids), leads: new Set(groups.flatMap((g) => [...g.leads])) }];
-        const puts = (ids) => [...files.values()].filter((f) => f.id === s.id && f.place === place).reduce((n, f) => n + [...new Set(ids)].reduce((m, by) => m + Math.min(f.put.get(by) ?? 0, f.stood.get(by) ?? 0), 0), 0);
+        const puts = (ids) => [...files.values()].filter((f) => f.id === s.id && f.place === place).reduce((n, f) => n + Math.min(f.real, [...new Set(ids)].reduce((m, by) => m + Math.min(f.put.get(by) ?? 0, f.stood.get(by) ?? 0), 0)), 0);
         const there = (f) => (place === 'temp' ? f.file.startsWith(`${dt}/${s.id}/`) : !f.own && claims.get(f.file.slice(top.length + 1).split('/')[0])?.id === s.id);
         const [most] = groups.map((g) => ({ g, put: puts([...g.leads, ...g.pids.map(boundsStop.key)]) })).filter((x) => x.put >= need && x.g.pids.some((p) => writes(p).some(there))).sort((x, y) => y.put - x.put);
         return [most ? { ...row, groups: [most.g] } : { ...row, why: puts(s.agents.map((pid) => `${pid} ${table.get(pid)?.start}`)) >= need ? 'agent' : 'old' }];
@@ -633,8 +633,10 @@ export const boundsTemp = {
     const stoppedAt = (id, place) => { for (const f of files.values()) if (f.id === id && f.place === place) { f.put.clear(); f.stood.clear(); } };
     const look = (procs, owners, sessions, roots, used, led = new Map()) => {
       const sums = new Map(), out = new Map(), more = [], t = clock(), began = wall();
-      labels = led; did = new Map(); kind.temp = inMemory(dt) ? 'all' : 'disk'; kind.tmp = inMemory(top) ? 'all' : 'disk';
+      labels = led; did = new Map(); mates = new Set(); kind.temp = inMemory(dt) ? 'all' : 'disk'; kind.tmp = inMemory(top) ? 'all' : 'disk';
       looks++; touch();
+      // the jobs of a check are one job, so what one of them wrote isn't taken off what another put in a file
+      for (const p of procs) { const e = owners.get(p.pid), by = labels.get(`${p.pid} ${p.start}`); if (by && e?.start === p.start && sessionBounds.kinds.find((x) => x.kind === e.kind)?.job === 'whole') mates.add(by); }
       apart = [dt, ...roots.map((r) => r.root)];
       for (const id of sessions.keys()) seen.set(id, t);
       for (const id of seen.keys()) if (!alive(id)) { seen.delete(id); for (const w of wrote.values()) if (w.other === id) Object.assign(w, { used: null, bytes: 0, need: T.SEEN, other: null }); }
@@ -661,6 +663,10 @@ export const boundsTemp = {
       // costs most, and a large file that was found is followed without it.
       more.sort((a, b) => (b.bytes - b.w.bytes) - (a.bytes - a.w.bytes));
       for (const { w, p, id, now, bytes } of more.slice(0, T.SCANS)) { w.used = now; w.bytes = bytes; w.need = Math.min(4 * w.need, T.MOST); scan(p, id, w); }
+      // a job none of whose processes is left can't be stopped any more, so a file doesn't keep what it was held for.
+      // It is gone when two looks in a row don't have it, as one may miss a process. One that runs has its own key too: what it wrote before it was known to be a job's is under that.
+      const live = new Set(procs.flatMap((p) => [label(p), `${p.pid} ${p.start}`])); for (const f of files.values()) for (const by of f.by) if (by !== '?' && !live.has(by) && !ran.has(by)) { f.by.delete(by); f.put.delete(by); f.stood.delete(by); }
+      ran = live;
       follow(); next(sessions); at = began;
       for (const p of procs) if (p.start > newest) newest = p.start;
       for (const [k, f] of files) { const j = `${f.id} ${f.place}`; sums.set(j, (sums.get(j) ?? 0) + f.bytes - (jobs.get(j)?.got?.big.get(k) ?? 0)); }
@@ -677,7 +683,7 @@ export const boundsTemp = {
       }
       return (now = out);
     };
-    return { look, over, stopped: stoppedAt, stop() { stopped = true; walking?.stop(); for (const pid of open.keys()) drop(pid); }, walked: () => past + (walking?.used?.() ?? 0) };
+    return { look, over, stopped: stoppedAt, stop() { stopped = true; walking?.stop(); for (const pid of open.keys()) drop(pid); }, walked: () => past + (walking?.used?.() ?? 0), known: () => [...files.values()].reduce((n, f) => n + new Set([...f.by, ...f.put.keys(), ...f.stood.keys()]).size, 0) };
   },
 };
 // The watch: every 2 seconds the machine's hub counts each session's processes, private memory and temp files (session-bounds@1,
@@ -947,7 +953,7 @@ export const boundsWatch = {
           for (const o of rows) if (o.why) { const k = `${s.id} ${o.over}`; doubt.add(k); if (was.has(k)) tell.once(rootOf(s), k, boundsTell.text(named.get(s.id), o)); }
           if (rows.some((o) => o.groups.length)) groups.set(s.id, [...new Set(rows.flatMap((o) => o.groups))]);
         }
-        if (!groups.size) return;
+        if (!groups.size) return new Set();
         const ended = await stop.run(at, groups, { again, ask });
         for (const [s, rows] of todo) {
           const e = ended.get(s.id); if (!e && groups.has(s.id)) { const n = (had.get(s.id) ?? 0) + 1, say1 = (why) => boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why }); lefts.set(s.id, n); tell.once(undefined, `${s.id} left`, say1('left')); if (n >= boundsTell.STUCK) tell.once(rootOf(s), `${s.id} stuck`, say1('stuck')); }
@@ -961,10 +967,12 @@ export const boundsWatch = {
             if (first) tell.add(rootOf(s), words, ask ? `${s.id} ${o.over}` : null); else if (ask) tell.once(rootOf(s), `${s.id} ${o.over}`, words);
           }
         }
+        return new Set([...groups].filter(([id]) => ended.has(id)).flatMap(([, gs]) => gs.flatMap((g) => [...g.leads])));
       };
-      await round((s) => W.over(s, b, at.led), false);
-      // what goes wrong here costs no line of what was stopped just before
-      try { await round((s) => files.over(s, b, at), true); } catch (e) { say(`the watch: nothing is stopped for temp files at a look: ${e?.code ?? e?.name ?? 'Error'}`); }
+      const ended = await round((s) => W.over(s, b, at.led), false);
+      // What goes wrong here costs no line of what was stopped just before. A job that was ended just then waits for the
+      // next look: it may not be gone yet, with its file open still, and would be taken for one that can't be stopped.
+      try { await round((s) => files.over(s, b, at).filter((o) => !o.groups.some((g) => [...g.leads].some((l) => ended.has(l)))), true); } catch (e) { say(`the watch: nothing is stopped for temp files at a look: ${e?.code ?? e?.name ?? 'Error'}`); }
       return lines;
     };
     const look = async (t) => {
