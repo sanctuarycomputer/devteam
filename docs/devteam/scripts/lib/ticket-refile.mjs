@@ -74,7 +74,7 @@ export function filedOnAdd(id, body) {
   if (body.feature === CHORES || body.kind === 'fix' || (Array.isArray(body.serves) && body.serves.length)) return {};
   const decision = decisionGiven();
   if (!decision || !flagStr('why')) {
-    warn(`${id} serves no story of ${body.feature}, and nothing says who decided that: the supervisor says so (ticket refile ${id} --keep --why "<why>" --decision <d-…|q-…>), or moves it where it belongs (ticket refile ${id} --feature <feature> --serves <story>… --why "<why>"). ticket add takes --decision and --why too`);
+    warn(`${id} serves no story of ${body.feature}, and ${decision ? `${decision} is not kept as what decided that, with no --why beside it` : 'nothing says who decided that'}: the supervisor says so (ticket refile ${id} --keep --why "<why>" --decision ${decision ?? '<d-…|q-…>'}), or moves it where it belongs (ticket refile ${id} --feature <feature> --serves <story>… --why "<why>"). ticket add takes --decision and --why too`);
     return {};
   }
   return { filed: { feature: body.feature, why: whyGiven(), at: nowIso(), decision } };

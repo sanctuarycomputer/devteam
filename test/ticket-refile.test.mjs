@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line } from './lib/kit.mjs';
-import { BASE, F, G, Q, SUP, all, asked, feature, fileOf, goal, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
+import { BASE, F, G, Q, SUP, all, asked, fileOf, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
 
 after(() => F.done());
 

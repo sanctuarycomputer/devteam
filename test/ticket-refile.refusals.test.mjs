@@ -196,6 +196,8 @@ test('R10 --keep says it fits and carries the decision over; a move ends it; tic
   assert.equal(all().length, before + 1, 'a planner\'s line is one of the lines counted');
   for (const id of ['ch-20-new', 'ch-23-new']) { ok(['ticket', 'refile', id, '--keep', '--why', 'the owner asked', ...q]); assert.equal(show(id).filed.decision, Q(60)); }
   refused(add('ch-24-new', {}, '--decision', 'q-20200101-000000000-supervisor'), /no such decision or question/, planner);
+  // a decision with no --why isn't kept, and the warning says that, with the command that keeps it
+  assert.match(ok(add('ch-25-new', {}, ...q)).err, new RegExp(`ch-25-new serves no story of finv, and ${Q(60)} is not kept as what decided that, with no --why beside it: .*--keep --why "<why>" --decision ${Q(60)}\\)`));
   for (const [id, role] of [['ch-21-new', SUP], ['ch-22-new', planner]]) {
     const r = ok(add(id, {}, ...q, '--why', 'the owner asked'), role);
     assert.doesNotMatch(r.err, /serves no story/);
