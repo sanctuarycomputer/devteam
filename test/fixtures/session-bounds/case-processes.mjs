@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const MEMORY = new URL('../../../docs/devteam/scripts/lib/hub/memory.mjs', import.meta.url).href;
+const BOUNDS = new URL('../../../docs/devteam/scripts/lib/hub/bounds.mjs', import.meta.url).href;
 export const MB = 2 ** 20;
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const until = async (f, what, ms = 40000) => { for (const end = performance.now() + ms; ;) { const v = await f(); if (v) return v; if (performance.now() > end) throw new Error(`timed out waiting for ${what}`); await wait(20); } };
@@ -34,7 +34,7 @@ process.stdout.write('pid ' + process.pid + '\\n'); setInterval(() => held.lengt
 
 // { dir, project, session, watch, jobs, end }: projects and a machine folder of its own
 export async function bed({ most = 400, life = 60000 } = {}) {
-  const { boundsWatch, sessionBounds } = await import(MEMORY), id = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  const { boundsWatch, sessionBounds } = await import(BOUNDS), id = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-bed-')), roots = [], watches = [];
   const guard = spawn(process.execPath, ['-e', GUARD, id, String(most), String(life)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: {} });
   guard.stdin.on('error', () => {}); guard.unref(); guard.stdin.unref();

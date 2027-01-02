@@ -2,7 +2,7 @@
 
 Contract `session-bounds@1`: whose process this is, what a session may use, and when it is held. Which of a session's processes may be stopped isn't here: `session-jobs@1` says that.
 
-Provided by `sessionBounds` in `docs/devteam/scripts/lib/hub/memory.mjs`. Used by the hub's watch, `machine memory --bounds`, the start gate, the temp folders and what tidies them. Its functions are pure: every reading goes in as an argument, and it reads, writes and signals nothing. `test/session-bounds.contract.test.mjs` holds this document and the code to one another.
+Provided by `sessionBounds` in `docs/devteam/scripts/lib/hub/bounds.mjs`. Used by the hub's watch, `machine memory --bounds`, the start gate, the temp folders and what tidies them. Its functions are pure: every reading goes in as an argument, and it reads, writes and signals nothing. `test/session-bounds.contract.test.mjs` holds this document and the code to one another.
 
 ## 1. Versioning
 

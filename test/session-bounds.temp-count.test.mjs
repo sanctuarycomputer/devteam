@@ -1,4 +1,4 @@
-// Each session's temp files (kit-2217, boundsTemp in lib/hub/memory.mjs): the watch counts what is in a session's own temp
+// Each session's temp files (kit-2217, boundsTemp in lib/hub/bounds.mjs): the watch counts what is in a session's own temp
 // folder and its share of /tmp. Real processes and folders of the test's own; /tmp is a stand-in.
 //   C1, C2      two projects, against du; the peaks
 //   F1 to F8    files by their open descriptors
@@ -14,12 +14,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { kit } from './lib/kit.mjs';
-import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
-const { sessionBounds: B } = memory;
-const T = () => { assert.ok(memory.boundsTemp, 'lib/hub/memory.mjs has no boundsTemp'); return memory.boundsTemp; };
+const { sessionBounds: B } = boundsFile;
+const T = () => { assert.ok(boundsFile.boundsTemp, 'lib/hub/bounds.mjs has no boundsTemp'); return boundsFile.boundsTemp; };
 // no test here waits 10 seconds between two walks; W4 has the real rest
-const REST = memory.boundsTemp?.REST_MS; if (memory.boundsTemp) memory.boundsTemp.REST_MS = 0;
+const REST = boundsFile.boundsTemp?.REST_MS; if (boundsFile.boundsTemp) boundsFile.boundsTemp.REST_MS = 0;
 const PROC = fs.existsSync('/proc/self/stat'), skip = PROC ? false : 'needs /proc';
 // a temp folder's path is 60 characters at most, so this one is short
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tc-')));
@@ -68,7 +68,7 @@ const of = (t, { walk, ...more } = {}) => {
 };
 
 test('C1 the last look and the hour\'s peaks have each session\'s temp folder and its share of /tmp, as du has them, in two projects', { skip }, async (t) => {
-  const W = memory.boundsWatch; T();
+  const W = boundsFile.boundsWatch; T();
   const temp = folder('t'), tmp = folder('m'), dir = folder('d'), clock = { t: Date.parse('2026-12-31T10:20:00Z') };
   const roots = ['one', 'two'].map((name) => ({ root: folder(name), name })), at = [];
   for (const [i, { root }] of roots.entries()) {
@@ -100,7 +100,7 @@ test('C1 the last look and the hour\'s peaks have each session\'s temp folder an
 });
 
 test('C2 the peak is the most there was, also after the files are gone', { skip }, async (t) => {
-  const W = memory.boundsWatch; T();
+  const W = boundsFile.boundsWatch; T();
   const temp = folder('t'), dir = folder('d'), root = folder('p'), id = B.id('worker', root, 'kit-1-a'), own = B.tempFolder(temp, id), h = await hand(t), file = path.join(own, 'f');
   fs.mkdirSync(own, { recursive: true });
   let n = Date.parse('2026-12-31T10:00:00Z');
@@ -157,7 +157,7 @@ test('F3 what is open for reading, or of a process that is no session\'s, or who
 
 test('F4 only what used the processor is asked, and with more writers than one look takes the rest are next', { skip }, async (t) => {
   const x = of(t, { walk: true }), id = x.session('kit-1-a'), was = T().SCANS, hs = [await hand(t), await hand(t)];
-  t.after(() => { memory.boundsTemp.SCANS = was; }); memory.boundsTemp.SCANS = 1;
+  t.after(() => { boundsFile.boundsTemp.SCANS = was; }); boundsFile.boundsTemp.SCANS = 1;
   hs.forEach((h) => x.has(id, h)); x.look({ used: () => 1 });
   for (const [i, h] of hs.entries()) { await h.tell('write', path.join(x.own(id), `f${i}`), 20 + 20 * i); }
   assert.deepEqual(x.look({ used: () => 1 }).get(id), { part: [] }, 'none ran');
@@ -183,7 +183,7 @@ test('F5 one that goes on writing is asked less and less often, but always once 
 test('F6 what is held open of a process is let go when it is gone or the watch ends, and an id used again is read afresh', { skip }, async (t) => {
   // a made-up /proc, with this process's own descriptors to count what is open in it
   const proc = folder('proc'), real = fs.readSync, dead = new Set(), at = new Map(), was = [T().HELD, fs.openSync];
-  t.after(() => { fs.readSync = real; fs.openSync = was[1]; memory.boundsTemp.HELD = was[0]; });
+  t.after(() => { fs.readSync = real; fs.openSync = was[1]; boundsFile.boundsTemp.HELD = was[0]; });
   const put = (pid, start, bytes) => { fs.mkdirSync(path.join(proc, String(pid), 'fd'), { recursive: true }); fs.writeFileSync(path.join(proc, String(pid), 'io'), `rchar: 1\nwchar: ${bytes}\nwrite_bytes: 0\n`); const f = Array(50).fill(0); f[0] = 'S'; f[19] = start; fs.writeFileSync(path.join(proc, String(pid), 'stat'), `${pid} (x) ${f.join(' ')}\n`); };
   const kept = () => fs.readdirSync('/proc/self/fd').filter((n) => { try { return fs.readlinkSync(`/proc/self/fd/${n}`).startsWith(`${proc}/`); } catch { return false; } }).length;
   const x = of(t, { walk: true, proc }), id = x.session('kit-1-a'), row = (pid, start = 5) => ({ pid, start, cwd: '/' });
@@ -196,12 +196,12 @@ test('F6 what is held open of a process is let go when it is gone or the watch e
   fs.readSync = (fd, ...a) => { if (dead.delete(fd)) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' }); return real(fd, ...a); };
   put(13, 9, 5 * MB); fs.symlinkSync(path.join(x.tmp, 'n'), path.join(proc, '13/fd/3')); fill(path.join(x.tmp, 'n'), 20); fs.mkdirSync(path.join(proc, '13/fdinfo')); fs.writeFileSync(path.join(proc, '13/fdinfo/3'), 'pos: 0\nflags: 0100001\n');
   near(look(row(10), row(13, 9)).get(id).tmp, 20 * MB, 'the new one with the old id');
-  memory.boundsTemp.HELD = 2; for (const n of [14, 15]) put(n, 5, 10); look(row(10), row(13, 9), row(14), row(15)); assert.equal(kept(), 2, 'up to a limit');
+  boundsFile.boundsTemp.HELD = 2; for (const n of [14, 15]) put(n, 5, 10); look(row(10), row(13, 9), row(14), row(15)); assert.equal(kept(), 2, 'up to a limit');
   x.stop(); assert.equal(kept(), 0);
 });
 
 test('F7 through the watch\'s own reader: a file that grew is in a look that follows, also when a table read in between was thrown away', { skip }, async (t) => {
-  const W = memory.boundsWatch, temp = folder('t'), root = folder('p'), id = B.id('worker', root, 'kit-1-a'), own = B.tempFolder(temp, id), dir = folder('d'), f = path.join(own, 'f'); fs.mkdirSync(own, { recursive: true });
+  const W = boundsFile.boundsWatch, temp = folder('t'), root = folder('p'), id = B.id('worker', root, 'kit-1-a'), own = B.tempFolder(temp, id), dir = folder('d'), f = path.join(own, 'f'); fs.mkdirSync(own, { recursive: true });
   const h = await hand(t, { DEVTEAM_HOME: root, DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'kit-1-a', DEVTEAM_THREAD: '', DEVTEAM_RECURRING: '' });
   // a /proc of links to this process and the other alone: the box's own is not this test's
   const proc = folder('proc'); for (const n of ['self', String(h.pid)]) fs.symlinkSync(`/proc/${n}`, path.join(proc, n));
@@ -239,7 +239,7 @@ test('W1 a walk that is cut off gives a lower bound, is not fully measured, and 
 });
 
 test('W2 a lower bound over the bound counts; under it, the look says that it is not fully measured', { skip }, async (t) => {
-  const W = memory.boundsWatch; T();
+  const W = boundsFile.boundsWatch; T();
   const temp = folder('t'), root = folder('p'), ids = ['kit-1-a', 'kit-2-b'].map((n) => B.id('worker', root, n)), h = await hand(t), dir = folder('d');
   for (const id of ids) fs.mkdirSync(B.tempFolder(temp, id), { recursive: true });
   fs.writeFileSync(path.join(dir, 'bounds.json'), JSON.stringify({ v: 1, temp: 100 * MB }));
@@ -266,7 +266,7 @@ test('W3 no look waits for a walk, and there is one at a time; one that never en
 });
 
 test('W4 the walks go in turn: one with an open file after a minute, the rest after 15, each after a rest as long as the last took, 10 seconds at least', { skip }, async (t) => {
-  T().REST_MS = REST; t.after(() => { memory.boundsTemp.REST_MS = 0; });
+  T().REST_MS = REST; t.after(() => { boundsFile.boundsTemp.REST_MS = 0; });
   const x = of(t, { walk: true }), [a, b] = ['kit-1-a', 'kit-2-b'].map(x.session), h = await hand(t); x.own(a); const own = x.own(b); x.has(b, h);
   const whose = () => path.basename(x.walks.at(-1).paths[0]);
   await h.tell('write', path.join(own, 'f'), 2);
@@ -301,7 +301,7 @@ test('W6 the processor time of a walk is known, and no part of what a look is sa
   const w0 = T().walk(Array(60).fill(d), 60000); let over = false, during = 0; w0.done.then(() => { over = true; });
   while (!over) { if (!over) during = w0.used(); await wait(2); } assert.ok(during > 5, `${during} ms while it ran`); await wait(50); assert.ok(w0.used() >= during);
   // the watch: a reader that works 66 ms at each look, all of it by the walk's word its own; and the same with no walk
-  const W = memory.boundsWatch, root = folder('p'), temp = folder('t'), id = B.id('worker', root, 'kit-1-a'), cpu = () => { const y = process.cpuUsage(); return (y.user + y.system) / 1000; };
+  const W = boundsFile.boundsWatch, root = folder('p'), temp = folder('t'), id = B.id('worker', root, 'kit-1-a'), cpu = () => { const y = process.cpuUsage(); return (y.user + y.system) / 1000; };
   const go = (mine) => { const said = [], w = W.start((m) => said.push(m), async () => [{ root, name: 'p' }], { dir: folder('d'), temp, tmp: folder('m'), every: 50, paceMs: 1500, walk: () => ({ done: new Promise(() => {}), stop() {}, used: mine ? cpu : () => 0 }),
     read: async (spent) => { spent(() => { const s = cpu(); while (cpu() - s < 66); }); return [{ pid: 9, ppid: 1, sid: 9, start: 9, words: ['node'], env: { HOME: root, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: '/', memory: 1 }]; } }); t.after(() => w.stop()); return { said, w }; };
   fs.mkdirSync(B.tempFolder(temp, id), { recursive: true });
@@ -310,8 +310,8 @@ test('W6 the processor time of a walk is known, and no part of what a look is sa
 });
 
 test('W7 a walk has the lowest priority; a name it can\'t read leaves it not whole; temp folders reached by a link are found', { skip }, async (t) => {
-  const was = T().walker, d = folder('w'); fill(path.join(d, 'f'), 1); t.after(() => { memory.boundsTemp.walker = was; });
-  memory.boundsTemp.walker = was.replace('cut, used }', "cut, used, nice: fs.readFileSync('/proc/thread-self/stat', 'utf8').split(') ').pop().split(' ')[16] }"); assert.notEqual(memory.boundsTemp.walker, was);
+  const was = T().walker, d = folder('w'); fill(path.join(d, 'f'), 1); t.after(() => { boundsFile.boundsTemp.walker = was; });
+  boundsFile.boundsTemp.walker = was.replace('cut, used }', "cut, used, nice: fs.readFileSync('/proc/thread-self/stat', 'utf8').split(') ').pop().split(' ')[16] }"); assert.notEqual(boundsFile.boundsTemp.walker, was);
   const r = await T().walk([d], 60000).done; assert.deepEqual([r.nice, r.whole], ['19', true]); assert.equal(os.getPriority(), Number(text('/proc/self/stat').split(') ').pop().split(' ')[16]), 'this one keeps its own');
   fs.writeFileSync(Buffer.concat([Buffer.from(`${d}/`), Buffer.from([0xff, 0xfe])]), 'x'); assert.equal((await T().walk([d], 60000).done).whole, false);
   const real = [folder('t'), folder('m')], link = real.map((f) => { fs.symlinkSync(f, `${f}l`); return `${f}l`; });
@@ -323,11 +323,11 @@ test('W7 a walk has the lowest priority; a name it can\'t read leaves it not who
 test('W8 a walk ends with the watch, and holds up no process that ends without a word', { skip }, async (t) => {
   const root = folder('p'), temp = folder('t'), dir = folder('d'); let out = 0, stopped = 0; T();
   fs.mkdirSync(B.tempFolder(temp, B.id('worker', root, 'kit-1-a')), { recursive: true });
-  const w = memory.boundsWatch.start(() => {}, async () => [{ root, name: 'p' }], { dir, every: 20, temp, tmp: folder('m'), walk: () => { out++; return { done: new Promise(() => {}), used: () => 0, stop: () => { stopped++; } }; },
+  const w = boundsFile.boundsWatch.start(() => {}, async () => [{ root, name: 'p' }], { dir, every: 20, temp, tmp: folder('m'), walk: () => { out++; return { done: new Promise(() => {}), used: () => 0, stop: () => { stopped++; } }; },
     read: async () => [{ pid: 9, ppid: 1, sid: 9, start: 9, words: ['node'], env: { HOME: root, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: '/', memory: 1 }] }); t.after(() => w.stop());
   await until(() => out === 1, 'a walk'); w.stop(); assert.equal(stopped, 1, 'it ends with the watch');
   // a walk that takes 30 seconds, in a process that has nothing else to do
-  const code = `const { boundsTemp: T } = await import(${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/memory.mjs', import.meta.url).href)}); T.walker = "require('node:worker_threads').parentPort.postMessage({ tid: 0 }); setTimeout(() => {}, 30000)"; T.walk([], 1); setTimeout(() => {}, 1000);`;
+  const code = `const { boundsTemp: T } = await import(${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/bounds.mjs', import.meta.url).href)}); T.walker = "require('node:worker_threads').parentPort.postMessage({ tid: 0 }); setTimeout(() => {}, 30000)"; T.walk([], 1); setTimeout(() => {}, 1000);`;
   const from = performance.now(), r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 25000 });
   assert.equal(r.status, 0, `it ends by itself: ${r.signal ?? r.stderr}, after ${Math.round(performance.now() - from)} ms`);
 });
@@ -388,7 +388,7 @@ test('T6 a session whose temp path is too long for a folder of its own: its temp
 });
 
 test('T7 what is known of a session is let go a minute after it ended', { skip }, async (t) => {
-  const was = T().FILES; memory.boundsTemp.FILES = 1; t.after(() => { memory.boundsTemp.FILES = was; });
+  const was = T().FILES; boundsFile.boundsTemp.FILES = 1; t.after(() => { boundsFile.boundsTemp.FILES = was; });
   const x = of(t, { walk: true }), [a, b] = ['kit-1-a', 'kit-2-b'].map(x.session), h = await hand(t), g = await hand(t); x.has(a, h); x.has(b, g);
   await h.tell('write', path.join(x.own(a), 'f'), 20); near(x.look().get(a).temp, 20 * MB, 'the one file that is followed'); await x.walks[0].give({ bytes: 20 * MB });
   const s = x.sessions.get(a); x.sessions.delete(a); x.gone(h); x.look(); x.clock.t = 60001; x.look();
@@ -418,7 +418,7 @@ test('B1 the box\'s boot cleanup leaves the sessions\' folders where the hub ran
 });
 
 test('N1 nothing is signalled: a session far over both bounds runs on and has no line but its peak, and the code can signal nothing', { skip }, async (t) => {
-  const W = memory.boundsWatch, code = [...Object.values(T()), ...Object.values(W)].filter((v) => typeof v === 'function' || (typeof v === 'string' && v.includes('\n'))).map(String).join('\n');
+  const W = boundsFile.boundsWatch, code = [...Object.values(T()), ...Object.values(W)].filter((v) => typeof v === 'function' || (typeof v === 'string' && v.includes('\n'))).map(String).join('\n');
   assert.ok(code.includes('opendirSync') && code.includes('realpathSync'));
   assert.doesNotMatch(code, /\bkill|SIG[A-Z]{3}|\bspawn|\bfork\b|\bexec(File|Sync)|process\[|unlink\(p|\brm(Sync|dir)?\(/);
   const temp = folder('t'), tmp = folder('m'), dir = folder('d'), root = folder('p'), id = B.id('worker', root, 'kit-1-a'), own = B.tempFolder(temp, id), h = await hand(t);

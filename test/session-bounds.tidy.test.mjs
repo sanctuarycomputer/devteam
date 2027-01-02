@@ -12,7 +12,7 @@ import path from 'node:path';
 import { hasTmux, write } from './lib/kit.mjs';
 import { pruneFixture, linux, key, age, pause, of, sid, alive, waitGone } from './lib/prune-fixture.mjs';
 import { cliRead } from './lib/cli-source.mjs';
-import { sessionBounds } from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import { sessionBounds } from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 
 const skip = !linux && 'machine prune acts only where it can read /proc';
 const uid = process.getuid?.() ?? 0;

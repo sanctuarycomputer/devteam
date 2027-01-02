@@ -1,4 +1,4 @@
-// Stopping (kit-2207, boundsStop and boundsWatch.over in lib/hub/memory.mjs): the job that puts a session over its bound is
+// Stopping (kit-2207, boundsStop and boundsWatch.over in lib/hub/bounds.mjs): the job that puts a session over its bound is
 // ended, and nothing else is.
 //   S1 and on   a runaway by processes and by memory, one of orphans, one under `timeout`, and what is beside it
 //   K1 and on   who is only reported, who has twice the bound, a check, and what is told when nothing could be stopped
@@ -16,11 +16,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { kit } from './lib/kit.mjs';
-import * as memory from '../docs/devteam/scripts/lib/hub/memory.mjs';
+import * as boundsFile from '../docs/devteam/scripts/lib/hub/bounds.mjs';
 import { FEW, GROWER, HOLDS, MB, SPAWNER, bed, having, lives, proc, until, wait } from './fixtures/session-bounds/case-processes.mjs';
 
-const { sessionBounds: B, sessionJobs: J, boundsWatch: W } = memory;
-const STOP = () => { assert.ok(memory.boundsStop, 'lib/hub/memory.mjs has no boundsStop'); return memory.boundsStop; };
+const { sessionBounds: B, sessionJobs: J, boundsWatch: W } = boundsFile;
+const STOP = () => { assert.ok(boundsFile.boundsStop, 'lib/hub/bounds.mjs has no boundsStop'); return boundsFile.boundsStop; };
 const skip = fs.existsSync('/proc/self/stat') ? false : 'needs /proc';
 const MIN = 60000;
 const mine = { DEVTEAM_TEST: '1', DEVTEAM_TEST_BOUNDS_ROOT: String(process.pid) };
@@ -362,7 +362,7 @@ test('N2 a session over both of its bounds is told of once, with a line for each
 });
 
 test('N3 a stop past the third is told without "of 3"', () => {
-  STOP(); const text = (count) => memory.boundsTell.text({ session: 'aaaaaaaa', kind: 'worker', name: 'kit-1' }, { over: 'processes', used: 612, bound: 600 }, 610, { count, of: 3 });
+  STOP(); const text = (count) => boundsFile.boundsTell.text({ session: 'aaaaaaaa', kind: 'worker', name: 'kit-1' }, { over: 'processes', used: 612, bound: 600 }, 610, { count, of: 3 });
   assert.match(text(3), /Stop 3 of 3 in 6 hours\.$/); assert.match(text(4), /Stop 4 in 6 hours\.$/);
 });
 
@@ -387,7 +387,7 @@ test('F2 a hub killed between freezing and ending leaves nothing frozen once the
   await a.start('job', FEW(40)); await until(() => b.jobs('job').length === 40, 'it runs');
   fs.writeFileSync(path.join(machine, 'bounds.json'), JSON.stringify({ v: 1, processes: 30 }));
   // a hub whose second look, the first after the freezing, never ends
-  const src = `const { boundsWatch: W } = await import(${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/memory.mjs', import.meta.url).href)}); const real = W.reader('/proc'); let n = 0;
+  const src = `const { boundsWatch: W } = await import(${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/bounds.mjs', import.meta.url).href)}); const real = W.reader('/proc'); let n = 0;
 const read = Object.assign(async (s) => { if (++n > 1) { console.log('frozen'); await new Promise(() => {}); } return real(s); }, { used: real.used, end: real.end });
 W.start(console.log, async () => [${JSON.stringify({ root, name: 'alpha' })}], { dir: ${JSON.stringify(machine)}, read }); setInterval(() => {}, 1000);`;
   const hub = spawn(process.execPath, ['--input-type=module', '-e', src], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...mine, HOME: b.dir, DT_BED: b.id } }); let out = '';

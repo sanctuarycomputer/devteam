@@ -2,7 +2,7 @@
 
 Contract `session-jobs@1`: which processes of a session are a job, and so may be stopped. Whose a process is, what a session may use and when it is held is `session-bounds@1`; this builds on it.
 
-Provided by `sessionJobs` in `docs/devteam/scripts/lib/hub/memory.mjs`. Used by whatever stops a job. It is pure: every reading goes in as an argument, and it reads, writes and signals nothing. `test/session-jobs.contract.test.mjs` holds this document and the code to one another.
+Provided by `sessionJobs` in `docs/devteam/scripts/lib/hub/bounds.mjs`. Used by whatever stops a job. It is pure: every reading goes in as an argument, and it reads, writes and signals nothing. `test/session-jobs.contract.test.mjs` holds this document and the code to one another.
 
 It lists only what is proven to be a job. All else is counted, and left alone. So where it can't tell, a runaway goes on; the few ways in which it is the other way round are all in §5.
 

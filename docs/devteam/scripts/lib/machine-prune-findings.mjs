@@ -55,7 +55,7 @@ import { readText } from './base.mjs';
 import { realPath } from './state.mjs';
 import { repo } from './repos.mjs';
 import { safe } from './box-pins.mjs';
-import { sessionBounds } from './hub/memory.mjs';
+import { sessionBounds } from './hub/bounds.mjs';
 import { spawnSync } from 'node:child_process';
 import { tempDirs } from './recover.mjs';
 import { within } from './recover.mjs';
