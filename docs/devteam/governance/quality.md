@@ -108,6 +108,8 @@ project/reviews/<design-slug>/design-<pass>[<track>].md       design (on the pla
 Verdict: APPROVE 3f2a9c1e0d7b4a6f8c2e1d0b9a8f7e6d5c4b3a2e
 ```
 
+A blocking finding (Critical or Important) with no category word is itself a review finding, against the record: `metrics` counts it as `none`, and no self-check hint can learn from it.
+
 A ticket whose records are in home (its code in a linked repo, its records on home's `ticket/<id>`) has one more line in each final review record: `- Records: <full sha>`, the home commit of the records the reviewer read. The verdict names the code's commit in the linked repo, and this line names the records' commit in home. That commit must hold at the records head by the same rule. `check-ticket`, `merge` and `merge --landed` refuse a final without it.
 
 ```markdown
