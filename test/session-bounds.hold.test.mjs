@@ -119,7 +119,7 @@ test('E6 stops that are long gone from disk, and so is their clear, count no mor
 test('E7 a third stop that is for temp files ends the agent too, and the files stay', { skip }, async (t) => {
   const clock = { t: Date.now() - 3 * DAY }, b = await bed(); t.after(b.end);
   const machine = path.join(b.dir, 'machine'), tmp = path.join(b.dir, 'tmp'), file = path.join(tmp, 'big'), root = b.project('alpha'), a = await b.session(root, 'kit-1-a'), c = await b.session(root, 'kit-2-c');
-  const WRITER = [process.execPath, '-e', "const fs = require('fs'), fd = fs.openSync(process.argv[1], 'a'), b = Buffer.alloc(4 * 2 ** 20, 1); let n = 0; setInterval(() => { if (n < 80) { fs.writeSync(fd, b); n += 4; } }, 20)", file];
+  const WRITER = [process.execPath, '-e', "const fs = require('fs'), fd = fs.openSync(process.argv[1], 'a'), b = Buffer.alloc(4 * 2 ** 20, 1); let n = 0; setInterval(() => { if (n < 800) { fs.writeSync(fd, b); n += 4; } }, 20)", file];
   fs.mkdirSync(machine); fs.mkdirSync(tmp); fs.writeFileSync(path.join(machine, 'bounds.jsonl'), jsonl([2, 1].map((h) => stop(root, 'kit-1-a', 'worker', clock.t - h * HOUR))));
   const w = b.watch({ clock, machine, tmp, bounds: { tmp: 40 * 2 ** 20 } }); await until(() => w.looks > 3, 'looks'); assert.ok(lives(a.agent), 'two stops end no agent');
   await a.start('fills', WRITER); await until(() => w.lines().length === 3, 'the third stop'); await until(() => !lives(a.agent), 'the agent is ended');
