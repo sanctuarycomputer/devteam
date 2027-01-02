@@ -595,7 +595,7 @@ test('S1 a session\'s totals: its processes, its private memory and its agents',
 
 test('B1 the defaults on a 96 GB and an 8 GB machine are the design\'s', () => {
   const B = part('bounds');
-  const plain = { off: false, processes: 800, temp: 10 * GB, tmp: 512 * MB, set: [], problem: null };
+  const plain = { off: false, processes: 800, temp: 12 * GB, tmp: 512 * MB, set: [], problem: null };
   assert.deepEqual(B.bounds(null, { memory: 96 * GB, volume: 1000 * GB, tmpLimit: 2 * GB }), { ...plain, memory: 16 * GB, marks: { tmp: GB, volume: 50 * GB, memory: Math.floor(96 * GB * 0.85) } });
   assert.deepEqual(B.bounds(null, { memory: 8 * GB, volume: 200 * GB }), { ...plain, memory: 4 * GB, marks: { tmp: null, volume: 20 * GB, memory: Math.floor(8 * GB * 0.85) } });
   assert.deepEqual(B.bounds(null), { ...plain, memory: 4 * GB, marks: { tmp: null, volume: null, memory: null } });
@@ -825,7 +825,7 @@ test('D2 the document\'s defaults are the code\'s, on both of its machines', () 
   assert.deepEqual(table.map(([name]) => name.split(',')[0]), ['processes', 'memory', 'temp', 'tmp', 'marks.tmp', 'marks.volume', 'marks.memory']);
   assert.deepEqual(table.map((r) => r[2]), of(B.bounds(null, { memory: 96 * GB, volume: 1024 * GB, tmpLimit: 2 * GB })));
   assert.deepEqual(table.map((r) => r[3]), of(B.bounds(null, { memory: 8 * GB, volume: 200 * GB })));
-  assert.deepEqual(table.map((r) => r[1]), ['800', 'a sixth of the limit, at least 4 GB; 4 GB when unknown', '10 GB', '512 MB', '1 GB where the platform sets a limit, else null', '50 GB, or a tenth of the volume where that is less', '85% of the limit']);
+  assert.deepEqual(table.map((r) => r[1]), ['800', 'a sixth of the limit, at least 4 GB; 4 GB when unknown', '12 GB', '512 MB', '1 GB where the platform sets a limit, else null', '50 GB, or a tenth of the volume where that is less', '85% of the limit']);
 });
 
 test('D3 the document\'s fields, times and lengths are the code\'s', () => {

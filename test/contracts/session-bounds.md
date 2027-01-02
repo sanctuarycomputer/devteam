@@ -90,7 +90,7 @@ Every key but `v` may be left out. Each number is a whole number above 0.
 |---|---|---|---|
 | `processes` | 800 | 800 | 800 |
 | `memory` | a sixth of the limit, at least 4 GB; 4 GB when unknown | 16 GB | 4 GB |
-| `temp` | 10 GB | 10 GB | 10 GB |
+| `temp` | 12 GB | 12 GB | 12 GB |
 | `tmp` | 512 MB | 512 MB | 512 MB |
 | `marks.tmp` | 1 GB where the platform sets a limit, else null | 1 GB | null |
 | `marks.volume`, the least free space | 50 GB, or a tenth of the volume where that is less | 50 GB | 20 GB |
