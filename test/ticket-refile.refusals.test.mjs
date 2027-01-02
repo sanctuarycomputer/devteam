@@ -185,6 +185,9 @@ test('R14 a refusal for want of the yes says what to do next: ask, ask again and
   assert.match(next(asked(200, {}, null)), new RegExp(`no --approved was given\\. ${Q(200)} asks the owner for it already: wait for their answer`));
   assert.match(next(asked(200)), new RegExp(`no --approved was given\\. ${Q(200)} is the owner's yes to it: give --approved ${Q(200)}`));
   assert.match(next([...asked(200), held(300, 'park', 'run'), held(310, 'park', 'park')]), /no --approved was given\. Ask: ask .* --new-because "the hold over this ticket changed after your earlier yes"/);
+  // the same yes, and a no given at the same instant to a question asked before it: the no is their word
+  const both = (n, answer) => set(320, 'owner', { type: 'question', id: Q(n), answer });
+  assert.match(next([...asked(190, {}, null), ...asked(200, {}, null), held(300, 'park', 'run'), held(310, 'park', 'park'), both(190, 'No'), both(200, 'Yes')]), new RegExp(`${Q(190)} was answered "No"\\. Their answer stands`));
   for (const said of ['No', 'Not now', 'Keep it where it is']) assert.match(next(asked(200, {}, said)), new RegExp(`no --approved was given\\. ${Q(200)} was answered "${said}"\\. Their answer stands`), said);
   const pick = (answer) => [...asked(200, { choices: [{ label: 'Yes' }, { label: 'Keep it parked' }] }, null), set(201, 'owner', { type: 'question', id: Q(200), answer, choice: answer })];
   assert.match(next(pick('Keep it parked')), /Their answer stands/);
