@@ -70,6 +70,8 @@ test('E1 the third stop in 6 hours ends the agent, and its worktree, branch and 
   const a = await b.session(root, 'kit-1-a'), c = await b.session(root, 'kit-2-c'), z = await b.session(b.project('beta'), 'kit-1-a');
   const w = b.watch({ clock, bounds: { processes: 50 } });
   await thrice(b, w, clock, a, 2); await until(() => w.looks > 5, 'looks'); assert.ok(lives(a.agent), 'two stops end no agent');
+  // who has two stops is not closed by another's: not a by c's, nor c by a's third
+  await thrice(b, w, clock, c, 2); assert.ok(lives(a.agent), "a neighbour's stop ends no agent");
   await thrice(b, w, clock, a, 1, 3);
   await until(() => !lives(a.agent), 'the agent is ended');
   await wait(600);
