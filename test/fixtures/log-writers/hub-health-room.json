@@ -1,0 +1,9 @@
+{
+  "module": "hub/health-room.mjs",
+  "functions": {
+    "startGate": {
+      "kind": "plain",
+      "why": "Whether the session is held is read from the machine's stops and clears, which are files beside the hub's memory record, and not from the log. The line says what was cleared, and by whose words."
+    }
+  }
+}

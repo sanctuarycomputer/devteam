@@ -244,6 +244,8 @@ test('presence A30: through a real gateway, dashboard and hub, two people each s
   // each one's mouse on the same card: the other's cursor on that card, at the same fraction across it
   for (const p of [a, b]) await p.ev("void (location.hash = '#board')");
   for (const p of [a, b]) await until(() => p.ev("!document.body.classList.contains('peek-open')"), 'the peek closed');
+  // the card drawn on both Boards: only Ann's was waited for, and Bo's data can come after his face and his peek (kit-2399)
+  for (const p of [a, b]) await BOARD(p);
   const sel = CARD(ids.ticket);
   for (const [from, to, name, x] of [[a, b, 'Ann', 0.25], [b, a, 'Bo', 0.75]]) {
     const r = await centre(from, sel);

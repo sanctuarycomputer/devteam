@@ -6,7 +6,7 @@
 //               none that holds up an end
 //   T1 to T7    whose an entry of /tmp is
 //   B1          the box's boot cleanup
-//   N1          nothing is signalled
+//   N1          nothing that is no job is signalled
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -90,7 +90,7 @@ test('C1 the last look and the hour\'s peaks have each session\'s temp folder an
     assert.equal(s.project, roots[i].name);
     near(s.temp, du(x.own), 'its folder'); near(s.tmp, du(x.entry), 'its share of /tmp');
     assert.deepEqual([p.temp, p.tmp], [s.temp, s.tmp], 'the peaks');
-    assert.equal(s.share, Math.max(s.tmp / (512 * MB), s.temp / (10240 * MB), 1 / 600), 'the most of a bound');
+    assert.equal(s.share, Math.max(s.tmp / (512 * MB), s.temp / (12288 * MB), 1 / 600), 'the most of a bound');
   }
   // the hour's line has them
   clock.t = Date.parse('2026-12-31T11:59:00Z');
@@ -246,7 +246,7 @@ test('W2 a lower bound over the bound counts; under it, the look says that it is
   let n = Date.parse('2026-12-31T10:00:00Z');
   const walk = (paths) => ({ done: Promise.resolve({ bytes: (paths[0].endsWith(ids[0]) ? 150 : 50) * MB, big: [], whole: false, cut: true }), stop() {} });
   const row = (i) => ({ pid: h.pid + i, ppid: 1, sid: 1, start: h.start, words: ['node'], env: { HOME: root, ROLE: 'worker', TICKET: ['kit-1-a', 'kit-2-b'][i] }, cwd: '/', memory: 1 });
-  const w = W.start(() => {}, async () => [{ root, name: 'p' }], { dir, now: () => (n += 1000), every: 20, temp, tmp: folder('m'), walk, read: async () => [row(0), row(1)] });
+  const w = W.start(() => {}, async () => [{ root, name: 'p' }], { dir, now: () => (n += 1000), every: 20, temp, tmp: folder('m'), walk, tell: { add() {}, once() {}, look: async () => {} }, read: async () => [row(0), row(1)] });
   t.after(() => w.stop());
   const s = await until(() => { const l = text(path.join(dir, 'bounds-look.json')); const o = l && JSON.parse(l).sessions; return o?.length === 2 && o.every((y) => y.temp) && o; }, 'both');
   assert.deepEqual(s.map((y) => [y.temp / MB, y.unmeasured, y.share]), [[150, undefined, 1.5], [50, ['temp'], 0.5]]);
@@ -417,7 +417,7 @@ test('B1 the box\'s boot cleanup leaves the sessions\' folders where the hub ran
   x.clock.t += 3600000; x.look(); await wait(20); assert.deepEqual(x.said, ['the watch: the temp folder\'s time could not be set: EPERM']);
 });
 
-test('N1 nothing is signalled: a session far over both bounds runs on and has no line but its peak, and the code can signal nothing', { skip }, async (t) => {
+test('N1 what is not known to be a job is not signalled: a session far over both bounds runs on and has no line but its peak, and the code can signal nothing', { skip }, async (t) => {
   const W = boundsFile.boundsWatch, code = [...Object.values(T()), ...Object.values(W)].filter((v) => typeof v === 'function' || (typeof v === 'string' && v.includes('\n'))).map(String).join('\n');
   assert.ok(code.includes('opendirSync') && code.includes('realpathSync'));
   assert.doesNotMatch(code, /\bkill|SIG[A-Z]{3}|\bspawn|\bfork\b|\bexec(File|Sync)|process\[|unlink\(p|\brm(Sync|dir)?\(/);
@@ -425,7 +425,7 @@ test('N1 nothing is signalled: a session far over both bounds runs on and has no
   fs.mkdirSync(own, { recursive: true }); fs.writeFileSync(path.join(dir, 'bounds.json'), JSON.stringify({ v: 1, temp: MB, tmp: MB }));
   await h.tell('write', path.join(own, 'a'), 20); await h.tell('write', path.join(tmp, 'b'), 20);
   let n = Date.parse('2026-12-31T10:00:00Z');
-  const w = W.start(() => {}, async () => [{ root, name: 'p' }], { dir, now: () => (n += 1000), every: 20, temp, tmp, read: async () => [{ pid: h.pid, ppid: 1, sid: 1, start: h.start, words: ['node'], env: { HOME: root, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: '/', memory: 1 }] });
+  const w = W.start(() => {}, async () => [{ root, name: 'p' }], { dir, now: () => (n += 1000), every: 20, temp, tmp, tell: { add() {}, once() {}, look: async () => {} }, read: async () => [{ pid: h.pid, ppid: 1, sid: 1, start: h.start, words: ['node'], env: { HOME: root, ROLE: 'worker', TICKET: 'kit-1-a' }, cwd: '/', memory: 1 }] });
   t.after(() => w.stop());
   await until(() => { const l = text(path.join(dir, 'bounds-look.json')); return l && JSON.parse(l).sessions[0]?.share >= 20; }, 'far over'); await wait(300);
   await h.tell('write', path.join(own, 'a'), 1);

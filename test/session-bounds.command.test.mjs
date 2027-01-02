@@ -59,9 +59,9 @@ const under = (r, title) => { const i = r.lines.indexOf(title); assert.ok(i >= 0
 
 test('V1 each bound is shown, with whether it is the default', () => {
   const m = machine({ 'bounds.json': JSON.stringify({ v: 1, processes: 900, tmp: 256 * MB }) });
-  assert.deepEqual(under(ok(run(m, [])), 'what one session may use:'), ['processes 900 (set here; the default is 800)', 'memory 16 GB (the default)', 'temp 10 GB (the default)', 'tmp 256 MB (set here; the default is 512 MB)']);
+  assert.deepEqual(under(ok(run(m, [])), 'what one session may use:'), ['processes 900 (set here; the default is 800)', 'memory 16 GB (the default)', 'temp 12 GB (the default)', 'tmp 256 MB (set here; the default is 512 MB)']);
   const j = JSON.parse(ok(run(m, ['--json'])).out);
-  assert.deepEqual([j.bounds, j.set, j.defaults.processes], [{ processes: 900, memory: 16 * GB, temp: 10 * GB, tmp: 256 * MB }, ['processes', 'tmp'], 800]);
+  assert.deepEqual([j.bounds, j.set, j.defaults.processes], [{ processes: 900, memory: 16 * GB, temp: 12 * GB, tmp: 256 * MB }, ['processes', 'tmp'], 800]);
   assert.deepEqual(JSON.parse(ok(run(m, ['tmp=default', '--json'])).out).set, ['processes'], 'a change gives the same with --json');
 });
 
