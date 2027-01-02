@@ -9,6 +9,7 @@ import { PRUNE_DU_BUDGET_MS } from './machine-prune.mjs';
 import { PRUNE_RULES } from './machine-prune.mjs';
 import { TMUX_TIMEOUT_MS } from './base.mjs';
 import { argv } from './state.mjs';
+import { boundsCommand } from './hub/bounds.mjs';
 import { commonDir } from './state.mjs';
 import { die } from './base.mjs';
 import { dutyState } from './chores.mjs';
@@ -23,6 +24,7 @@ import { loadSettings } from './settings.mjs';
 import { machineProjects } from './recover.mjs';
 import { machineUsage } from './recover.mjs';
 import { mainRoot } from './state.mjs';
+import { memoryFile } from './hub/memory.mjs';
 import { nowIso } from './base.mjs';
 import { onBox } from './hub/operator.mjs';
 import { out } from './base.mjs';
@@ -70,6 +72,7 @@ import { realPathMade } from './state.mjs';
 import { report } from './log-rules.mjs';
 import { runPath } from './state.mjs';
 import { safe } from './box-pins.mjs';
+import { sessionBounds } from './hub/bounds.mjs';
 import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import { warn } from './base.mjs';
@@ -749,6 +752,13 @@ export function pruneTick() {
 // What the machine's last full run found for this project, each finding once (by its key, so the same
 // ask isn't printed after every daily run). Its finished worktrees are its own tick's to tidy.
 export function pruneNeedsHere() {
+  { // First this project's sessions that are held (session-bounds@1, 7), at every tick until they are cleared. Each line has its
+    // name only when that gives its id for this very project.
+    const C = boundsCommand, h = C.holds(path.dirname(memoryFile())), root = realPath(mainRoot), now = Date.now();
+    if (h.problem) warn(`${h.problem}: whether a session is held can't be told`);
+    const mine = h.problem || h.off ? [] : [...new Map(h.stops.map((l) => [l.session, l])).values()].filter((l) => l.name && sessionBounds.id(l.kind, root, l.name) === l.session && h.of({ id: l.session, kind: l.kind }, now).held);
+    for (const l of mine) out(`held: ${l.kind} ${l.name} is ${C.why(h, { id: l.session, kind: l.kind }, now).join(' ')}. Fix the cause, then start it with: ${l.kind} ${l.name} --resume --cleared "<what changed>"`);
+  }
   let st;
   try { st = readJson(pruneStateFile()); } catch { return; }
   if (!isObj(st) || !Array.isArray(st.needs)) return;
