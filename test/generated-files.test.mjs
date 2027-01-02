@@ -194,10 +194,10 @@ test('F3 check-ticket lets only a ticket that names the exact path, judged since
     F.g(['fetch', '-q', 'origin'], F.old);
     const parts = [`${P}#one`, `${P}#two`];
     const partOne = mk('api-07-one', parts, { [P]: tool2(2, 1), 'docs/devteam/project/tickets/api-07-one/spec.md': 'spec\n' });
-    const partTwo = mk('api-08-two', parts, { [P]: tool2(1, 2) });
+    const partTwo = mk('api-08-two', [...parts, `${P}#+three`], { [P]: tool2(1, 2) });
     for (const id of ['api-07-one', 'api-08-two']) judge(F, id, parts[0]);
     assert.equal(gate(F, 'api-07-one', partOne), '', 'a judged part may change, and the ticket\'s own records');
-    assert.match(gate(F, 'api-08-two', partTwo), /changes parts of api\/tool\.js that no judged entry of the ticket names: .*two.*ticket judge api-08-two "api\/tool\.js#two" --why/, 'a part named and not judged: the advice is to judge it');
+    assert.match(gate(F, 'api-08-two', partTwo), /changes parts of api\/tool\.js that no judged entry of the ticket names: .*two.*not judged: api\/tool\.js#two, api\/tool\.js#\+three; ticket judge api-08-two "<entry>" --why/, 'a part named and not judged: the advice is to judge it, and names each');
     const region = mk('api-09-region', ['api/app.js'], { [P]: tool2(1, 1, 2) });
     assert.match(gate(F, 'api-09-region', region), tool(P, 'a generator', "its touches don't name that exact path"), 'a generated region in it lets nothing through');
     // another component's ticket, and two such files: each named once, and not as off its line too
