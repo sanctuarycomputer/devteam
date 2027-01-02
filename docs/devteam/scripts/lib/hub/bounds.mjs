@@ -866,7 +866,7 @@ export const boundsWatch = {
         if (rows.some((o) => o.groups.length)) groups.set(s.id, [...new Set(rows.flatMap((o) => o.groups))]);
       }
       if (!groups.size) return lines;
-      const ended = await stop.run(got, groups, { at: t, stops, again: async () => { const l = await judge((f) => f()); if (l) last = { ...last, ...l }; return l; } });
+      const ended = await stop.run(got, groups, { at: t, stops: owed.filter((l) => l.type === 'stop'), again: async () => { const l = await judge((f) => f()); if (l) last = { ...last, ...l }; return l; } });
       for (const [s, rows] of todo) {
         const e = ended.get(s.id); if (!e && groups.has(s.id)) { const n = (had.get(s.id) ?? 0) + 1, say1 = (why) => boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why }); lefts.set(s.id, n); tell.once(undefined, `${s.id} left`, say1('left')); if (n >= boundsTell.STUCK) tell.once(rootOf(s), `${s.id} stuck`, say1('stuck')); }
         for (const o of e ? rows.filter((x) => x.groups.length) : []) {
@@ -1021,7 +1021,7 @@ export const boundsCommand = {
     if (no) return no;
     try {
       fs.writeFileSync(tmp, ''); fs.rmSync(tmp);
-      then();
+      try { then(); } catch (e) { return `the log can't be written (${e.code ?? e.message})`; }
       return withLock(file, () => {
         const { stops, clears, problem } = C.holds(dir);
         if (problem) return problem;
@@ -1152,15 +1152,21 @@ export const boundsStop = {
     const deaf = (why) => { if (why && !unread) say(`the watch: what is frozen can't be read, and is tried again at each look: ${why}`); unread = !!why; };
     const free = (list) => { deaf(list.map(cont).find(Boolean)); if (!unread) try { fs.unlinkSync(file); } catch {} };
     // The agents of sessions that are held now: asked to end, and ended after askMs. One that is still there then is tried again
-    // at each look (wake), for as long as it is the same process running the same program. Where that can't be told it waits.
+    // at each look (wake), for as long as it is the same process running the same program. Where that can't be told it waits,
+    // and isn't asked any more once its session was cleared, nor while who is held can't be read or bounds are off.
     const is = (p) => { const s = stat(p.pid); return s?.start === p.start && s.mark === p.mark && !s.ended; }, there = (p) => !!stat(p.pid)?.blind || is(p);
-    const shut = () => { closing = closing.filter(there); for (const p of closing) if (is(p) && may(p.pid) && signal(p.pid, p.asked ? 'SIGKILL' : 'SIGTERM')) p.asked = true; };
+    const shut = () => {
+      closing = closing.filter(there); if (!closing.length) return;
+      const { clears, problem, off } = boundsCommand.holds(path.dirname(file)), now = performance.now();
+      closing = closing.filter((p) => p.asked !== undefined || !clears.some((c) => c.session === p.session && Date.parse(c.at) >= p.at));
+      for (const p of closing) if ((p.asked === undefined ? !problem && !off : now - p.asked >= askMs) && is(p) && may(p.pid) && signal(p.pid, p.asked === undefined ? 'SIGTERM' : 'SIGKILL')) p.asked ??= now;
+    };
     const close = async (agents) => {
       closing.push(...agents); shut();
       for (const end = performance.now() + askMs; agents.some(there) && performance.now() < end;) await new Promise((r) => setTimeout(r, 20));
       shut();
     };
-    // whether the stop at `at` makes s held. Its line isn't written yet, and those of stops, the watch's own, may not be (a full disk)
+    // whether the stop at `at` makes s held. Its line isn't written yet, nor are those of stops (a full disk)
     const holds = (s, at, stops) => { const h = boundsCommand.holds(path.dirname(file)); return !h.problem && sessionBounds.held(s, { stops: [...h.stops, ...stops, { type: 'stop', session: s.id, at: new Date(at).toISOString(), over: 'processes' }], clears: h.clears, now: at }).held; };
     const wake = () => { // at each look: what a hub that was killed in the middle of a stop had frozen
       shut();
@@ -1204,7 +1210,7 @@ export const boundsStop = {
         count(send(theirs().filter((p) => held.has(key(p))).reverse(), 'SIGKILL'));
       } finally { if (held.size || !unread) free([...held].filter(([k]) => !counted.has(k)).map(([, p]) => p)); }
       const over = [...ended.keys()].map((id) => look.sessions.get(id)).filter((s) => s && holds(s, at, stops));
-      await close(over.flatMap((s) => s.agents.map((pid) => look.table.get(pid))).filter(Boolean).map(({ pid, start, mark }) => ({ pid, start, mark })));
+      await close(over.flatMap((s) => s.agents.map((pid) => look.table.get(pid)).filter(Boolean).map(({ pid, start, mark }) => ({ pid, start, mark, session: s.id, at }))));
       return ended;
     };
     return { track, wake, run };

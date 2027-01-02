@@ -106,6 +106,16 @@ test('E5 the third stop ends the agent also while the stops file can\'t be writt
   fs.chmodSync(f, 0o644); await until(() => w.lines().length === 3, 'the lines, once they can be written');
 });
 
+test('E6 stops that are long gone from disk, and so is their clear, count no more', { skip }, async (t) => {
+  const b = await bed(); t.after(b.end);
+  const now = Date.now(), machine = path.join(b.dir, 'machine'), a = await b.session(b.project('alpha'), 'kit-1-a'), id = a.id('worker');
+  fs.mkdirSync(machine); fs.writeFileSync(path.join(machine, 'bounds.jsonl'), jsonl([2, 1, 0].map((h) => ({ v: 1, type: 'stop', at: iso(now - 40 * DAY - h * HOUR), session: id, kind: 'worker', over: 'memory' }))));
+  const clears = (l) => fs.writeFileSync(path.join(machine, 'bounds-starts.json'), JSON.stringify({ v: 1, clears: l })); clears([{ at: iso(now - 39 * DAY), session: id }]);
+  const w = b.watch({ machine, bounds: { processes: 50 } }); await until(() => !w.lines().length, 'the old lines are gone', 10000); clears([]);
+  await a.start('r1', FEW(70)); await until(() => w.lines().length === 1, 'its one stop'); await wait(600);
+  assert.ok(lives(a.agent), 'one stop ends no agent');
+});
+
 // boundsStop over a made-up /proc: agent 10 of a held worker, and job 20
 const made = (t, { deaf = false, sent = [], kind = 'worker', env = {}, askMs = 60, onKill } = {}) => {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'sh-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -137,8 +147,21 @@ test('E3 the agent is asked to end, and killed when it has not after the wait; o
   stuck.gone(10); stuck.s.wake(); assert.equal(toAgent(stuck).length, 3, 'and no more once it has gone');
   // whose process 10 is can't be read once the job is ended: no signal, until it can be read and is the agent
   for (const [back, then] of [[{}, ['SIGTERM']], [{ start: 99 }, []]]) {
-    const u = made(t, { onKill: (pid, sig) => { if (pid === 20 && sig === 'SIGKILL') u.blind(10); } }); await u.run(); u.s.wake(); assert.deepEqual(toAgent(u), [], 'one that can\'t be read gets no signal');
-    u.gone(10); u.put(10, { ppid: 9, ...back }); u.s.wake(); assert.deepEqual(toAgent(u), then, JSON.stringify(back));
+    const u = made(t, { deaf: true, onKill: (pid, sig) => { if (pid === 20 && sig === 'SIGKILL') u.blind(10); } }); await u.run(); u.s.wake(); assert.deepEqual(toAgent(u), [], 'one that can\'t be read gets no signal');
+    u.gone(10); u.put(10, { ppid: 9, ...back }); u.s.wake(); u.s.wake(); assert.deepEqual(toAgent(u), then, `the next looks: ${JSON.stringify(back)}`);
+    await wait(80); u.s.wake(); assert.deepEqual(toAgent(u), then.length ? ['SIGTERM', 'SIGKILL'] : [], 'killed only once its own wait is over');
+  }
+  // cleared before it could be asked: left alone. Cleared after it was asked: it still ends
+  for (const [asked, sigs] of [[false, []], [true, ['SIGTERM', 'SIGKILL', 'SIGKILL']]]) {
+    const u = made(t, { onKill: (pid, sig) => { if (pid === 20 && sig === 'SIGKILL' && !asked) u.blind(10); return pid === 10; } }); await u.run();
+    fs.writeFileSync(path.join(u.dir, 'bounds-starts.json'), JSON.stringify({ v: 1, clears: [{ at: iso(u.now + 1000), session: u.id }] }));
+    if (!asked) { u.gone(10); u.put(10, { ppid: 9 }); } u.s.wake(); assert.deepEqual(toAgent(u), sigs, `cleared, asked before: ${asked}`);
+  }
+  // not asked yet, and who is held can't be read by then, or bounds are off: it waits, and is asked once they are as they were
+  for (const [f, bad, good] of [['bounds-starts.json', '{"v":1,"cle', '{"v":1}'], ['bounds.json', '{"v":1,"off":true}', '{"v":1}']]) {
+    const u = made(t, { onKill: (pid, sig) => { if (pid === 20 && sig === 'SIGKILL') u.blind(10); } }); await u.run(); u.gone(10); u.put(10, { ppid: 9 });
+    fs.writeFileSync(path.join(u.dir, f), bad); u.s.wake(); assert.deepEqual(toAgent(u), [], `no late signal: ${f}`);
+    fs.writeFileSync(path.join(u.dir, f), good); u.s.wake(); assert.deepEqual(toAgent(u), ['SIGTERM'], `asked after all: ${f}`);
   }
   // in a test, only what stands under the named process: the job does, the agent doesn't
   const g = made(t, { env: { DEVTEAM_TEST_BOUNDS_ROOT: '10' } }); await g.run(); assert.ok(g.sent.length); assert.deepEqual(toAgent(g), [], 'an agent outside the test is left');
@@ -154,6 +177,7 @@ test('E4 a session that was cleared is closed again by one more stop; where who 
   const late = made(t); late.write([12, 11.5, 11]); fs.writeFileSync(path.join(late.dir, 'bounds-starts.json'), JSON.stringify({ v: 1, clears: [{ at: iso(late.now - 7 * HOUR), session: late.id }] }));
   await late.run(); assert.deepEqual(toAgent(late), [], 'later than that it is the first of three');
   const u = made(t); fs.writeFileSync(path.join(u.dir, 'bounds-starts.json'), '{"v":1,'); await u.run(); assert.deepEqual(toAgent(u), [], 'the clears can\'t be read');
+  fs.writeFileSync(path.join(u.dir, 'bounds-starts.json'), '{"v":1}'); u.s.wake(); assert.deepEqual(toAgent(u), [], 'nor is it closed later for a stop of then');
 });
 
 test('G1 each way to start a held worker or planner by hand is refused with why and the way out, and starts nothing', { skip: noTmux }, async (t) => {
@@ -217,7 +241,7 @@ test('C2 a clear that can\'t be written starts nothing; what else is in the file
   let n = 0;
   assert.equal(C.clear(dir, 'cccccccc', at, () => { n++; assert.ok(!fs.existsSync(`${f}.lock`), 'the act is written outside the lock'); }), null); assert.equal(n, 1);
   assert.deepEqual(JSON.parse(text(f)), { v: 1, starts: [1], clears: [{ at: old, session: 'bbbbbbbb' }, { at, session: 'cccccccc' }] }, 'the new clear, the old one that is needed, and what else was there');
-  const was = text(f); assert.match(C.clear(dir, 'dddddddd', at, () => { throw new Error('no log'); }), /can't be written \(no log\)/); assert.equal(text(f), was, 'no clear without its act');
+  const was = text(f); assert.match(C.clear(dir, 'dddddddd', at, () => { throw new Error('no log'); }), /^the log can't be written \(no log\)$/); assert.equal(text(f), was, 'no clear without its act');
   // the log refuses by ending the process
   const child = (then, more = {}) => [process.execPath, ['--input-type=module', '-e', `import { boundsCommand as C } from ${JSON.stringify(new URL('../docs/devteam/scripts/lib/hub/bounds.mjs', import.meta.url).href)}; const no = C.clear(${JSON.stringify(dir)}, 'eeeeeeee', ${JSON.stringify(at)}, () => { ${then} }); if (no) { console.log(no); process.exit(3); }`], { encoding: 'utf8', ...more }];
   assert.equal(spawnSync(...child('process.exit(7)')).status, 7); assert.equal(text(f), was); assert.deepEqual(fs.readdirSync(dir).sort(), ['bounds-starts.json', 'bounds.jsonl'], 'a start that ends at its act leaves nothing behind');
