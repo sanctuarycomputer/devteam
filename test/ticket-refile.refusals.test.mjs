@@ -4,7 +4,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { line } from './lib/kit.mjs';
-import { BASE, F, G, Q, SUP, acts, all, asked, feature, fileOf, held, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
+import { BASE, F, G, Q, SUP, acts, all, asked, feature, fileOf, goal, held, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
 
 after(() => F.done());
 
@@ -243,6 +243,24 @@ test('R16 an owner\'s hold is left only with their yes, into another hold too; a
   log([...BASE, feature('fnone', 'No goal', [], ['FN-S1']), ticket('ch-51-none', 'fnone', [], { kind: 'spike', notes: 'to learn' })]);
   ok(['fleet', 'drain', '--reason', 'a pause']);
   ok(refile('ch-02-mate', 'fpay', 'FB-S1'));
+  // a feature with no goal follows the fleet, and a goal the owner parked by itself is no part of that
+  ok(refile('ch-51-none', 'chores'));
+  // a drain of the supervisor's, and the owner then lets the goal go; a park, whoever set it
+  log([...BASE, mine, set(160, 'owner', { type: 'goal', id: G.slow, status: 'abandoned' })]);
+  need(refile('ch-02-mate', 'fpay', 'FB-S1'), /finv's work is let go and fpay's is running, so this move needs the owner's yes/);
+  log(BASE);
+  ok(['fleet', 'park', '--reason', 'a pause']);
+  need(refile('ch-02-mate', 'fpay', 'FB-S1'), /finv's work is parked and fpay's is parked, so this move needs the owner's yes/);
+  // the owner drained the fleet, and the supervisor only marked that a move
+  const fleet = (k) => set(150, 'owner', { type: 'goal', id: G[k], hold: { mode: 'drain', reason: 'later', fleet: 'f-20270101-000000000', host: 'h', prior: { mode: 'run' } } });
+  log([...BASE, fleet('slow'), fleet('run')]);
+  ok(['fleet', 'drain', '--move', '--reason', 'to another machine']);
+  need(refile('ch-02-mate', 'fpay', 'FB-S1'), /finv's work is draining and fpay's is draining, so this move needs the owner's yes/);
+  // a goal held in the line that made it: the fleet parked and unparked doesn't make that the supervisor's
+  log([...BASE, goal('born', 6, 'Held from the start', 7, { hold: { mode: 'drain', reason: 'later' } }), feature('fborn', 'Born held', [G.born], ['FN-S1']), ticket('ch-61-born', 'fborn', ['FN-S1']), ticket('ch-62-born', 'fborn', ['FN-S1'])]);
+  ok(['fleet', 'park', '--reason', 'a pause']);
+  ok(['fleet', 'unpark']);
+  need(refile('ch-61-born', 'fpay', 'FB-S1'), /fborn's work is draining and fpay's is running, so this move needs the owner's yes/);
 });
 
 test('R7 a ticket with a worker in flight is not moved under a hold', () => {
@@ -290,6 +308,9 @@ test('R10 --keep says it fits and carries the decision over; a move ends it; tic
   assert.equal(show('ch-47-void').filed.decision, undefined, 'a decision about another feature is not carried over');
   ok(['ticket', 'refile', 'ch-48-has', '--keep', '--why', 'it fits', '--decision', Q(70)]);
   assert.equal(show('ch-48-has').filed.decision, Q(70), 'the new decision takes the old one\'s place');
+  // a no to taking it away is none to keeping it, though that question names the feature it is in, as the printed one does
+  log([...BASE, ...about(60, 'ch-48-has'), ...asked(80, { ticket: 'ch-48-has', question: 'May the spike move to One page checkout? It is in Invoices.' }, 'No'), ticket('ch-48-has', 'finv', ['FA-S1'])]);
+  ok(['ticket', 'refile', 'ch-48-has', '--keep', '--why', 'it fits', '--decision', Q(60)]);
   // a planner's --decision is for a filing: an incident's fix stays the supervisor's
   const d = idAt('d', 65, 'supervisor');
   log([...BASE, ...asked(60, { class: 'incident-fix', scope: undefined, ticket: undefined, question: 'May the outage be fixed?' }), [65, 'supervisor', { type: 'decision', id: d, class: 'incident-fix', what: 'fix the incident', refs: ['ch-40-fix'], reversible: true, authority: 'answer', approved_by: Q(60) }]]);

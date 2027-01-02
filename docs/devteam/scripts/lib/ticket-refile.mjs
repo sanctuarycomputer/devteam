@@ -70,7 +70,7 @@ function decisionGiven(id, feature) {
   if (v.status !== 'answered') no(`that question is ${v.status}, so ${v.status === 'defaulted' ? 'the owner decided nothing by it' : 'it decided nothing'}`);
   if (!plainYes(v)) no(`the owner answered "${String(v.answer).slice(0, 80)}", and only their own Yes to a recommended Yes decides where ${id} belongs`);
   if (about && about !== feature) no(`that question asks about ${about}, not ${feature}`);
-  const since = overtaken(v, logGet(id) ?? { id, feature }, feature);
+  const since = yesEnded(v, logGet(id) ?? { id, feature }, feature);
   if (since) no(`after it, ${since.id} ${heardAs(since)}, so it no longer decides where ${id} belongs`);
   return cited;
 }
@@ -99,7 +99,8 @@ const holdBegan = (t) => [lastSet(t, 'feature'), lastSet(logGet(t.feature), 'goa
 // a hold of theirs, and its undo puts that back in the supervisor's name. So it is followed from line to line.
 function ownersHold(g) {
   const under = new Map(), lines = (g.updates ?? []).filter((u) => u.hold);
-  let own = !lines.length;
+  // held before its first line: in the line that made it, which only a hand writes
+  let own = !lines.length || (lines[0].hold.prior?.mode ?? 'run') !== 'run';
   for (const { hold: h, by } of lines) {
     const on = h.mode !== 'run' || !!h.pause;
     if (h.undoes) own = on && (under.get(h.undoes) ?? true);
@@ -112,8 +113,9 @@ function ownersHold(g) {
 }
 // Whether all that holds a ticket is a drain the supervisor set, which is theirs to lift.
 function supervisorsDrain(t) {
-  const closed = ticketGoals(t).length ? ['met'] : ['met', 'abandoned'];
-  const held = goalsOver(t).filter((g) => !closed.includes(g.status) && fleetModeOf(g) !== 'run');
+  // a feature with no goal follows the fleet (fleetMode), which a goal that holds itself is no part of
+  const over = ticketGoals(t).length ? (g) => g.status !== 'met' : (g) => g.hold?.fleet && !['met', 'abandoned'].includes(g.status);
+  const held = goalsOver(t).filter((g) => over(g) && fleetModeOf(g) !== 'run');
   return held.length > 0 && held.every((g) => fleetModeOf(g) === 'drain' && !ownersHold(g));
 }
 // Titles go in a command the supervisor can paste, so what a shell reads in quotes is dropped, here and where they are compared.
@@ -142,19 +144,19 @@ const scopeFeature = (v) => {
 };
 const tellsOf = (v, f) => [f, featureTitle(f)].some((w) => namedIn(`${v.question}\n${v.context}`, w));
 // Whether a question is surely about another move of its ticket. A scope typed wrong must not hide a no to this one, so it isn't
-// when its words tell of this destination, nor when the scope is the feature the ticket is in now and it was asked since the ticket came there.
+// when its words tell of this destination (unless the ticket is there already: every question about it may), nor when the scope is the feature the ticket is in now and it was asked since the ticket came there.
 const askedElsewhere = (v, t, to) => {
   const id = scopeFeature(v);
-  return !!id && id !== to && !tellsOf(v, to) && !(id === t.feature && v.asked_at > lastSet(t, 'feature'));
+  return !!id && id !== to && (to === t.feature || !tellsOf(v, to)) && !(id === t.feature && v.asked_at > lastSet(t, 'feature'));
 };
 // The owner's questions about where ticket t belongs, open or answered, in the order of their last word; of two at the same
 // instant the one that is no yes comes last.
-const lastWord = (v) => v.answered_at ?? v.asked_at;
+const saidLastAt = (v) => v.answered_at ?? v.asked_at;
 const heardAs = (v) => (v.status === 'open' ? 'asks the owner again' : `was answered "${String(v.answer).slice(0, 80)}"`);
-const askedAbout = (t) => logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status)).sort((a, b) => lastWord(a).localeCompare(lastWord(b)) || plainYes(b) - plainYes(a));
+const askedAbout = (t) => logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status)).sort((a, b) => saidLastAt(a).localeCompare(saidLastAt(b)) || plainYes(b) - plainYes(a));
 // What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a no to another move.
 // So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
-const overtaken = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && lastWord(v) >= lastWord(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to))).at(-1);
+const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to))).at(-1);
 // Why question qid is not the owner's yes to this move, or null. open: it waits for an
 // answer that would do. again: why they may be asked once more.
 function notTheYes(qid, t, to) {
@@ -179,10 +181,10 @@ function notAllowed(t, to, approved) {
   // one that doesn't say where, or says it two ways, can't be a yes to this move, but it can be a no
   const mine = asked.filter((v) => !askedElsewhere(v, t, to));
   const gap = approved ? notTheYes(approved, t, to) : null;
-  const stop = approved && !gap ? overtaken(questionView(logGet(approved)), t, to, asked) : null;
+  const stop = approved && !gap ? yesEnded(questionView(logGet(approved)), t, to, asked) : null;
   if (approved && !gap && !stop) return null;
   const why = gap?.why ?? (stop ? `after ${approved}, ${stop.id} ${heardAs(stop)}` : 'no --approved was given');
-  const yes = mine.filter((v) => !overtaken(v, t, to, asked) && !notTheYes(v.id, t, to)).at(-1);
+  const yes = mine.filter((v) => !yesEnded(v, t, to, asked) && !notTheYes(v.id, t, to)).at(-1);
   if (yes) return `${why}. ${yes.id} is the owner's yes to it: give --approved ${yes.id}`;
   const open = mine.filter((v) => v.status === 'open').at(-1), heard = mine.filter((v) => v.status === 'answered').at(-1);
   if (open) {
@@ -191,7 +193,7 @@ function notAllowed(t, to, approved) {
   }
   const stays = heard && plainYes(heard) && scopeFeature(heard) === t.feature;
   if (heard && (turnedDown(heard) || stays)) return `${why}. ${why.includes(heard.id) ? '' : `${heard.id} ${heardAs(heard)}. `}Their answer stands${heard.scope === `feature:${to}` ? '' : ', unless it was about another move: then ask about this one yourself'}`;
-  const again = heard ? notTheYes(heard.id, t, to)?.again ?? (overtaken(heard, t, to, asked) ? 'you have since said yes to something else for this ticket' : undefined) : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
+  const again = heard ? notTheYes(heard.id, t, to)?.again ?? (yesEnded(heard, t, to, asked) ? 'you have since said yes to something else for this ticket' : undefined) : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
   return `${why}. Ask: ${askForMove(t, to, again)}, then ticket refile … --approved <q-…>`;
 }
 // Every check of a re-file or a keep, on the log as it is read now. It refuses by die, or gives what to write and say.

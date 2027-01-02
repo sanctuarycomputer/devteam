@@ -37,7 +37,7 @@ export const ok = (args, role = SUP) => { const r = run(args, role); assert.equa
 export const refused = (args, words, role = SUP) => { const n = all().length, r = run(args, role); assert.notEqual(r.status, 0, `${args.join(' ')} went ahead, not refused with ${words}: ${r.out}`); assert.match(r.err, words); assert.equal(all().length, n, 'nothing was written'); };
 export const show = (id) => json(ok(['ticket', 'show', id]).out);
 
-export const G = Object.fromEntries(['run', 'slow', 'park', 'drain', 'met', 'gone'].map((k, i) => [k, idAt('g', i, 'owner')]));
+export const G = Object.fromEntries(['run', 'slow', 'park', 'drain', 'met', 'gone', 'born'].map((k, i) => [k, idAt('g', i, 'owner')]));
 export const goal = (k, i, title, priority, more = {}) => [i, 'owner', { type: 'goal', id: G[k], title, status: 'ready', priority, outcome: 'it holds', preconditions: ['first part'], ...more }];
 export const feature = (id, title, goals, stories) => [10, 'supervisor', { type: 'feature', id, title, goals, stories: stories.map((s) => ({ id: s, text: 'it works', release: 'v1.0.0' })) }];
 export const ticket = (id, f, serves, more = {}, min = 20, by = 'supervisor') => [min, by, { type: 'ticket', id, title: `Work ${id.slice(3, 5)}`, feature: f, component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves, depends_on: [], touches: [`${id}/**`], done_when: ['its check passes'], ...more }];
