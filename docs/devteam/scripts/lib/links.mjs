@@ -44,7 +44,7 @@ export const OWNER_ACTS = ['artifact-publish', 'pane-answer', 'goal-order', 'own
 // The settings a repo link may carry for itself. The first four default to the
 // project's; every other key is never inherited, so a repo with no gates is refused by merge like
 // home with none, and a per-repo key added later gets the no-inherit rule by default.
-export const REPO_KEYS = ['main_branch', 'forge', 'merge_method', 'release', 'gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions', 'project', 'records', 'worktree_copy', 'worktree_setup_always'];
+export const REPO_KEYS = ['main_branch', 'forge', 'merge_method', 'release', 'gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions', 'generated_files', 'project', 'records', 'worktree_copy', 'worktree_setup_always'];
 export const REPO_INHERITED = ['main_branch', 'forge', 'merge_method', 'release'];
 // what a repo link's maintain may turn on; linkMaintains(l, 'prs')
 export const LINK_DUTIES = ['prs', 'releases'];
@@ -55,10 +55,10 @@ export const REPO_OWN = REPO_KEYS.filter((k) => !REPO_INHERITED.includes(k));
 // records: where a ticket of this repo keeps its records (spec, plan, verification, reviews):
 // "repo", in its own project folder, landing with its code; or "home", on home's ticket/<id> in
 // home's project folder, so nothing of the project lands in the linked repo (recordsInHome).
-export const REPO_OWN_DEFAULTS = { gates: {}, worktree_setup: '', worktree_files: [], ignored_checks: [], generated_regions: [], project: 'docs/devteam/project', records: 'repo', worktree_copy: [], worktree_setup_always: false };
+export const REPO_OWN_DEFAULTS = { gates: {}, worktree_setup: '', worktree_files: [], ignored_checks: [], generated_regions: [], generated_files: [], project: 'docs/devteam/project', records: 'repo', worktree_copy: [], worktree_setup_always: false };
 export const RECORDS_WHERE = ['repo', 'home'];
 // what a gate run sees is the owner's gate-change, as for home's own keys (OWNER_SETTINGS)
-export const REPO_GATE_KEYS = ['gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions'];
+export const REPO_GATE_KEYS = ['gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions', 'generated_files'];
 export const LINK_COMMON = ['kind', 'title', 'notes', 'for', 'source'];
 // A link's title and notes reach every prompt its for matches, so each is one line of plain text
 // under a cap: a line break, a tab, or a control or bidi character would let one writer's text pass
@@ -81,10 +81,10 @@ export const LINK_TYPES = Object.assign(Object.create(null), {
   kind: 'string', title: 'string', notes: 'string', for: 'list', source: 'string', url: 'string', check: 'boolean',
   remote: 'string', path: 'string', main_branch: 'string', forge: 'string', merge_method: 'string', release: 'any',
   gates: 'object', worktree_setup: 'string', worktree_files: 'list', ignored_checks: 'list', project: 'string', records: 'string',
-  worktree_copy: 'any', worktree_setup_always: 'boolean', maintain: 'object', generated_regions: 'any',
+  worktree_copy: 'any', worktree_setup_always: 'boolean', maintain: 'object', generated_regions: 'any', generated_files: 'objects',
 });
-export const TYPE_WORDS = Object.assign(Object.create(null), { string: 'a string', boolean: 'true or false', list: 'a list of strings', object: 'an object' });
-export const typeOk = (t, v) => t === 'any' || (t === 'string' ? typeof v === 'string' : t === 'boolean' ? typeof v === 'boolean' : t === 'list' ? Array.isArray(v) && v.every((x) => typeof x === 'string') : t === 'object' ? isObj(v) : true);
+export const TYPE_WORDS = Object.assign(Object.create(null), { string: 'a string', boolean: 'true or false', list: 'a list of strings', object: 'an object', objects: 'a list of objects' });
+export const typeOk = (t, v) => t === 'any' || (t === 'string' ? typeof v === 'string' : t === 'boolean' ? typeof v === 'boolean' : t === 'list' ? Array.isArray(v) && v.every((x) => typeof x === 'string') : t === 'object' ? isObj(v) : t === 'objects' ? Array.isArray(v) && v.every(isObj) : true);
 // A value from the command line, as its field's type: a list is separate values or one JSON array
 // of strings; a boolean is true or false (anything else stays text, for validate to refuse); an
 // object is JSON; everything else is the text as typed.
@@ -93,7 +93,7 @@ export function linkValue(field, vals) {
   const one = vals.join(' ');
   if (t === 'list') { if (vals.length === 1 && one.trim().startsWith('[')) { try { const v = JSON.parse(one); if (Array.isArray(v)) return v; } catch {} } return vals; }
   if (t === 'boolean') return one === 'true' ? true : one === 'false' ? false : one;
-  if (t === 'object') { try { return JSON.parse(one); } catch { return one; } }
+  if (t === 'object' || t === 'objects') { try { return JSON.parse(one); } catch { return one; } }
   return one;
 }
 // Whether a repo checkout is where its link says and of its remote, once per process per location.

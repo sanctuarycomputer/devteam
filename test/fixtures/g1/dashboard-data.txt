@@ -3056,6 +3056,17 @@ exit 0
       "owner_only": "gate-change"
     },
     {
+      "key": "generated_files",
+      "group": "Merging and checks",
+      "name": "Files a tool writes",
+      "description": "claiming their folder doesn't cover them or make tickets wait; only a ticket that names one exactly, and was checked for it, may change it",
+      "shown": "count",
+      "value": 0,
+      "set": false,
+      "default": 0,
+      "owner_only": "gate-change"
+    },
+    {
       "key": "split_files",
       "group": "Merging and checks",
       "name": "Shared big files",
