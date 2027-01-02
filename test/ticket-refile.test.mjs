@@ -49,13 +49,12 @@ test('R2 ready, waits and goal show read the new feature\'s goal, priority and h
   assert.deepEqual(running(), [], 'goal show no longer counts it under the old goal');
 });
 
-test('R6 a feature with several goals is on hold only when every goal is; a move that lets nothing more go on needs no yes', () => {
+test('R6 a feature with several goals is on hold only when every goal is; a move into one from running work needs no yes', () => {
   log([...BASE, ticket('ch-15-both', 'fboth', ['FM-S1']), ticket('ch-16-both', 'fboth', ['FM-S1']), ...asked(200, { scope: 'feature:fdrain', question: 'May the points ticket move to Old exports?' })]);
   ok(refile('ch-15-both', 'fpay', 'FB-S1')); // one goal parked, one running: it runs
   ok(refile('ch-04-paused', 'fdrain', 'FD-S1', '--approved', Q(200))); // a drain lets started work go on: R15
   refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /the last ticket serving FH-S1/);
   ok(refile('ch-02-mate', 'fheld', 'FH-S1'));
-  ok(refile('ch-06-drained', 'fheld', 'FH-S1')); // draining to parked
   refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /parked.*needs the owner's yes/); // its running goal would start it
 });
 

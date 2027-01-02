@@ -22,7 +22,7 @@ test('R3 refusals, each in its own words, and nothing written', () => {
   refused(refile('ch-09-fix', 'fpay', 'FB-S1'), /a fix ticket: those stay in chores/);
   refused(refile('ch-02-mate', 'fpay', 'none'), /a build ticket serves at least one story of fpay/);
   refused(refile('ch-13-bare', 'fpay', 'none'), /has no notes saying why/);
-  refused(refile('ch-10-spike', 'fpay', 'none'), /name who decided that, --decision/);
+  refused(refile('ch-10-spike', 'fpay', 'none'), /name who decided that, --decision <d-…\|q-…> \(a q-… is the owner's Yes to: ask --class refile-ticket --ticket ch-10-spike --scope feature:fpay --reasons goals-conflict --recommendation Yes/);
   refused(refile('ch-10-spike', 'fpay'), /say which stories of fpay it serves/);
   refused(refile('ch-10-spike', 'fpay', ['none', 'FB-S1']), /name the stories, or none, not both/);
   refused(['ticket', 'refile', 'ch-10-spike', '--feature', 'fpay', '--why', 'x', '--serves'], /say which stories of fpay it serves/);
@@ -45,7 +45,7 @@ test('R4 chores takes a chore with no story, and a ticket of no story outside it
   const d = idAt('d', 50, 'supervisor');
   const spike = { ticket: 'ch-10-spike', question: 'May the spike move to One page checkout, with no story?' };
   log([...BASE, ...asked(60, spike), ...asked(70, spike, null), ...asked(80, { ...spike, ticket: 'ch-05-paused' }), ...asked(90, { ...spike, class: 'release-scope' }), ...asked(100, { ...spike, class: undefined }), ...asked(110, spike, 'No'),
-    ...asked(120, { ...spike, default: 'Yes' }, null), set(121, 'supervisor', { type: 'question', id: Q(120), status: 'defaulted' }), ...asked(130, { ...spike, scope: 'feature:fheld' }), ...asked(140, { ...spike, scope: undefined }), [50, 'supervisor', { type: 'decision', id: d, class: 'replan-within-feature', what: 'the spike stays outside every story', refs: ['ch-10-spike'], reversible: true, authority: 'constitution' }]]);
+    ...asked(120, { ...spike, default: 'Yes' }, null), set(121, 'supervisor', { type: 'question', id: Q(120), status: 'defaulted' }), ...asked(130, { ...spike, scope: 'feature:fheld' }), ...asked(140, { ...spike, scope: undefined }), ...asked(150, spike), [50, 'supervisor', { type: 'decision', id: d, class: 'replan-within-feature', what: 'the spike stays outside every story', refs: ['ch-10-spike'], reversible: true, authority: 'constitution' }]]);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', 'd-20200101-000000000-supervisor'), /no decision d-20200101/);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', 'q-20200101-000000000-supervisor'), /no such decision or question/);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(70)), /is open, so it decided nothing/);
@@ -56,15 +56,17 @@ test('R4 chores takes a chore with no story, and a ticket of no story outside it
     [110, /the owner answered "No", and only their own Yes to a recommended Yes decides where ch-10-spike belongs/],
     [120, /is defaulted, so the owner decided nothing by it/],
     [130, /asks about fheld, not fpay/],
+    [60, new RegExp(`${Q(60)}: after it, ${Q(140)} was answered "Yes", so it no longer decides where ch-10-spike belongs`)],
   ]) refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(n)), words);
-  ok(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(60)));
-  assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').serves, show('ch-10-spike').filed.decision], ['fpay', [], Q(60)]);
+  ok(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(150)));
+  assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').serves, show('ch-10-spike').filed.decision], ['fpay', [], Q(150)]);
   ok(refile('ch-10-spike', 'chores'));
   assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').filed.decision], ['chores', undefined]);
   ok(refile('ch-10-spike', 'finv', 'none', '--decision', d));
   assert.equal(show('ch-10-spike').filed.decision, d);
   assert.equal(acts().at(-1).decision, d);
-  // one that names no feature says nothing against this one
+  // one that names no feature says nothing against this one, while it is the last
+  log([...BASE, ...asked(140, { ...spike, scope: undefined })]);
   ok(['ticket', 'refile', 'ch-10-spike', '--keep', '--why', 'asked', '--decision', Q(140)]);
 });
 
@@ -109,6 +111,15 @@ test('R5 a ticket leaves a hold for running work only on the owner\'s own yes to
   // at the same instant: a no beside the yes still stops it, whichever was asked first, and a yes asked as the hold began is too early
   for (const n of [199, 202]) no([...asked(200, {}, null), ...asked(n, {}, null), set(210, 'owner', { type: 'question', id: Q(200), answer: 'Yes' }), set(210, 'owner', { type: 'question', id: Q(n), answer: 'No' })], new RegExp(`after ${Q(200)}, ${Q(n)} was answered "No"\\. Their answer stands`));
   no([held(190, 'park', 'run'), held(200, 'park', 'park'), ...asked(200)], /was asked before the hold over ch-04-paused as it stands now/);
+  // a later yes to keep it where it is, or to take it somewhere else, ends the yes to this move; so does one that doesn't say where
+  const stay = { scope: 'feature:fheld', question: 'Should the points ticket stay in Loyalty points?' };
+  no([...asked(200), ...asked(220, stay)], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Their answer stands, unless`));
+  no([...asked(200), ...asked(220, stay)], new RegExp(`no --approved was given\\. ${Q(220)} was answered "Yes"\\. Their answer stands`), go);
+  no([...asked(200), ...asked(220, { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' })], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Ask: ask .* --new-because "you have since said yes to something else for this ticket"`));
+  no([...asked(200), ...asked(220, { scope: undefined, question: 'May the points ticket stay?' })], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Ask: ask `));
+  // and a yes to this move given after that one counts again
+  log([...BASE, ...asked(200, stay), ...asked(220)]);
+  ok([...go, '--approved', Q(220)]);
   // a no to another feature is none to this one
   log([...BASE, ...asked(200), ...asked(220, { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' }, 'No')]);
   ok([...go, ...YES]);
@@ -202,6 +213,34 @@ test('R15 a drain lets started work go on, so a move there out of a park or a go
   assert.match(ok([...go, ...YES]).out, /its work: parked -> draining/);
   // and on into running work it is another move, with a yes of its own
   refused(refile('ch-04-paused', 'fpay', 'FB-S1', ...YES), /draining.*needs the owner's yes/);
+});
+
+test('R16 an owner\'s hold is left only with their yes, into another hold too; a drain the supervisor set is theirs to leave', () => {
+  const need = (args, words) => refused(args, words);
+  log([...BASE, ticket('ch-43-gone', 'fover', ['FO-S1']), ticket('ch-44-gone', 'fover', ['FO-S1'])]);
+  need(refile('ch-06-drained', 'fheld', 'FH-S1'), /fdrain's work is draining and fheld's is parked, so this move needs the owner's yes: no --approved was given.*It would wait there under that feature's hold\..*whose work is parked: it starts once that hold ends/);
+  need(refile('ch-43-gone', 'fheld', 'FH-S1'), /fover's work is let go and fheld's is parked, so this move needs the owner's yes/);
+  // the fleet parked by the supervisor, who can lift that alone: no way out of the owner's park
+  ok(['fleet', 'park', '--reason', 'a pause']);
+  need(refile('ch-04-paused', 'fpay', 'FB-S1'), /fheld's work is parked and fpay's is parked, so this move needs the owner's yes/);
+  // nor does parking and unparking the fleet make the owner's drain the supervisor's
+  ok(['fleet', 'unpark']);
+  need(refile('ch-06-drained', 'fpay', 'FB-S1'), /fdrain's work is draining and fpay's is running, so this move needs the owner's yes/);
+  // with their yes it goes from hold to hold
+  log([...BASE, ...asked(200, { ticket: 'ch-06-drained', scope: 'feature:fheld', question: 'May the exports ticket move to Loyalty points?' })]);
+  ok(refile('ch-06-drained', 'fheld', 'FH-S1', ...YES));
+  // the supervisor's own drain, by goal or by fleet
+  const mine = held(150, 'slow', 'drain', 'supervisor'), half = [feature('fhalf', 'Half held', [G.park, G.slow], ['FX-S1']), ticket('ch-41-half', 'fhalf', ['FX-S1']), ticket('ch-42-half', 'fhalf', ['FX-S1'])];
+  log([...BASE, mine, ...half, ...asked(200, { ticket: 'ch-02-mate' })]);
+  need(refile('ch-02-mate', 'fpay', 'FB-S1', ...YES), /needs no yes of the owner's, so it takes no --approved/);
+  ok(refile('ch-02-mate', 'fpay', 'FB-S1'));
+  // but not where the owner holds a goal of the feature as well, nor once they set it too
+  need(refile('ch-41-half', 'fpay', 'FB-S1'), /fhalf's work is draining and fpay's is running, so this move needs the owner's yes/);
+  log([...BASE, mine, held(160, 'slow', 'drain')]);
+  need(refile('ch-02-mate', 'fpay', 'FB-S1'), /needs the owner's yes/);
+  log([...BASE, feature('fnone', 'No goal', [], ['FN-S1']), ticket('ch-51-none', 'fnone', [], { kind: 'spike', notes: 'to learn' })]);
+  ok(['fleet', 'drain', '--reason', 'a pause']);
+  ok(refile('ch-02-mate', 'fpay', 'FB-S1'));
 });
 
 test('R7 a ticket with a worker in flight is not moved under a hold', () => {
