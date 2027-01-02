@@ -92,7 +92,7 @@ function head(F, id, co, br, files) {
   return F.g(['rev-parse', 'HEAD'], w);
 }
 // what check-ticket says about the files a head changes, and about the setting
-const gate = (F, id, sha) => said(F.runIn(F.old, ['check-ticket', id, '--sha', sha], SUP)).split('\n').filter((l) => /outside touches|a file a tool writes|changes parts of|outside its line|generated_files/.test(l) && !/settings\.md here changes/.test(l)).join('\n');
+const gate = (F, id, sha) => said(F.runIn(F.old, ['check-ticket', id, '--sha', sha], SUP)).split('\n').filter((l) => /outside touches|a file a tool writes|changes parts of|outside the line of|generated_files/.test(l) && !/settings\.md here changes/.test(l)).join('\n');
 
 test('F2 a folder or glob claim makes no ticket wait over a file a tool writes; any other shared file, and two that name it, still do', () => {
   const F = repos('kit2126-overlap');
@@ -186,6 +186,25 @@ test('F3 check-ticket lets only a ticket that names the exact path, judged since
     // taken out of touches and put back: the judgement was for the entry as it was
     for (const touches of [['api/app.js'], [T]]) F.okIn(F.old, ['ticket', 'set', 'api-03-named', '--json', JSON.stringify({ touches })], SUP);
     assert.match(gate(F, 'api-03-named', named), tool(T, 'the test run', 'the ticket names it, but nobody has judged that'), 'judged before it was written again');
+    // a part of such a file, judged, lets that part change and no other; a ticket's own records stay its own
+    const P = 'api/tool.js', tool2 = (one, two, imp = 1) => `/* imports start */\nimport './dep${imp}.js';\n/* imports end */\nexport function one() { return ${one}; }\nexport function two() { return ${two}; }\n`;
+    write(path.join(F.old, P), tool2(1, 1));
+    F.g(['add', P], F.old);
+    settle(F, (j) => { j.generated_files = [...HOME_GF, { glob: P, by: 'a generator' }, { glob: 'docs/devteam/project/tickets/**', by: 'a tool' }]; j.generated_regions = [{ glob: P, region: 'imports', check: 'true' }]; });
+    F.g(['fetch', '-q', 'origin'], F.old);
+    const parts = [`${P}#one`, `${P}#two`];
+    const partOne = mk('api-07-one', parts, { [P]: tool2(2, 1), 'docs/devteam/project/tickets/api-07-one/spec.md': 'spec\n' });
+    const partTwo = mk('api-08-two', parts, { [P]: tool2(1, 2) });
+    for (const id of ['api-07-one', 'api-08-two']) judge(F, id, parts[0]);
+    assert.equal(gate(F, 'api-07-one', partOne), '', 'a judged part may change, and the ticket\'s own records');
+    assert.match(gate(F, 'api-08-two', partTwo), /changes parts of api\/tool\.js that no judged entry of the ticket names: .*two.*ticket judge api-08-two "api\/tool\.js#two" --why/, 'a part named and not judged: the advice is to judge it');
+    const region = mk('api-09-region', ['api/app.js'], { [P]: tool2(1, 1, 2) });
+    assert.match(gate(F, 'api-09-region', region), tool(P, 'a generator', "its touches don't name that exact path"), 'a generated region in it lets nothing through');
+    // another component's ticket, and two such files: each named once, and not as off its line too
+    const web = mk('web-01-both', ['api/'], { ...NEW, [P]: tool2(3, 3) });
+    const both = gate(F, 'web-01-both', web);
+    for (const f of [T, P]) assert.equal(both.split(`changes ${f}, a file a tool writes`).length, 2, `${f} is named once`);
+    assert.doesNotMatch(both, /outside the line of/, 'nor is it said to be off the component\'s line');
   } finally { F.done(); }
 });
 

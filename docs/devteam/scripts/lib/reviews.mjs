@@ -978,16 +978,17 @@ export function checkTicket(id, { sha: shaArg, title, body, approvals = true, re
     const show = (at, f) => R.git(['cat-file', 'blob', `${at}:${f}`]);
     // kit-889: a file whose only change is in its generated regions (generated_regions, main's) is
     // a tool's: neither outside touches nor off the ticket's line
-    const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || toolWritten.has(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
+    const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
     const unjudged = [...toolWritten].filter((f) => !whole(f) && !partsNamed(f).length);
     const outside = changed.filter((f) => !mineOwn(f) && !unjudged.includes(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
+    const naming = (f) => (t.touches ?? []).filter((g) => touchPath(g) === f && !entriesAt(f).includes(g));
     for (const f of changed) {
       if (mineOwn(f) || whole(f) || !partsNamed(f).length) continue;
       const gap = partsChanged(show(base, f), show(sha, f), f, partsNamed(f), generatedRegionsFor(R.name, f));
-      if (gap.length) fails.push(`changes parts of ${f} the ticket doesn't name: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region); a part not named is a design-change to the supervisor (worker.md §3)`);
+      const wait = naming(f); // entries of a tool's file nobody has judged
+      if (gap.length) fails.push(`changes parts of ${f} ${wait.length ? 'that no judged entry of the ticket names' : 'the ticket doesn\'t name'}: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region)${wait.length ? `; a tool writes this file, so an entry counts once it is judged: ask the supervisor to park the ticket and judge it (ticket judge ${id} "${wait[0]}" --why "…")` : ''}; a part not named is a design-change to the supervisor (worker.md §3)`);
     }
-    const naming = (f) => (t.touches ?? []).find((g) => touchPath(g) === f);
-    for (const f of unjudged) fails.push(`changes ${f}, a file a tool writes (generated_files: ${generatedFilesFor(R.name, f)[0].by}): ${naming(f) ? 'the ticket names it, but nobody has judged that' : 'its touches don\'t name that exact path'}; drop the change, or ask the supervisor to park the ticket, name the file in touches and judge that (ticket judge ${id} "${naming(f) ?? f}" --why "…"); if that was done since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
+    for (const f of unjudged) fails.push(`changes ${f}, a file a tool writes (generated_files: ${generatedFilesFor(R.name, f)[0].by}): ${naming(f).length ? 'the ticket names it, but nobody has judged that' : 'its touches don\'t name that exact path'}; drop the change, or ask the supervisor to park the ticket, name the file in touches and judge that (ticket judge ${id} "${naming(f)[0] ?? f}" --why "…"); if that was done since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
     if (outside.length) fails.push(`changes files outside touches: ${outside.slice(0, 10).join(', ')}${outside.length > 10 ? ` (+${outside.length - 10} more)` : ''}; if the supervisor widened touches with ticket set since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
     // Component lines: a changed file is also inside the ticket's component's line or
     // a touches_components member's; the kit's own line is closed but for the ticket's own folder.
