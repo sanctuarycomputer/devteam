@@ -50,10 +50,12 @@ else {
   // --decision names the decision a command's act carries out; check it before the command does anything.
   if (flags.decision !== undefined) {
     if (!flagStr('decision')) die('--decision needs a decision id (d-…)');
-    if (command !== 'act') {
+    // a ticket's filing may cite the question that decided it, and a planner cites one for a ticket it adds: ticket refile and ticket add check those
+    const files = command === 'ticket' && ['add', 'refile'].includes(positional[0]);
+    if (command !== 'act' && !(files && flagStr('decision').startsWith('q-'))) {
       const targets = citeTargets();
       if (!targets) die(`${[command, positional[0]].filter(Boolean).join(' ')} logs no act; --decision is for act, merge, ticket add|set, withdraw, goal hold, worker, planner, fleet, link and remediate`);
-      supervisorOnly('--decision');
+      if (!files || positional[0] === 'refile') supervisorOnly('--decision');
       const d = decisionFor(flagStr('decision'));
       if (!(d.refs ?? []).some((r) => targets.includes(r))) die(`${d.id} is about ${(d.refs ?? []).join(', ') || 'nothing in particular (it named no --refs)'}; this ${command} is about ${targets.slice(0, 4).join(', ')}${targets.length > 4 ? ', …' : ''}. Decide with --refs naming it, or act without --decision`);
     }

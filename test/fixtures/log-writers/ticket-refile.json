@@ -1,0 +1,9 @@
+{
+  "module": "ticket-refile.mjs",
+  "functions": {
+    "ticketRefile": {
+      "kind": "decides",
+      "reads": "the ticket, both features, their goals and holds, whether a worker is on it, and the owner's answer and its one use"
+    }
+  }
+}

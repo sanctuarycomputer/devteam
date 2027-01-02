@@ -735,6 +735,40 @@
             "description": "One judgement of the supervisor's or a planner's: entry:<touches entry> or doc:<name> to { at: the commit of main it was right at, why }. Written by ticket judge alone. The fold keeps only the last line's; every one is read with judgements(t) (test/contracts/claim-fit.md).",
             "x-tip": "Which name someone said is right as main was then, and why."
           },
+          "filed": {
+            "type": "object",
+            "description": "Why the ticket is in its feature, written by ticket refile and, for one outside chores that serves no story, by ticket add: the feature it speaks of (it counts only while that is the ticket's feature), why, when, keep: true when the supervisor said it fits where it is, and the decision or answered question that decided it.",
+            "properties": {
+              "feature": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "at": {
+                "type": "string"
+              },
+              "keep": {
+                "enum": [
+                  true
+                ]
+              },
+              "decision": {
+                "type": "string",
+                "pattern": "^[dq]-"
+              }
+            },
+            "required": [
+              "feature",
+              "why",
+              "at"
+            ],
+            "additionalProperties": false,
+            "x-tip": "Why it is in this feature, and who decided it."
+          },
           "from": {
             "type": [
               "array",
@@ -4444,6 +4478,8 @@
           "held_for",
           "held_until",
           "judged",
+          "feature",
+          "filed",
           "from",
           "notes"
         ],

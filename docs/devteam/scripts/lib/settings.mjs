@@ -77,8 +77,9 @@ export const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
 // kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
 // merge-session, the supervisor's merge of a thread session's PR behind the wall; kit-1691:
 // clear-wait, observe-metrics releasing a supervisor's hold whose every cause is done;
-// merge-hold, the supervisor holding a repo's merges on purpose: merge hold|release).
-export const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait', 'merge-hold']);
+// merge-hold, the supervisor holding a repo's merges on purpose: merge hold|release;
+// refile-ticket, the supervisor moving a ticket to another feature: ticket refile).
+export const KIT_ACT_CLASSES = Object.freeze(['merge-session', 'clear-wait', 'merge-hold', 'refile-ticket']);
 // The longest a merge hold lasts from its act (merge hold), checked on write, on the line and on read.
 export const MERGE_HOLD_CAP_MS = 48 * 3600000;
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'

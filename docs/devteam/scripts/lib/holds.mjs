@@ -18,6 +18,7 @@ import { STARTING_DIR } from './state.mjs';
 import { UNSAFE_TEXT } from './links.mjs';
 import { UPKEEP_MOVE_SKEW_MS } from './log.mjs';
 import { UPKEEP_MOVE_STALE_HOURS } from './log.mjs';
+import { actDecision } from './ticket-refile.mjs';
 import { activeTickets } from './graph.mjs';
 import { activeWorker } from './graph.mjs';
 import { ancestorOf } from './base.mjs';
@@ -56,6 +57,7 @@ import { durableText } from './log-sync.mjs';
 import { entryWrittenAt } from './graph.mjs';
 import { factsRepo } from './repos.mjs';
 import { features } from './graph.mjs';
+import { filedOnAdd } from './ticket-refile.mjs';
 import { finalsHold } from './reviews.mjs';
 import { findCycle } from './graph.mjs';
 import { fitNames } from './graph.mjs';
@@ -68,6 +70,7 @@ import { freedAt } from './graph.mjs';
 import { gb } from './hub/operator.mjs';
 import { git } from './base.mjs';
 import { graphShape } from './graph-shape.mjs';
+import { handWritten } from './ticket-refile.mjs';
 import { handoffCommit } from './fleet.mjs';
 import { handoffFor } from './fleet.mjs';
 import { hasWild } from './graph.mjs';
@@ -171,6 +174,7 @@ import { threadSessionSlots } from './responder.mjs';
 import { ticketBranchRef } from './repos.mjs';
 import { ticketMainBranch } from './fleet.mjs';
 import { ticketMoves } from './next-moves.mjs';
+import { ticketRefile } from './ticket-refile.mjs';
 import { ticketReviews } from './reviews.mjs';
 import { ticketWait } from './acks.mjs';
 import { tickets } from './graph.mjs';
@@ -1433,8 +1437,6 @@ export function cmdTicket() {
   const [sub, id] = positional;
   // what add and set are given, null when graphEdit will refuse it in its own words
   const bodyOf = () => { try { return JSON.parse(flagStr('json') ?? (flagStr('file') ? fs.readFileSync(flagStr('file'), 'utf8') : 'null')); } catch { return null; } };
-  // a judgement written by hand would have none of ticket judge's checks
-  const judgedGuard = () => { const body = bodyOf(); if (isObj(body) && 'judged' in body) die('judged is written by its own command: ticket judge <id> "<name>" --why "<why>" [--doc]'); };
   // depends_why (wait-class@1): dependency id to why. The schema walker checks only that it is an
   // object or null, so its keys and values are checked here, before graphEdit: every key in the
   // ticket's depends_on after this change, every why text of 1 to 300 characters. null clears it.
@@ -1497,11 +1499,9 @@ export function cmdTicket() {
     if (no) die(no);
     out(`judged ${key} of ${id} right at ${at}`);
   };
-  if (sub === 'done-elsewhere') return ticketDoneElsewhere(id);
-  if (sub === 'drop') return ticketDrop(id);
-  if (sub === 'judge') return judge();
-  if (sub === 'wait') return ticketWait(id);
-  if (sub === 'add' || sub === 'set') { judgedGuard(); dependsWhyGuard(id); }
+  const own = { __proto__: null, 'done-elsewhere': ticketDoneElsewhere, drop: ticketDrop, refile: ticketRefile, judge, wait: ticketWait }[sub];
+  if (own) return own(id);
+  if (sub === 'add' || sub === 'set') { handWritten(sub, id, bodyOf()); dependsWhyGuard(id); }
   if (sub !== 'hold' && sub !== 'release') return graphEdit('ticket', SCHEMA['x-id'].keyed.ticket);
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();
@@ -1885,7 +1885,7 @@ export function graphEdit(type, idRe) {
   // home and devteam name the repo that holds the kit and the kit's own line
   const reservedName = type === 'ticket' ? asList(body.components ?? body.component ?? []).find((c) => RESERVED_LINKS.includes(c)) : undefined;
   if (reservedName) die(`component "${reservedName}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
-  // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
+  // a mistyped feature is caught here: only ticket refile corrects one afterwards
   if (type === 'ticket' && sub === 'add' && by === 'supervisor' && body.feature !== CHORES && logGet(body.feature)?.type !== 'feature') die(`no feature "${body.feature}" (devteam.mjs feature add, or the feature's id as the log has it)`);
   // a ticket's from cites a lesson only as this log has it: a k- id names a knowledge record here (kit-1083)
   if (type === 'ticket' && Array.isArray(body.from)) {
@@ -1942,8 +1942,8 @@ export function graphEdit(type, idRe) {
       warn(`${id}: reopened, and held again as it was before it was closed: ${before.held}`);
     }
   }
-  const line = appendLog({ ...body, type, id, op: sub === 'add' ? 'new' : 'set' }, by);
-  if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: sub === 'add' ? 'add-ticket' : 'replan-within-feature', what: `${sub === 'add' ? 'added' : 'changed'} ${type} ${id}${sub === 'set' ? ` (${Object.keys(body).join(', ')})` : ''}`, refs: [id], reversible: true }, 'supervisor');
+  const line = appendLog({ ...body, ...(type === 'ticket' && sub === 'add' ? filedOnAdd(id, body) : {}), type, id, op: sub === 'add' ? 'new' : 'set' }, by);
+  if (by === 'supervisor') appendLog({ type: 'act', decision: actDecision(), class: sub === 'add' ? 'add-ticket' : 'replan-within-feature', what: `${sub === 'add' ? 'added' : 'changed'} ${type} ${id}${sub === 'set' ? ` (${Object.keys(body).join(', ')})` : ''}`, refs: [id], reversible: true }, 'supervisor');
   out(`${sub === 'add' ? 'added' : 'updated'} ${line.id}`);
 }
 
