@@ -20,6 +20,7 @@ case "$1 $2 $3" in
   'run view '*) f="run-$3" ;;
   *) echo "stand-in gh: $*" >&2; exit 9 ;;
 esac
+[ -f "once-$f" ] && { rm "once-$f"; echo "HTTP 502: try again" >&2; exit 1; }
 [ -f "$f" ] || { echo "HTTP 410: gone" >&2; exit 1; }
 cat "$f"
 `;
@@ -52,12 +53,13 @@ function checkout(t, names, old) {
     for (const [p, rows] of Object.entries(parts)) {
       jobs.push({ databaseId: ++job, name: `${kind} (${p})`, conclusion: part[p] ?? 'success' });
       if (logs[p] !== null) fs.writeFileSync(path.join(bin, `log---log${job}`), log(`${kind} (${p})`, rows, logs[p]));
+      if (logs[p]?.once) fs.writeFileSync(path.join(bin, `once-log---log${job}`), '');
     }
     jobs.push({ databaseId: ++job, name: last, conclusion: gate });
     // that job's count of each major's files, as CI prints it: the script's own text, then what it said
     const files = {};
     for (const [p, rows] of Object.entries(parts)) for (const r of rows) if (r !== '|') (files[p.split(',')[0]] ??= new Set()).add(r[0]);
-    const counts = Object.entries(files).map(([m, s]) => `Node ${m}: ${covers[m] ?? s.size} files from 3 jobs, each once`);
+    const counts = [...new Set([...Object.keys(files), ...Object.keys(covers)])].map((m) => `Node ${m}: ${covers[m] ?? files[m].size} files from 3 jobs, each once`);
     if (gateLog) fs.writeFileSync(path.join(bin, `log---log${job}`), printed(last, ['echo "Node $n: $(wc -l < "got-$n.txt") files from $# jobs, each once"', ...counts]));
     lists[workflow].push(run);
     fs.writeFileSync(path.join(bin, `run-${id}`), JSON.stringify({ ...run, jobs }));
@@ -73,11 +75,11 @@ const release = { '18, rest 1/1': [['a', 7], ['b', 30.5]], '22, rest 1/1': [['a'
 
 test('R1 the times are the runs\' own: the median on Node 24, the release check\'s rows, the largest in files', (t) => {
   const c = checkout(t, ['a', 'b', 'c'], null);
-  c.add('test.yml', 104, main(10, 20, 1)); c.add('test.yml', 103, main(12.3, 20.4, 1)); c.add('test.yml', 102, main(50, 21, 1)); c.add('test.yml', 101, main(900, 900, 900));
+  c.add('test.yml', 104, main(9, 20, 1)); c.add('test.yml', 103, main(12.3, 20.4, 1), { logs: { '24, chain': { once: true } } }); c.add('test.yml', 102, main(50, 21, 1)); c.add('test.yml', 101, main(900, 900, 900));
   c.add('test-stress.yml', 90, release); c.add('test-stress.yml', 80, { '18, rest 1/1': [['a', 900]] });
   c.ok('--last', '3');
   const got = c.json();
-  assert.deepEqual(got.majors, { 18: T({ a: 7, b: 30.5, c: 1 }), 22: T({ a: 6, b: 4, c: 2 }), 24: T({ a: 12.3, b: 20.4, c: 1 }) }, 'the latest three runs, the latest release check; c, not on Node 18, takes its Node 24 time');
+  assert.deepEqual(got.majors, { 18: T({ a: 7, b: 30.5, c: 1 }), 22: T({ a: 6, b: 4, c: 2 }), 24: T({ a: 12.3, b: 20.4, c: 1 }) }, 'the latest three runs (one log read at the second try), the latest release check; c, not on Node 18, takes its Node 24 time');
   assert.deepEqual(got.files, T({ a: 50, b: 30.5, c: 2 }));
   assert.equal(got.run, '104');
   assert.match(got.source, /--runs 104,103,102,90 /, 'it names its runs');
@@ -139,9 +141,10 @@ test('R4 a release check is held to the same', (t) => {
   c.add('test-stress.yml', 91, slow, { covers: { 18: 2 } });
   c.add('test-stress.yml', 89, { '18, rest 1/1': [['a', 900], '|', ['b', 1]] }, { logs: { '18, rest 1/1': { cut: true } } });
   c.add('test-stress.yml', 88, slow, { logs: { '18, rest 1/1': { promised: 2 } } });
+  c.add('test-stress.yml', 87, slow, { covers: { 20: 2 } }); // no Node 20 job at all
   c.add('test-stress.yml', 80, release);
   const out = c.ok('--last', '1');
-  assert.deepEqual(out.filter((l) => l.startsWith('left out: ')).map((l) => l.slice(14, 16)), ['95', '94', '93', '92', '91', '89', '88']);
+  assert.deepEqual(out.filter((l) => l.startsWith('left out: ')).map((l) => l.slice(14, 16)), ['95', '94', '93', '92', '91', '89', '88', '87']);
   assert.deepEqual([c.json().majors[18][name('a')], c.json().files[name('a')]], [7, 10]);
 });
 
@@ -167,7 +170,21 @@ test('R6 it refuses, and writes nothing, without the runs it needs', (t) => {
   c.add('test-stress.yml', 90, release);
   refuses([], 1, /1 usable test\.yml run among the last 50 on main, 9 wanted/);
   refuses(['--runs', '101,101'], 1, /one release check, not 1 and 0/);
+  c.add('test-stress.yml', 91, release);
+  refuses(['--runs', '101,90,91'], 1, /one release check, not 1 and 2/);
+  refuses(['--runs', '90,91'], 1, /one test\.yml run or more and one release check, not 0 and 2/);
+  c.add('test.yml', 70, main(1, 1, 1), { of: { workflowName: 'release' } });
+  refuses(['--runs', '70,90'], 1, /run 70 is of release, not test\.yml or test-stress\.yml/);
   for (const bad of [['--last', '0'], ['--last', '21'], ['--last'], ['--runs', '101'], ['--runs', 'x,y'], ['--last', '1', '2'], ['--bogus']]) refuses(bad, 2, /^usage: /);
+});
+
+test('R6 a timings.json it can\'t read counts as none: every time is a new one', (t) => {
+  const c = checkout(t, ['a', 'b', 'c'], null);
+  c.add('test.yml', 101, main(10, 20, 1)); c.add('test-stress.yml', 90, release);
+  for (const old of ['{ "run": ', 'null', '{ "files": null, "majors": { "24": null } }']) {
+    fs.writeFileSync(c.at('test/timings.json'), old);
+    assert.ok(c.ok('--last', '1').includes('test/timings.json: 3 files; 3 gained, 0 lost, 0 changed a time'), old);
+  }
 });
 
 test('R7 it says when a refresh is due and who does it, and so does the README', (t) => {

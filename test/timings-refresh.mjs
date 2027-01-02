@@ -139,7 +139,8 @@ async function named(ids) {
     if (!t) throw new Refused(`run ${id} can't be used`);
     got[key].push(t);
   }
-  if (!got.main.length || got.release.length !== 1) throw new Refused(`--runs wants one test.yml run or more and one release check, not ${got.main.length} and ${got.release.length}`);
+  // two ids or more, so with one release check the rest are main's
+  if (got.release.length !== 1) throw new Refused(`--runs wants one test.yml run or more and one release check, not ${got.main.length} and ${got.release.length}`);
   return got;
 }
 
@@ -177,7 +178,7 @@ export function build(files, main, release) {
 
 // Lines for what changed between two such files: [gained, lost, changed], in the files' order.
 export function changes(old, now) {
-  const all = (t) => ({ files: t?.files ?? {}, ...Object.fromEntries(Object.entries(t?.majors ?? {}).map(([m, v]) => [`Node ${m}`, v])) });
+  const all = (t) => ({ files: t?.files ?? {}, ...Object.fromEntries(Object.entries(t?.majors ?? {}).map(([m, v]) => [`Node ${m}`, v ?? {}])) });
   const a = all(old), b = all(now), keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
   const names = (t) => new Set(Object.values(t).flatMap((v) => Object.keys(v)));
   const was = names(a), is = names(b);
