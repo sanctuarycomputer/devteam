@@ -150,6 +150,29 @@ test('R17 an answer the supervisor recorded counts by the owner\'s own words, an
   // a yes written before they said it stays, and recorded after that
   log([...BASE, ...asked(200, {}, null), ...asked(205, stay, null), turn(210, 'Yes'), set(220, 'owner', { type: 'question', id: Q(205), answer: 'Yes' }), recorded(200, 230, 'Yes', 'Yes', from(210))]);
   refused(yes, new RegExp(`after ${Q(200)}, ${Q(205)} was answered "Yes"\\. Their answer stands`));
+  // a yes from chat has no time but the one it was recorded at, so whatever they said since it was asked, or that was recorded after it, ends it
+  const wait = 'Wait, leave the points ticket parked where it is', stands = new RegExp(`after ${Q(200)}, ${Q(235)} was answered "(Yes|No)", in their words "${wait}"\\. Their answer stands`);
+  for (const [o, answer] of [[stay, 'Yes'], [{}, 'No']]) for (const wrote of [195, 220]) {
+    log([...BASE, turn(wrote, wait), ...asked(200, {}, null), recorded(200, 230, 'Yes', 'yes, move it'), ...asked(235, o, null), recorded(235, 236, answer, wait, from(wrote))]);
+    refused(yes, stands);
+    refused(go, /no --approved was given\. .*Their answer stands/);
+  }
+  log([...BASE, ...asked(200, {}, null), ...asked(205, stay), recorded(200, 230, 'Yes', 'yes, move it')]);
+  refused(yes, new RegExp(`after ${Q(200)}, ${Q(205)} was answered "Yes"\\. Their answer stands`));
+  log([...BASE, ...asked(190, {}, 'No'), ...asked(200, {}, null), recorded(200, 230, 'Yes', 'yes, move it')]);
+  ok(yes);
+  // what they gave beside a no is more than a no: a rule, a file, or the rest of the turn it was taken from
+  const files = [{ name: 'why.txt', path: 'run/answers/why.txt', bytes: 12 }], rule = 'A parked ticket stays parked until I say so';
+  for (const [lines, words] of [
+    [[set(221, 'owner', { type: 'question', id: Q(220), answer: 'No', standing_rule: rule })], `"No", with the rule "${rule}"`],
+    [[set(221, 'owner', { type: 'question', id: Q(220), answer: 'No', files })], '"No", with a file \\(why.txt\\)'],
+    [[turn(221, `To Invoices? No. ${wait}`), recorded(220, 222, 'No', 'No', { ...from(221), said_at: [13, 15] })], `"No", in their words "To Invoices\\? No\\. ${wait}`],
+  ]) {
+    log([...BASE, ...asked(200), ...asked(220, invoices, null), ...lines]);
+    refused(yes, new RegExp(`after ${Q(200)}, ${Q(220)} was answered ${words}.*Their answer stands`));
+  }
+  log([...BASE, ...asked(200, {}, null), set(201, 'owner', { type: 'question', id: Q(200), answer: 'Yes', standing_rule: rule })]);
+  assert.match(ok(yes).out, new RegExp(`the owner's answer to ${Q(200)}: "Yes", with the rule "${rule}"`));
   // and words from before the hold are no yes to leaving it, though the question about them came after
   log([...BASE, turn(150, 'move it to One page checkout'), held(160, 'park', 'run'), held(170, 'park', 'park'), ...asked(200, { about_turn: idAt('u', 150, 'owner') }, null), recorded(200, 210, 'Yes', 'move it to One page checkout', from(150))]);
   refused(yes, /was answered from words the owner wrote before the hold over ch-04-paused as it stands now/);
