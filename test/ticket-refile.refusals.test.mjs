@@ -127,6 +127,14 @@ test('R5 a ticket leaves a hold for running work only on the owner\'s own yes to
   for (const said of ['Yes, to Invoices, not the checkout', 'Yes, move it there']) no([...asked(200), ...asked(220, invoices, said)], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "${said}"\\. Ask: ask .* --new-because "the earlier question was asked as a move to another feature"`));
   no([...asked(200), ...asked(220, invoices, 'Not now')], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Not now"\\. Their answer stands, unless it was about another move`));
   no([...asked(200), ...asked(220, invoices, null)], new RegExp(`after ${Q(200)}, ${Q(220)} asks the owner again\\. ${Q(220)} asks for a move to finv, not to fpay: wait for their answer, or withdraw it, then run this again`));
+  // a no with more said is no plain no, typed or picked, and neither are words the supervisor read as a no
+  const stands = new RegExp(`after ${Q(200)}, ${Q(220)} was answered "(No — )?leave it parked where it is"\\. Their answer stands`), choices = [{ label: 'Yes' }, { label: 'No' }];
+  no([...asked(200), ...asked(220, invoices, 'No — leave it parked where it is')], stands);
+  no([...asked(200), ...asked(220, { ...invoices, choices }, null), set(221, 'owner', { type: 'question', id: Q(220), answer: 'No — leave it parked where it is', choice: 'No' })], stands);
+  no([...asked(200), ...asked(220, { ...invoices, choices }, null), set(221, 'owner', { type: 'question', id: Q(220), answer: 'leave it parked where it is', choice: null }),
+    set(222, 'supervisor', { type: 'question', id: Q(220), reading: { choice: 'No', cite: 'leave it parked where it is', class: 'refile-ticket', of: iso(221), act: idAt('a', 222, 'supervisor') } })], stands);
+  // a yes under this move's scope whose words don't tell of it is no yes to this move again
+  for (const question of ['Should the points ticket stay in Loyalty points?', 'May the points ticket move to Invoices?']) no([...asked(200), ...asked(220, { question })], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Ask: ask .* --new-because "the earlier question did not say where the ticket goes"`));
   // and a no to a question that names this feature too, though its scope is another
   no([...asked(200), ...asked(220, { ...invoices, question: 'May the points ticket move to Invoices, not to One page checkout?' }, 'No')], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "No"\\. Their answer stands`));
   // a no to another feature is none to this one
@@ -183,7 +191,8 @@ test('R14 a refusal for want of the yes says what to do next: ask, ask again and
   // a yes in hand is used before the owner is asked again
   const spare = (o, answer) => next([...asked(200), ...asked(220, o, answer)]);
   assert.match(spare({ recommendation: 'No' }, null), new RegExp(`${Q(220)} recommends "No".*: withdraw it, then run this again`));
-  assert.match(spare({ question: 'May the points ticket move?' }, 'Yes'), new RegExp(`${Q(200)} is the owner's yes to it: give --approved ${Q(200)}`));
+  assert.match(spare({}, 'Yes'), new RegExp(`${Q(220)} is the owner's yes to it: give --approved ${Q(220)}`));
+  assert.match(spare({ scope: 'feature:finv', question: 'May the points ticket move to Invoices?' }, 'No'), new RegExp(`${Q(200)} is the owner's yes to it: give --approved ${Q(200)}`));
   // asked and answered about another feature: the command it prints says that this is another question, and is taken
   const title = 'Show the customer their loyalty points balance on the receipt page', other = { title };
   log([...BASE, ticket('ch-53-other', 'fheld', ['FH-S1'], other)]);

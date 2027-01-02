@@ -160,13 +160,14 @@ const asksToLeave = (v, t, to) => {
   const id = scopeFeature(v);
   return to === t.feature && !!id && id !== to && [id, featureTitle(id)].some((w) => namedIn(v.question, w));
 };
-// The owner's plain no to another move, which says nothing against this one. Any other word of theirs about another move does: a
+// The owner's plain no to another move, which says nothing against this one: the word alone, in their own answer, since a note
+// with it, or the supervisor's reading of other words, may say more. Any other word of theirs about another move does: a
 // yes takes the ticket there, words of their own may, and a question still open may yet.
-const plainNo = (v) => v.status === 'answered' && String(v.label ?? v.answer).trim().toLowerCase() === 'no';
+const plainNo = (v) => v.status === 'answered' && String(v.answer).trim().toLowerCase() === 'no';
 const noElsewhere = (v, t, to) => plainNo(v) && (askedElsewhere(v, t, to) || asksToLeave(v, t, to));
 // What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a plain no to another move.
-// So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
-const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : noElsewhere(v, t, to))).at(-1);
+// The same is this move's scope and words that tell of it, as for the yes itself. So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
+const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` && tellsOf(v, to) : noElsewhere(v, t, to))).at(-1);
 // Why question qid is not the owner's yes to this move, or null. open: it waits for an
 // answer that would do. again: why they may be asked once more.
 function notTheYes(qid, t, to) {
