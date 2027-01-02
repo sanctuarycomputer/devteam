@@ -72,11 +72,12 @@ export const actDecision = () => (/^q-/.test(citing() ?? '') ? undefined : citin
 // What ticket add keeps of why a ticket outside Upkeep serves no story; without both flags it only warns.
 export function filedOnAdd(id, body) {
   if (body.feature === CHORES || body.kind === 'fix' || (Array.isArray(body.serves) && body.serves.length)) return {};
-  if (!citing() || !flagStr('why')) {
-    warn(`${id} serves no story of ${body.feature}: say who decided that, with --decision <d-…|q-…> --why "<why>", or file it where it belongs (ticket refile ${id} --feature <feature> --serves <story>… --why "<why>")`);
+  const decision = decisionGiven();
+  if (!decision || !flagStr('why')) {
+    warn(`${id} serves no story of ${body.feature}, and nothing says who decided that: the supervisor says so (ticket refile ${id} --keep --why "<why>" --decision <d-…|q-…>), or moves it where it belongs (ticket refile ${id} --feature <feature> --serves <story>… --why "<why>"). ticket add takes --decision and --why too`);
     return {};
   }
-  return { filed: { feature: body.feature, why: whyGiven(), at: nowIso(), decision: decisionGiven() } };
+  return { filed: { feature: body.feature, why: whyGiven(), at: nowIso(), decision } };
 }
 
 const goalsSaid = (t) => ticketGoals(t).map((g) => `${g.id}${typeof g.priority === 'number' ? ` (priority ${g.priority})` : ''}`).join(', ') || 'no goal';

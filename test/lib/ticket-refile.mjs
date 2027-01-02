@@ -7,16 +7,18 @@ import { fleetFixture, json, line } from './kit.mjs';
 import { cliRead } from './cli-source.mjs';
 
 export const F = fleetFixture('refile');
-export const LOG = path.join(F.old, 'docs/devteam/run/log');
+export const LOG = path.join(F.old, 'docs/devteam/run/log'), PLANS = path.join(F.old, 'docs/devteam/project/log');
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const MIN = 60000, T0 = Date.now() - 600 * MIN;
 export const iso = (min) => new Date(T0 + min * MIN).toISOString();
 export const idAt = (p, min, by) => `${p}-${iso(min).slice(0, 10).replace(/-/g, '')}-${iso(min).slice(11, 23).replace(/[:.]/g, '')}-${by}`;
-export const fileOf = (by) => (by.startsWith('plan-') ? path.join(F.old, 'docs/devteam/project/log', `${by}.jsonl`) : path.join(LOG, /^(supervisor|owner)$/.test(by) ? `${by}-${iso(0).slice(0, 7)}.jsonl` : `${by}.jsonl`));
+export const fileOf = (by) => (by.startsWith('plan-') ? path.join(PLANS, `${by}.jsonl`) : path.join(LOG, /^(supervisor|owner)$/.test(by) ? `${by}-${iso(0).slice(0, 7)}.jsonl` : `${by}.jsonl`));
 let made = [];
+// every file with lines in it: the writers' of this machine, and the planners', which the command makes too
+const files = () => [[LOG, /\.jsonl$/], [PLANS, /^plan-.*\.jsonl$/]].flatMap(([d, is]) => (fs.existsSync(d) ? fs.readdirSync(d) : []).filter((f) => is.test(f)).map((f) => path.join(d, f)));
 // a case's log: lines by writer, each [minute, writer, fields], in the order of their minutes
 export function log(lines) {
-  for (const f of made) fs.rmSync(f, { force: true });
+  for (const f of files()) fs.rmSync(f, { force: true });
   fs.rmSync(LOG, { recursive: true, force: true });
   made = [];
   for (const [min, by, o] of [...lines].sort((a, b) => a[0] - b[0])) {
@@ -26,7 +28,7 @@ export function log(lines) {
   }
 }
 export const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
-export const all = () => fs.readdirSync(LOG).filter((f) => f.endsWith('.jsonl')).flatMap((f) => read(path.join(LOG, f)).split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+export const all = () => files().flatMap((f) => read(f).split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 // the acts of a re-file, in order (the owner's question has the same class)
 export const acts = () => all().filter((l) => l.type === 'act' && l.class === 'refile-ticket');
 export const run = (args, role = SUP) => F.run(F.old, args, role);

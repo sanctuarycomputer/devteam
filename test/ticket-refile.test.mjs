@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line } from './lib/kit.mjs';
-import { BASE, F, G, Q, SUP, all, asked, fileOf, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
+import { BASE, F, G, Q, SUP, all, asked, feature, fileOf, goal, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
 
 after(() => F.done());
 
@@ -103,20 +103,27 @@ test('R12 the last released kit ignores the line and keeps the old feature', () 
   assert.equal(show('ch-02-mate').feature, 'fpay');
 });
 
-test('R13 a hold that lands while it waits for the log is seen: it decides again, and refuses', async () => {
-  log([...BASE, [150, 'ch-02-mate', { type: 'phase', id: idAt('h', 150, 'ch-02-mate'), ticket: 'ch-02-mate', from: 'plan', to: 'build' }]]);
-  // a git that, once the command has looked at the log, adds the owner's park of its new goal, then goes on
-  const bin = path.join(F.base, 'bin'), real = F.g(['--exec-path'], F.old) && process.env.PATH.split(':').map((d) => path.join(d, 'git')).find((p) => fs.existsSync(p));
+test('R13 a hold, or the owner\'s no, that lands while it waits for the log is seen: it decides again, and refuses', async () => {
+  // a git that, once the command has looked at the log, adds a line of the owner's, then goes on
+  const bin = path.join(F.base, 'bin'), lands = path.join(F.base, 'lands.jsonl'), landed = path.join(F.base, 'landed');
+  const real = process.env.PATH.split(':').map((d) => path.join(d, 'git')).find((p) => fs.existsSync(p));
   fs.mkdirSync(bin, { recursive: true });
-  const hold = line({ op: 'set', channel: 'cli', type: 'goal', id: G.run, hold: { mode: 'park', reason: 'stop' }, at: new Date().toISOString(), by: 'owner' });
-  fs.writeFileSync(path.join(F.base, 'hold.jsonl'), hold);
-  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *refs/heads/plan/*) if [ ! -e '${F.base}/landed' ]; then : > '${F.base}/landed'; cat '${F.base}/hold.jsonl' >> '${fileOf('owner')}'; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  const n = all().length;
-  const c = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), ...refile('ch-02-mate', 'fpay', 'FB-S1')], { cwd: F.old, env: { ...F.env(SUP), PATH: `${bin}:${process.env.PATH}` } });
-  let err = ''; c.stderr.on('data', (d) => { err += d; });
-  const code = await new Promise((r) => c.on('close', r));
-  assert.ok(fs.existsSync(path.join(F.base, 'landed')), 'the hold landed while it ran');
-  assert.notEqual(code, 0);
-  assert.match(err, /has a worker in flight and fpay's work is parked/);
-  assert.equal(all().length, n + 1, 'only the hold was written');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *refs/heads/plan/*) if [ ! -e '${landed}' ]; then : > '${landed}'; cat '${lands}' >> '${fileOf('owner')}'; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  for (const [lines, args, late, words] of [
+    [[[150, 'ch-02-mate', { type: 'phase', id: idAt('h', 150, 'ch-02-mate'), ticket: 'ch-02-mate', from: 'plan', to: 'build' }]], refile('ch-02-mate', 'fpay', 'FB-S1'),
+      { type: 'goal', id: G.run, hold: { mode: 'park', reason: 'stop' } }, /has a worker in flight and fpay's work is parked/],
+    [asked(200), [...refile('ch-04-paused', 'fpay', 'FB-S1'), '--approved', Q(200)], { type: 'question', id: Q(200), answer: 'No' }, /the owner answered "No".*Their answer stands/],
+  ]) {
+    log([...BASE, ...lines]);
+    fs.rmSync(landed, { force: true });
+    fs.writeFileSync(lands, line({ op: 'set', channel: 'cli', ...late, at: new Date().toISOString(), by: 'owner' }));
+    const n = all().length;
+    const c = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: F.old, env: { ...F.env(SUP), PATH: `${bin}:${process.env.PATH}` } });
+    let err = ''; c.stderr.on('data', (d) => { err += d; });
+    const code = await new Promise((r) => c.on('close', r));
+    assert.ok(fs.existsSync(landed), `the ${late.type} line landed while it ran`);
+    assert.notEqual(code, 0, `${late.type}: it went ahead`);
+    assert.match(err, words);
+    assert.equal(all().length, n + 1, `only the ${late.type} line was written`);
+  }
 });

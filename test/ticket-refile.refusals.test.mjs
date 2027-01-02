@@ -188,16 +188,22 @@ test('R10 --keep says it fits and carries the decision over; a move ends it; tic
   const q = ['--decision', Q(60)];
   refused(add('ch-20-new', {}, '--decision', 'q-20200101-000000000-supervisor', '--why', 'asked'), /no such decision or question/);
   refused(add('ch-20-new', { filed: { feature: 'finv', why: 'x', at: 'y' } }), /filed is written by its own command/);
-  assert.match(ok(add('ch-20-new', {})).err, /ch-20-new serves no story of finv: say who decided that/);
+  assert.match(ok(add('ch-20-new', {})).err, /ch-20-new serves no story of finv, and nothing says who decided that: the supervisor says so \(ticket refile ch-20-new --keep --why "<why>" --decision <d-…\|q-…>\)/);
   assert.equal(show('ch-20-new').filed, undefined);
-  for (const [id, role] of [['ch-21-new', SUP], ['ch-22-new', { DEVTEAM_ROLE: 'planner', DEVTEAM_TICKET: 'plan-finv' }]]) {
+  // what it says to run works, on a ticket a planner added too; and a decision is looked up with no --why as well
+  const planner = { DEVTEAM_ROLE: 'planner', DEVTEAM_TICKET: 'plan-finv' }, before = all().length;
+  ok(add('ch-23-new', {}), planner);
+  assert.equal(all().length, before + 1, 'a planner\'s line is one of the lines counted');
+  for (const id of ['ch-20-new', 'ch-23-new']) { ok(['ticket', 'refile', id, '--keep', '--why', 'the owner asked', ...q]); assert.equal(show(id).filed.decision, Q(60)); }
+  refused(add('ch-24-new', {}, '--decision', 'q-20200101-000000000-supervisor'), /no such decision or question/, planner);
+  for (const [id, role] of [['ch-21-new', SUP], ['ch-22-new', planner]]) {
     const r = ok(add(id, {}, ...q, '--why', 'the owner asked'), role);
     assert.doesNotMatch(r.err, /serves no story/);
     assert.deepEqual({ ...show(id).filed, at: null }, { feature: 'finv', why: 'the owner asked', at: null, decision: Q(60) });
   }
   ok(['ticket', 'refile', 'ch-21-new', '--keep', '--why', 'it is about invoices']);
   assert.deepEqual({ ...show('ch-21-new').filed, at: null }, { feature: 'finv', why: 'it is about invoices', at: null, keep: true, decision: Q(60) });
-  assert.equal(acts().length, 1);
+  assert.equal(acts().length, 3);
   refused(['ticket', 'refile', 'ch-21-new', '--keep', '--feature', 'fpay', '--why', 'x'], /usage: ticket refile/);
   ok(refile('ch-21-new', 'fpay', 'FB-S1'));
   assert.deepEqual([show('ch-21-new').filed.keep, show('ch-21-new').filed.feature], [undefined, 'fpay']);
