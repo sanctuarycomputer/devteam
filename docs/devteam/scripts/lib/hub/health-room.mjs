@@ -28,10 +28,12 @@ import { WATCHDOG_FILE } from '../state.mjs';
 import { accountHasRoom } from '../accounts.mjs';
 import { accountKnownFull } from '../accounts.mjs';
 import { alertLessBox } from '../remediation.mjs';
+import { appendLog } from '../log-sync.mjs';
 import { autoStartDecide } from './operator.mjs';
 import { autoStartLoad } from './operator.mjs';
 import { autoStartMaxLoad } from './operator.mjs';
 import { autoStartMode } from './operator.mjs';
+import { boundsCommand } from './bounds.mjs';
 import { boxHealthPresent } from './health.mjs';
 import { boxStatusLine } from './operator.mjs';
 import { capacityOf } from '../accounts.mjs';
@@ -116,6 +118,7 @@ import { readLog } from '../log-sync.mjs';
 import { readNum } from './operator.mjs';
 import { readText } from '../base.mjs';
 import { readyData } from '../holds.mjs';
+import { realPath } from '../state.mjs';
 import { relaunchGone } from '../accounts.mjs';
 import { relaunchResponder } from '../responder.mjs';
 import { report } from '../log-rules.mjs';
@@ -128,6 +131,7 @@ import { restartSupervisor } from '../accounts.mjs';
 import { rotateAccounts } from '../accounts.mjs';
 import { runDir } from '../state.mjs';
 import { saveNudgeAt } from '../accounts.mjs';
+import { sessionBounds } from './bounds.mjs';
 import { sessionMarks } from '../accounts.mjs';
 import { sessionMode } from '../holds.mjs';
 import { sessionTemp } from '../sessions.mjs';
@@ -1148,9 +1152,28 @@ export function startsInFlight() {
   }
   return out;
 }
+// The gate every start of a worker or planner goes through, whoever asks and with whatever flags: one that is held
+// (session-bounds@1, 7) is refused, with why and the way out. --cleared "<what changed>" ends the hold, in the log and for the
+// watch. Where who is held can't be read, it says so and lets the start through: a damaged file never keeps a fleet down.
+function startGate(role, id, name, by) {
+  const C = boundsCommand, words = flags.cleared === undefined ? null : (flagStr('cleared') ?? '').split('\n')[0].trim().slice(0, 300);
+  if (words === '') die(`--cleared needs words: what changed since ${name} was held. Nothing was started`);
+  if (words && by === AUTO_START_FOR) die('--cleared says what someone changed: an automatic start has nothing to say. Nothing was started');
+  const dir = path.dirname(memoryFile()), h = C.holds(dir), s = { id: sessionBounds.id(role, realPath(mainRoot), id), kind: role }, now = Date.now();
+  if (h.problem) return warn(`${h.problem}: whether ${name} is held can't be told, so it starts${words ? ', and nothing was cleared' : ''}`);
+  if (!h.of(s, now).held) { if (words) warn(`${name} is not held: nothing was cleared`); return; }
+  if (words) {
+    const no = C.clear(dir, s.id, new Date(now).toISOString(), () => appendLog({ type: 'act', class: 'worker-slots', what: `cleared the hold on ${role} ${name}: ${words}`, refs: [role === 'worker' ? id : `plan/${id}`], reversible: true }, 'supervisor'));
+    if (no) die(`${name} is still held: ${no}. Nothing was started`);
+    return out(`${name} is no longer held; one more stop within 6 hours holds it again`);
+  }
+  const [why, last] = C.why(h, s, now);
+  if (!h.off) die(`${name} is ${why}: fix the cause, then start it with --cleared "<what changed>" ${last}`);
+}
 // Mark this process's start in flight, in a file of its own (removed as it exits, however it exits
 // short of a signal; startsInFlight removes one whose process is gone).
 export function markStartInFlight(role, id, name, by) {
+  startGate(role, id, name, by); // outside the try below, which swallows what it throws
   sessionTemp.of(role, id);
   try {
     fs.mkdirSync(STARTING_DIR, { recursive: true });

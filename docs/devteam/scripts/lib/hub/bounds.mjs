@@ -854,13 +854,13 @@ export const boundsWatch = {
       return used > most && taken.size ? [{ over, used, bound, groups: [...taken] }] : s[over] > most ? [{ over, used: s[over], bound, groups: [], why: !job ? 'kind' : own > most ? 'agent' : 'unproven' }] : [];
     });
   },
-  // bounds.jsonl's text without what is over 30 days old, but for a session's that is held. Bounds turned off hold no one
-  // for now, and end no hold: its lines stay.
-  trim(text, now) {
+  // bounds.jsonl's text without what is over 30 days old, but for a session's that is held and not cleared since. Bounds
+  // turned off hold no one for now, and end no hold: its lines stay.
+  trim(text, now, clears = []) {
     const rows = text.split('\n').flatMap((l) => { let o = null; try { o = JSON.parse(l); } catch {} return memoryIsMap(o) && memoryAtOk(o.at) ? [{ l, o, old: Date.parse(o.at) < now - boundsWatch.LINES_MS }] : []; });
     const stops = new Map();
     for (const l of sessionBounds.read(text).lines) if (l.type === 'stop') stops.set(l.session, [...(stops.get(l.session) ?? []), l]);
-    const held = new Set([...stops].filter(([id, own]) => sessionBounds.held({ id, kind: own[0].kind }, { stops: own, now }).held).map(([id]) => id));
+    const held = new Set([...stops].filter(([id, own]) => sessionBounds.held({ id, kind: own[0].kind }, { stops: own, clears, now }).held).map(([id]) => id));
     return rows.filter(({ o, old }) => !old || held.has(o.session)).map(({ l }) => `${l}\n`).join('');
   },
   // A file replaced whole: a kill at any moment leaves the old one or the new one.
@@ -896,7 +896,7 @@ export const boundsWatch = {
       owed = [...owed, ...lines].slice(-W.OWED);
       onDisk(async () => { const now1 = owed; if (now1.length) { await memoryAppend(file, now1.map((l) => JSON.stringify(l)).join('\n')); owed = owed.filter((l) => !now1.includes(l)); } });
     };
-    const trim = (t) => { trimmed = t; onDisk(async () => { const was = await text(file); if (was === null) return; const kept = W.trim(was, t); if (kept !== was) await W.replace(file, kept); }); };
+    const trim = (t) => { trimmed = t; onDisk(async () => { const was = await text(file); if (was === null) return; const kept = W.trim(was, t, boundsCommand.holds(dir).clears); if (kept !== was) await W.replace(file, kept); }); };
     const know = async () => {
       let scanned = [];
       try { scanned = await scan(); } catch {}
@@ -953,7 +953,7 @@ export const boundsWatch = {
           if (rows.some((o) => o.groups.length)) groups.set(s.id, [...new Set(rows.flatMap((o) => o.groups))]);
         }
         if (!groups.size) return new Set();
-        const ended = await stop.run(at, groups, { again, ask });
+        const ended = await stop.run(at, groups, { at: t, stops: owed.filter((l) => l.type === 'stop'), again, ask });
         for (const [s, rows] of todo) {
           const e = ended.get(s.id); if (!e && groups.has(s.id)) { const n = (had.get(s.id) ?? 0) + 1, say1 = (why) => boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why }); lefts.set(s.id, n); tell.once(undefined, `${s.id} left`, say1('left')); if (n >= boundsTell.STUCK) tell.once(rootOf(s), `${s.id} stuck`, say1('stuck')); }
           for (const o of e ? rows.filter((x) => x.groups.length) : []) {
@@ -1041,7 +1041,7 @@ export const boundsWatch = {
 // machine memory --bounds [<name>=<value> | <name>=default | off | on …] [--json]: what one session may use on this
 // machine (session-bounds@1), what the watch wrote beside it, and the one way to change it. A change is the operator's
 // or the owner's, from a shell of their own, and no session's; the watch reads the file again at each look. The holds
-// are worked out from the stops alone: nothing writes a clear or a start yet.
+// are worked out from the stops and the clears, which a start with --cleared writes (holds, clear).
 export const boundsCommand = {
   NAMES: ['processes', 'memory', 'temp', 'tmp'], LATE_MS: 30000,
   FORM: '--bounds takes processes=<a whole number above 0>, memory=<size>, temp=<size> or tmp=<size> (a size is 1MB or more, as 512MB or 16GB), <name>=default, off or on',
@@ -1096,9 +1096,48 @@ export const boundsCommand = {
   text(file) {
     try { return { text: fs.readFileSync(file, 'utf8'), problem: null }; } catch (e) { return { text: null, problem: e.code === 'ENOENT' ? null : `can't be read (${e.code})` }; }
   },
+  // Who is held, for whoever asks: { off, stops, clears, problem, of(session, now) }. The stops are bounds.jsonl's, the clears
+  // bounds-starts.json's beside it: { v: 1, clears: [{ at, session }] }, written by clear alone. problem says why either can't
+  // be read: then nobody can tell who is held, and of holds no one. of leaves `off` to who asks: bounds turned off end no hold.
+  holds(dir) {
+    const C = boundsCommand, B = sessionBounds, past = C.text(path.join(dir, 'bounds.jsonl')), from = C.text(path.join(dir, 'bounds-starts.json'));
+    let o = null;
+    try { o = JSON.parse(from.text); } catch {}
+    const bad = from.problem ?? (from.text === null || (memoryIsMap(o) && o.v === 1 && (o.clears === undefined || Array.isArray(o.clears))) ? null : 'is damaged, or another kit\'s');
+    const stops = B.read(past.text).lines.filter((l) => l.type === 'stop'), clears = bad ? [] : B.list(o?.clears);
+    const problem = past.problem ? `the stops file ${past.problem}` : bad ? `the file of cleared holds (${path.join(dir, 'bounds-starts.json')}) ${bad}` : null;
+    return { off: B.bounds(C.text(path.join(dir, 'bounds.json')).text).off, stops, clears, problem, of: (s, now) => (problem ? { held: false } : B.held(s, { stops, clears, now })) };
+  },
+  // Writes that session is cleared: null, or why not. then() writes the act of it, before the clear, so that no clear is without
+  // one, and before the lock, as it may wait for the log longer than a lock is kept. That a file can be written here is tried
+  // first. A clear goes once it is 31 days old and no stop from before it is left.
+  clear(dir, session, at, then) {
+    const C = boundsCommand, file = path.join(dir, 'bounds-starts.json'), tmp = `${file}.${process.pid}.tmp`, no = C.holds(dir).problem;
+    if (no) return no;
+    try {
+      fs.writeFileSync(tmp, ''); fs.rmSync(tmp);
+      try { then(); } catch (e) { return `the log can't be written (${e.code ?? e.message})`; }
+      return withLock(file, () => {
+        const { stops, clears, problem } = C.holds(dir);
+        if (problem) return problem;
+        let o = {};
+        try { o = JSON.parse(C.text(file).text) ?? {}; } catch {}
+        const old = Date.parse(at) - boundsWatch.LINES_MS - MEMORY_DAY, kept = clears.filter((c) => !(Date.parse(c.at) < old) || stops.some((l) => l.session === c.session && Date.parse(l.at) <= Date.parse(c.at)));
+        fs.writeFileSync(tmp, `${JSON.stringify({ ...o, v: 1, clears: [...kept, { at, session }] })}\n`);
+        fs.renameSync(tmp, file);
+        return null;
+      });
+    } catch (e) { fs.rmSync(tmp, { force: true }); return `${file} can't be written (${e.code ?? e.message})`; }
+  },
+  // why a session is held, in few words, and its last stop: what the tick logs of a refused start is its first 200 characters,
+  // so the way out comes before the second
+  why(h, session, now) {
+    const { of } = h.of(session, now), l = h.stops.filter((x) => x.session === session.id && x.over && !x.dry).at(-1), as = (n) => (l.over === 'processes' ? `${n} processes` : `${boundsCommand.size(n)} of ${{ memory: 'memory', temp: 'temp files', tmp: 'files in /tmp' }[l.over]}`);
+    return [`held after ${of === 1 ? 'one more stop since it was cleared' : `${sessionBounds.STOPS} stops in 6 hours`}`, `(last ${memoryWhen(l.at)}${l.used === undefined ? '' : `: ${as(l.used)}`})`];
+  },
   // all that the command shows, as --json gives it
   view(dir, now) {
-    const B = sessionBounds, C = boundsCommand, own = C.text(path.join(dir, 'bounds.json')), past = C.text(path.join(dir, 'bounds.jsonl')), seen = C.text(path.join(dir, 'bounds-look.json'));
+    const B = sessionBounds, C = boundsCommand, h = C.holds(dir), own = C.text(path.join(dir, 'bounds.json')), past = C.text(path.join(dir, 'bounds.jsonl')), seen = C.text(path.join(dir, 'bounds-look.json'));
     const machine = { memory: machineMemory()?.max ?? null }, only = (b) => Object.fromEntries(C.NAMES.map((k) => [k, b[k]]));
     const b = B.bounds(own.text, machine), { lines, skipped } = B.read(past.text), stops = lines.filter((l) => l.type === 'stop');
     let look = null;
@@ -1117,9 +1156,9 @@ export const boundsCommand = {
     const share = (p) => Math.max(...C.NAMES.map((k) => (p[k] ?? 0) / b[k]));
     return {
       v: 1, off: b.off, bounds: only(b), defaults: only(B.bounds(null, machine)), set: b.set.filter((k) => C.NAMES.includes(k)),
-      problems: [own.problem ? `the bounds file ${own.problem}: the defaults apply` : b.problem, past.problem && `the stops file ${past.problem}`, seen.problem && `the watch's last look ${seen.problem}`, skipped ? `${memoryPlural(skipped, 'line')} of the stops file skipped` : null].filter(Boolean),
+      problems: [own.problem ? `the bounds file ${own.problem}: the defaults apply` : b.problem, h.problem, seen.problem && `the watch's last look ${seen.problem}`, skipped ? `${memoryPlural(skipped, 'line')} of the stops file skipped` : null].filter(Boolean),
       stops: past.problem ? null : stops.filter((l) => now - Date.parse(l.at) <= MEMORY_DAY),
-      held: past.problem ? null : [...new Map(stops.map((l) => [l.session, l])).values()].map((l) => ({ ...who(l), ...B.held({ id: l.session, kind: l.kind }, { stops, now, off: b.off }) })).filter((h) => h.held),
+      held: h.problem ? null : b.off ? [] : [...new Map(stops.map((l) => [l.session, l])).values()].map((l) => ({ ...who(l), ...h.of({ id: l.session, kind: l.kind }, now) })).filter((x) => x.held),
       peaks: past.problem ? null : [...peaks.values()].sort((x, y) => share(y) - share(x)),
       watch: look ? { at: look.at, every: look.every, looking: Math.abs(now - Date.parse(look.at)) <= C.LATE_MS } : seen.problem ? { at: null } : null,
     };
@@ -1140,7 +1179,7 @@ export const boundsCommand = {
       'what one session may use:',
       ...NAMES.map((k) => `  ${k} ${as(k, v.bounds[k])} (${v.set.includes(k) ? `set here; the default is ${as(k, v.defaults[k])}` : 'the default'})`),
       ...list('stops in the last day', v.stops, stop),
-      ...list('held sessions', v.held, (h) => `${who(h)}: ${sessionBounds.STOPS} stops within 6 hours`),
+      ...list('held sessions', v.held, (h) => `${who(h)}: ${h.of === 1 ? 'a stop within 6 hours after it was cleared' : `${sessionBounds.STOPS} stops within 6 hours`}`),
       ...list(`each session's highest peak in the last 30 days${v.peaks && v.watch && !v.watch.at ? ", this hour's not known" : ''}`, v.peaks, (p) => `${who(p)}: ${NAMES.filter((k) => p[k] !== undefined).map((k) => (k === 'processes' ? count(p[k]) : `${what[k]} ${size(p[k])}`)).join(', ')}`),
       !v.watch ? `the watch has not looked here: no hub on ${HUB_PORT} has run on this machine with a kit that has it, or it can't read processes`
         : !v.watch.at ? 'when the watch last looked is not known'
@@ -1164,7 +1203,8 @@ export const boundsCommand = {
   },
 };
 // What stops a job for the watch: freezes it from its top down, looks again for what it started meanwhile, and only then
-// ends it. Which processes are a job is session-jobs@1's word alone, asked anew at every pass.
+// ends it. Which processes are a job is session-jobs@1's word alone, asked anew at every pass. A stop that makes the session
+// held (session-bounds@1, 7) ends its agent too; its pane, worktree and conversation stay, and startGate refuses the next start.
 export const boundsStop = {
   PASSES: 5, ASK_MS: 2000,
   key: (p) => `${p.pid} ${p.start}`,
@@ -1193,7 +1233,7 @@ export const boundsStop = {
   // In a test (DEVTEAM_TEST, or a root is named) only what stands under process DEVTEAM_TEST_BOUNDS_ROOT is signalled, or stood
   // there at an earlier look (track): with no root, nothing. Over another /proc than the machine's only the kill that is given is used.
   start(say, { proc = '/proc', file, kill = proc === '/proc' ? (pid, sig) => process.kill(pid, sig) : () => { throw Object.assign(new Error('not here'), { code: 'ESRCH' }); }, env = process.env, askMs = boundsStop.ASK_MS } = {}) {
-    const S = boundsStop, { key } = S, root = Number(env.DEVTEAM_TEST_BOUNDS_ROOT) || null, testing = !!(env.DEVTEAM_TEST || env.DEVTEAM_TEST_BOUNDS_ROOT); let seen = new Map(), unread = false;
+    const S = boundsStop, { key } = S, root = Number(env.DEVTEAM_TEST_BOUNDS_ROOT) || null, testing = !!(env.DEVTEAM_TEST || env.DEVTEAM_TEST_BOUNDS_ROOT); let seen = new Map(), unread = false, closing = [];
     // null for one that has gone; { blind } where that can't be told (no file handle left), which has no start time and so gets no signal
     const stat = (pid) => { try { return boundsWatch.stat(pid, fs.readFileSync(`${proc}/${pid}/stat`, 'utf8')); } catch (e) { return ['ENOENT', 'ESRCH'].includes(e.code) ? null : { blind: e.code ?? e.name }; } };
     const up = function* (pid, at = stat) { const met = new Set(); for (let p = at(pid); p && p.pid > 1 && !met.has(p.pid); p = at(p.ppid)) { met.add(p.pid); yield p; } };
@@ -1206,13 +1246,31 @@ export const boundsStop = {
     const cont = (p) => { const s = stat(p.pid); if (s?.start === p.start && may(p.pid)) signal(p.pid, 'SIGCONT'); return s?.blind; }; // also takes back a SIGSTOP still to come
     const deaf = (why) => { if (why && !unread) say(`the watch: what is frozen can't be read, and is tried again at each look: ${why}`); unread = !!why; };
     const free = (list) => { deaf(list.map(cont).find(Boolean)); if (!unread) try { fs.unlinkSync(file); } catch {} };
+    // The agents of sessions that are held now: asked to end, and ended after askMs. One that is still there then is tried again
+    // at each look (wake), for as long as it is the same process running the same program. Where that can't be told it waits,
+    // and isn't asked any more once its session was cleared, nor while who is held can't be read or bounds are off.
+    const is = (p) => { const s = stat(p.pid); return s?.start === p.start && s.mark === p.mark && !s.ended; }, there = (p) => !!stat(p.pid)?.blind || is(p);
+    const shut = () => {
+      closing = closing.filter(there); if (!closing.length) return;
+      const { clears, problem, off } = boundsCommand.holds(path.dirname(file)), now = performance.now();
+      closing = closing.filter((p) => p.asked !== undefined || !clears.some((c) => c.session === p.session && Date.parse(c.at) >= p.at));
+      for (const p of closing) if ((p.asked === undefined ? !problem && !off : now - p.asked >= askMs) && is(p) && may(p.pid) && signal(p.pid, p.asked === undefined ? 'SIGTERM' : 'SIGKILL')) p.asked ??= now;
+    };
+    const close = async (agents) => {
+      closing.push(...agents); shut();
+      for (const end = performance.now() + askMs; agents.some(there) && performance.now() < end;) await new Promise((r) => setTimeout(r, 20));
+      shut();
+    };
+    // whether the stop at `at` makes s held. Its line isn't written yet, nor are those of stops (a full disk)
+    const holds = (s, at, stops) => { const h = boundsCommand.holds(path.dirname(file)); return !h.problem && sessionBounds.held(s, { stops: [...h.stops, ...stops, { type: 'stop', session: s.id, at: new Date(at).toISOString(), over: 'processes' }], clears: h.clears, now: at }).held; };
     const wake = () => { // at each look: what a hub that was killed in the middle of a stop had frozen
+      shut();
       let text, list = []; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return deaf(e.code === 'ENOENT' ? null : e.code ?? e.name); }
       try { list = sessionBounds.list(JSON.parse(text).frozen).filter((p) => Number.isSafeInteger(p.pid)); } catch {} free(list);
     };
     // Stops groups, Map(session id → [group]), of look, which is judge's; again() gives the next. In its table each has the mark that
     // its command line was read under. ask: they get a SIGTERM first, and askMs to end by themselves. Gives Map(session id → { processes, bytes }), what was ended.
-    const run = async (look, groups, { again, ask = false }) => {
+    const run = async (look, groups, { again, ask = false, at = Date.now(), stops = [] }) => {
       const held = new Map(), leads = new Map([...groups].map(([id, gs]) => [id, new Set(gs.flatMap((g) => [...g.leads]))])), ended = new Map(), counted = new Set();
       let next = [...groups].flatMap(([id, gs]) => gs.flatMap((g) => g.pids.map((p) => ({ ...p, id })))), noted = !unread, settled = false;
       // Right before a signal: the way up from each agent, and each one's start time. One with another mark than its command
@@ -1246,6 +1304,8 @@ export const boundsStop = {
         // from the bottom up: the end of a parent makes the kernel wake a frozen process group that is left without one
         count(send(theirs().filter((p) => held.has(key(p))).reverse(), 'SIGKILL'));
       } finally { if (held.size || !unread) free([...held].filter(([k]) => !counted.has(k)).map(([, p]) => p)); }
+      const over = [...ended.keys()].map((id) => look.sessions.get(id)).filter((s) => s && holds(s, at, stops));
+      await close(over.flatMap((s) => s.agents.map((pid) => look.table.get(pid)).filter(Boolean).map(({ pid, start, mark }) => ({ pid, start, mark, session: s.id, at }))));
       return ended;
     };
     return { track, wake, run };
