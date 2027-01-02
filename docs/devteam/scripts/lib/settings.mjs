@@ -51,7 +51,7 @@ import { workerCompactWindowProblem } from './hub/operator.mjs';
 // upstream_sync whether syncs need the owner at all;
 // release is how a tag reaches production; project names every public link and the gateway's binding.
 export const OWNER_SETTINGS = {
-  gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
+  gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change', generated_files: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit',
   release: 'governance-edit', worker_compact_window: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
@@ -127,6 +127,7 @@ export const SETTINGS_WORDS = Object.freeze({
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
   generated_regions: ['Merging and checks', 'Generated regions', 'regions a tool writes (a module\'s imports): never a D4 overlap or an unnamed change; merge runs each one\'s check on the merge result', 'count'],
+  generated_files: ['Merging and checks', 'Files a tool writes', 'claiming their folder doesn\'t cover them or make tickets wait; only a ticket that names one exactly, and was checked for it, may change it', 'count'],
   split_files: ['Merging and checks', 'Shared big files', 'files many tickets change: validate warns when a whole-file claim on one orders two tickets (any file may be named by part)', 'value'],
   slow_gate_minutes: ['Merging and checks', 'Slow check after', "minutes a check may take before it's flagged slow", 'value'],
   review_build_nice: ['Merging and checks', 'Check priority', 'niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority', 'value'],

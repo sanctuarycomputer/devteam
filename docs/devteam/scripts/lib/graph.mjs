@@ -650,14 +650,15 @@ export function testsOutsideTouches(t) {
   return quotes.filter((q) => by.has(q)).map((q) => [q, [...by.get(q)]]);
 }
 // Whether two touches entries of tickets in one repo can collide (D4, ready). Paths that don't
-// overlap never do; a whole file or a glob overlaps as before. Two parts of one file: names that
+// overlap never do, nor do two that share only files a tool writes (generated_files) and don't both
+// name one; a whole file or a glob overlaps otherwise. Two parts of one file: names that
 // exist at main collide when they cover a common leaf there; a name not there yet (path#+name, or
 // one a dependency adds) is compared by name, and collides with a part main has only when that part
 // holds the whole file (wholeLike: a title heading, a region round everything). A repo this
 // machine can't read, or a file main lacks, collides.
 export function touchesOverlap(a, b, repoName) {
   const pa = touchPath(a), pb = touchPath(b);
-  if (!globsOverlap(pa, pb)) return false;
+  if (!globsOverlap(pa, pb) || meetOnlyInGenerated(pa, pb, repoName)) return false;
   const xa = touchPart(a), xb = touchPart(b);
   if (!xa || !xb || trimSlash(pa) !== trimSlash(pb) || hasWild(pa)) return true;
   const P = partsAtMain(repoName, trimSlash(pa));
@@ -1488,6 +1489,118 @@ export function generatedRegionsFor(repoName, file, s = committedComponents()) {
   if (!Array.isArray(v) || generatedRegionProblems(v).length) return [];
   return file === null ? v : [...new Set(v.filter((e) => pathMatches(e.glob, file)).map((e) => e.region))];
 }
+/* generated-files start */
+// generated_files (kit-2126): files a tool writes whole, such as recorded test times: [{ glob, by }], at
+// most 20; by says in words what writes them. Top level for home's paths, a repo link's own entry for that
+// repo's, never inherited, as generated_regions. A touches entry that reaches such a file through a folder
+// or a glob neither covers it nor overlaps another ticket there; one that names its exact path does both,
+// and check-ticket lets it change the file once it was judged. Its shape, as validate words it.
+// Braces the matcher can't read: one not closed, one inside another, or a * or ? inside them.
+const oddBraces = (g) => /[{}]/.test(g.replace(/\{[^{}*?]*\}/g, ''));
+export function generatedFileProblems(v, at = 'settings.generated_files') {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) return [`${at}: a list of { "glob", "by" }`];
+  const out = v.length > 20 ? [`${at}: at most 20 entries`] : [];
+  v.forEach((e, i) => {
+    const w = `${at}[${i}]`;
+    if (!isObj(e)) { out.push(`${w}: an object { "glob", "by" }`); return; }
+    if (typeof e.glob !== 'string' || !e.glob.trim() || UNSAFE_TEXT.test(e.glob) || e.glob.length > 300) out.push(`${w}: glob is a non-empty path glob of at most 300 characters`);
+    else if (oddBraces(e.glob)) out.push(`${w}: glob's braces hold plain names only, as {a,b}: each is closed, with no *, ? or brace inside`);
+    if (typeof e.by !== 'string' || !e.by.trim() || UNSAFE_TEXT.test(e.by) || e.by.length > 200) out.push(`${w}: by says what writes it (one line, at most 200 characters)`);
+    for (const f of Object.keys(e)) if (!['glob', 'by'].includes(f)) out.push(`${w}: "${f}" is not a field (glob, by)`);
+  });
+  return out;
+}
+// The entries that match a repo's file, from main's committed settings; with file null, all of them. None
+// when the repo has no value, or one with any problem (checkTicket refuses that one).
+export function generatedFilesFor(repoName, file, s = committedComponents()) {
+  const v = repoName === 'home' ? s?.generated_files : s?.links?.[repoName]?.generated_files;
+  if (!Array.isArray(v) || generatedFileProblems(v).length) return [];
+  return file === null ? v : v.filter((e) => pathMatches(e.glob, file));
+}
+// A ticket's entries that name exactly this file, or a part of it, and were judged since they were written.
+export const judgedNamesOf = (t, file) => [...entrySpans(t)].filter(([e, s]) => s.judged && touchPath(e) === file).map(([e]) => e);
+// What a plain path is at a repo's main: 'blob' (a file), 'tree' (a folder), or null (neither, or unreadable).
+const kindCache = new Map();
+function kindAtMain(repoName, p) {
+  const k = `${repoName}\0${p}`;
+  if (!kindCache.has(k)) {
+    const R = repoReadable(repoName) ? repo(repoName) : null, ref = R?.mainRef();
+    kindCache.set(k, (ref && R.git(['cat-file', '-t', `${ref}:${p}`])?.trim()) || null);
+  }
+  return kindCache.get(k);
+}
+// The paths an entry or a glob reaches, as a machine read a character at a time, built as globToRegex and
+// globMatcher read them: steps[state] is [what it takes, the next state]…, ends the states a path may stop
+// in. A character is a code unit, as it is to the matcher. ** takes a line break here and not there, so a
+// file with one in its name can be taken for a generated file. kind says what a plain path is: a file is
+// itself, a folder what is beneath it, null may be either.
+const NAME_CHAR = Symbol('any but a slash'), ANY_CHAR = Symbol('any');
+function pathMachine(g, kind = null) {
+  const steps = [[]], skips = new Map();
+  let at = 0;
+  const step = (from, c) => { steps.push([]); steps[from].push([c, steps.length - 1]); return steps.length - 1; };
+  if (!hasWild(g)) {
+    for (const c of trimSlash(g).split('')) at = step(at, c);
+    const ends = new Set(kind === 'tree' ? [] : [at]);
+    if (kind !== 'blob') { at = step(step(at, '/'), ANY_CHAR); steps[at].push([ANY_CHAR, at]); ends.add(at); }
+    return { steps, skips, ends };
+  }
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i], end = c === '{' ? g.indexOf('}', i) : -1;
+    if (c === '*' && g[i + 1] === '*') { steps[at].push([ANY_CHAR, at]); i++; if (g[i + 1] === '/') i++; }
+    else if (c === '*') steps[at].push([NAME_CHAR, at]);
+    else if (c === '?') at = step(at, NAME_CHAR);
+    else if (end !== -1) {
+      const from = at, tails = g.slice(i + 1, end).split(',').map((alt) => { let x = from; for (const l of alt.split('')) x = step(x, l); return x; });
+      steps.push([]);
+      at = steps.length - 1;
+      for (const x of tails) skips.set(x, [...(skips.get(x) ?? []), at]);
+      i = end;
+    } else at = step(at, c);
+  }
+  return { steps, skips, ends: new Set([at]) };
+}
+// Whether every path two entries share is a file a tool writes that they don't both name: then they don't
+// overlap. Exact, by walking both entries and the globs together; anything not settled is an overlap.
+const meetCache = new Map();
+function meetOnlyInGenerated(pa, pb, repoName) {
+  if (oddBraces(pa) || oddBraces(pb)) return false; // the matcher would throw on it, or misread it
+  const globs = generatedFilesFor(repoName, null).map((e) => e.glob).filter((g) => globsOverlap(g, pa) && globsOverlap(g, pb));
+  if (!globs.length) return false;
+  const key = JSON.stringify([repoName, pa, pb, globs]);
+  if (!meetCache.has(key)) meetCache.set(key, meetsOnlyIn(globs, [pa, pb].map((p) => [p, hasWild(p) ? null : p.endsWith('/') ? 'tree' : kindAtMain(repoName, p)])));
+  return meetCache.get(key);
+}
+export function meetsOnlyIn(globs, [[pa, ka], [pb, kb]]) {
+  if (pa === pb && !/[*?{]/.test(pa) && ka !== 'tree' && globs.some((g) => pathMatches(g, pa))) return false;
+  const machines = [pathMachine(pa, ka), pathMachine(pb, kb), ...globs.map((g) => pathMachine(g))];
+  const closed = (m, xs) => { const on = new Set(xs); for (const x of on) for (const y of m.skips.get(x) ?? []) on.add(y); return [...on].sort((x, y) => x - y); };
+  const after = (m, on, c) => closed(m, on.flatMap((x) => m.steps[x].filter(([k]) => k === c || k === ANY_CHAR || (k === NAME_CHAR && c !== '/')).map(([, y]) => y)));
+  const stops = (i, on) => on.some((x) => machines[i].ends.has(x));
+  // every character some entry spells out, a slash, and one that none does
+  const chars = new Set(['/', '\0', ...[pa, pb, ...globs].join('').split('')]);
+  const seen = new Set(), walk = [{ on: machines.map((m) => closed(m, [0])), slash: true }];
+  let met = false;
+  for (const { on, slash } of walk) {
+    if (!slash && stops(0, on[0]) && stops(1, on[1])) {
+      if (!globs.some((_, i) => stops(i + 2, on[i + 2]))) return false;
+      met = true;
+    }
+    for (const c of chars) {
+      if (c === '/' && slash) continue; // a path has no empty name
+      const next = on.map((x, i) => after(machines[i], x, c));
+      if (!next[0].length || !next[1].length) continue;
+      const k = `${c === '/'}|${next.join('|')}`;
+      if (seen.has(k)) continue;
+      if (seen.size >= 5000) return false;
+      seen.add(k);
+      walk.push({ on: next, slash: c === '/' });
+    }
+  }
+  return met;
+}
+/* generated-files end */
 
 // Live state of a ticket's worker: its last phase line, and its last line of any kind.
 // each writer's lines, grouped once per read of the log: workerState is asked for every ticket, and
