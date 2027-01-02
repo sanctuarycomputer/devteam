@@ -56,6 +56,11 @@ test('R4 chores takes a chore with no story, and a ticket of no story outside it
     [asked(60, spike, 'No'), /the owner answered "No", and only their own Yes to a recommended Yes decides where ch-10-spike belongs/],
     [[...asked(60, { ...spike, default: 'Yes' }, null), set(61, 'supervisor', { type: 'question', id: Q(60), status: 'defaulted' })], /is defaulted, so the owner decided nothing by it/],
     [asked(60, { ...spike, scope: 'feature:fheld' }), /asks about fheld, not fpay/],
+    // a scope that names no feature, and with no scope words that name another one, none, or two
+    [asked(60, { ...spike, scope: 'feature:fpya' }), /its --scope \(feature:fpya\) names no feature, so it doesn't say that ch-10-spike belongs in fpay: ask with --scope feature:fpay/],
+    [asked(60, { ...spike, scope: undefined, question: 'May the spike move to Loyalty points, with no story?' }), /it has no --scope, and its words name fheld, so it doesn't say that ch-10-spike belongs in fpay/],
+    [asked(60, { ...spike, scope: undefined, question: 'May the spike serve no story?' }), /it has no --scope, and its words name no feature, so it doesn't say/],
+    [asked(60, { ...spike, scope: undefined, question: 'May the spike move from Invoices to One page checkout?' }), /it has no --scope, and its words name (finv, fpay|fpay, finv), so it doesn't say/],
     [[...asked(60, spike), ...asked(80, spike, 'No')], new RegExp(`${Q(60)}: after it, ${Q(80)} was answered "No", so it no longer decides where ch-10-spike belongs`)],
     [[...asked(60, spike), ...asked(80, { ...spike, scope: 'feature:finv', question: 'May the spike stay in Invoices?' })], new RegExp(`after it, ${Q(80)} was answered "Yes", so it no longer decides`)],
   ]) { log([...BASE, ...lines]); refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(60)), words); }
@@ -67,9 +72,15 @@ test('R4 chores takes a chore with no story, and a ticket of no story outside it
   ok(refile('ch-10-spike', 'finv', 'none', '--decision', d));
   assert.equal(show('ch-10-spike').filed.decision, d);
   assert.equal(acts().at(-1).decision, d);
-  // one that names no feature says nothing against this one, while it is the last
+  // with no scope, the one feature its words name is where it belongs: a yes to taking it away is none to keeping it
+  const keep = ['ticket', 'refile', 'ch-10-spike', '--keep', '--why', 'asked', '--decision', Q(140)];
   log([...BASE, ...asked(140, { ...spike, scope: undefined })]);
-  ok(['ticket', 'refile', 'ch-10-spike', '--keep', '--why', 'asked', '--decision', Q(140)]);
+  refused(keep, /it has no --scope, and its words name fpay, so it doesn't say that ch-10-spike belongs in finv: ask with --scope feature:finv/);
+  ok(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(140)));
+  assert.equal(show('ch-10-spike').filed.decision, Q(140));
+  log([...BASE, ...asked(140, { ...spike, scope: undefined, question: 'May the spike stay in Invoices, with no story?' })]);
+  ok(keep);
+  assert.equal(show('ch-10-spike').filed.decision, Q(140));
 });
 
 const YES = ['--approved', Q(200)];

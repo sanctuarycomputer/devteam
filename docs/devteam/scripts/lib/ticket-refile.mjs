@@ -59,7 +59,8 @@ const whyGiven = () => {
   return why;
 };
 // The decision that says where ticket id belongs, in feature: one of the supervisor's that stands, or the owner's own Yes to a
-// question of this command's class about this ticket. An answer about anything else decided nothing here.
+// question of this command's class about this ticket, in that feature: its scope says so, or with no scope the one feature its
+// words name. An answer about anything else decided nothing here.
 function decisionGiven(id, feature) {
   if (flags.decision === undefined) return null;
   const cited = flagStr('decision') ?? '', o = logGet(cited), no = (why) => die(`--decision ${cited}: ${why}`);
@@ -70,6 +71,8 @@ function decisionGiven(id, feature) {
   if (v.status !== 'answered') no(`that question is ${v.status}, so ${v.status === 'defaulted' ? 'the owner decided nothing by it' : 'it decided nothing'}`);
   if (!plainYes(v)) no(`the owner answered ${answerGiven(v)}, and only their own Yes to a recommended Yes decides where ${id} belongs`);
   if (about && about !== feature) no(`that question asks about ${about}, not ${feature}`);
+  const names = about ? [about] : v.scope ? [] : [CHORES, ...features().keys()].filter((f) => tellsOf(v, f));
+  if (names.length !== 1 || names[0] !== feature) no(`${v.scope ? `its --scope (${v.scope}) names no feature` : `it has no --scope, and its words name ${names.join(', ') || 'no feature'}`}, so it doesn't say that ${id} belongs in ${feature}: ask with --scope feature:${feature}`);
   const since = yesEnded(v, logGet(id) ?? { id, feature }, feature);
   if (since) no(`after it, ${since.id} ${heardAs(since)}, so it no longer decides where ${id} belongs`);
   return cited;
