@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line } from './lib/kit.mjs';
-import { BASE, F, G, Q, SUP, all, asked, fileOf, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
+import { BASE, F, G, Q, SUP, all, asked, fileOf, held, idAt, iso, log, ok, refile, refused, run, set, show, ticket } from './lib/ticket-refile.mjs';
 
 after(() => F.done());
 
@@ -127,4 +127,30 @@ test('R13 a hold, the owner\'s no, or another use of their yes that lands while 
     assert.match(err, words);
     assert.equal(all().length, n + 1, `only the ${late.type} line was written`);
   }
+});
+
+test('R17 an answer the supervisor recorded counts by the owner\'s own words, and from when they wrote them', () => {
+  const go = refile('ch-04-paused', 'fpay', 'FB-S1'), yes = [...go, '--approved', Q(200)];
+  const invoices = { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' }, stay = { scope: 'feature:fheld', question: 'Should the points ticket stay in Loyalty points?' };
+  const recorded = (n, min, answer, said, more = { channel: 'chat' }) => set(min, 'owner', { type: 'question', id: Q(n), answer, said, ...more });
+  const turn = (min, text) => [min, 'owner', { type: 'turn', id: idAt('u', min, 'owner'), thread: idAt('t', 190, 'owner'), text }], from = (min) => ({ channel: 'thread', turn: idAt('u', min, 'owner') });
+  // recorded as No, and they said more than that: by the command, and from a turn
+  const more = new RegExp(`after ${Q(200)}, ${Q(220)} was answered "No", in their words "No, leave it parked where it is"\\. Their answer stands`);
+  log([...BASE, ...asked(200), ...asked(220, invoices, null)]);
+  ok(['answer', Q(220), 'No', '--from-chat', '--said', 'No, leave it parked where it is']);
+  refused(yes, more);
+  log([...BASE, ...asked(200), ...asked(220, invoices, null), turn(221, 'No, leave it parked where it is'), recorded(220, 230, 'No', 'No, leave it parked where it is', from(221))]);
+  refused(yes, more);
+  // their words are no alone: nothing against this move
+  log([...BASE, ...asked(200), ...asked(220, invoices, null), recorded(220, 221, 'No', 'no')]);
+  ok(yes);
+  // a yes they gave is as it was recorded, and the move prints their words beside it
+  log([...BASE, ...asked(200, {}, null), recorded(200, 201, 'Yes', 'go ahead, but tell me when it starts')]);
+  assert.match(ok(yes).out, new RegExp(`the owner's answer to ${Q(200)}: "Yes", in their words "go ahead, but tell me when it starts"`));
+  // a yes written before they said it stays, and recorded after that
+  log([...BASE, ...asked(200, {}, null), ...asked(205, stay, null), turn(210, 'Yes'), set(220, 'owner', { type: 'question', id: Q(205), answer: 'Yes' }), recorded(200, 230, 'Yes', 'Yes', from(210))]);
+  refused(yes, new RegExp(`after ${Q(200)}, ${Q(205)} was answered "Yes"\\. Their answer stands`));
+  // and words from before the hold are no yes to leaving it, though the question about them came after
+  log([...BASE, turn(150, 'move it to One page checkout'), held(160, 'park', 'run'), held(170, 'park', 'park'), ...asked(200, { about_turn: idAt('u', 150, 'owner') }, null), recorded(200, 210, 'Yes', 'move it to One page checkout', from(150))]);
+  refused(yes, /was answered from words the owner wrote before the hold over ch-04-paused as it stands now/);
 });
