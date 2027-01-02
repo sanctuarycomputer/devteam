@@ -477,10 +477,12 @@ export const boundsTemp = {
     // more than that job wrote in that time, and less all that others of its session wrote in it, wherever that was. What those wrote beyond the growth is
     // taken off what the job had before: the count of a child that ended comes to its parent a look late at times. did is what each wrote since the last
     // look, Map(session id → Map(job → { all, disk })), '?' being who wrote before it was first asked. Of a file, by is who was seen with it open, '?' for one of
-    // another session, put is what each job put in it, stood what that was a look ago, and real its bytes without what was only set aside. What only a walk finds, as many small files, is nobody's. at: the last look's time.
+    // another session, put is what each job put in it, stood what that was a look ago, came what each was given at the look before, and real its bytes without what was only set aside. What only a walk finds, as many small files, is nobody's. at: the last look's time.
     const kind = { temp: 'disk', tmp: 'disk' }, label = (p) => labels.get(`${p.pid} ${p.start}`) ?? `${p.pid} ${p.start}`;
     const count = (id, by, all, disk) => { if (!did.has(id)) did.set(id, new Map()); const m = did.get(id), x = m.get(by); m.set(by, { all: (x?.all ?? 0) + all, disk: (x?.disk ?? 0) + disk }); };
-    const share = (id, by, more, place, ups) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else if (!(mates.has(x) && mates.has(by)) || ups.some((f) => f.by.has(x))) others += w[kind[place]]; return Math.min(own, more - others); };
+    // Of what another job of the same check wrote, only what files grew by that it has open and this one hasn't is no other's.
+    const apartOf = (id, by, x, place, grown) => (mates.has(x) && mates.has(by) ? [...grown].reduce((n, [f, more]) => n + (f.id === id && f.place === place && more > 0 && f.by.has(x) && !f.by.has(by) ? more : 0), 0) : 0);
+    const share = (id, by, more, place, grown) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else others += Math.max(0, w[kind[place]] - apartOf(id, by, x, place, grown)); return Math.min(own, more - others); };
     const real1 = (s) => Math.min(s.size, s.blocks * 512);
     // What the files of one place grew by is each job's as one sum, so that what others wrote is taken off once, not once for each file;
     // and first from what came at the look before. grown is Map(file → bytes, below 0 when it got smaller).
@@ -490,7 +492,7 @@ export const boundsTemp = {
       for (const [k, its] of all) {
         const by = k.split(' ').slice(2).join(' '), { id, place } = its[0], got = (f) => f.put.get(by) ?? 0, ups = its.filter((f) => grown.get(f) > 0 && !f.by.has('?'));
         for (const f of its) if (grown.get(f) < 0) f.put.set(by, Math.max(0, got(f) + grown.get(f)));
-        let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place, ups);
+        let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place, grown);
         for (const f of x > 0 ? ups : []) { const n = Math.min(x, grown.get(f)); f.put.set(by, got(f) + n); x -= n; }
         const late = (f) => f.came.get(by) ?? 0;
         if (x < 0) for (const f of its.sort((a, b) => late(b) - late(a))) { const n = Math.min(-x, got(f)); f.put.set(by, got(f) - n); x += n; }
@@ -960,12 +962,12 @@ export const boundsWatch = {
           const e = ended.get(s.id); if (!e && groups.has(s.id)) { const n = (had.get(s.id) ?? 0) + 1, say1 = (why) => boundsTell.text(named.get(s.id), { ...rows.find((o) => o.groups.length), why }); lefts.set(s.id, n); tell.once(undefined, `${s.id} left`, say1('left')); if (n >= boundsTell.STUCK) tell.once(rootOf(s), `${s.id} stuck`, say1('stuck')); }
           for (const o of e ? rows.filter((x) => x.groups.length) : []) {
             if (ask) files.stopped(s.id, o.over);
-            const overs = win(s.id, t), first = !overs.size, isNew = !overs.has(o.over); if (!isNew && !ask) continue;
+            const overs = win(s.id, t), tells = ask || !(overs.has('processes') || overs.has('memory')); if (overs.has(o.over)) continue;
             const l = sessionBounds.line({ type: 'stop', at: new Date(t).toISOString(), session: s.id, kind: s.kind, name: s.name, over: o.over, used: o.used, bound: o.bound, ...e }, { roots });
-            if (isNew) { overs.add(o.over); lines.push(l); stops = [...stops.filter((x) => Math.abs(t - Date.parse(x.at)) <= 2 * sessionBounds.WITHIN_MS), l]; }
+            overs.add(o.over); lines.push(l); stops = [...stops.filter((x) => Math.abs(t - Date.parse(x.at)) <= 2 * sessionBounds.WITHIN_MS), l];
             const n = sessionBounds.held(s, { stops, now: t }), may = sessionBounds.kinds.find((k) => k.kind === s.kind).held, words = boundsTell.text(l, o, e.processes, { count: n.count, of: may ? n.of : null });
             // the files stay, and so the session stays over: that is told with the stop, and not once more as what nothing was stopped for
-            if (first || (ask && isNew)) tell.add(rootOf(s), words, ask ? `${s.id} ${o.over}` : null);
+            if (tells) tell.add(rootOf(s), words, ask ? `${s.id} ${o.over}` : null);
           }
         }
         return new Set([...groups].filter(([id]) => ended.has(id)).flatMap(([, gs]) => gs.flatMap((g) => [...g.leads])));

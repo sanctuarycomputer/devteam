@@ -1,7 +1,7 @@
 // Stopping for temp files (kit-2209, over in boundsTemp.start and the watch in lib/hub/bounds.mjs): the job that puts a session over its
 // bound on temp files, or on its share of /tmp, is ended, its files stay, and no job pays for what another one left.
-//   J1 to J17   real jobs, the real watch and real signals: who is stopped, and who runs to the end
-//   U1 to U30   what each of the conditions asks, on real files with a look at a time
+//   J1 to J18   real jobs, the real watch and real signals: who is stopped, and who runs to the end
+//   U1 to U32   what each of the conditions asks, on real files with a look at a time
 //   L1, L2, D1  what is told, and the default
 // /tmp is a stand-in, a folder of the test's own. In this process DEVTEAM_TEST lets the watch signal only what stands under it.
 import { test, before, after } from 'node:test';
@@ -337,6 +337,13 @@ test('U23 a log that job after job adds to keeps none of those that are gone', {
   for (let i = 0; i < 4; i++) { const h = await hand(t); x.job('j', h); x.look(); await h.tell('write', f, 2); x.look(); await h.tell('write', f, 2); x.look(); x.look(); assert.equal(x.known(), 1, `job ${i}`); await h.end(); }
   x.jobs.clear(); x.look(); x.look(); assert.equal(x.known(), 0);
 });
+test('U31 what a job of a check adds by children to a file that another has open is not held against that one', { skip }, async (t) => {
+  const x = one(t, { kind: 'check' }), a = await hand(t), b = await hand(t), f = path.join(x.tmp, 'f'), far = path.join(folder('o'), 'far'); x.job('a', a); x.job('b', b); x.look(); await a.tell('write', f, 20); x.look(); x.stopped('tmp');
+  await a.tell('write', far, 60); await b.tell('write', `${far}2`, 60); fs.appendFileSync(f, Buffer.alloc(60 * MB, 1)); x.look(); await b.end(); x.jobs.delete('b'); x.look(); x.look(); assert.deepEqual(who(x.over({ tmp: 50 * MB })), [['tmp', [], 'old']]);
+});
+test('U32 a job whose first process has ended is held for what it put there', { skip }, async (t) => {
+  const x = one(t), a = await hand(t), b = await hand(t); x.job('j', a, b); x.look(); await b.tell('write', path.join(x.own, 'f'), 60); x.look(); await a.end(); x.jobs.set('j', [b]); x.look(); x.look(); x.look(); assert.deepEqual(who(x.over({ temp: 50 * MB })), [['temp', [[b.pid]], undefined]]);
+});
 test('U20 when as many files are followed as may be, one that a walk has as it is makes room, and of two the one that less was put in', { skip }, async (t) => {
   const most = T.FILES, part = T.PART; T.FILES = 3; T.PART = 0.8; t.after(() => { T.FILES = most; T.PART = part; });
   const x = one(t), h = await hand(t), fs1 = [0, 1, 2].map((i) => path.join(x.own, `old${i}`)); for (const f of fs1) fill(f, 17); x.job('j', h); x.look(); for (const f of fs1) await h.tell('write', f, 1); await h.tell('write', path.join(folder('o'), 'far'), 10); x.look(); await h.tell('write', fs1[1], 20); x.look(); for (const f of fs1) await h.tell('close', f);
@@ -397,6 +404,11 @@ test('J17 after a stop for temp files what is still there is not stopped once mo
   const env = { HOME: root, ROLE: 'worker', TICKET: 'kit-1-a' }, row = (x, ppid, sid, words) => ({ pid: x.pid, ppid, sid, start: x.start, words, env, cwd: '/', memory: 1 });
   const w = W.start(() => {}, async () => [{ root, name: 'p' }], { dir, every: 30, temp, tmp: folder('m'), stop: { track() {}, wake() {}, run: async (at, groups) => { asked++; return new Map([...groups.keys()].map((id) => [id, { processes: 1, bytes: 1 }])); } }, tell: { add() {}, once() {}, look: async () => {} }, read: async () => { looks++; return [row(a, 1, 1, ['claude']), row(h, a.pid, h.pid, ['node', 'x'])]; } }); t.after(() => w.stop());
   await wait(200); await h.tell('write', path.join(own, 'big'), 80); await until(() => asked, 'it is stopped'); const n = looks; await until(() => looks > n + 12, 'twelve looks more'); assert.ok(asked <= 2, `${asked} times`);
+});
+test('J18 a stop for processes is told also when one for temp files was told just before', { skip }, async (t) => {
+  const p = await place(t), w = p.watch({ processes: 1000, temp: 50 * MB }); await looked(w); await p.a.start('fills', WRITES(path.join(p.own, 'new'), 90)); await until(() => w.told.length === 1, 'the stop for temp files is told');
+  await p.a.start('many', ['/bin/sh', '-c', 'for i in $(seq 40); do sleep 300 & done; wait']); await until(() => p.b.jobs('many').length === 41, 'they run'); w.bounds({ processes: 30, temp: 50 * MB }); await until(() => w.lines().length === 2, 'a stop for processes'); await until(() => w.told.length === 2, 'that is told too');
+  assert.deepEqual(w.lines().map((l) => l.over), ['temp', 'processes']); assert.match(w.told[1][1], /^stopped a job of worker kit-1-a: \d+ processes/);
 });
 test('L1 a stop for temp files counts as the report that the folder is over, also for the next hub, and a later stop is told', async () => {
   const file = path.join(folder('l'), 'tell.json'), got = [], clock = { t: 0 }, start = () => boundsTell.start(() => {}, { file, clock: () => clock.t, send: async (r, x) => { got.push(x); return true; } }), r = { root: '/p' }, go = async (w) => { clock.t += 60000; await w.look([r]); };
