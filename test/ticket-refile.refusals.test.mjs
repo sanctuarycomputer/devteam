@@ -43,10 +43,20 @@ test('R3 refusals, each in its own words, and nothing written', () => {
 
 test('R4 chores takes a chore with no story, and a ticket of no story outside it cites its decision', () => {
   const d = idAt('d', 50, 'supervisor');
-  log([...BASE, ...asked(60, { class: undefined, scope: undefined, ticket: undefined, question: 'Is the spike wanted?' }), ...asked(70, { class: undefined, scope: undefined, ticket: undefined, question: 'Still open?' }, null), [50, 'supervisor', { type: 'decision', id: d, class: 'replan-within-feature', what: 'the spike stays outside every story', refs: ['ch-10-spike'], reversible: true, authority: 'constitution' }]]);
+  const spike = { ticket: 'ch-10-spike', question: 'May the spike move to One page checkout, with no story?' };
+  log([...BASE, ...asked(60, spike), ...asked(70, spike, null), ...asked(80, { ...spike, ticket: 'ch-05-paused' }), ...asked(90, { ...spike, class: 'release-scope' }), ...asked(100, { ...spike, class: undefined }), ...asked(110, spike, 'No'),
+    ...asked(120, { ...spike, default: 'Yes' }, null), set(121, 'supervisor', { type: 'question', id: Q(120), status: 'defaulted' }), ...asked(130, { ...spike, scope: 'feature:fheld' }), ...asked(140, { ...spike, scope: undefined }), [50, 'supervisor', { type: 'decision', id: d, class: 'replan-within-feature', what: 'the spike stays outside every story', refs: ['ch-10-spike'], reversible: true, authority: 'constitution' }]]);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', 'd-20200101-000000000-supervisor'), /no decision d-20200101/);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', 'q-20200101-000000000-supervisor'), /no such decision or question/);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(70)), /is open, so it decided nothing/);
+  for (const [n, words] of [
+    [80, /doesn't ask where ch-10-spike belongs \(it was asked in class refile-ticket, about ch-05-paused\)/],
+    [90, /doesn't ask where ch-10-spike belongs \(it was asked in class release-scope, about ch-10-spike\)/],
+    [100, /doesn't ask where ch-10-spike belongs \(it was asked with no class, about ch-10-spike\)/],
+    [110, /the owner answered "No", and only their own Yes to a recommended Yes decides where ch-10-spike belongs/],
+    [120, /is defaulted, so the owner decided nothing by it/],
+    [130, /asks about fheld, not fpay/],
+  ]) refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(n)), words);
   ok(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(60)));
   assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').serves, show('ch-10-spike').filed.decision], ['fpay', [], Q(60)]);
   ok(refile('ch-10-spike', 'chores'));
@@ -54,6 +64,8 @@ test('R4 chores takes a chore with no story, and a ticket of no story outside it
   ok(refile('ch-10-spike', 'finv', 'none', '--decision', d));
   assert.equal(show('ch-10-spike').filed.decision, d);
   assert.equal(acts().at(-1).decision, d);
+  // one that names no feature says nothing against this one
+  ok(['ticket', 'refile', 'ch-10-spike', '--keep', '--why', 'asked', '--decision', Q(140)]);
 });
 
 const YES = ['--approved', Q(200)];
@@ -94,6 +106,9 @@ test('R5 a ticket leaves a hold for running work only on the owner\'s own yes to
   no([...asked(200), ...asked(220, {}, null)], new RegExp(`after ${Q(200)}, ${Q(220)} asks the owner again\\. ${Q(220)} asks the owner for it already: wait for their answer, or withdraw it, then run this again`));
   for (const scope of [undefined, 'fpay', 'feature: fpay', 'feature:One page checkout', 'ticket:ch-04-paused', 'feature:finv', 'feature:fheld']) no([...asked(200), ...asked(220, { scope }, 'No')], /was answered "No"\. Their answer stands/);
   for (const scope of ['feature:fheld', 'feature:fcheckout']) no([...asked(200), ...asked(220, { scope, question: 'May the points ticket move?' }, 'No')], /was answered "No"\. Their answer stands/);
+  // at the same instant: a no beside the yes still stops it, whichever was asked first, and a yes asked as the hold began is too early
+  for (const n of [199, 202]) no([...asked(200, {}, null), ...asked(n, {}, null), set(210, 'owner', { type: 'question', id: Q(200), answer: 'Yes' }), set(210, 'owner', { type: 'question', id: Q(n), answer: 'No' })], new RegExp(`after ${Q(200)}, ${Q(n)} was answered "No"\\. Their answer stands`));
+  no([held(190, 'park', 'run'), held(200, 'park', 'park'), ...asked(200)], /was asked before the hold over ch-04-paused as it stands now/);
   // a no to another feature is none to this one
   log([...BASE, ...asked(200), ...asked(220, { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' }, 'No')]);
   ok([...go, ...YES]);
@@ -173,6 +188,22 @@ test('R14 a refusal for want of the yes says what to do next: ask, ask again and
   assert.match(next(asked(200, { recommendation: 'No' }), [...go, ...YES]), /only their own Yes.*Ask: ask .* --new-because "your earlier answer was not a plain yes to this move"/);
 });
 
+test('R15 a drain lets started work go on, so a move there out of a park or a goal let go needs the owner\'s yes too', () => {
+  const ran = (id) => [[150, 'plan', 'build'], [151, 'build', 'parked']].map(([min, from, to]) => [min, id, { type: 'phase', id: idAt('h', min, id), ticket: id, from, to }]);
+  const go = refile('ch-04-paused', 'fdrain', 'FD-S1'), old = { scope: 'feature:fdrain', question: 'May the points ticket move to Old exports?' };
+  log([...BASE, ticket('ch-43-gone', 'fover', ['FO-S1']), ticket('ch-44-gone', 'fover', ['FO-S1']), ...ran('ch-04-paused'), ...ran('ch-43-gone')]);
+  refused(go, /fheld's work is parked and fdrain's is draining, so this move needs the owner's yes: no --approved was given.*That would let it go on\. *".*whose work is draining/);
+  refused(refile('ch-43-gone', 'fdrain', 'FD-S1'), /fover's work is let go and fdrain's is draining, so this move needs the owner's yes/);
+  // where it was, nothing starts for it, a session that ran before included
+  for (const [id, words] of [['ch-04-paused', /its goal is parked: nothing starts for it/], ['ch-43-gone', /its goal is let go/]]) refused(['worker', id, '--resume'], words);
+  log([...BASE, ...ran('ch-04-paused'), ...asked(200)]);
+  refused([...go, ...YES], /asks for a move to fpay, not to fdrain/);
+  log([...BASE, ...ran('ch-04-paused'), ...asked(200, old)]);
+  assert.match(ok([...go, ...YES]).out, /its work: parked -> draining/);
+  // and on into running work it is another move, with a yes of its own
+  refused(refile('ch-04-paused', 'fpay', 'FB-S1', ...YES), /draining.*needs the owner's yes/);
+});
+
 test('R7 a ticket with a worker in flight is not moved under a hold', () => {
   log([...BASE, [150, 'ch-02-mate', { type: 'phase', id: idAt('h', 150, 'ch-02-mate'), ticket: 'ch-02-mate', from: 'plan', to: 'build' }]]);
   refused(refile('ch-02-mate', 'fheld', 'FH-S1'), /has a worker in flight and fheld's work is parked/);
@@ -184,34 +215,35 @@ test('R7 a ticket with a worker in flight is not moved under a hold', () => {
 
 test('R10 --keep says it fits and carries the decision over; a move ends it; ticket add keeps its decision and why', () => {
   const add = (id, more, ...args) => ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'finv', component: 'ch', kind: 'spike', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`${id}/**`], done_when: ['it is known'], notes: 'to learn', ...more }), ...args];
-  log([...BASE, ...asked(60, { class: undefined, scope: undefined, ticket: undefined, question: 'Is the spike wanted?' })]);
-  const q = ['--decision', Q(60)];
+  const about = (n, id, o = {}) => asked(n, { ticket: id, scope: 'feature:finv', question: 'May the spike stay in Invoices, with no story?', ...o }), q = (n) => ['--decision', Q(n)];
+  log([...BASE, ...[20, 21, 22, 23, 25].flatMap((n) => about(40 + 2 * n, `ch-${n}-new`))]);
   refused(add('ch-20-new', {}, '--decision', 'q-20200101-000000000-supervisor', '--why', 'asked'), /no such decision or question/);
   refused(add('ch-20-new', { filed: { feature: 'finv', why: 'x', at: 'y' } }), /filed is written by its own command/);
   assert.match(ok(add('ch-20-new', {})).err, /ch-20-new serves no story of finv, and nothing says who decided that: the supervisor says so \(ticket refile ch-20-new --keep --why "<why>" --decision <d-…\|q-…>\)/);
   assert.equal(show('ch-20-new').filed, undefined);
   // what it says to run works, on a ticket a planner added too; and a decision is looked up with no --why as well
-  const planner = { DEVTEAM_ROLE: 'planner', DEVTEAM_TICKET: 'plan-finv' }, before = all().length;
+  const planner = { DEVTEAM_ROLE: 'planner', DEVTEAM_TICKET: 'plan-finv' }, before = all().length, of = (id) => 40 + 2 * Number(id.slice(3, 5));
   ok(add('ch-23-new', {}), planner);
   assert.equal(all().length, before + 1, 'a planner\'s line is one of the lines counted');
-  for (const id of ['ch-20-new', 'ch-23-new']) { ok(['ticket', 'refile', id, '--keep', '--why', 'the owner asked', ...q]); assert.equal(show(id).filed.decision, Q(60)); }
+  for (const id of ['ch-20-new', 'ch-23-new']) { ok(['ticket', 'refile', id, '--keep', '--why', 'the owner asked', ...q(of(id))]); assert.equal(show(id).filed.decision, Q(of(id))); }
   refused(add('ch-24-new', {}, '--decision', 'q-20200101-000000000-supervisor'), /no such decision or question/, planner);
   // a decision with no --why isn't kept, and the warning says that, with the command that keeps it
-  assert.match(ok(add('ch-25-new', {}, ...q)).err, new RegExp(`ch-25-new serves no story of finv, and ${Q(60)} is not kept as what decided that, with no --why beside it: .*--keep --why "<why>" --decision ${Q(60)}\\)`));
+  assert.match(ok(add('ch-25-new', {}, ...q(90))).err, new RegExp(`ch-25-new serves no story of finv, and ${Q(90)} is not kept as what decided that, with no --why beside it: .*--keep --why "<why>" --decision ${Q(90)}\\)`));
   for (const [id, role] of [['ch-21-new', SUP], ['ch-22-new', planner]]) {
-    const r = ok(add(id, {}, ...q, '--why', 'the owner asked'), role);
+    refused(add(id, {}, ...q(80), '--why', 'the owner asked'), new RegExp(`doesn't ask where ${id} belongs \\(it was asked in class refile-ticket, about ch-20-new\\)`), role);
+    const r = ok(add(id, {}, ...q(of(id)), '--why', 'the owner asked'), role);
     assert.doesNotMatch(r.err, /serves no story/);
-    assert.deepEqual({ ...show(id).filed, at: null }, { feature: 'finv', why: 'the owner asked', at: null, decision: Q(60) });
+    assert.deepEqual({ ...show(id).filed, at: null }, { feature: 'finv', why: 'the owner asked', at: null, decision: Q(of(id)) });
   }
   ok(['ticket', 'refile', 'ch-21-new', '--keep', '--why', 'it is about invoices']);
-  assert.deepEqual({ ...show('ch-21-new').filed, at: null }, { feature: 'finv', why: 'it is about invoices', at: null, keep: true, decision: Q(60) });
+  assert.deepEqual({ ...show('ch-21-new').filed, at: null }, { feature: 'finv', why: 'it is about invoices', at: null, keep: true, decision: Q(82) });
   assert.equal(acts().length, 3);
   refused(['ticket', 'refile', 'ch-21-new', '--keep', '--feature', 'fpay', '--why', 'x'], /usage: ticket refile/);
   ok(refile('ch-21-new', 'fpay', 'FB-S1'));
   assert.deepEqual([show('ch-21-new').filed.keep, show('ch-21-new').filed.feature], [undefined, 'fpay']);
   // filed speaks of one feature: in another it is void, so its decision isn't carried; a new --decision takes the old one's place
   const filed = { feature: 'finv', why: 'old', at: iso(50), decision: Q(60) };
-  log([...BASE, ...asked(60, { class: undefined, scope: undefined, ticket: undefined, question: 'Is the spike wanted?' }), ...asked(70, { class: undefined, scope: undefined, ticket: undefined, question: 'And now?' }),
+  log([...BASE, ...about(60, 'ch-48-has'), ...about(70, 'ch-48-has'),
     ticket('ch-47-void', 'fpay', ['FB-S1'], { filed }), ticket('ch-48-has', 'finv', ['FA-S1'], { filed })]);
   ok(['ticket', 'refile', 'ch-47-void', '--keep', '--why', 'it fits']);
   assert.equal(show('ch-47-void').filed.decision, undefined, 'a decision about another feature is not carried over');

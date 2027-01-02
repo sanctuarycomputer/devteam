@@ -49,12 +49,13 @@ test('R2 ready, waits and goal show read the new feature\'s goal, priority and h
   assert.deepEqual(running(), [], 'goal show no longer counts it under the old goal');
 });
 
-test('R6 a feature with several goals is on hold only when every goal is; a move between holds, or into one, needs no yes', () => {
-  log([...BASE, ticket('ch-15-both', 'fboth', ['FM-S1']), ticket('ch-16-both', 'fboth', ['FM-S1'])]);
+test('R6 a feature with several goals is on hold only when every goal is; a move that lets nothing more go on needs no yes', () => {
+  log([...BASE, ticket('ch-15-both', 'fboth', ['FM-S1']), ticket('ch-16-both', 'fboth', ['FM-S1']), ...asked(200, { scope: 'feature:fdrain', question: 'May the points ticket move to Old exports?' })]);
   ok(refile('ch-15-both', 'fpay', 'FB-S1')); // one goal parked, one running: it runs
-  ok(refile('ch-04-paused', 'fdrain', 'FD-S1')); // parked to draining starts nothing
+  ok(refile('ch-04-paused', 'fdrain', 'FD-S1', '--approved', Q(200))); // a drain lets started work go on: R15
   refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /the last ticket serving FH-S1/);
   ok(refile('ch-02-mate', 'fheld', 'FH-S1'));
+  ok(refile('ch-06-drained', 'fheld', 'FH-S1')); // draining to parked
   refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /parked.*needs the owner's yes/); // its running goal would start it
 });
 
@@ -103,20 +104,21 @@ test('R12 the last released kit ignores the line and keeps the old feature', () 
   assert.equal(show('ch-02-mate').feature, 'fpay');
 });
 
-test('R13 a hold, or the owner\'s no, that lands while it waits for the log is seen: it decides again, and refuses', async () => {
-  // a git that, once the command has looked at the log, adds a line of the owner's, then goes on
+test('R13 a hold, the owner\'s no, or another use of their yes that lands while it waits for the log is seen: it decides again, and refuses', async () => {
+  // a git that, once the command has looked at the log, adds a line, then goes on
   const bin = path.join(F.base, 'bin'), lands = path.join(F.base, 'lands.jsonl'), landed = path.join(F.base, 'landed');
   const real = process.env.PATH.split(':').map((d) => path.join(d, 'git')).find((p) => fs.existsSync(p));
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *refs/heads/plan/*) if [ ! -e '${landed}' ]; then : > '${landed}'; cat '${lands}' >> '${fileOf('owner')}'; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  for (const [lines, args, late, words] of [
+  for (const [lines, args, late, words, by = 'owner'] of [
     [[[150, 'ch-02-mate', { type: 'phase', id: idAt('h', 150, 'ch-02-mate'), ticket: 'ch-02-mate', from: 'plan', to: 'build' }]], refile('ch-02-mate', 'fpay', 'FB-S1'),
       { type: 'goal', id: G.run, hold: { mode: 'park', reason: 'stop' } }, /has a worker in flight and fpay's work is parked/],
     [asked(200), [...refile('ch-04-paused', 'fpay', 'FB-S1'), '--approved', Q(200)], { type: 'question', id: Q(200), answer: 'No' }, /the owner answered "No".*Their answer stands/],
+    [asked(200), [...refile('ch-04-paused', 'fpay', 'FB-S1'), '--approved', Q(200)], { op: 'new', type: 'act', id: idAt('a', 210, 'supervisor'), class: 'refile-ticket', what: 'moved it before', refs: ['ch-04-paused'], reversible: true, approved_by: Q(200) }, /already approved a-/, 'supervisor'],
   ]) {
     log([...BASE, ...lines]);
     fs.rmSync(landed, { force: true });
-    fs.writeFileSync(lands, line({ op: 'set', channel: 'cli', ...late, at: new Date().toISOString(), by: 'owner' }));
+    fs.writeFileSync(lands, line({ op: 'set', ...(by === 'owner' ? { channel: 'cli' } : {}), ...late, at: new Date().toISOString(), by }));
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *refs/heads/plan/*) if [ ! -e '${landed}' ]; then : > '${landed}'; cat '${lands}' >> '${fileOf(by)}'; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
     const n = all().length;
     const c = spawn(process.execPath, [path.join(F.old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: F.old, env: { ...F.env(SUP), PATH: `${bin}:${process.env.PATH}` } });
     let err = ''; c.stderr.on('data', (d) => { err += d; });
