@@ -170,6 +170,7 @@ test('R6 it refuses, and writes nothing, without the runs it needs', (t) => {
   c.add('test-stress.yml', 90, release);
   refuses([], 1, /1 usable test\.yml run among the last 50 on main, 9 wanted/);
   refuses(['--runs', '101,101'], 1, /one release check, not 1 and 0/);
+  refuses(['--runs', '90,90'], 1, /one test\.yml run or more and one release check, not 0 and 1/);
   c.add('test-stress.yml', 91, release);
   refuses(['--runs', '101,90,91'], 1, /one release check, not 1 and 2/);
   refuses(['--runs', '90,91'], 1, /one test\.yml run or more and one release check, not 0 and 2/);

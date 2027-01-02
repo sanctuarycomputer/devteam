@@ -139,8 +139,7 @@ async function named(ids) {
     if (!t) throw new Refused(`run ${id} can't be used`);
     got[key].push(t);
   }
-  // two ids or more, so with one release check the rest are main's
-  if (got.release.length !== 1) throw new Refused(`--runs wants one test.yml run or more and one release check, not ${got.main.length} and ${got.release.length}`);
+  if (!got.main.length || got.release.length !== 1) throw new Refused(`--runs wants one test.yml run or more and one release check, not ${got.main.length} and ${got.release.length}`);
   return got;
 }
 
