@@ -117,11 +117,18 @@ test('R5 a ticket leaves a hold for running work only on the owner\'s own yes to
   const stay = { scope: 'feature:fheld', question: 'Should the points ticket stay in Loyalty points?' };
   no([...asked(200), ...asked(220, stay)], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Their answer stands, unless`));
   no([...asked(200), ...asked(220, stay)], new RegExp(`no --approved was given\\. ${Q(220)} was answered "Yes"\\. Their answer stands`), go);
-  no([...asked(200), ...asked(220, { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' })], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Ask: ask .* --new-because "you have since said yes to something else for this ticket"`));
+  no([...asked(200), ...asked(220, { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' })], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Ask: ask .* --new-because "the earlier question was asked as a move to another feature"`));
   no([...asked(200), ...asked(220, { scope: undefined, question: 'May the points ticket stay?' })], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Yes"\\. Ask: ask `));
   // and a yes to this move given after that one counts again
   log([...BASE, ...asked(200, stay), ...asked(220)]);
   ok([...go, '--approved', Q(220)]);
+  // so do words of their own about another move, yes or not, and a question about one that they have yet to answer
+  const invoices = { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' };
+  for (const said of ['Yes, to Invoices, not the checkout', 'Yes, move it there']) no([...asked(200), ...asked(220, invoices, said)], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "${said}"\\. Ask: ask .* --new-because "the earlier question was asked as a move to another feature"`));
+  no([...asked(200), ...asked(220, invoices, 'Not now')], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "Not now"\\. Their answer stands, unless it was about another move`));
+  no([...asked(200), ...asked(220, invoices, null)], new RegExp(`after ${Q(200)}, ${Q(220)} asks the owner again\\. ${Q(220)} asks for a move to finv, not to fpay: wait for their answer, or withdraw it, then run this again`));
+  // and a no to a question that names this feature too, though its scope is another
+  no([...asked(200), ...asked(220, { ...invoices, question: 'May the points ticket move to Invoices, not to One page checkout?' }, 'No')], new RegExp(`after ${Q(200)}, ${Q(220)} was answered "No"\\. Their answer stands`));
   // a no to another feature is none to this one
   log([...BASE, ...asked(200), ...asked(220, { scope: 'feature:finv', question: 'May the points ticket move to Invoices?' }, 'No')]);
   ok([...go, ...YES]);
@@ -327,6 +334,9 @@ test('R10 --keep says it fits and carries the decision over; a move ends it; tic
     [asked(80, away, 'Yes, move it there'), 'was answered "Yes, move it there"'],
     [asked(80, { ...away, recommendation: 'Move it' }, 'Move it'), 'was answered "Move it"'],
     [asked(80, away, null), 'asks the owner again'],
+    // nor when it doesn't say where the ticket is
+    [asked(80, { ...away, question: 'May the spike move to One page checkout?' }, 'Yes, move it there'), 'was answered "Yes, move it there"'],
+    [asked(80, { ...away, question: 'May the spike move to One page checkout?' }, null), 'asks the owner again'],
     [asked(80, { ...away, question: 'Should the spike stay in Invoices?' }, 'No'), 'was answered "No"'],
   ]) {
     log([...BASE, ...about(60, 'ch-48-has'), ...later, ticket('ch-48-has', 'finv', ['FA-S1'])]);

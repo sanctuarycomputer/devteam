@@ -154,15 +154,19 @@ const askedElsewhere = (v, t, to) => {
 const saidLastAt = (v) => v.answered_at ?? v.asked_at;
 const heardAs = (v) => (v.status === 'open' ? 'asks the owner again' : `was answered "${String(v.answer).slice(0, 80)}"`);
 const askedAbout = (t) => logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status)).sort((a, b) => saidLastAt(a).localeCompare(saidLastAt(b)) || plainYes(b) - plainYes(a));
-// The owner's plain no to taking a ticket from where it is, asked with the feature it would go to in its words as in its scope:
-// for a yes to keep it there, that is the same answer, though every such question names the feature it is in.
-const noToLeaving = (v, t, to) => {
+// Whether a question asks to take a ticket from where it is, with the feature it would go to in its words as in its scope: for a
+// yes to keep it there, a no to that is the same answer, though every such question names the feature it is in.
+const asksToLeave = (v, t, to) => {
   const id = scopeFeature(v);
-  return to === t.feature && !!id && id !== to && v.status === 'answered' && String(v.label ?? v.answer).trim().toLowerCase() === 'no' && [id, featureTitle(id)].some((w) => namedIn(v.question, w));
+  return to === t.feature && !!id && id !== to && [id, featureTitle(id)].some((w) => namedIn(v.question, w));
 };
-// What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a no to another move.
+// The owner's plain no to another move, which says nothing against this one. Any other word of theirs about another move does: a
+// yes takes the ticket there, words of their own may, and a question still open may yet.
+const plainNo = (v) => v.status === 'answered' && String(v.label ?? v.answer).trim().toLowerCase() === 'no';
+const noElsewhere = (v, t, to) => plainNo(v) && (askedElsewhere(v, t, to) || asksToLeave(v, t, to));
+// What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a plain no to another move.
 // So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
-const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to) || noToLeaving(v, t, to))).at(-1);
+const yesEnded = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && saidLastAt(v) >= saidLastAt(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : noElsewhere(v, t, to))).at(-1);
 // Why question qid is not the owner's yes to this move, or null. open: it waits for an
 // answer that would do. again: why they may be asked once more.
 function notTheYes(qid, t, to) {
@@ -181,11 +185,11 @@ function notTheYes(qid, t, to) {
   return answered ? null : no(`is ${v.status}, not answered by the owner`, { open: v.status === 'open' });
 }
 // Why approved (or nothing) doesn't allow a move out of a hold, and what to do about it; null when it does. The owner's latest
-// word decides: a yes counts while every question about this move asked or answered after it has their own plain yes too.
+// word decides: a yes counts until they say anything else of this ticket but a plain no to another move (yesEnded).
 function notAllowed(t, to, approved) {
   const asked = askedAbout(t);
   // one that doesn't say where, or says it two ways, can't be a yes to this move, but it can be a no
-  const mine = asked.filter((v) => !askedElsewhere(v, t, to));
+  const mine = asked.filter((v) => !noElsewhere(v, t, to));
   const gap = approved ? notTheYes(approved, t, to) : null;
   const stop = approved && !gap ? yesEnded(questionView(logGet(approved)), t, to, asked) : null;
   if (approved && !gap && !stop) return null;
@@ -195,11 +199,11 @@ function notAllowed(t, to, approved) {
   const open = mine.filter((v) => v.status === 'open').at(-1), heard = mine.filter((v) => v.status === 'answered').at(-1);
   if (open) {
     const lacks = notTheYes(open.id, t, to);
-    return `${why}. ${lacks.open ? `${open.id} asks the owner for it already: wait for their answer, or withdraw it` : `${lacks.why}: withdraw it`}, then run this again`;
+    return `${why}. ${lacks.open ? `${open.id} asks the owner for it already: wait for their answer, or withdraw it` : `${lacks.why}: ${askedElsewhere(open, t, to) ? 'wait for their answer, or ' : ''}withdraw it`}, then run this again`;
   }
   const stays = heard && plainYes(heard) && scopeFeature(heard) === t.feature;
   if (heard && (turnedDown(heard) || stays)) return `${why}. ${why.includes(heard.id) ? '' : `${heard.id} ${heardAs(heard)}. `}Their answer stands${heard.scope === `feature:${to}` ? '' : ', unless it was about another move: then ask about this one yourself'}`;
-  const again = heard ? notTheYes(heard.id, t, to)?.again ?? (yesEnded(heard, t, to, asked) ? 'you have since said yes to something else for this ticket' : undefined) : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
+  const again = heard ? notTheYes(heard.id, t, to)?.again ?? (yesEnded(heard, t, to, asked) ? 'you have said something else of this ticket as well' : undefined) : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
   return `${why}. Ask: ${askForMove(t, to, again)}, then ticket refile … --approved <q-…>`;
 }
 // Every check of a re-file or a keep, on the log as it is read now. It refuses by die, or gives what to write and say.
