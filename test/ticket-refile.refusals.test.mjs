@@ -44,22 +44,24 @@ test('R3 refusals, each in its own words, and nothing written', () => {
 test('R4 chores takes a chore with no story, and a ticket of no story outside it cites its decision', () => {
   const d = idAt('d', 50, 'supervisor');
   const spike = { ticket: 'ch-10-spike', question: 'May the spike move to One page checkout, with no story?' };
-  log([...BASE, ...asked(60, spike), ...asked(70, spike, null), ...asked(80, { ...spike, ticket: 'ch-05-paused' }), ...asked(90, { ...spike, class: 'release-scope' }), ...asked(100, { ...spike, class: undefined }), ...asked(110, spike, 'No'),
-    ...asked(120, { ...spike, default: 'Yes' }, null), set(121, 'supervisor', { type: 'question', id: Q(120), status: 'defaulted' }), ...asked(130, { ...spike, scope: 'feature:fheld' }), ...asked(140, { ...spike, scope: undefined }), ...asked(150, spike), [50, 'supervisor', { type: 'decision', id: d, class: 'replan-within-feature', what: 'the spike stays outside every story', refs: ['ch-10-spike'], reversible: true, authority: 'constitution' }]]);
+  const settled = [50, 'supervisor', { type: 'decision', id: d, class: 'replan-within-feature', what: 'the spike stays outside every story', refs: ['ch-10-spike'], reversible: true, authority: 'constitution' }];
+  log([...BASE, ...asked(70, spike, null), settled]);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', 'd-20200101-000000000-supervisor'), /no decision d-20200101/);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', 'q-20200101-000000000-supervisor'), /no such decision or question/);
   refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(70)), /is open, so it decided nothing/);
-  for (const [n, words] of [
-    [80, /doesn't ask where ch-10-spike belongs \(it was asked in class refile-ticket, about ch-05-paused\)/],
-    [90, /doesn't ask where ch-10-spike belongs \(it was asked in class release-scope, about ch-10-spike\)/],
-    [100, /doesn't ask where ch-10-spike belongs \(it was asked with no class, about ch-10-spike\)/],
-    [110, /the owner answered "No", and only their own Yes to a recommended Yes decides where ch-10-spike belongs/],
-    [120, /is defaulted, so the owner decided nothing by it/],
-    [130, /asks about fheld, not fpay/],
-    [60, new RegExp(`${Q(60)}: after it, ${Q(140)} was answered "Yes", so it no longer decides where ch-10-spike belongs`)],
-  ]) refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(n)), words);
-  ok(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(150)));
-  assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').serves, show('ch-10-spike').filed.decision], ['fpay', [], Q(150)]);
+  for (const [lines, words] of [
+    [asked(60, { ...spike, ticket: 'ch-05-paused' }), /doesn't ask where ch-10-spike belongs \(it was asked in class refile-ticket, about ch-05-paused\)/],
+    [asked(60, { ...spike, class: 'release-scope' }), /doesn't ask where ch-10-spike belongs \(it was asked in class release-scope, about ch-10-spike\)/],
+    [asked(60, { ...spike, class: undefined }), /doesn't ask where ch-10-spike belongs \(it was asked with no class, about ch-10-spike\)/],
+    [asked(60, spike, 'No'), /the owner answered "No", and only their own Yes to a recommended Yes decides where ch-10-spike belongs/],
+    [[...asked(60, { ...spike, default: 'Yes' }, null), set(61, 'supervisor', { type: 'question', id: Q(60), status: 'defaulted' })], /is defaulted, so the owner decided nothing by it/],
+    [asked(60, { ...spike, scope: 'feature:fheld' }), /asks about fheld, not fpay/],
+    [[...asked(60, spike), ...asked(80, spike, 'No')], new RegExp(`${Q(60)}: after it, ${Q(80)} was answered "No", so it no longer decides where ch-10-spike belongs`)],
+    [[...asked(60, spike), ...asked(80, { ...spike, scope: 'feature:finv', question: 'May the spike stay in Invoices?' })], new RegExp(`after it, ${Q(80)} was answered "Yes", so it no longer decides`)],
+  ]) { log([...BASE, ...lines]); refused(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(60)), words); }
+  log([...BASE, ...asked(60, spike), settled]);
+  ok(refile('ch-10-spike', 'fpay', 'none', '--decision', Q(60)));
+  assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').serves, show('ch-10-spike').filed.decision], ['fpay', [], Q(60)]);
   ok(refile('ch-10-spike', 'chores'));
   assert.deepEqual([show('ch-10-spike').feature, show('ch-10-spike').filed.decision], ['chores', undefined]);
   ok(refile('ch-10-spike', 'finv', 'none', '--decision', d));

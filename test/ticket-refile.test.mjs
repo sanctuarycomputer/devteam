@@ -55,7 +55,7 @@ test('R6 a feature with several goals is on hold only when every goal is; a move
   ok(refile('ch-04-paused', 'fdrain', 'FD-S1', '--approved', Q(200))); // a drain lets started work go on: R15
   refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /the last ticket serving FH-S1/);
   ok(refile('ch-02-mate', 'fheld', 'FH-S1'));
-  refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /parked.*needs the owner's yes/); // its running goal would start it
+  refused(refile('ch-05-paused', 'fboth', 'FM-S1'), /fheld's work is parked and fboth's is running, so this move needs the owner's yes/); // its running goal would start it
 });
 
 test('R8 ticket set takes no feature, filed or judged, from the supervisor or a planner', () => {

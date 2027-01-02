@@ -154,7 +154,7 @@ const heardAs = (v) => (v.status === 'open' ? 'asks the owner again' : `was answ
 const askedAbout = (t) => logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status)).sort((a, b) => lastWord(a).localeCompare(lastWord(b)) || plainYes(b) - plainYes(a));
 // What ends a yes to have t in feature to: the last thing said of t since that isn't a yes to the same, or a no to another move.
 // So a yes to keep it where it is, or to take it elsewhere, ends it as a no does, and a question still open does until it is answered.
-const overtaken = (yes, t, to) => askedAbout(t).filter((v) => v.id !== yes.id && lastWord(v) >= lastWord(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to))).at(-1);
+const overtaken = (yes, t, to, asked = askedAbout(t)) => asked.filter((v) => v.id !== yes.id && lastWord(v) >= lastWord(yes) && !(plainYes(v) ? v.scope === `feature:${to}` : askedElsewhere(v, t, to))).at(-1);
 // Why question qid is not the owner's yes to this move, or null. open: it waits for an
 // answer that would do. again: why they may be asked once more.
 function notTheYes(qid, t, to) {
@@ -179,10 +179,10 @@ function notAllowed(t, to, approved) {
   // one that doesn't say where, or says it two ways, can't be a yes to this move, but it can be a no
   const mine = asked.filter((v) => !askedElsewhere(v, t, to));
   const gap = approved ? notTheYes(approved, t, to) : null;
-  const stop = approved && !gap ? overtaken(questionView(logGet(approved)), t, to) : null;
+  const stop = approved && !gap ? overtaken(questionView(logGet(approved)), t, to, asked) : null;
   if (approved && !gap && !stop) return null;
   const why = gap?.why ?? (stop ? `after ${approved}, ${stop.id} ${heardAs(stop)}` : 'no --approved was given');
-  const yes = mine.filter((v) => !notTheYes(v.id, t, to) && !overtaken(v, t, to)).at(-1);
+  const yes = mine.filter((v) => !overtaken(v, t, to, asked) && !notTheYes(v.id, t, to)).at(-1);
   if (yes) return `${why}. ${yes.id} is the owner's yes to it: give --approved ${yes.id}`;
   const open = mine.filter((v) => v.status === 'open').at(-1), heard = mine.filter((v) => v.status === 'answered').at(-1);
   if (open) {
@@ -191,7 +191,7 @@ function notAllowed(t, to, approved) {
   }
   const stays = heard && plainYes(heard) && scopeFeature(heard) === t.feature;
   if (heard && (turnedDown(heard) || stays)) return `${why}. ${why.includes(heard.id) ? '' : `${heard.id} ${heardAs(heard)}. `}Their answer stands${heard.scope === `feature:${to}` ? '' : ', unless it was about another move: then ask about this one yourself'}`;
-  const again = heard ? notTheYes(heard.id, t, to)?.again ?? (overtaken(heard, t, to) ? 'you have since said yes to something else for this ticket' : undefined) : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
+  const again = heard ? notTheYes(heard.id, t, to)?.again ?? (overtaken(heard, t, to, asked) ? 'you have since said yes to something else for this ticket' : undefined) : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
   return `${why}. Ask: ${askForMove(t, to, again)}, then ticket refile … --approved <q-…>`;
 }
 // Every check of a re-file or a keep, on the log as it is read now. It refuses by die, or gives what to write and say.
