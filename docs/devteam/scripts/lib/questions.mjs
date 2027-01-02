@@ -836,12 +836,15 @@ export const SELFCHECK_RULE_HINTS = {
 export const SELFCHECK_MIN_EVIDENCE = 20;
 // what to read the draft for, per category word a blocking finding opens with (quality.md §3): once a
 // fleet has SELFCHECK_CATEGORY_MIN categorised blocking findings in 7 days, its top three categories
-// are the list, since one rule label (worker.md §4) folds most kinds together; `other` has no hint
+// are the list, since one rule label (worker.md §4) folds most kinds together; `other` has no hint,
+// so it counts toward the floor and is never listed
 export const SELFCHECK_CATEGORY_MIN = 20;
+// and a category is listed only with this many of its own: one finding is no pattern to hint from
+export const SELFCHECK_CATEGORY_MIN_EACH = 3;
 export const SELFCHECK_CATEGORY_HINTS = {
   'weak-check': 'each check fails when what it proves breaks: run it against the broken code and see it go red on its own assertion',
   'code-fact': 'every claim about code or tools (a path, a function, a flag, what a command prints) is read or run today, not recalled',
-  'undecided': 'no choice is left to the next stage: each "or", "either", "TBD" or "maybe" is decided here, with why',
+  'undecided': 'no open choice the reviewer must make: decide each one here with why, or name the plan task that decides it',
   'defect': 'walk each behaviour through its inputs and edges (empty, missing, twice, at once) and confirm it does what it should',
   'contradicts': 'the draft agrees with the spec, the contracts and the docs it touches: read each and settle every difference',
   'coverage': 'every behaviour and every done-when has a check that proves it',
@@ -1032,7 +1035,7 @@ export function selfCheckRules(stage) {
   // the week's category mix, past its floor: one hint per category word (none is no word)
   const cats = (st?.last_7d?.top_blocking_categories ?? []).filter((c) => c.category !== 'none');
   const named = cats.reduce((n, c) => n + c.count, 0);
-  const top = cats.filter((c) => SELFCHECK_CATEGORY_HINTS[c.category]).slice(0, 3);
+  const top = cats.filter((c) => SELFCHECK_CATEGORY_HINTS[c.category] && c.count >= SELFCHECK_CATEGORY_MIN_EACH).slice(0, 3);
   if (named >= SELFCHECK_CATEGORY_MIN && top.length) return { from: `this fleet's blocking categories, last 7 days, of ${named}`, rules: top.map((c) => ({ rule: c.category, count: c.count, hint: SELFCHECK_CATEGORY_HINTS[c.category] })) };
   const recent = st?.last_7d?.top_blocking_rules ?? [];
   const all = st?.top_blocking_rules ?? [];

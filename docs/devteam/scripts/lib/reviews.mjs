@@ -130,6 +130,8 @@ function reviewDate(text) {
   return Number.isFinite(ms) && ms <= Date.now() + 5 * 60000 ? ms : null;
 }
 
+// the category words a Finding opens with (quality.md §3)
+export const REVIEW_CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
 // A record is <stage>-<pass>[<track>].md with "- Reviewer: <name>" and a last line
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
@@ -159,8 +161,7 @@ export function parseReview(file, text) {
   let inTable = false;
   let findingsTable = false;
   // the category word a Finding opens with (quality.md §3), markup stripped; any other word is none
-  const CATEGORIES = ['weak-check', 'code-fact', 'undecided', 'defect', 'contradicts', 'coverage', 'harness', 'untraced', 'tldr', 'touches', 'other'];
-  const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return CATEGORIES.includes(w) ? w : 'none'; };
+  const category = (cell) => { const w = String(cell ?? '').replace(/[`*]/g, '').match(/^\s*([A-Za-z-]+)\s*:/)?.[1]?.toLowerCase(); return REVIEW_CATEGORIES.includes(w) ? w : 'none'; };
   for (const row of text.split('\n')) {
     if (!row.trim().startsWith('|')) { inTable = false; continue; }
     const cells = tableCells(row);
