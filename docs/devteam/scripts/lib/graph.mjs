@@ -650,7 +650,8 @@ export function testsOutsideTouches(t) {
   return quotes.filter((q) => by.has(q)).map((q) => [q, [...by.get(q)]]);
 }
 // Whether two touches entries of tickets in one repo can collide (D4, ready). Paths that don't
-// overlap never do; a whole file or a glob overlaps as before. Two parts of one file: names that
+// overlap never do, nor do two that share only files a tool writes (generated_files) and don't both
+// name one; a whole file or a glob overlaps otherwise. Two parts of one file: names that
 // exist at main collide when they cover a common leaf there; a name not there yet (path#+name, or
 // one a dependency adds) is compared by name, and collides with a part main has only when that part
 // holds the whole file (wholeLike: a title heading, a region round everything). A repo this
@@ -1531,8 +1532,9 @@ function kindAtMain(repoName, p) {
 }
 // The paths an entry or a glob reaches, as a machine read a character at a time, built as globToRegex and
 // globMatcher read them: steps[state] is [what it takes, the next state]…, ends the states a path may stop
-// in. A character is a code unit, as it is to the matcher; unlike there, ** takes
-// a line break too, so a file with one in its name is not told apart. kind says what a plain path is: a file is itself, a folder what is beneath it, null may be either.
+// in. A character is a code unit, as it is to the matcher. ** takes a line break here and not there, so a
+// file with one in its name can be taken for a generated file. kind says what a plain path is: a file is
+// itself, a folder what is beneath it, null may be either.
 const NAME_CHAR = Symbol('any but a slash'), ANY_CHAR = Symbol('any');
 function pathMachine(g, kind = null) {
   const steps = [[]], skips = new Map();

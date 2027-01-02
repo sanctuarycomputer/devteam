@@ -53,6 +53,10 @@ test('F1 two entries meet only in files a tool writes when every path both match
   assert.equal(pathMatches('d/?', 'd/\u{1F600}'), false);
   assert.equal(meetsOnlyIn(['d/?'], [['d/{a,\u{1F600}}', null], ['d/*', null]]), false, 'an emoji is read as the matcher reads it');
   assert.equal(meetsOnlyIn(['d/*'], [['d/\u{1F600}', 'blob'], ['d/', 'tree']]), true, 'in a plain path too');
+  // past 5,000 steps nothing is settled, so the two overlap; the same shape, shorter, is settled
+  const long = (n) => meetsOnlyIn(['**'], [[`*a${'?'.repeat(n)}`, null], ['**', null]]);
+  assert.equal(long(4), true);
+  assert.equal(long(13), false, 'a walk past the limit is an overlap');
   // a bracket is a plain character to the matcher, so a path with one is an exact name too
   assert.equal(meetsOnlyIn(['app/**'], [['app/[id]/t.json', null], ['app/[id]/t.json', null]]), false);
   assert.equal(meetsOnlyIn(['app/**'], [['app/[id]/t.json', null], ['app/', 'tree']]), true);
@@ -124,6 +128,14 @@ test('F2 a folder or glob claim makes no ticket wait over a file a tool writes; 
     // one bad entry: the whole value counts as none
     settle(F, (j) => { j.generated_files = [...HOME_GF, { glob: 'api/app.js' }]; });
     assert.deepEqual(pairs(F), [...all('api'), ...gens, ...left('console')].sort(), 'malformed: as with none');
+    // what a plain path is, is asked of its own repo: times.json is a file in home, and no path in console
+    settle(F, (j) => { j.generated_files = [{ glob: 'api/*', by: 'a tool' }, { glob: 'api/deep/new/**', by: 'a tool' }]; j.links.console.generated_files = [{ glob: 'api/*', by: 'a tool' }]; });
+    for (const c of ['api', 'console']) { F.ticket(`${c}-07-file`, { touches: ['api/times.json'] }); F.ticket(`${c}-08-all`, { touches: ['api/**'] }); }
+    F.ticket('api-09-slash', { touches: ['api/deep/new/'] });
+    const last = pairs(F);
+    assert.ok(!last.includes('api-07-file + api-08-all'), 'a file in home is itself alone');
+    assert.ok(last.includes('console-07-file + console-08-all'), 'in console it may be a folder yet: each repo has its own answer');
+    assert.ok(!last.includes('api-08-all + api-09-slash'), 'a path written with a slash is a folder, though main has none yet');
   } finally { F.done(); }
   // an entry with a star inside braces, which the matcher throws on: two globs are never compiled today
   const O = repos('kit2126-odd');
