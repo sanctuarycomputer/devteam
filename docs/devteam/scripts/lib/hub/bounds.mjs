@@ -480,7 +480,7 @@ export const boundsTemp = {
     // another session, put is what each job put in it, stood what that was a look ago, and real its bytes without what was only set aside. What only a walk finds, as many small files, is nobody's. at: the last look's time.
     const kind = { temp: 'disk', tmp: 'disk' }, label = (p) => labels.get(`${p.pid} ${p.start}`) ?? `${p.pid} ${p.start}`;
     const count = (id, by, all, disk) => { if (!did.has(id)) did.set(id, new Map()); const m = did.get(id), x = m.get(by); m.set(by, { all: (x?.all ?? 0) + all, disk: (x?.disk ?? 0) + disk }); };
-    const share = (id, by, more, place) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else if (!(mates.has(x) && mates.has(by))) others += w[kind[place]]; return Math.min(own, more - others); };
+    const share = (id, by, more, place, ups) => { let own = 0, others = 0; for (const [x, w] of did.get(id) ?? []) if (x === by) own = w[kind[place]]; else if (!(mates.has(x) && mates.has(by)) || ups.some((f) => f.by.has(x))) others += w[kind[place]]; return Math.min(own, more - others); };
     const real1 = (s) => Math.min(s.size, s.blocks * 512);
     // What the files of one place grew by is each job's as one sum, so that what others wrote is taken off once, not once for each file;
     // and first from what came at the look before. grown is Map(file → bytes, below 0 when it got smaller).
@@ -490,7 +490,7 @@ export const boundsTemp = {
       for (const [k, its] of all) {
         const by = k.split(' ').slice(2).join(' '), { id, place } = its[0], got = (f) => f.put.get(by) ?? 0, ups = its.filter((f) => grown.get(f) > 0 && !f.by.has('?'));
         for (const f of its) if (grown.get(f) < 0) f.put.set(by, Math.max(0, got(f) + grown.get(f)));
-        let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place);
+        let x = share(id, by, ups.reduce((n, f) => n + grown.get(f), 0), place, ups);
         for (const f of x > 0 ? ups : []) { const n = Math.min(x, grown.get(f)); f.put.set(by, got(f) + n); x -= n; }
         const late = (f) => f.came.get(by) ?? 0;
         if (x < 0) for (const f of its.sort((a, b) => late(b) - late(a))) { const n = Math.min(-x, got(f)); f.put.set(by, got(f) - n); x += n; }
@@ -617,13 +617,14 @@ export const boundsTemp = {
     const over = (s, b, { table, led }) => {
       const { job: may, stopAt } = sessionBounds.kinds.find((x) => x.kind === s.kind);
       if (b.off) return [];
+      // made once, so that a job that filled both places is one, and is asked to end once
+      let groups = null;
       return ['temp', 'tmp'].flatMap((place) => {
         const used = now.get(s.id)?.[place], bound = b[place], need = T.PART * bound, row = { over: place, used, bound, groups: [] };
         if (!(used > (stopAt ?? 1) * bound)) return [];
         if (!may) return [{ ...row, why: 'kind' }];
-        let groups = boundsStop.groups(s, led);
-        if (may === 'whole' && groups.length) groups = [{ pids: groups.flatMap((g) => g.pids), leads: new Set(groups.flatMap((g) => [...g.leads])) }];
-        const puts = (ids) => [...files.values()].filter((f) => f.id === s.id && f.place === place).reduce((n, f) => n + Math.min(f.real, [...new Set(ids)].reduce((m, by) => m + Math.min(f.put.get(by) ?? 0, f.stood.get(by) ?? 0), 0)), 0);
+        if (!groups) { groups = boundsStop.groups(s, led); if (may === 'whole' && groups.length) groups = [{ pids: groups.flatMap((g) => g.pids), leads: new Set(groups.flatMap((g) => [...g.leads])) }]; }
+        const puts = (ids) => [...files.values()].filter((f) => f.id === s.id && f.place === place).reduce((n, f) => n + [...new Set(ids)].reduce((m, by) => m + Math.min(f.put.get(by) ?? 0, f.stood.get(by) ?? 0), 0), 0);
         const there = (f) => (place === 'temp' ? f.file.startsWith(`${dt}/${s.id}/`) : !f.own && claims.get(f.file.slice(top.length + 1).split('/')[0])?.id === s.id);
         const [most] = groups.map((g) => ({ g, put: puts([...g.leads, ...g.pids.map(boundsStop.key)]) })).filter((x) => x.put >= need && x.g.pids.some((p) => writes(p).some(there))).sort((x, y) => y.put - x.put);
         return [most ? { ...row, groups: [most.g] } : { ...row, why: puts(s.agents.map((pid) => `${pid} ${table.get(pid)?.start}`)) >= need ? 'agent' : 'old' }];
@@ -635,7 +636,7 @@ export const boundsTemp = {
       const sums = new Map(), out = new Map(), more = [], t = clock(), began = wall();
       labels = led; did = new Map(); mates = new Set(); kind.temp = inMemory(dt) ? 'all' : 'disk'; kind.tmp = inMemory(top) ? 'all' : 'disk';
       looks++; touch();
-      // the jobs of a check are one job, so what one of them wrote isn't taken off what another put in a file
+      // the jobs of a check are one job, so what one of them wrote isn't taken off what another put in files that the first doesn't have open
       for (const p of procs) { const e = owners.get(p.pid), by = labels.get(`${p.pid} ${p.start}`); if (by && e?.start === p.start && sessionBounds.kinds.find((x) => x.kind === e.kind)?.job === 'whole') mates.add(by); }
       apart = [dt, ...roots.map((r) => r.root)];
       for (const id of sessions.keys()) seen.set(id, t);
@@ -964,7 +965,7 @@ export const boundsWatch = {
             if (isNew) { overs.add(o.over); lines.push(l); stops = [...stops.filter((x) => Math.abs(t - Date.parse(x.at)) <= 2 * sessionBounds.WITHIN_MS), l]; }
             const n = sessionBounds.held(s, { stops, now: t }), may = sessionBounds.kinds.find((k) => k.kind === s.kind).held, words = boundsTell.text(l, o, e.processes, { count: n.count, of: may ? n.of : null });
             // the files stay, and so the session stays over: that is told with the stop, and not once more as what nothing was stopped for
-            if (first) tell.add(rootOf(s), words, ask ? `${s.id} ${o.over}` : null); else if (ask) tell.once(rootOf(s), `${s.id} ${o.over}`, words);
+            if (first || (ask && isNew)) tell.add(rootOf(s), words, ask ? `${s.id} ${o.over}` : null);
           }
         }
         return new Set([...groups].filter(([id]) => ended.has(id)).flatMap(([, gs]) => gs.flatMap((g) => [...g.leads])));
