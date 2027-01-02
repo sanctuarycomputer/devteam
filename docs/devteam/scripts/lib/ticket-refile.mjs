@@ -1,0 +1,236 @@
+/* imports start */
+import { CHORES } from './state.mjs';
+import { UNSAFE_TEXT } from './links.mjs';
+import { activeWorker } from './graph.mjs';
+import { citing } from './questions.mjs';
+import { decideAndAppend } from './engine/guard.mjs';
+import { decisionFor } from './questions.mjs';
+import { die } from './base.mjs';
+import { doneElsewhereSha } from './graph.mjs';
+import { features } from './graph.mjs';
+import { flagStr } from './state.mjs';
+import { flags } from './state.mjs';
+import { holdWords } from './holds.mjs';
+import { isActive } from './graph.mjs';
+import { isHeld } from './graph.mjs';
+import { isObj } from './canvas-command.mjs';
+import { lineFits } from './log-sync.mjs';
+import { listFlag } from './state.mjs';
+import { logGet } from './log-sync.mjs';
+import { logObjects } from './log-sync.mjs';
+import { logWriter } from './log.mjs';
+import { mergeShaFor } from './repos.mjs';
+import { notSaved } from './answers.mjs';
+import { nowIso } from './base.mjs';
+import { onWholeLog } from './engine/answer.mjs';
+import { out } from './base.mjs';
+import { planners } from './panes.mjs';
+import { questionView } from './log-sync.mjs';
+import { supervisorOnly } from './log.mjs';
+import { ticketGoals } from './holds.mjs';
+import { ticketMode } from './holds.mjs';
+import { tickets } from './graph.mjs';
+import { upkeepOrVirtual } from './holds.mjs';
+import { warn } from './base.mjs';
+import { writerClass } from './log.mjs';
+/* imports end */
+/* ticket-refile start */
+// ticket refile (kit-2064): the one way a ticket's feature changes. Its id, dependencies, touches, hold and
+// earlier lines stay; its goals, priority and pause become the new feature's, which every reader takes from there.
+
+const refileUsage = 'usage: ticket refile <id> --feature <feature> --serves <story>… --why "<why>" [--decision <d-…|q-…>] [--approved <q-…>]   |   ticket refile <id> --keep --why "<why>" [--decision <d-…|q-…>]';
+const UPKEEP_KINDS = ['chore', 'spike', 'fix'];
+const WHY_MAX = 300;
+// What ticket add and ticket set may not be given: a judgement, a filing or another feature written by hand would
+// have none of its command's checks.
+export function handWritten(sub, id, body) {
+  if (!isObj(body)) return;
+  if ('judged' in body) die('judged is written by its own command: ticket judge <id> "<name>" --why "<why>" [--doc]');
+  if ('filed' in body) die(`filed is written by its own command: ticket refile ${id} --feature <feature> --serves <story>… --why "<why>", or ticket refile ${id} --keep --why "<why>"`);
+  // --decision here cites what settled a filing; anything else it does for a ticket (an incident's fix, an act) is the supervisor's
+  const files = body.kind !== 'fix' && body.feature !== CHORES && !(Array.isArray(body.serves) && body.serves.length);
+  if (sub === 'add' && citing() && !files && (/^q-/.test(citing()) || writerClass(logWriter()) !== 'supervisor')) die(`--decision: ${id} is ${body.kind === 'fix' ? 'a fix' : body.feature === CHORES ? `in ${CHORES}` : 'serving a story'}, so there is no filing to decide${writerClass(logWriter()) === 'supervisor' ? '' : ', and anything else it decides is the supervisor\'s'}`);
+  if (sub === 'set' && 'feature' in body) die(`a ticket's feature changes by its own command: ticket refile ${id} --feature <feature> --serves <story>… --why "<why>"`);
+}
+const whyGiven = () => {
+  const why = flagStr('why')?.trim();
+  if (!why || why.length > WHY_MAX || UNSAFE_TEXT.test(why)) die(`--why "<why>" is one line of plain text, 1 to ${WHY_MAX} characters`);
+  return why;
+};
+// The decision a filing cites: one of the supervisor's that stands, or a question that has its answer.
+function decisionGiven() {
+  if (flags.decision === undefined) return null;
+  const id = flagStr('decision') ?? '', o = logGet(id);
+  if (o?.type === 'decision') return decisionFor(id).id;
+  if (o?.type !== 'question') die(`--decision ${id}: no such decision or question in the log`);
+  const { status } = questionView(o);
+  if (!['answered', 'defaulted'].includes(status)) die(`--decision ${id}: that question is ${status}, so it decided nothing`);
+  return id;
+}
+// The decision a ticket command's act carries out: a question's answer is kept in filed, and is no decision line.
+export const actDecision = () => (/^q-/.test(citing() ?? '') ? undefined : citing());
+// What ticket add keeps of why a ticket outside Upkeep serves no story; without both flags it only warns.
+export function filedOnAdd(id, body) {
+  if (body.feature === CHORES || body.kind === 'fix' || (Array.isArray(body.serves) && body.serves.length)) return {};
+  if (!citing() || !flagStr('why')) {
+    warn(`${id} serves no story of ${body.feature}: say who decided that, with --decision <d-…|q-…> --why "<why>", or file it where it belongs (ticket refile ${id} --feature <feature> --serves <story>… --why "<why>")`);
+    return {};
+  }
+  return { filed: { feature: body.feature, why: whyGiven(), at: nowIso(), decision: decisionGiven() } };
+}
+
+const goalsSaid = (t) => ticketGoals(t).map((g) => `${g.id}${typeof g.priority === 'number' ? ` (priority ${g.priority})` : ''}`).join(', ') || 'no goal';
+// When any of keys was last set on a log object, or when it was made.
+const lastSet = (o, ...keys) => (o?.updates ?? []).filter((u) => keys.some((k) => u[k] !== undefined)).at(-1)?.at ?? o?.created_at ?? '';
+// When the hold over this ticket began: after each thing that could have let it run before. That is the last change of
+// its feature, of that feature's goals, and of each goal's hold or status (one since met may have been running). A
+// feature that names no goal follows the fleet, so every goal counts there. Too late only means asking again.
+function holdBegan(t) {
+  const own = ticketGoals(t), goals = own.length ? own : [upkeepOrVirtual(), ...logObjects('goal')];
+  return [lastSet(t, 'feature'), lastSet(logGet(t.feature), 'goals'), ...goals.map((g) => lastSet(g, 'hold', 'status'))].sort().at(-1);
+}
+// Titles go in a command the supervisor can paste, so what a shell reads in quotes is dropped, here and where they are compared.
+const unquoted = (x) => String(x ?? '').replace(/["`$\\]/g, '').replace(/\s+/g, ' ').trim();
+const clipped = (x) => (unquoted(x).length > 90 ? `${unquoted(x).slice(0, 89).trimEnd()}…` : unquoted(x));
+const featureTitle = (id) => (id === CHORES ? 'Upkeep' : logGet(id)?.title ?? id);
+const namedIn = (text, words) => {
+  const t = unquoted(text).toLowerCase(), w = unquoted(words).toLowerCase();
+  for (let i = w ? t.indexOf(w) : -1; i >= 0; i = t.indexOf(w, i + 1)) if (!/[\p{L}\p{N}_-]/u.test(t[i - 1] ?? ' ') && !/[\p{L}\p{N}_-]/u.test(t[i + w.length] ?? ' ')) return true;
+  return false;
+};
+// The command that asks the owner for a move: short whatever the titles, with the whole of them in its context. again: why it is
+// asked again, when an earlier yes doesn't do.
+const askForMove = (t, to, again) => `ask --class refile-ticket --scope feature:${to} --ticket ${t.id} --reasons goals-conflict --question "May the ticket ${clipped(t.title)} move to ${clipped(featureTitle(to))}? That would start it." --context "The ticket: ${unquoted(t.title)}. It is in ${unquoted(featureTitle(t.feature))}, whose goal (${ticketGoals(t).map((g) => unquoted(g.title ?? 'Upkeep')).join(', ') || 'every goal'}) is ${holdWords(ticketMode(t))}. It would move to ${unquoted(featureTitle(to))}, whose work is running." --recommendation Yes${again ? ` --new-because "${again}"` : ''}`;
+// The owner's own Yes to a question that recommended Yes, never a reading of their words. "Yes — <note>" is that choice with a
+// note, which the move prints; other words that start with yes are not.
+const asksYes = (v) => String(v.recommendation).trim().toLowerCase() === 'yes';
+const plainYes = (v) => v.status === 'answered' && asksYes(v) && v.agreed_by_owner === true;
+// Whether the owner answered a question, and not with a yes: words of their own that say neither are no yes.
+const turnedDown = (v) => v.status === 'answered' && !/^yes\b/i.test(String(v.label ?? v.answer).trim());
+// The feature a question's --scope names, or null: a scope that is missing, or names none of the log, says nothing about where.
+const scopeFeature = (v) => {
+  const id = /^feature:(.+)$/.exec(v.scope ?? '')?.[1];
+  return id && (id === CHORES || logGet(id)?.type === 'feature') ? id : null;
+};
+const tellsOf = (v, f) => [f, featureTitle(f)].some((w) => namedIn(`${v.question}\n${v.context}`, w));
+// Whether a question is surely about another move of its ticket. A scope typed wrong must not hide a no to this one, so it isn't
+// when its words tell of this destination, nor when the scope is the feature the ticket is in now and it was asked since the ticket came there.
+const askedElsewhere = (v, t, to) => {
+  const id = scopeFeature(v);
+  return !!id && id !== to && !tellsOf(v, to) && !(id === t.feature && v.asked_at > lastSet(t, 'feature'));
+};
+// Why question qid is not the owner's yes to this move, or null. open: it waits for an
+// answer that would do. again: why they may be asked once more.
+function notTheYes(qid, t, to) {
+  const no = (why, more = {}) => ({ why: `${qid} ${why}`, ...more });
+  const o = logGet(qid);
+  if (o?.type !== 'question') return no('is no question in the log');
+  const v = questionView(o), answered = v.status === 'answered', again = (why) => (answered ? { again: why } : {});
+  if (v.class !== 'refile-ticket' || v.ticket !== t.id) return no(`doesn't ask to re-file ${t.id} (it was asked ${v.class ? `in class ${v.class}` : 'with no class'}, about ${v.ticket ?? 'no ticket'})`);
+  if (v.scope !== `feature:${to}`) return no(`asks for a move to ${scopeFeature(v) ?? 'no feature it names with --scope'}, not to ${to}`, again(scopeFeature(v) ? 'the earlier question was asked as a move to another feature' : 'the earlier question did not say where the ticket goes'));
+  if (answered && !plainYes(v)) return no(`recommended "${v.recommendation}" and the owner answered "${String(v.answer).slice(0, 80)}": only their own Yes to a recommended Yes moves it`, turnedDown(v) ? {} : again('your earlier answer was not a plain yes to this move'));
+  if (!asksYes(v)) return no(`recommends "${v.recommendation}", and only the owner's Yes to a recommended Yes moves it`);
+  if (!tellsOf(v, to)) return no(`doesn't tell the owner it moves to ${to}: neither its question nor its context names it`, again('the earlier question did not say where the ticket goes'));
+  const used = logObjects('act').find((a) => a.approved_by === qid);
+  if (used) return no(`already approved ${used.id}`, again('your earlier yes was used for an earlier move, and the ticket is on hold again'));
+  if (!(o.created_at > holdBegan(t))) return no(`was asked before the hold over ${t.id} as it stands now (since ${holdBegan(t)})`, again('the hold over this ticket changed after your earlier yes'));
+  return answered ? null : no(`is ${v.status}, not answered by the owner`, { open: v.status === 'open' });
+}
+// Why approved (or nothing) doesn't allow a move out of a hold, and what to do about it; null when it does. The owner's latest
+// word decides: a yes counts while every question about this move asked or answered after it has their own plain yes too.
+function notAllowed(t, to, approved) {
+  const word = (v) => v.answered_at ?? v.asked_at, said = (v) => `was answered "${String(v.answer).slice(0, 80)}"`;
+  const asked = logObjects('question').filter((q) => q.class === 'refile-ticket' && q.ticket === t.id).map(questionView).filter((v) => ['open', 'answered'].includes(v.status));
+  // one that doesn't say where, or says it two ways, can't be a yes to this move, but it can be a no
+  const mine = asked.filter((v) => !askedElsewhere(v, t, to)).sort((a, b) => word(a).localeCompare(word(b)));
+  const after = (yes) => mine.filter((v) => v.id !== yes.id && word(v) >= word(yes) && !plainYes(v));
+  const gap = approved ? notTheYes(approved, t, to) : null;
+  const stop = approved && !gap ? after(questionView(logGet(approved))).at(-1) : null;
+  if (approved && !gap && !stop) return null;
+  const why = gap?.why ?? (stop ? `after ${approved}, ${stop.id} ${stop.status === 'open' ? 'asks the owner again' : said(stop)}` : 'no --approved was given');
+  const yes = mine.filter((v) => !notTheYes(v.id, t, to) && !after(v).length).at(-1);
+  if (yes) return `${why}. ${yes.id} is the owner's yes to it: give --approved ${yes.id}`;
+  const open = mine.filter((v) => v.status === 'open').at(-1), heard = mine.filter((v) => v.status === 'answered').at(-1);
+  if (open) {
+    const lacks = notTheYes(open.id, t, to);
+    return `${why}. ${lacks.open ? `${open.id} asks the owner for it already: wait for their answer, or withdraw it` : `${lacks.why}: withdraw it`}, then run this again`;
+  }
+  if (heard && turnedDown(heard)) return `${why}. ${why.includes(heard.id) ? '' : `${heard.id} ${said(heard)}. `}Their answer stands${heard.scope === `feature:${to}` ? '' : ', unless it was about another move: then ask about this one yourself'}`;
+  const again = heard ? notTheYes(heard.id, t, to)?.again : asked.length ? 'the earlier question was about moving this ticket somewhere else' : undefined;
+  return `${why}. Ask: ${askForMove(t, to, again)}, then ticket refile … --approved <q-…>`;
+}
+// Every check of a re-file or a keep, on the log as it is read now. It refuses by die, or gives what to write and say.
+function refiled(id) {
+  const t = logGet(id);
+  if (t?.type !== 'ticket') die(`no ticket ${id}`);
+  const closed = !isActive(t) ? (t.dropped ? 'dropped' : `superseded by ${t.superseded_by}`) : mergeShaFor(id) ? 'merged' : doneElsewhereSha(id) ? 'done elsewhere' : null;
+  if (closed) die(`${id} is ${closed}: a closed ticket keeps its feature`);
+  const why = whyGiven(), decision = decisionGiven(), from = t.feature;
+  if (flags.keep !== undefined) {
+    const had = t.filed?.feature === from ? t.filed.decision : undefined;
+    return { set: {}, filed: { feature: from, why, keep: true, decision: decision ?? had }, what: `kept ticket ${id} in ${from}: ${why}`, refs: [id, from], said: [`kept ${id} in ${from}`] };
+  }
+  const to = flagStr('feature')?.trim(), f = to === CHORES ? null : logGet(to);
+  // none says no story on purpose; the flag left out, or with no value, says nothing
+  const stories = [undefined, true].includes(flags.serves) ? [] : listFlag('serves').flatMap((s) => String(s).split(',')).map((s) => s.trim()).filter(Boolean);
+  const serves = [...new Set(stories.filter((s) => s !== 'none'))];
+  if (to === from) die(`${id} is in ${to} already: ticket set ${id} changes what it serves, and ticket refile ${id} --keep --why "<why>" says it fits`);
+  if (to !== CHORES && f?.type !== 'feature') die(`no feature "${to}" in the log`);
+  if (to === CHORES && !UPKEEP_KINDS.includes(t.kind)) die(`${id} is a ${t.kind} ticket: ${CHORES} takes only chore, spike and fix tickets`);
+  if (to !== CHORES && t.kind === 'fix') die(`${id} is a fix ticket: those stay in ${CHORES}`);
+  const moved = { ...t, feature: to, serves }, goals = ticketGoals(moved);
+  if (to !== CHORES && goals.length && goals.every((g) => ['met', 'abandoned'].includes(g.status))) die(`every goal of ${to} is met or let go (${goals.map((g) => g.id).join(', ')}): work filed there would never run`);
+  if (serves.length && stories.includes('none')) die('--serves none says it serves no story: name the stories, or none, not both');
+  if (!stories.length && to !== CHORES) die(`say which stories of ${to} it serves: --serves <story>…, or --serves none`);
+  const lacks = serves.filter((s) => !(f?.stories ?? []).some((x) => x.id === s));
+  if (lacks.length) die(`${to} has no story ${lacks.join(', ')}${f?.stories?.length ? ` (it has ${f.stories.map((x) => x.id).join(', ')})` : to === CHORES ? ': leave --serves out' : ''}`);
+  if (!serves.length && !UPKEEP_KINDS.includes(t.kind)) die(`a ${t.kind} ticket serves at least one story of ${to}: --serves <story>…`);
+  if (!serves.length && !t.notes) die(`${id} would serve no story and has no notes saying why: ticket set ${id} --json '{"notes": "<why>"}' first`);
+  if (!serves.length && to !== CHORES && !decision) die(`${id} would serve no story of ${to}: name who decided that, --decision <d-…|q-…>`);
+  const others = [...tickets().values()].filter((x) => x.id !== id && x.feature === from && isActive(x));
+  const bare = (features().get(from)?.stories ?? []).map((s) => s.id).filter((s) => (t.serves ?? []).includes(s) && !others.some((x) => (x.serves ?? []).includes(s)));
+  if (bare.length) die(`${id} is the last ticket serving ${bare.join(', ')} of ${from}, and a story no ticket serves fails validate on every branch: re-plan that story first`);
+  const was = ticketMode(t), now = ticketMode(moved), approved = flagStr('approved')?.trim();
+  if (now !== 'run' && activeWorker(id)) die(`${id} has a worker in flight and ${to}'s work is ${holdWords(now)}: the move would strand it. End or park the worker first`);
+  const leaves = was !== 'run' && now === 'run';
+  if (flags.approved !== undefined && !leaves) die(`this move starts nothing a hold stops, so it takes no --approved (${from} is ${holdWords(was)}, ${to} is ${holdWords(now)})`);
+  if (leaves) {
+    const no = notAllowed(t, to, approved);
+    if (no) die(`${from}'s work is ${holdWords(was)} and ${to}'s is running, so this move needs the owner's yes: ${no}`);
+  }
+  const planner = planners().some((p) => p.feature === from);
+  return {
+    set: { feature: to, serves }, approved: leaves ? approved : undefined,
+    filed: { feature: to, why, decision: decision ?? undefined },
+    what: `re-filed ticket ${id} from ${from} to ${to}: ${why}`, refs: [id, from, to],
+    said: [
+      `re-filed ${id}: ${from} -> ${to}`,
+      `  serves: ${(t.serves ?? []).join(', ') || 'no story'} -> ${serves.join(', ') || 'no story'}`,
+      `  goals: ${goalsSaid(t)} -> ${goalsSaid(moved)}`,
+      `  its work: ${holdWords(was)} -> ${holdWords(now)}${isHeld(t) ? '; its own hold stays' : ''}`,
+      ...(leaves ? [`  the owner's answer to ${approved}: "${questionView(logGet(approved)).answer}"`] : []),
+      ...(planner ? [`  plan-${from} can no longer change ${id}: a line it writes from now on changes nothing (its branch plan/${from} is open, so tell it)`] : []),
+    ],
+  };
+}
+export function ticketRefile(id) {
+  supervisorOnly('ticket refile');
+  const keep = flags.keep !== undefined;
+  if (!id || flagStr('why') === undefined || (keep ? flags.keep !== true || ['feature', 'serves', 'approved'].some((k) => flags[k] !== undefined) : !flagStr('feature')?.trim())) die(refileUsage);
+  let plan, saved;
+  // the ticket and its features, the goals and their holds, who works on it, the owner's answer and its one use
+  const watch = (l) => ['ticket', 'feature', 'goal', 'question', 'decision', 'act', 'phase'].includes(l.type);
+  const lines = (p, now) => [
+    { type: 'ticket', op: 'set', id, ...p.set, filed: { ...p.filed, at: new Date(now).toISOString() } },
+    { type: 'act', class: 'refile-ticket', decision: actDecision(), what: p.what, refs: p.refs, reversible: true, approved_by: p.approved },
+  ];
+  const check = () => {
+    plan = refiled(id);
+    if (lines(plan, 0).some((l) => !lineFits(l, 'supervisor'))) die('its log lines would be too long: shorten --why, or name fewer stories');
+    return plan;
+  };
+  try { saved = decideAndAppend({ ...onWholeLog(watch), by: 'supervisor', check, lines }); } catch (e) { return notSaved(e); }
+  if (saved.missing.length) warn(`${id} is ${keep ? 'kept' : 're-filed'}, but the act that records it is not saved (${saved.why})`);
+  out(plan.said.join('\n'));
+}
+/* ticket-refile end */

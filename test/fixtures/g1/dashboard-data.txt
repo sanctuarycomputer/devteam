@@ -145,7 +145,8 @@ exit 0
     "settings-edit": "Changing one of its own settings",
     "browser-handover": "Handing the browser to you for a login",
     "clear-wait": "Clearing a wait that is not real",
-    "merge-hold": "Holding a repo's merges on purpose"
+    "merge-hold": "Holding a repo's merges on purpose",
+    "refile-ticket": "Moving a ticket to the feature it belongs to"
   },
   "critical_path": [
     "g1-01-a",

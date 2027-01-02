@@ -470,6 +470,7 @@ export const CLASS_WORDS = Object.freeze({
   'browser-handover': 'Handing the browser to you for a login',
   'clear-wait': 'Clearing a wait that is not real',
   'merge-hold': "Holding a repo's merges on purpose",
+  'refile-ticket': 'Moving a ticket to the feature it belongs to',
 });
 // A class in plain words; one the supervisor made up (decide --class, ask --class) shows as unnamed,
 // in its own words, so the gap is visible and the bare id never is. No class, no name.
